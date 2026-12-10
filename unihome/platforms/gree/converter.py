@@ -5,6 +5,7 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from unihome.core.types import ActionCall, DeviceInfo, Event, PropKey, PropValue, TransportKind
+from unihome.core.values import safe_bool
 from unihome.platforms._lan_common import (
     RW,
     climate_spec_doc,
@@ -89,28 +90,37 @@ TEMP_MIN = 16.0
 TEMP_MAX = 31.0
 TEMP_STEP = 0.5
 
-SPEC_DOC: dict[str, Any] = climate_spec_doc(
-    urn=URN,
-    vendor_tag=VENDOR_TAG,
-    description="Gree Wi-Fi Air Conditioner",
-    modes=GREE_MODES,
-    fans=GREE_FANS,
-    temp_min=TEMP_MIN,
-    temp_max=TEMP_MAX,
-    temp_step=TEMP_STEP,
-    extra_ac_props=(
-        spec_prop(4, "eco", "00000031", "bool", RW, VENDOR_TAG, description="Eco"),
-        spec_prop(5, "turbo", "00000032", "bool", RW, VENDOR_TAG, description="Turbo"),
-        spec_prop(6, "quiet", "00000033", "bool", RW, VENDOR_TAG, description="Quiet"),
-        spec_prop(7, "indicator-light", "00000034", "bool", RW, VENDOR_TAG, description="Display Light"),
-        spec_prop(8, "blow", "00000035", "bool", RW, VENDOR_TAG, description="X-Fan"),
-        spec_prop(9, "health", "00000036", "bool", RW, VENDOR_TAG, description="Health"),
-    ),
-    extra_fan_props=(
-        spec_prop(2, "vertical-swing", "00000017", "bool", RW, VENDOR_TAG, description="Vertical Swing"),
-        spec_prop(3, "horizontal-swing", "00000018", "bool", RW, VENDOR_TAG, description="Horizontal Swing"),
-    ),
-)
+def _build_spec_doc() -> dict[str, Any]:
+    return climate_spec_doc(
+        urn=URN,
+        vendor_tag=VENDOR_TAG,
+        description="Gree Wi-Fi Air Conditioner",
+        modes=GREE_MODES,
+        fans=GREE_FANS,
+        temp_min=TEMP_MIN,
+        temp_max=TEMP_MAX,
+        temp_step=TEMP_STEP,
+        extra_ac_props=(
+            spec_prop(4, "eco", "00000031", "bool", RW, VENDOR_TAG, description="Eco"),
+            spec_prop(5, "turbo", "00000032", "bool", RW, VENDOR_TAG, description="Turbo"),
+            spec_prop(6, "quiet", "00000033", "bool", RW, VENDOR_TAG, description="Quiet"),
+            spec_prop(7, "indicator-light", "00000034", "bool", RW, VENDOR_TAG, description="Display Light"),
+            spec_prop(8, "blow", "00000035", "bool", RW, VENDOR_TAG, description="X-Fan"),
+            spec_prop(9, "health", "00000036", "bool", RW, VENDOR_TAG, description="Health"),
+        ),
+        extra_fan_props=(
+            spec_prop(2, "vertical-swing", "00000017", "bool", RW, VENDOR_TAG, description="Vertical Swing"),
+            spec_prop(3, "horizontal-swing", "00000018", "bool", RW, VENDOR_TAG, description="Horizontal Swing"),
+        ),
+    )
+
+
+def __getattr__(name: str) -> Any:
+    if name == "SPEC_DOC":
+        val = _build_spec_doc()
+        globals()["SPEC_DOC"] = val
+        return val
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def make_did(mac_or_host: str) -> str:
@@ -178,15 +188,10 @@ def _as_float(value: Any) -> float | None:
 
 
 def _as_bool(value: Any) -> bool:
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, str):
-        low = value.strip().lower()
-        if low in ("1", "true", "on", "yes"):
-            return True
-        if low in ("0", "false", "off", "no", ""):
-            return False
-    return bool(value)
+    parsed = safe_bool(value)
+    if parsed is not None:
+        return parsed
+    return False if isinstance(value, str) else bool(value)
 
 
 def decode_status_with_state(
@@ -415,3 +420,6 @@ class GreeConverter:
             else list(CORE_COLS)
         )
         return {"t": "status", "mac": target_mac, "cols": cols}
+
+
+CONVERTER = GreeConverter()

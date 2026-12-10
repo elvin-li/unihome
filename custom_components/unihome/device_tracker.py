@@ -19,11 +19,14 @@ _num = safe_float
 
 
 class UniHomeTracker(UniHomeEntity, TrackerEntity):
-    _attr_source_type = SourceType.GPS
+    __slots__ = ("_pos_cache",)
 
-    @property
-    def source_type(self) -> Any:
-        return SourceType.GPS
+    _attr_source_type = SourceType.GPS
+    _unrecorded_attributes = frozenset({"address"})
+
+    def __init__(self, rt, info, desc, use_device_name=False) -> None:
+        super().__init__(rt, info, desc, use_device_name)
+        self._pos_cache: tuple[float, float, float, float] | None = None
 
     def _position(self) -> tuple[float, float] | None:
         lat, lon = _num(self.pv("latitude")), _num(self.pv("longitude"))
@@ -31,17 +34,23 @@ class UniHomeTracker(UniHomeEntity, TrackerEntity):
             return None
         if lat == 0 and lon == 0:          # no fix yet
             return None
-        return to_wgs84(lat, lon, self.desc_opts.get("coord_type"))
+        cached = getattr(self, "_pos_cache", None)
+        if cached is not None and cached[0] == lat and cached[1] == lon:
+            return cached[2], cached[3]
+        w_lat, w_lon = to_wgs84(lat, lon, self.desc_opts.get("coord_type"))
+        lat7, lon7 = round(w_lat, 7), round(w_lon, 7)
+        self._pos_cache = (lat, lon, lat7, lon7)
+        return lat7, lon7
 
     @property
     def latitude(self) -> float | None:
         p = self._position()
-        return round(p[0], 7) if p else None
+        return p[0] if p else None
 
     @property
     def longitude(self) -> float | None:
         p = self._position()
-        return round(p[1], 7) if p else None
+        return p[1] if p else None
 
     @property
     def location_accuracy(self) -> int:

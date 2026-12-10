@@ -18,7 +18,6 @@ intentionally declarative data, not an exploit kit.
 from __future__ import annotations
 
 import asyncio
-import ipaddress
 import json
 import logging
 import re
@@ -31,6 +30,7 @@ from typing import Literal, Protocol
 from unihome.core.types import DeviceInfo
 from unihome.net.engine import kill_process
 from unihome.net.jsonwire import loads
+from unihome.transports._common import normalize_ip
 
 from .shell import ShellResult, ShellRunner
 
@@ -53,7 +53,10 @@ def validate_ip(ip: str) -> str:
     """Return ``ip`` normalised if it is an IPv4/IPv6 literal, else raise ValueError."""
     if not isinstance(ip, str):
         raise ValueError("ip must be a string")
-    return str(ipaddress.ip_address(ip.strip()))
+    norm = normalize_ip(ip)
+    if norm is None:
+        raise ValueError(f"invalid ip: {ip!r}")
+    return norm
 
 
 def validate_token(token: str) -> str:
@@ -136,6 +139,8 @@ def _send_miio_udp_sync(ip: str, token: str, method: str, params_raw: str, timeo
 
 class LocalExecRunner:
     """Default :class:`HostRunner`: runs miIO commands natively via UDP 54321, else subprocess."""
+
+    __slots__ = ()
 
     async def run_argv(self, argv: Sequence[str], *, timeout: float = 30.0) -> ShellResult:
         if (
@@ -292,6 +297,8 @@ class RootManager:
     can never hand in command strings. ``ip`` must be an IP literal and the
     token 32 hex characters; both are shell-quoted wherever they appear.
     """
+
+    __slots__ = ()
 
     def classify(self, device: DeviceInfo) -> str:
         model = (device.model or "").lower()

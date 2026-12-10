@@ -71,6 +71,8 @@ class HomeConnectTransport(BaseLanPlatformTransport):
                 urn=dev_urn,
             )
             conv = C.HomeConnectConverter(cfg.features)
+            if cfg.features:
+                cfg.features = {}
             dev_ref: dict[str, ManagedLanDevice] = {}
 
             async def _on_vals(rows: list[dict[str, Any]], _conv: C.HomeConnectConverter = conv, _ref: dict[str, ManagedLanDevice] = dev_ref) -> None:
@@ -96,7 +98,6 @@ class HomeConnectTransport(BaseLanPlatformTransport):
                 spec_doc = C.build_spec_doc(model=info.model, urn=dev_urn, programs=dev_progs)
                 self._register_spec(dev_urn, spec_doc, info.model)
             else:
-                self._register_spec(C.URN, C.SPEC_DOC, info.model)
                 prime = getattr(self._spec_loader, "prime", None)
                 if callable(prime):
                     prime(C.URN, C.SPEC_DOC, model=info.model)
@@ -105,10 +106,6 @@ class HomeConnectTransport(BaseLanPlatformTransport):
                 meta={"client": client, "config": cfg, "converter": conv},
             )
             dev_ref["dev"] = mdev
-
-    async def start(self) -> None:
-        self._register_spec(C.URN, C.SPEC_DOC, C.MODEL)
-        await super().start()
 
     async def stop(self) -> None:
         await super().stop()

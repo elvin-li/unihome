@@ -13,6 +13,7 @@ _LOG = logging.getLogger(__name__)
 
 STORE_VERSION = 1
 STORE_KEY = f"{DOMAIN}.latency_seeds"
+_CACHE_KEY = f"{DOMAIN}._latency_store_cache"
 DEFAULT_SEED_TTL_S = 7 * 86400.0
 
 
@@ -40,16 +41,77 @@ def _reject_stale_path_seed(sname: str, did: str, ms: float) -> bool:
     )
 
 
+def _get_cache(hass: Any) -> list[Any] | None:
+    data = getattr(hass, "data", None)
+    if not isinstance(data, dict):
+        return None
+    entry = data.get(_CACHE_KEY)
+    if not isinstance(entry, list) or len(entry) != 4:
+        entry = [None, None, None, None]
+        data[_CACHE_KEY] = entry
+    return entry
+
+
 def _make_store(hass: Any) -> Any | None:
     if hass is None:
         return None
+    cache = _get_cache(hass)
+    if cache is not None and cache[0] is not None:
+        return cache[0]
     try:
         from homeassistant.helpers.storage import Store
 
-        return Store(hass, STORE_VERSION, STORE_KEY)
+        store = Store(hass, STORE_VERSION, STORE_KEY)
     except Exception as err:
         _LOG.debug("latency seed store unavailable: %s", type(err).__name__)
         return None
+    if cache is not None:
+        cache[0] = store
+    return store
+
+
+def _seeds_within_epsilon(
+    cur: Mapping[str, Mapping[str, float]],
+    prev: Mapping[str, Mapping[str, float]] | None,
+    *,
+    abs_tol_ms: float = 0.5,
+    rel_tol: float = 0.10,
+) -> bool:
+    if prev is None:
+        return False
+    if len(cur) != len(prev) or cur.keys() != prev.keys():
+        return False
+    for did, by_path in cur.items():
+        prev_path = prev.get(did)
+        if prev_path is None or len(by_path) != len(prev_path) or by_path.keys() != prev_path.keys():
+            return False
+        for sname, ms in by_path.items():
+            prev_ms = prev_path.get(sname)
+            if prev_ms is None:
+                return False
+            if abs(float(ms) - float(prev_ms)) > max(abs_tol_ms, abs(float(prev_ms)) * rel_tol):
+                return False
+    return True
+
+
+def _op_seeds_within_epsilon(
+    cur: Mapping[str, Mapping[str, Mapping[str, float]]],
+    prev: Mapping[str, Mapping[str, Mapping[str, float]]] | None,
+    *,
+    abs_tol_ms: float = 0.5,
+    rel_tol: float = 0.10,
+) -> bool:
+    if prev is None:
+        return not cur
+    if len(cur) != len(prev) or cur.keys() != prev.keys():
+        return False
+    for did, by_path in cur.items():
+        prev_path = prev.get(did)
+        if prev_path is None or not _seeds_within_epsilon(
+            by_path, prev_path, abs_tol_ms=abs_tol_ms, rel_tol=rel_tol
+        ):
+            return False
+    return True
 
 
 def _apply_op_seeds(router: Any, op_seeds: Mapping[str, Mapping[str, Mapping[str, float]]]) -> int:
@@ -262,20 +324,42 @@ async def async_save_seeds(
             op_seeds = {}
     if (not isinstance(seeds, Mapping) or not seeds) and not op_seeds:
         return 0
+    seeds_dict = dict(seeds) if isinstance(seeds, Mapping) else {}
+    save_ts: float | None = None
+    if saved_at is not None or op_seeds or include_op_seeds:
+        save_ts = time.time() if saved_at is None else float(saved_at)
+    cache = _get_cache(hass)
+    if cache is not None and cache[1] is not None:
+        same_seeds = _seeds_within_epsilon(seeds_dict, cache[1])
+        same_ops = _op_seeds_within_epsilon(op_seeds, cache[2])
+        if saved_at is not None:
+            ts_ok = cache[3] == save_ts
+        else:
+            ts_ok = save_ts is None or (cache[3] is not None and abs(save_ts - float(cache[3])) < 86400.0)
+        if same_seeds and same_ops and ts_ok:
+            return 0
     store = _make_store(hass)
     if store is None:
         return 0
 
-    payload: dict[str, Any] = {"seeds": dict(seeds) if isinstance(seeds, Mapping) else {}}
+    payload: dict[str, Any] = {"seeds": seeds_dict}
     if op_seeds:
         payload["op_seeds"] = op_seeds
-    if saved_at is not None or op_seeds or include_op_seeds:
-        payload["saved_at"] = time.time() if saved_at is None else float(saved_at)
+    if save_ts is not None:
+        payload["saved_at"] = save_ts
     try:
         await store.async_save(payload)
     except Exception as err:
         _LOG.debug("latency seed save failed: %s", type(err).__name__)
         return 0
+    if cache is not None:
+        cache[1] = {str(d): dict(p) for d, p in seeds_dict.items() if isinstance(p, Mapping)}
+        cache[2] = (
+            {str(d): {str(s): dict(o) for s, o in p.items()} for d, p in op_seeds.items()}
+            if op_seeds
+            else None
+        )
+        cache[3] = save_ts
     count = sum(len(v) for v in payload["seeds"].values() if isinstance(v, Mapping))
     _LOG.debug("saved %d router latency seed(s) across %d device(s)", count, len(payload["seeds"]))
     return count

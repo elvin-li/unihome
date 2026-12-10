@@ -46,6 +46,9 @@ from .config import LinkConfig
 
 _LOG = logging.getLogger(__name__)
 _MAX_DEVICES = 4096
+_INT64_MIN = -(1 << 63)
+_INT64_MAX = 1 << 63
+_NONETYPE = type(None)
 
 
 class LinkedXiaomiHubTransport(Transport):
@@ -113,7 +116,8 @@ class LinkedXiaomiHubTransport(Transport):
             if self.link_cfg.enabled:
                 self._tasks.append(asyncio.create_task(self._link_loop(), name="xhub-link"))
                 with contextlib.suppress(TimeoutError):
-                    await asyncio.wait_for(self._link_ready.wait(), self.link_cfg.first_wait_s)
+                    async with asyncio.timeout(self.link_cfg.first_wait_s):
+                        await self._link_ready.wait()
             if not self._link_ready.is_set():
                 # MQTT first sweep is bounded by the fallback; a link that comes up meanwhile wins
                 self._spawn_fallback()
@@ -173,20 +177,26 @@ class LinkedXiaomiHubTransport(Transport):
 
     def status(self) -> dict[str, Any]:
         """Secret-free summary for the HA panel's link card."""
+        fb = self._fallback
+        fb_status = fb.status() if fb is not None else None
+        is_link = self._active == "link"
+        client = self._client
         return {
             "state": self._state,
             "channel": self.channel,
             "link": {
-                "endpoint": self._client.endpoint.label if self._client and self._link_ready.is_set() else None,
-                "server": self._client.server_name if self._client else None,
-                "authenticated": bool(self._client and self._client.authenticated),
+                "endpoint": client.endpoint.label if client and self._link_ready.is_set() else None,
+                "server": client.server_name if client else None,
+                "authenticated": bool(client and client.authenticated),
                 "switches": self._switches,
             },
-            "mqtt": self._fallback.status() if self._fallback else None,
-            "bridge_online": self._bridge_online if self._active == "link" else
-            (self._fallback.status().get("bridge_online") if self._fallback else None),
-            "nodes": len(self._devs) if self._active == "link" else
-            (self._fallback.status().get("nodes", 0) if self._fallback else 0),
+            "mqtt": fb_status,
+            "bridge_online": self._bridge_online if is_link else (
+                fb_status.get("bridge_online") if fb_status is not None else None
+            ),
+            "nodes": len(self._devs) if is_link else (
+                fb_status.get("nodes", 0) if fb_status is not None else 0
+            ),
             "error": self._last_error,
         }
 
@@ -410,7 +420,7 @@ class LinkedXiaomiHubTransport(Transport):
         if source != self.kind:
             for d in infos:
                 did = getattr(d, "did", None)
-                if did:
+                if did and len(self._known_dids) < _MAX_DEVICES:
                     self._known_dids.add(str(did))
             self._ibus.publish(busmod.DEVICES, payload)
 
@@ -649,13 +659,22 @@ class LinkedXiaomiHubTransport(Transport):
         out: list[PropValue | None] = [None] * len(vals)
         grouped: dict[Any, list[tuple[int, list[Any]]]] = {}
         for i, (v, r) in enumerate(zip(vals, reals, strict=True)):
-            try:
-                C.encode_value(v.value)
-            except C.CodecError:
-                out[i] = PropValue(v.key, v.value, P.ERR_INVALID, source=self.kind)
-                continue
+            val = v.value
+            tv = type(val)
+            if not (
+                tv is bool
+                or tv is float
+                or tv is str
+                or tv is _NONETYPE
+                or (tv is int and _INT64_MIN <= val < _INT64_MAX)
+            ):
+                try:
+                    C.encode_value(val)
+                except C.CodecError:
+                    out[i] = PropValue(v.key, val, P.ERR_INVALID, source=self.kind)
+                    continue
             target = self._wire_did(r)
-            grouped.setdefault(target, []).append((i, [target, v.key.siid, v.key.piid, v.value]))
+            grouped.setdefault(target, []).append((i, [target, v.key.siid, v.key.piid, val]))
         req: list[list[Any]] = []
         idx: list[int] = []
         for items in grouped.values():

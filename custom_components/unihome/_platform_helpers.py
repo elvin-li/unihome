@@ -1,9 +1,12 @@
 """Shared declarative helpers for Home Assistant entity platform modules."""
 from __future__ import annotations
 
-from collections.abc import Callable, Coroutine, Iterable
+from collections.abc import Callable, Coroutine, Iterable, Mapping
 from typing import Any, TypeVar
 
+from homeassistant.helpers.device_registry import DeviceInfo
+
+from .const import DOMAIN
 from .entity import EntityFactory, async_setup_platform_entities
 
 _F = TypeVar("_F")
@@ -199,3 +202,33 @@ def action_or_role_method(action_role: str, prop_role: str, value: Any) -> Async
             raise unsupported_error(self, action_role)
 
     return _method
+
+
+def video_device_info(
+    rt: Any,
+    source_id: str,
+    cfg: Mapping[str, Any],
+    *,
+    default_manufacturer: str,
+    default_model: str,
+    use_kind_for_model: bool = True,
+) -> DeviceInfo:
+    """Build HA ``DeviceInfo`` for a video camera or companion IR LED switch."""
+    did = str(cfg.get("did") or "").strip()
+    hub_devs = getattr(getattr(rt, "hub", None), "devices", None) or {}
+    if did and did in hub_devs:
+        return DeviceInfo(identifiers={(DOMAIN, did)})
+    model_val = cfg.get("model") or (cfg.get("kind") if use_kind_for_model else "") or default_model
+    kw: dict[str, Any] = {
+        "identifiers": {(DOMAIN, f"video_{source_id}")},
+        "name": str(cfg.get("name") or source_id),
+        "manufacturer": str(cfg.get("brand") or default_manufacturer),
+        "model": str(model_val),
+    }
+    mac = str(cfg.get("mac") or "").strip()
+    if mac:
+        kw["connections"] = {("mac", mac.lower())}
+    room = str(cfg.get("room") or "").strip()
+    if room:
+        kw["suggested_area"] = room
+    return DeviceInfo(**kw)

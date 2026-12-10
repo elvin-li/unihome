@@ -21,7 +21,8 @@ import voluptuous as vol
 
 from .const import DOMAIN
 from .core.stack_adapter import kind_str
-from .event import event_attributes, event_types, resolve_event_type
+from .entity import binary_invert_flag
+from .event import event_attributes, event_refs, event_types, resolve_event_type
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from homeassistant.core import CALLBACK_TYPE, HomeAssistant
@@ -180,10 +181,7 @@ def _resolve_state_bool(rt: Any, did: str, desc: Any, plat: str, raw: Any) -> bo
     if raw is None:
         return None
     if plat == "binary_sensor":
-        opts = getattr(desc, "options", None) or {}
-        dc = str(getattr(desc, "device_class", "") or "").lower()
-        base_inv = bool(opts.get("invert", dc == "door"))
-        invert = (not base_inv) if opts.get("reverse_state") else base_inv
+        invert = binary_invert_flag(desc)
         disp_fn = getattr(rt, "display", None)
         if callable(disp_fn):
             invert = bool(disp_fn(f"{did}_{desc.key}", "binary_sensor").get("invert", invert))
@@ -291,7 +289,11 @@ async def async_attach_trigger(
         raise InvalidDeviceAutomationConfig(f"device {device_id} is not a loaded UniHome device")
     want_type, want_key = config[CONF_TYPE], config[CONF_SUBTYPE]
     descs = [d for d in await _device_descs(rt, did) if d.key == want_key]
-    event_matches = [d for d in descs if _platform_str(d) == "event" and want_type in _trigger_event_types(d)]
+    event_matches = [
+        (d, frozenset(event_refs(d)), tuple(event_types(d)))
+        for d in descs
+        if _platform_str(d) == "event" and want_type in _trigger_event_types(d)
+    ]
     state_matches = [
         (d, spec) for d in descs if (spec := _state_trigger_specs(d)) is not None and want_type in spec[1]
     ]
@@ -324,8 +326,8 @@ async def async_attach_trigger(
 
     def on_push(kind: str, payload: Any) -> None:
         if kind == "event":
-            for desc in event_matches:
-                resolved = resolve_event_type(desc, payload)
+            for desc, refs, types in event_matches:
+                resolved = resolve_event_type(desc, payload, refs=refs, types=types)
                 if _matches_event_trigger(resolved, want_type):
                     attrs = event_attributes(payload, rt.hub.spec_for(did))
                     if resolved != want_type:

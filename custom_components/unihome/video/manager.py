@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
 from collections.abc import Callable, Mapping
 import contextlib
 import logging
@@ -36,8 +37,8 @@ from .g2h import (
     infer_rtsp_sub_path,
     slug_source_id,
 )
-from .go2rtc import Go2RtcSupervisor, UniHomeWebRTCProvider, scrub_media_url
-from .xiaomi import XiaomiVideoAuth
+from .go2rtc import Go2RtcSupervisor, UniHomeWebRTCProvider, _STREAM_ID_RE, scrub_media_url
+from .xiaomi import XiaomiVideoAuth, is_battery_p2p_model
 
 _LOG = logging.getLogger(__name__)
 
@@ -49,6 +50,28 @@ DEFAULT_VIDEO_OPTIONS: dict[str, Any] = {
 }
 
 _ALLOWED_KINDS = ("g2h_ram", "aqara_rtsp", "rtsp")
+_DIRECT_STILL_TTL_S = 15.0
+_DIRECT_STILL_MAX_ENTRIES = 12
+_AQARA_PRO_URL_TTL_S = 600.0
+
+
+def _default_port(kind: str) -> int:
+    return 8554 if kind == "aqara_rtsp" else 554
+
+
+def _default_path(kind: str) -> str:
+    if kind == "g2h_ram":
+        return "/14"
+    if kind == "aqara_rtsp":
+        return "/1080p"
+    return "/stream1"
+
+
+def _strip_source_password(row: Mapping[str, Any]) -> dict[str, Any]:
+    clean = dict(row)
+    pw = clean.pop("password", "")
+    clean["has_password"] = bool(pw)
+    return clean
 
 
 def normalize_video_options(raw: Any) -> dict[str, Any]:
@@ -73,11 +96,11 @@ def normalize_video_options(raw: Any) -> dict[str, Any]:
             if kind not in _ALLOWED_KINDS:
                 kind = "rtsp"
             try:
-                port = int(row.get("port") or (8554 if kind == "aqara_rtsp" else 554))
+                port = int(row.get("port") or _default_port(kind))
             except (TypeError, ValueError):
-                port = 8554 if kind == "aqara_rtsp" else 554
+                port = _default_port(kind)
             port = max(1, min(port, 65535))
-            path = str(row.get("path") or ("/14" if kind == "g2h_ram" else ("/1080p" if kind == "aqara_rtsp" else "/stream1"))).strip()
+            path = str(row.get("path") or _default_path(kind)).strip()
             if path and not path.startswith("/"):
                 path = f"/{path}"
             sub_path = str(row.get("sub_path") or "").strip()
@@ -126,13 +149,7 @@ def normalize_video_options(raw: Any) -> dict[str, Any]:
 def redact_video_options(raw: Any) -> dict[str, Any]:
     """Return a copy of video options safe for UI / diagnostics (secrets replaced with has_password)."""
     norm = normalize_video_options(raw)
-    clean_sources: dict[str, dict[str, Any]] = {}
-    for sid, row in norm["sources"].items():
-        clean = dict(row)
-        pw = clean.pop("password", "")
-        clean["has_password"] = bool(pw)
-        clean_sources[sid] = clean
-    norm["sources"] = clean_sources
+    norm["sources"] = {sid: _strip_source_password(row) for sid, row in norm["sources"].items()}
     return norm
 
 
@@ -158,12 +175,16 @@ class VideoManager:
         self._scan_lock: asyncio.Lock | None = None
         self._started = False
         self._g2h_rtsp_ready_until: dict[str, float] = {}
-        self._g2h_activating: set[str] = set()
-        self._rtsp_codecs_cache: dict[str, tuple[float, tuple[str, ...]]] = {}
+        self._g2h_activate_locks: dict[str, asyncio.Lock] = {}
+        self._aqara_pro_urls_cache: dict[tuple[str, str], tuple[float, list[str]]] = {}
+        self._direct_still_cache: OrderedDict[str, tuple[bytes, float]] = OrderedDict()
+        self._direct_still_inflight: dict[str, asyncio.Task[bytes | None]] = {}
+        self._rtsp_codecs_cache: dict[str, tuple[float, tuple[str, ...], int]] = {}
         self._stream_codecs_by_cam: dict[str, tuple[str, ...]] = {}
         self._host_open_ports: dict[str, set[int]] = {}
         self._port_recheck_ts: dict[str, float] = {}
         self._port_recheck_inflight: set[str] = set()
+        self._last_reg_sync_sig: tuple[Any, ...] | None = None
 
     def config(self) -> dict[str, Any]:
         return normalize_video_options(self.runtime.option("video"))
@@ -223,12 +244,19 @@ class VideoManager:
         self._ir_state_by_sid.clear()
         self._mdns_cache.clear()
         self._g2h_rtsp_ready_until.clear()
-        self._g2h_activating.clear()
+        self._g2h_activate_locks.clear()
+        self._aqara_pro_urls_cache.clear()
+        self._direct_still_cache.clear()
+        for task in self._direct_still_inflight.values():
+            if not task.done():
+                task.cancel()
+        self._direct_still_inflight.clear()
         self._rtsp_codecs_cache.clear()
         self._stream_codecs_by_cam.clear()
         self._host_open_ports.clear()
         self._port_recheck_ts.clear()
         self._port_recheck_inflight.clear()
+        self._last_reg_sync_sig = None
         self._scan_done = False
         self._started = False
 
@@ -269,7 +297,7 @@ class VideoManager:
         for cand in self._mdns_cache:
             if _norm_host(str(cand.get("host") or "")) == norm_h:
                 cand["telnet_open"] = 23 in cur
-                cport = int(cand.get("port") or (8554 if cand.get("kind") == "aqara_rtsp" else 554))
+                cport = int(cand.get("port") or _default_port(str(cand.get("kind") or "rtsp")))
                 cand["rtsp_open"] = cport in cur
         if prev != cur:
             self._push_panel_rows_for_host(norm_h)
@@ -323,14 +351,15 @@ class VideoManager:
                 if cand.get("telnet_open"):
                     open_p.add(23)
                 if cand.get("rtsp_open"):
-                    open_p.add(int(cand.get("port") or (8554 if cand.get("kind") == "aqara_rtsp" else 554)))
+                    open_p.add(int(cand.get("port") or _default_port(str(cand.get("kind") or "rtsp"))))
                 self._record_host_ports(ch, open_p, replace_ports=(23, 554, 8554))
             return list(self._mdns_cache)
 
     def _reconcile_saved_sources(self) -> None:
         """Migrate legacy IP-keyed G2H sources and align saved camera metadata."""
-        cfg = self.config()
-        sources = dict(cfg["sources"])
+        orig_cfg = self.config()
+        cfg = {**orig_cfg, "sources": dict(orig_cfg["sources"])}
+        sources = cfg["sources"]
         discovered = self._discovered_candidates()
         by_id = {c["id"]: c for c in discovered}
         by_kind_host = {(c.get("kind"), c.get("host")): c for c in discovered if c.get("host")}
@@ -345,7 +374,7 @@ class VideoManager:
             target_sid = sid
             if cand is not None:
                 cand_id = str(cand.get("id") or "")
-                cand_mac = str(cand.get("mac") or "")
+                cand_mac = _norm_mac_colon(str(cand.get("mac") or ""))
                 # Upgrade legacy host-keyed g2h_* entries once mDNS provides stable MAC.
                 if (
                     cand_id
@@ -361,11 +390,13 @@ class VideoManager:
                 elif cand_mac and not cur.get("mac"):
                     cur["mac"] = cand_mac
                     changed = True
-                if cand.get("room") and not cur.get("room"):
-                    cur["room"] = str(cand["room"])
+                cand_room = str(cand.get("room") or "").strip()
+                if cand_room and not cur.get("room"):
+                    cur["room"] = cand_room
                     changed = True
-                if cand.get("host") and cur.get("kind") == "g2h_ram" and cand["host"] != cur.get("host"):
-                    cur["host"] = cand["host"]
+                cand_host = _norm_host(str(cand.get("host") or ""))
+                if cand_host and cur.get("kind") == "g2h_ram" and cand_host != cur.get("host"):
+                    cur["host"] = cand_host
                     changed = True
                 cand_name = str(cand.get("name") or "").strip()
                 cleaned_cur = clean_camera_name(
@@ -378,8 +409,10 @@ class VideoManager:
                     cleaned_cur != cur.get("name")
                     or str(cur.get("name") or "").lower().startswith("camera-hub-g2h")
                 ):
-                    cur["name"] = cand_name if not str(cand_name).lower().startswith("camera-hub-g2h") else cleaned_cur
-                    changed = True
+                    next_name = cand_name if not cand_name.lower().startswith("camera-hub-g2h") else cleaned_cur
+                    if next_name and next_name != cur.get("name"):
+                        cur["name"] = next_name
+                        changed = True
             else:
                 cleaned_cur = clean_camera_name(
                     str(cur.get("name") or ""),
@@ -393,8 +426,9 @@ class VideoManager:
             new_sources[target_sid] = cur
 
         if changed and self.hass is not None and self.entry is not None:
-            cfg["sources"] = new_sources
-            self._save_config(normalize_video_options(cfg))
+            norm_next = normalize_video_options({**cfg, "sources": new_sources})
+            if norm_next != orig_cfg:
+                self._save_config(norm_next)
 
     def _sync_direct_registries(self) -> None:
         """Align HA device names/areas and prune deleted ``video_*`` registry leftovers."""
@@ -403,13 +437,29 @@ class VideoManager:
         cfg = self.config()
         want = self.enabled_direct_sources()
         kept = set(cfg["sources"]) | set(want)
+        entry_id = getattr(self.entry, "entry_id", None)
+        sig = (
+            entry_id,
+            tuple(
+                (
+                    sid,
+                    str((cfg["sources"].get(sid) or want.get(sid) or {}).get("kind") or ""),
+                    str((want.get(sid) or {}).get("name") or ""),
+                    str((want.get(sid) or {}).get("room") or ""),
+                    sid in want,
+                )
+                for sid in sorted(kept)
+            ),
+            tuple(sorted((sid, getattr(ent, "entity_id", None)) for sid, ent in self._direct_entities.items())),
+        )
+        if sig == self._last_reg_sync_sig:
+            return
         try:
             from homeassistant.helpers import area_registry as ar, device_registry as dr, entity_registry as er
 
             dreg = dr.async_get(self.hass)
             ereg = er.async_get(self.hass)
             areg = ar.async_get(self.hass)
-            entry_id = getattr(self.entry, "entry_id", None)
 
             # 1. Prune only deleted/migrated unihome_video_* entities and video_* devices; keep disabled ones.
             valid_uids = {f"unihome_video_{sid}" for sid in kept}
@@ -418,7 +468,14 @@ class VideoManager:
                 if src_cfg.get("kind") == "g2h_ram":
                     valid_uids.add(f"unihome_video_ir_{sid}")
             valid_dev_idents = {f"video_{sid}" for sid in kept}
-            for reg_e in list(iter_entity_entries(ereg)):
+
+            ent_for_entry = getattr(er, "async_entries_for_config_entry", None)
+            ent_entries = (
+                list(ent_for_entry(ereg, entry_id))
+                if callable(ent_for_entry) and entry_id
+                else list(iter_entity_entries(ereg))
+            )
+            for reg_e in ent_entries:
                 if getattr(reg_e, "platform", "") != DOMAIN:
                     continue
                 if entry_id and getattr(reg_e, "config_entry_id", None) != entry_id:
@@ -427,21 +484,27 @@ class VideoManager:
                 if uid.startswith("unihome_video_") and uid not in valid_uids:
                     ereg.async_remove(reg_e.entity_id)
 
-            for dev in list(iter_device_entries(dreg)):
+            dev_for_entry = getattr(dr, "async_entries_for_config_entry", None)
+            dev_entries = (
+                list(dev_for_entry(dreg, entry_id))
+                if callable(dev_for_entry) and entry_id
+                else list(iter_device_entries(dreg))
+            )
+            rm_dev = getattr(dreg, "async_remove_device", None)
+            for dev in dev_entries:
                 for item in getattr(dev, "identifiers", ()) or ():
                     if not isinstance(item, (tuple, list)) or len(item) < 2:
                         continue
                     ns, ident = item[0], item[1]
                     if ns == DOMAIN and isinstance(ident, str) and ident.startswith("video_"):
-                        if ident not in valid_dev_idents:
-                            rm_dev = getattr(dreg, "async_remove_device", None)
-                            if callable(rm_dev):
-                                rm_dev(dev.id)
+                        if ident not in valid_dev_idents and callable(rm_dev):
+                            rm_dev(dev.id)
                         break
 
             # 2. Update active video_* device names, areas, and clean entity_id slugs.
             upd_dev = getattr(dreg, "async_update_device", None)
             upd_ent = getattr(ereg, "async_update_entity", None)
+            room_to_area = {name: aid for aid, name in self._area_name_map(areg).items()}
             for sid, row in want.items():
                 dev = dreg.async_get_device(identifiers={(DOMAIN, f"video_{sid}")})
                 if dev is not None and callable(upd_dev):
@@ -449,7 +512,7 @@ class VideoManager:
                     want_name = str(row.get("name") or sid)
                     if getattr(dev, "name", None) != want_name:
                         kwargs["name"] = want_name
-                    want_area = self._area_id_for_room(areg, str(row.get("room") or ""))
+                    want_area = room_to_area.get(str(row.get("room") or "").strip())
                     if want_area and not getattr(dev, "area_id", None):
                         kwargs["area_id"] = want_area
                     if kwargs:
@@ -466,7 +529,9 @@ class VideoManager:
                                 ent = self._direct_entities.get(sid)
                                 if ent is not None:
                                     ent.entity_id = want_eid
+            self._last_reg_sync_sig = sig
         except Exception:
+            self._last_reg_sync_sig = None
             _LOG.warning("direct camera registry sync failed", exc_info=True)
 
     def collect_panel_device_rows(self, *, allow_recheck: bool = True) -> list[dict[str, Any]]:
@@ -474,17 +539,21 @@ class VideoManager:
         want = self.enabled_direct_sources()
         if not want:
             return []
-        dreg = areg = None
+        dreg = ereg = areg = None
         area_map: dict[str, str] = {}
         states = getattr(self.hass, "states", None)
         if self.hass is not None:
             with contextlib.suppress(Exception):
-                from homeassistant.helpers import area_registry as ar, device_registry as dr
+                from homeassistant.helpers import area_registry as ar, device_registry as dr, entity_registry as er
 
                 dreg = dr.async_get(self.hass)
+                ereg = er.async_get(self.hass)
                 areg = ar.async_get(self.hass)
                 area_map = self._area_name_map(areg)
 
+        mdns_by_host = {_norm_host(str(c.get("host") or "")): c for c in self._mdns_cache if c.get("host")}
+        spawn = getattr(self.hass, "async_create_task", None) if self.hass is not None else None
+        now = time.monotonic()
         rows: list[dict[str, Any]] = []
         excluded = getattr(self.runtime, "excluded", set())
         for sid, row in want.items():
@@ -498,20 +567,18 @@ class VideoManager:
             disp_name = custom_name or str(row.get("name") or sid)
             ent = self._direct_entities.get(sid)
             eid = str(getattr(ent, "entity_id", "") or "")
-            if not eid and self.hass is not None:
+            if not eid and ereg is not None:
                 with contextlib.suppress(Exception):
-                    from homeassistant.helpers import entity_registry as er
-
-                    eid = er.async_get(self.hass).async_get_entity_id("camera", DOMAIN, f"unihome_video_{sid}") or ""
+                    eid = ereg.async_get_entity_id("camera", DOMAIN, f"unihome_video_{sid}") or ""
             st_obj = states.get(eid) if (states is not None and eid) else None
             state_val = str(getattr(st_obj, "state", None) or ("idle" if eid else "unavailable"))
             kind = str(row.get("kind") or "rtsp")
             host = str(row.get("host") or "")
             norm_h = _norm_host(host)
-            cfg_port = int(row.get("port") or (8554 if kind == "aqara_rtsp" else 554))
-            mdns_hit = next((c for c in self._mdns_cache if _norm_host(str(c.get("host") or "")) == norm_h), {})
+            cfg_port = int(row.get("port") or _default_port(kind))
+            mdns_hit = mdns_by_host.get(norm_h, {})
             live_ports = self._host_open_ports.get(norm_h)
-            g2h_ready = bool(norm_h and time.monotonic() < self._g2h_rtsp_ready_until.get(norm_h, 0.0))
+            g2h_ready = bool(norm_h and now < self._g2h_rtsp_ready_until.get(norm_h, 0.0))
             if live_ports is not None:
                 telnet_open: Any = 23 in live_ports
                 rtsp_open: Any = (cfg_port in live_ports) or g2h_ready
@@ -531,25 +598,21 @@ class VideoManager:
                 and kind in ("g2h_ram", "aqara_rtsp")
                 and norm_h
                 and (live_ports is None or not (rtsp_open or telnet_open))
-                and self.hass is not None
-                and time.monotonic() - self._port_recheck_ts.get(norm_h, 0.0) >= 15.0
+                and callable(spawn)
+                and now - self._port_recheck_ts.get(norm_h, 0.0) >= 15.0
                 and norm_h not in self._port_recheck_inflight
             ):
-                spawn = getattr(self.hass, "async_create_task", None)
-                if callable(spawn):
-                    self._port_recheck_ts[norm_h] = time.monotonic()
-                    self._port_recheck_inflight.add(norm_h)
-                    with contextlib.suppress(Exception):
-                        spawn(self._async_recheck_host_ports(norm_h, cfg_port))
+                self._port_recheck_ts[norm_h] = now
+                self._port_recheck_inflight.add(norm_h)
+                with contextlib.suppress(Exception):
+                    spawn(self._async_recheck_host_ports(norm_h, cfg_port))
             ir_eid = ""
             if kind == "g2h_ram":
                 ir_sw = self._ir_switches.get(sid)
                 ir_eid = str(getattr(ir_sw, "entity_id", "") or "")
-                if not ir_eid and self.hass is not None:
+                if not ir_eid and ereg is not None:
                     with contextlib.suppress(Exception):
-                        from homeassistant.helpers import entity_registry as er
-
-                        ir_eid = er.async_get(self.hass).async_get_entity_id("switch", DOMAIN, f"unihome_video_ir_{sid}") or ""
+                        ir_eid = ereg.async_get_entity_id("switch", DOMAIN, f"unihome_video_ir_{sid}") or ""
             ent_list = [{
                 "key": "camera",
                 "entity_id": eid,
@@ -757,8 +820,8 @@ class VideoManager:
         host = str(row.get("host") or "").strip()
         if not host:
             return []
-        port = int(row.get("port") or (8554 if kind == "aqara_rtsp" else 554))
-        path = str(row.get("path") or ("/14" if kind == "g2h_ram" else ("/1080p" if kind == "aqara_rtsp" else "/stream1")))
+        port = int(row.get("port") or _default_port(kind))
+        path = str(row.get("path") or _default_path(kind))
         user = str(row.get("username") or "")
         pw = str(row.get("password") or "")
         urls = [build_rtsp_url(host=host, port=port, path=path, username=user, password=pw)]
@@ -779,19 +842,21 @@ class VideoManager:
     def get_last_stream_codecs(self, camera: Any) -> tuple[str, ...]:
         return self._stream_codecs_by_cam.get(self._cam_cache_key(camera), ())
 
-    async def _async_get_rtsp_codecs(self, url: str) -> tuple[str, ...]:
+    async def _async_get_rtsp_codecs(self, url: str) -> tuple[tuple[str, ...], int]:
         now = time.monotonic()
         cached = self._rtsp_codecs_cache.get(url)
         if cached is not None and now < cached[0]:
-            return cached[1]
+            return cached[1], cached[2]
         with contextlib.suppress(Exception):
             res = await async_probe_rtsp(url, timeout=1.0, method="DESCRIBE")
+            status = int(res.get("status") or 0)
             if res.get("ok"):
                 codecs = tuple(str(c).upper() for c in (res.get("codecs") or ()))
                 ttl = 600.0 if codecs else 60.0
-                self._rtsp_codecs_cache[url] = (now + ttl, codecs)
-                return codecs
-        return ()
+                self._rtsp_codecs_cache[url] = (now + ttl, codecs, status)
+                return codecs, status
+            return (), status
+        return (), 0
 
     async def async_resolve_live_stream(self, camera: Any, offer_sdp: str = "") -> list[str]:
         """Resolve an active producer URL list when the user clicks Play on a WebRTC player."""
@@ -809,34 +874,33 @@ class VideoManager:
 
                 host = _norm_host(urlsplit(raw_uri).hostname or "")
             chan = str(row.get("path") or "/14").lstrip("/") or "14"
-            now = time.monotonic()
-            if now >= self._g2h_rtsp_ready_until.get(host, 0.0):
-                open_p = await self._async_probe_ports_resilient(host, (23, 554))
-                self._record_host_ports(host, open_p, replace_ports=(23, 554))
-                if 554 in open_p:
-                    self._g2h_rtsp_ready_until[host] = now + 120.0
-                else:
-                    if 23 not in open_p:
-                        raise HomeAssistantError(
-                            f"G2H ({host}) 尚未开启 Telnet (:23)；开启 Telnet 后点击播放即可自动激活纯内存无损 RTSP（不影响 HomeKit）"
-                        )
-                    if not row.get("auto_ram_rtsp", False):
-                        raise HomeAssistantError(
-                            f"G2H ({host}) 尚未激活内存 RTSP；请在视频面板显式点击「启用」后再播放"
-                        )
-                    self._g2h_activating.add(host)
-                    try:
-                        res = await async_enable_g2h_ram_rtsp(
-                            host,
-                            user=str(row.get("telnet_user") or "root"),
-                            channel=chan,
-                        )
-                    finally:
-                        self._g2h_activating.discard(host)
-                    if not res.get("ok"):
-                        raise HomeAssistantError(f"G2H 内存 RTSP 激活失败: {res.get('error') or '未知错误'}")
-                    self._g2h_rtsp_ready_until[host] = time.monotonic() + 120.0
-                    self._record_host_ports(host, {23, 554})
+            if time.monotonic() >= self._g2h_rtsp_ready_until.get(host, 0.0):
+                lock = self._g2h_activate_locks.setdefault(host, asyncio.Lock())
+                async with lock:
+                    now = time.monotonic()
+                    if now >= self._g2h_rtsp_ready_until.get(host, 0.0):
+                        open_p = await self._async_probe_ports_resilient(host, (23, 554))
+                        self._record_host_ports(host, open_p, replace_ports=(23, 554))
+                        if 554 in open_p:
+                            self._g2h_rtsp_ready_until[host] = now + 120.0
+                        else:
+                            if 23 not in open_p:
+                                raise HomeAssistantError(
+                                    f"G2H ({host}) 尚未开启 Telnet (:23)；开启 Telnet 后点击播放即可自动激活纯内存无损 RTSP（不影响 HomeKit）"
+                                )
+                            if not row.get("auto_ram_rtsp", False):
+                                raise HomeAssistantError(
+                                    f"G2H ({host}) 尚未激活内存 RTSP；请在视频面板显式点击「启用」后再播放"
+                                )
+                            res = await async_enable_g2h_ram_rtsp(
+                                host,
+                                user=str(row.get("telnet_user") or "root"),
+                                channel=chan,
+                            )
+                            if not res.get("ok"):
+                                raise HomeAssistantError(f"G2H 内存 RTSP 激活失败: {res.get('error') or '未知错误'}")
+                            self._g2h_rtsp_ready_until[host] = time.monotonic() + 120.0
+                            self._record_host_ports(host, {23, 554})
             self._stream_codecs_by_cam[cam_key] = ("H264", "AAC")
             urls = self.build_source_stream_urls({**row, "host": host, "port": 554, "path": f"/{chan}"})
             return [urls[0]] if urls else []
@@ -858,6 +922,11 @@ class VideoManager:
                     self._record_host_ports(host, {port})
                     self._stream_codecs_by_cam[cam_key] = tuple(str(c).upper() for c in (probe.get("codecs") or ()))
                     return urls
+            cache_key = (host, chan)
+            cached_pro = self._aqara_pro_urls_cache.get(cache_key)
+            if cached_pro is not None and time.monotonic() < cached_pro[0]:
+                self._stream_codecs_by_cam[cam_key] = ("H264", "PCMA")
+                return list(cached_pro[1])
             open_p = await self._async_probe_ports_resilient(host, (23,))
             if 23 in open_p:
                 urls = await async_fetch_aqara_pro_rtsp_urls(
@@ -866,6 +935,7 @@ class VideoManager:
                     channel=chan,
                 )
                 if urls:
+                    self._aqara_pro_urls_cache[cache_key] = (time.monotonic() + _AQARA_PRO_URL_TTL_S, list(urls))
                     self._record_host_ports(host, {23, port})
                     self._stream_codecs_by_cam[cam_key] = ("H264", "PCMA")
                     return urls
@@ -894,27 +964,26 @@ class VideoManager:
         if row is not None and raw_uri.startswith(("rtsp://", "rtsps://")):
             urls = self.build_source_stream_urls(row)
             if urls:
-                codec_lists = await asyncio.gather(*(self._async_get_rtsp_codecs(u) for u in urls))
-                if not codec_lists[0] and (fb_path := ezviz_fallback_path(str(row.get("path") or ""))):
-                    pr = await async_probe_rtsp(urls[0], timeout=1.0, method="DESCRIBE")
-                    if pr.get("status") == 404:
-                        fb_urls = self.build_source_stream_urls({**row, "path": fb_path, "sub_path": infer_rtsp_sub_path(fb_path)})
-                        if fb_urls:
-                            urls = fb_urls
-                            codec_lists = await asyncio.gather(*(self._async_get_rtsp_codecs(u) for u in urls))
+                c0, st0 = await self._async_get_rtsp_codecs(urls[0])
+                if not c0 and st0 == 404 and (fb_path := ezviz_fallback_path(str(row.get("path") or ""))):
+                    fb_urls = self.build_source_stream_urls({**row, "path": fb_path, "sub_path": infer_rtsp_sub_path(fb_path)})
+                    if fb_urls:
+                        urls = fb_urls
+                        c0, _st0 = await self._async_get_rtsp_codecs(urls[0])
                 offer_low = str(offer_sdp or "").lower()
                 if (
                     len(urls) >= 2
                     and offer_low
                     and "h265/90000" not in offer_low
-                    and "H265" in codec_lists[0]
-                    and "H264" not in codec_lists[0]
-                    and "H264" in codec_lists[1]
+                    and "H265" in c0
+                    and "H264" not in c0
                 ):
-                    self._stream_codecs_by_cam[cam_key] = codec_lists[1]
-                    return [urls[1]]
-                if codec_lists and codec_lists[0]:
-                    self._stream_codecs_by_cam[cam_key] = codec_lists[0]
+                    c1, _ = await self._async_get_rtsp_codecs(urls[1])
+                    if "H264" in c1:
+                        self._stream_codecs_by_cam[cam_key] = c1
+                        return [urls[1]]
+                if c0:
+                    self._stream_codecs_by_cam[cam_key] = c0
                 return urls
 
         return [raw_uri]
@@ -927,8 +996,6 @@ class VideoManager:
         act_fn = getattr(camera, "action", None)
         if not did or not callable(act_fn):
             return
-        from .xiaomi import is_battery_p2p_model
-
         if is_battery_p2p_model(model):
             stop_act = act_fn("stop_stream")
             if stop_act is not None:
@@ -950,17 +1017,37 @@ class VideoManager:
     async def async_get_xiaomi_still(self, did: str, model: str) -> bytes | None:
         return await self.xiaomi.async_get_cloud_event_still(did, model)
 
-    async def async_get_direct_still(self, source_id: str) -> bytes | None:
-        row = self.enabled_direct_sources().get(source_id)
-        if not row:
-            return None
+    def _prune_direct_still_cache(self, now: float) -> None:
+        for k, (_data, ts) in list(self._direct_still_cache.items()):
+            if (now - ts) >= _DIRECT_STILL_TTL_S:
+                self._direct_still_cache.pop(k, None)
+
+    def _cache_direct_still(self, source_id: str, data: bytes, now: float) -> None:
+        self._prune_direct_still_cache(now)
+        self._direct_still_cache.pop(source_id, None)
+        while len(self._direct_still_cache) >= _DIRECT_STILL_MAX_ENTRIES:
+            self._direct_still_cache.popitem(last=False)
+        self._direct_still_cache[source_id] = (data, now)
+
+    async def _async_fetch_direct_still(self, source_id: str, row: Mapping[str, Any]) -> bytes | None:
+        ent = self._direct_entities.get(source_id)
+        eid = str(getattr(ent, "entity_id", "") or "")
+        if eid:
+            live_stream_id = _STREAM_ID_RE.sub("_", eid)
+            live_fn = getattr(self.supervisor, "async_get_live_snapshot", None)
+            if callable(live_fn):
+                live_data = await live_fn(live_stream_id)
+                if live_data:
+                    self._cache_direct_still(source_id, live_data, time.monotonic())
+                    return live_data
+        kind = str(row.get("kind") or "rtsp")
         host = str(row.get("host") or "")
-        chan = str(row.get("path") or "/14")
+        chan = str(row.get("path") or _default_path(kind))
         # Quick preflight check avoids blocking if a camera is unreachable or lacks credentials.
         probe = await async_probe_rtsp(
             build_rtsp_url(
                 host=host,
-                port=int(row.get("port") or 554),
+                port=int(row.get("port") or _default_port(kind)),
                 path=chan,
                 username=str(row.get("username") or ""),
                 password=str(row.get("password") or ""),
@@ -973,7 +1060,48 @@ class VideoManager:
         urls = self.build_source_stream_urls(row)
         if not urls:
             return None
-        return await self.supervisor.async_get_snapshot(f"still_{source_id}", urls)
+        data = await self.supervisor.async_get_snapshot(f"still_{source_id}", urls)
+        if data:
+            self._cache_direct_still(source_id, data, time.monotonic())
+        return data
+
+    async def async_get_direct_still(self, source_id: str) -> bytes | None:
+        row = self.enabled_direct_sources().get(source_id)
+        if not row:
+            return None
+        now = time.monotonic()
+        self._prune_direct_still_cache(now)
+        cached = self._direct_still_cache.get(source_id)
+        if cached is not None:
+            self._direct_still_cache.move_to_end(source_id)
+            return cached[0]
+        inflight = self._direct_still_inflight.get(source_id)
+        if inflight is not None:
+            return await asyncio.shield(inflight)
+        task = asyncio.create_task(self._async_fetch_direct_still(source_id, row))
+        self._direct_still_inflight[source_id] = task
+
+        def _cleanup_inflight(done_task: asyncio.Task[bytes | None]) -> None:
+            if self._direct_still_inflight.get(source_id) is done_task:
+                self._direct_still_inflight.pop(source_id, None)
+            if not done_task.cancelled():
+                done_task.exception()
+
+        task.add_done_callback(_cleanup_inflight)
+        return await asyncio.shield(task)
+
+    def _iter_camera_states(self) -> list[Any]:
+        states = getattr(self.hass, "states", None)
+        all_fn = getattr(states, "async_all", None) if states is not None else None
+        if not callable(all_fn):
+            return []
+        try:
+            return list(all_fn("camera"))
+        except TypeError:
+            return [
+                st for st in all_fn()
+                if str(getattr(st, "entity_id", "") or "").startswith("camera.")
+            ]
 
     def resolve_lock_camera_entity(self, lock_did: str, lock_room: str | None = None) -> str:
         """Return configured or same-room camera entity_id paired with a door lock."""
@@ -988,15 +1116,13 @@ class VideoManager:
         if not room_norm:
             return ""
         with contextlib.suppress(Exception):
-            from homeassistant.helpers import device_registry as dr, entity_registry as er
+            from homeassistant.helpers import area_registry as ar, device_registry as dr, entity_registry as er
 
             dreg = dr.async_get(self.hass)
             ereg = er.async_get(self.hass)
-            from homeassistant.helpers import area_registry as ar
-
             areg = ar.async_get(self.hass)
             candidates: list[tuple[int, str]] = []
-            for state in self.hass.states.async_all():
+            for state in self._iter_camera_states():
                 eid = str(getattr(state, "entity_id", "") or "")
                 if not eid.startswith("camera."):
                     continue
@@ -1020,7 +1146,7 @@ class VideoManager:
             return []
         out: list[dict[str, str]] = []
         with contextlib.suppress(Exception):
-            for state in self.hass.states.async_all():
+            for state in self._iter_camera_states():
                 eid = str(getattr(state, "entity_id", "") or "")
                 if not eid.startswith("camera."):
                     continue
@@ -1043,15 +1169,12 @@ class VideoManager:
         merged: dict[str, dict[str, Any]] = {}
         for row in discovered:
             sid = row["id"]
-            disc_row = dict(row)
-            disc_pw = bool(disc_row.pop("password", ""))
-            merged[sid] = {**disc_row, "configured": False, "enabled": False, "has_password": disc_pw}
+            merged[sid] = {**_strip_source_password(row), "configured": False, "enabled": False}
 
         for sid, row in cfg["sources"].items():
-            clean = dict(row)
-            has_pw = bool(clean.pop("password", ""))
+            clean = _strip_source_password(row)
             prev = merged.get(sid, {})
-            merged[sid] = {**prev, **clean, "configured": True, "has_password": has_pw}
+            merged[sid] = {**prev, **clean, "configured": True}
 
         # Concurrent lightweight TCP check so UI shows exact Telnet/RTSP port readiness per camera.
         ports_needed: dict[str, set[int]] = {}
@@ -1059,11 +1182,24 @@ class VideoManager:
             host_str = str(item.get("host") or "")
             if not host_str:
                 continue
-            pset = ports_needed.setdefault(host_str, {23, 554, 8554})
+            if item.get("ha_disabled") or (item.get("configured") and not item.get("enabled", True)):
+                continue
+            if is_battery_p2p_model(str(item.get("model") or "")):
+                continue
+            kind = str(item.get("kind") or "rtsp")
+            cfg_port = 0
             with contextlib.suppress(TypeError, ValueError):
-                cfg_port = int(item.get("port") or 0)
-                if 1 <= cfg_port <= 65535:
-                    pset.add(cfg_port)
+                p_val = int(item.get("port") or 0)
+                if 1 <= p_val <= 65535:
+                    cfg_port = p_val
+            eff_port = cfg_port or _default_port(kind)
+            pset = ports_needed.setdefault(host_str, set())
+            if kind == "g2h_ram":
+                pset.update((23, eff_port))
+            elif kind == "aqara_rtsp":
+                pset.update((23, eff_port))
+            else:
+                pset.add(eff_port)
         hosts = sorted(ports_needed)
         if hosts:
             checks = await asyncio.gather(
@@ -1078,11 +1214,11 @@ class VideoManager:
                 self._record_host_ports(h, open_p, replace_ports=tuple(sorted(ports_needed[h])))
             for item in merged.values():
                 open_p = ports_by_host.get(str(item.get("host") or ""), set())
-                if item.get("kind") == "g2h_ram":
+                kind = str(item.get("kind") or "rtsp")
+                eff_port = int(item.get("port") or _default_port(kind))
+                if kind in ("g2h_ram", "aqara_rtsp"):
                     item["telnet_open"] = 23 in open_p
-                    item["rtsp_open"] = int(item.get("port") or 554) in open_p
-                else:
-                    item["rtsp_open"] = int(item.get("port") or 554) in open_p
+                item["rtsp_open"] = eff_port in open_p
 
         # Attach bound HA camera entity_id if present.
         if self.hass is not None:
@@ -1102,7 +1238,10 @@ class VideoManager:
         }
 
     def _save_config(self, cfg: dict[str, Any]) -> None:
-        update_entry_options(self.hass, self.entry, video=cfg)
+        norm_cfg = normalize_video_options(cfg)
+        if norm_cfg == self.config():
+            return
+        update_entry_options(self.hass, self.entry, video=norm_cfg)
         self.apply_options()
 
     async def async_handle_ws_action(self, action: str, msg: Mapping[str, Any]) -> dict[str, Any]:
@@ -1156,20 +1295,25 @@ class VideoManager:
                 raise ValueError("lock_did is required")
             lc = dict(cfg["lock_cameras"])
             if cam_eid and cam_eid.startswith("camera."):
-                lc[lock_did] = cam_eid
-            else:
+                if lc.get(lock_did) != cam_eid:
+                    lc[lock_did] = cam_eid
+                    cfg["lock_cameras"] = lc
+                    self._save_config(cfg)
+            elif lock_did in lc:
                 lc.pop(lock_did, None)
-            cfg["lock_cameras"] = lc
-            self._save_config(cfg)
+                cfg["lock_cameras"] = lc
+                self._save_config(cfg)
             return {"ok": True, "lock_cameras": lc, "video": await self.async_build_panel_summary()}
 
         if action == "delete_source":
             sid = str(raw_cfg.get("id") or "").strip()
             if not sid:
                 raise ValueError("source id is required")
-            sources.pop(sid, None)
-            cfg["sources"] = sources
-            self._save_config(cfg)
+            self._direct_still_cache.pop(sid, None)
+            if sid in sources:
+                sources.pop(sid, None)
+                cfg["sources"] = sources
+                self._save_config(cfg)
             return {"ok": True, "video": await self.async_build_panel_summary()}
 
         if action == "save_source":
@@ -1182,11 +1326,8 @@ class VideoManager:
             if not host:
                 raise ValueError("摄像头 IP/主机地址不能为空")
             if not sid:
-                port_val = int(merged_in.get("port") or (8554 if kind == "aqara_rtsp" else 554))
-                path_val = str(
-                    merged_in.get("path")
-                    or ("/14" if kind == "g2h_ram" else ("/1080p" if kind == "aqara_rtsp" else "/stream1"))
-                ).strip()
+                port_val = int(merged_in.get("port") or _default_port(kind))
+                path_val = str(merged_in.get("path") or _default_path(kind)).strip()
                 base_id = f"{kind}_{slug_source_id(str(merged_in.get('mac') or host))}"
                 if base_id in sources or port_val not in (554, 8554) or path_val not in ("", "/14", "/1080p", "/stream1"):
                     cand_sid = f"{base_id}_{port_val}_{slug_source_id(path_val)}"
@@ -1203,6 +1344,7 @@ class VideoManager:
                 final_pw = str(existing.get("password") or cand.get("password") or "")
             else:
                 final_pw = raw_pw
+            self._direct_still_cache.pop(sid, None)
             merged = normalize_video_options({
                 **cfg,
                 "sources": {
@@ -1229,8 +1371,8 @@ class VideoManager:
             if not host:
                 raise ValueError("host is required")
             kind = str(raw_cfg.get("kind") or base_src.get("kind") or "rtsp")
-            port = int(raw_cfg.get("port") or base_src.get("port") or (8554 if kind == "aqara_rtsp" else 554))
-            path = str(raw_cfg.get("path") or base_src.get("path") or ("/14" if kind == "g2h_ram" else ("/1080p" if kind == "aqara_rtsp" else "/stream1")))
+            port = int(raw_cfg.get("port") or base_src.get("port") or _default_port(kind))
+            path = str(raw_cfg.get("path") or base_src.get("path") or _default_path(kind))
             user = str(raw_cfg.get("username") if "username" in raw_cfg else base_src.get("username") or "")
             raw_pw = str(raw_cfg.get("password") or "")
             pw = str(existing.get("password") or base_src.get("password") or "") if (not raw_pw or raw_pw == MASK) else raw_pw
@@ -1250,6 +1392,8 @@ class VideoManager:
             host = _norm_host(str(raw_cfg.get("host") or existing.get("host") or cand.get("host") or ""))
             if not host:
                 raise ValueError("未找到 G2H 局域网地址")
+            if sid:
+                self._direct_still_cache.pop(sid, None)
             if action == "g2h_enable":
                 chan = str(raw_cfg.get("path") or existing.get("path") or "/14").lstrip("/") or "14"
                 res = await async_enable_g2h_ram_rtsp(
@@ -1287,7 +1431,7 @@ class VideoManager:
             )
             if res.get("ok"):
                 self._record_host_ports(host, {23}, replace_ports=(554,))
-            if sid in sources:
+            if sid in sources and sources[sid].get("enabled", True):
                 sources[sid] = {**sources[sid], "enabled": False}
                 cfg["sources"] = sources
                 self._save_config(normalize_video_options(cfg))

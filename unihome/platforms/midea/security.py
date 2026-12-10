@@ -4,11 +4,16 @@ from __future__ import annotations
 import contextlib
 from datetime import UTC, datetime
 from enum import IntEnum
+import functools
 from hashlib import md5, sha256
 import ipaddress
 import os
 import struct
 from typing import Any
+
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
+from unihome.platforms._lan_common import pkcs7_pad, pkcs7_unpad
 
 #: Fixed signature key shared by Midea V2/V3 local LAN packets and discovery payloads.
 SIGN_KEY = b"xhdiwjnchekd4d512chdjx5d8e4c394D2D7S"
@@ -37,6 +42,25 @@ _V2_SIGN_LEN = 16
 _V3_HEADER_LEN = 6
 _V3_SIGN_LEN = 32
 
+_ZERO_CBC = bytes(16)
+_DEFAULT_ECB_CIPHER = Cipher(algorithms.AES(ENC_KEY), modes.ECB())
+
+_TS_STRUCT = struct.Struct("8B")
+_V2_HDR_STRUCT = struct.Struct("<2s2sH2s4s8sQ12x")
+_V3_HDR_STRUCT = struct.Struct(">2sHBB")
+_U16_LE = struct.Struct("<H")
+_U16_BE = struct.Struct(">H")
+
+
+@functools.lru_cache(maxsize=8)
+def _ecb_cipher(key: bytes) -> Cipher[modes.ECB]:
+    return _DEFAULT_ECB_CIPHER if key == ENC_KEY else Cipher(algorithms.AES(key), modes.ECB())
+
+
+@functools.lru_cache(maxsize=8)
+def _cbc_cipher(key: bytes) -> Cipher[modes.CBC]:
+    return Cipher(algorithms.AES(key), modes.CBC(_ZERO_CBC))
+
 
 class MideaProtocolError(Exception):
     """Raised when a Midea LAN packet fails framing, padding, or integrity checks."""
@@ -58,61 +82,50 @@ class V3PacketType(IntEnum):
 
 def encrypt_aes_ecb(data: bytes, key: bytes = ENC_KEY) -> bytes:
     """Encrypt *data* with AES-128-ECB + PKCS7 padding."""
-    from cryptography.hazmat.primitives import padding as crypto_padding
-    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-
-    padder = crypto_padding.PKCS7(128).padder()
-    padded = padder.update(data) + padder.finalize()
-    encryptor = Cipher(algorithms.AES(key), modes.ECB()).encryptor()
+    padded = pkcs7_pad(data, 16)
+    encryptor = _ecb_cipher(key).encryptor()
     return encryptor.update(padded) + encryptor.finalize()
 
 
 def decrypt_aes_ecb(data: bytes, key: bytes = ENC_KEY) -> bytes:
     """Decrypt AES-128-ECB + PKCS7 padded *data*."""
-    from cryptography.hazmat.primitives import padding as crypto_padding
-    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-
     if not data or len(data) % 16 != 0:
         raise MideaProtocolError(f"Invalid ECB ciphertext length: {len(data)}")
-    decryptor = Cipher(algorithms.AES(key), modes.ECB()).decryptor()
+    decryptor = _ecb_cipher(key).decryptor()
     padded = decryptor.update(data) + decryptor.finalize()
-    unpadder = crypto_padding.PKCS7(128).unpadder()
     try:
-        return unpadder.update(padded) + unpadder.finalize()
+        return pkcs7_unpad(padded, 16)
     except ValueError as exc:
         raise MideaProtocolError("Invalid PKCS7 padding in ECB payload") from exc
 
 
 def encrypt_aes_cbc(key: bytes, data: bytes) -> bytes:
     """Encrypt block-aligned *data* with AES-128-CBC and an all-zero 16-byte IV."""
-    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-
     if len(data) % 16 != 0:
         raise MideaProtocolError(f"CBC plaintext must be 16-byte aligned, got {len(data)}")
-    encryptor = Cipher(algorithms.AES(key), modes.CBC(bytes(16))).encryptor()
+    encryptor = _cbc_cipher(key).encryptor()
     return encryptor.update(data) + encryptor.finalize()
 
 
 def decrypt_aes_cbc(key: bytes, data: bytes) -> bytes:
     """Decrypt block-aligned *data* with AES-128-CBC and an all-zero 16-byte IV."""
-    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-
     if not data or len(data) % 16 != 0:
         raise MideaProtocolError(f"Invalid CBC ciphertext length: {len(data)}")
-    decryptor = Cipher(algorithms.AES(key), modes.CBC(bytes(16))).decryptor()
+    decryptor = _cbc_cipher(key).decryptor()
     return decryptor.update(data) + decryptor.finalize()
 
 
-def sign_v2(data: bytes) -> bytes:
+def sign_v2(data: bytes | bytearray | memoryview) -> bytes:
     """Compute the 16-byte MD5 trailer for a V2 0x5A5A packet."""
-    return md5(data + SIGN_KEY).digest()
+    h = md5(data)
+    h.update(SIGN_KEY)
+    return h.digest()
 
 
 def pack_v2_timestamp(now: datetime | None = None) -> bytes:
     """Pack UTC timestamp into Midea's 8-byte BCD-like header slot."""
     dt = now or datetime.now(UTC)
-    return struct.pack(
-        "BBBBBBBB",
+    return _TS_STRUCT.pack(
         int(dt.microsecond / 10000),
         dt.second,
         dt.minute,
@@ -135,24 +148,31 @@ def encode_v2_packet(
 ) -> bytes:
     """Wrap an inner command frame in a V2 0x5A5A header + AES-ECB payload + MD5 signature."""
     encrypted_payload = encrypt_aes_ecb(command)
-    length = _V2_HEADER_LEN + len(encrypted_payload) + _V2_SIGN_LEN
+    enc_len = len(encrypted_payload)
+    body_end = _V2_HEADER_LEN + enc_len
+    length = body_end + _V2_SIGN_LEN
     ts = timestamp if timestamp is not None else pack_v2_timestamp()
     if len(ts) != 8:
         raise ValueError("timestamp must be 8 bytes")
     if len(message_id) != 4:
         raise ValueError("message_id must be 4 bytes")
-    header = (
-        b"\x5A\x5A"
-        + message_type
-        + length.to_bytes(2, "little")
-        + magic
-        + message_id
-        + ts
-        + int(device_id).to_bytes(8, "little")
-        + bytes(12)
+    packet = bytearray(length)
+    _V2_HDR_STRUCT.pack_into(
+        packet,
+        0,
+        b"\x5A\x5A",
+        message_type,
+        length,
+        magic,
+        message_id,
+        ts,
+        int(device_id),
     )
-    packet = header + encrypted_payload
-    return packet + sign_v2(packet)
+    packet[_V2_HEADER_LEN:body_end] = encrypted_payload
+    mv = memoryview(packet)
+    packet[body_end:] = sign_v2(mv[:body_end])
+    mv.release()
+    return bytes(packet)
 
 
 def decode_v2_packet(data: bytes) -> bytes:
@@ -161,16 +181,16 @@ def decode_v2_packet(data: bytes) -> bytes:
         raise MideaProtocolError(f"V2 packet too short: {len(data)} bytes")
     if data[:2] != b"\x5A\x5A":
         raise MideaProtocolError(f"Invalid V2 packet header: {data[:2].hex()}")
-    length = int.from_bytes(data[4:6], "little")
+    length = _U16_LE.unpack_from(data, 4)[0]
     if length < _V2_HEADER_LEN + _V2_SIGN_LEN or len(data) < length:
         raise MideaProtocolError(
             f"V2 packet truncated or invalid length {length} (have {len(data)} bytes)"
         )
-    packet = data[:length]
-    encrypted_frame = packet[_V2_HEADER_LEN:-_V2_SIGN_LEN]
-    rx_hash = packet[-_V2_SIGN_LEN:]
-    if sign_v2(packet[:-_V2_SIGN_LEN]) != rx_hash:
+    mv = memoryview(data)
+    body_end = length - _V2_SIGN_LEN
+    if sign_v2(mv[:body_end]) != mv[body_end:length]:
         raise MideaProtocolError("V2 MD5 signature mismatch")
+    encrypted_frame = data[_V2_HEADER_LEN:body_end]
     return decrypt_aes_ecb(encrypted_frame)
 
 
@@ -191,7 +211,7 @@ def extract_v2_packet(buf: bytearray) -> bytes | None:
             del buf[:start]
         if len(buf) < 6:
             return None
-        length = int.from_bytes(buf[4:6], "little")
+        length = _U16_LE.unpack_from(buf, 4)[0]
         if length < _V2_HEADER_LEN + _V2_SIGN_LEN or length > 4096:
             del buf[:2]
             continue
@@ -205,13 +225,13 @@ def extract_v2_packet(buf: bytearray) -> bytes | None:
 
 
 def _build_v3_header(length: int, extra: int) -> bytes:
-    return b"\x83\x70" + length.to_bytes(2, "big") + bytes([0x20, extra & 0xFF])
+    return _V3_HDR_STRUCT.pack(b"\x83\x70", length, 0x20, extra & 0xFF)
 
 
 def encode_v3_handshake(packet_id: int, token: bytes) -> bytes:
     """Build a V3 0x8370 HANDSHAKE_REQUEST carrying *token*."""
     header = _build_v3_header(len(token), int(V3PacketType.HANDSHAKE_REQUEST))
-    return header + (packet_id & 0xFFFF).to_bytes(2, "big") + token
+    return header + _U16_BE.pack(packet_id & 0xFFFF) + token
 
 
 def encode_v3_encrypted(
@@ -233,9 +253,10 @@ def encode_v3_encrypted(
         if len(padding_bytes) != pad:
             raise ValueError(f"Expected {pad} padding bytes, got {len(padding_bytes)}")
         pad_buf = padding_bytes
-    payload = (packet_id & 0xFFFF).to_bytes(2, "big") + data + pad_buf
-    calc_hash = sha256(header + payload).digest()
-    return header + encrypt_aes_cbc(local_key, payload) + calc_hash
+    payload = _U16_BE.pack(packet_id & 0xFFFF) + data + pad_buf
+    h = sha256(header)
+    h.update(payload)
+    return header + encrypt_aes_cbc(local_key, payload) + h.digest()
 
 
 def decode_v3_packet(packet: bytes, local_key: bytes | None = None) -> tuple[V3PacketType, bytes]:
@@ -263,13 +284,14 @@ def decode_v3_packet(packet: bytes, local_key: bytes | None = None) -> tuple[V3P
             raise MideaAuthError("V3 local_key required to decode encrypted packet")
         if len(packet) < _V3_HEADER_LEN + 16 + _V3_SIGN_LEN:
             raise MideaProtocolError("V3 encrypted packet too short")
-        header = packet[:_V3_HEADER_LEN]
+        mv = memoryview(packet)
         encrypted = packet[_V3_HEADER_LEN:-_V3_SIGN_LEN]
-        rx_hash = packet[-_V3_SIGN_LEN:]
         decrypted = decrypt_aes_cbc(local_key, encrypted)
-        if sha256(header + decrypted).digest() != rx_hash:
+        h = sha256(mv[:_V3_HEADER_LEN])
+        h.update(decrypted)
+        if h.digest() != mv[-_V3_SIGN_LEN:]:
             raise MideaProtocolError("V3 SHA-256 integrity check failed")
-        pad = header[5] >> 4
+        pad = packet[5] >> 4
         if pad == 0:
             return ptype, decrypted[2:]
         if pad > len(decrypted) - 2:
@@ -296,7 +318,7 @@ def extract_v3_packet(buf: bytearray) -> bytes | None:
             del buf[:start]
         if len(buf) < _V3_HEADER_LEN:
             return None
-        total_size = int.from_bytes(buf[2:4], "big") + 8
+        total_size = _U16_BE.unpack_from(buf, 2)[0] + 8
         if buf[4] != 0x20 or total_size < _V3_HEADER_LEN + 2 or total_size > 4096:
             del buf[:2]
             continue
@@ -364,7 +386,7 @@ def decode_discovery_response(data: bytes, ip: str = "") -> dict[str, Any]:
         raise MideaProtocolError(f"Decrypted discovery payload too short: {len(decrypted)} bytes")
 
     reported_ip = str(ipaddress.IPv4Address(bytes(decrypted[3::-1])))
-    port = int.from_bytes(decrypted[4:6], "little") or DEFAULT_PORT
+    port = _U16_LE.unpack_from(decrypted, 4)[0] or DEFAULT_PORT
     sn = decrypted[8:40].rstrip(b"\x00").decode("utf-8", errors="replace")
     ssid_len = decrypted[40]
     ssid = decrypted[41 : 41 + ssid_len].decode("utf-8", errors="replace")

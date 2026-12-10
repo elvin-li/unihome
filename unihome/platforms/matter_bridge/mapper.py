@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 import json
 from typing import Any
+
+
+_COLOR_MODES = frozenset({"hs", "rgb", "rgbw", "rgbww", "xy"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -361,6 +364,42 @@ class BridgeFilter:
         # "include": when scope selectors exist, require matching one (or explicit include_entities).
         return in_scope if has_scope else False
 
+    def _matcher(self) -> Callable[[EntitySnapshot], bool]:
+        exclude = frozenset(self.exclude_entities)
+        include = frozenset(self.include_entities)
+        domains = frozenset(self.domains)
+        areas = frozenset(self.areas)
+        labels = frozenset(self.labels)
+        has_scope = bool(domains or areas or labels)
+        mode = self.mode
+        expose_unavail = self.expose_unavailable
+
+        def _match(entity: EntitySnapshot) -> bool:
+            eid = entity.entity_id.lower()
+            dom = entity.domain.lower()
+            if not eid or dom not in DOMAIN_TO_MATTER:
+                return False
+            if not expose_unavail and entity.state.lower() == "unavailable":
+                return False
+            if eid in exclude:
+                return False
+            if eid in include:
+                return True
+            in_scope = True
+            if domains and dom not in domains:
+                in_scope = False
+            if in_scope and areas:
+                in_scope = entity.area_id.lower() in areas
+            if in_scope and labels:
+                in_scope = any(lbl.lower() in labels for lbl in entity.labels)
+            if mode == "all":
+                return in_scope if has_scope else True
+            if mode == "exclude":
+                return not in_scope if has_scope else True
+            return in_scope if has_scope else False
+
+        return _match
+
 
 def map_entity_to_matter(entity: EntitySnapshot) -> MatterClusterSpec | None:
     """Resolve the Matter device type and clusters for *entity*, or ``None`` if unsupported."""
@@ -374,7 +413,7 @@ def map_entity_to_matter(entity: EntitySnapshot) -> MatterClusterSpec | None:
             for m in (attrs.get("supported_color_modes") or ())
             if m is not None
         }
-        if modes & {"hs", "rgb", "rgbw", "rgbww", "xy"}:
+        if modes & _COLOR_MODES:
             return DOMAIN_TO_MATTER["light"]
         if "color_temp" in modes:
             return MatterClusterSpec(
@@ -426,14 +465,20 @@ def map_entity_to_matter(entity: EntitySnapshot) -> MatterClusterSpec | None:
 def map_entities_to_endpoints(
     entities: Iterable[EntitySnapshot | Mapping[str, Any]],
     flt: BridgeFilter | Mapping[str, Any] | None = None,
+    *,
+    _prematched: bool = False,
 ) -> list[MappedEndpoint]:
     """Filter and map HA entities to Matter endpoints, merging companion device sensors."""
     bf = flt if isinstance(flt, BridgeFilter) else BridgeFilter.from_mapping(flt)
-    matched: list[EntitySnapshot] = []
-    for raw in entities:
-        snap = raw if isinstance(raw, EntitySnapshot) else EntitySnapshot.from_mapping(raw)
-        if bf.matches(snap):
-            matched.append(snap)
+    if _prematched:
+        matched = list(entities)  # type: ignore[arg-type]
+    else:
+        match = bf._matcher()
+        matched = []
+        for raw in entities:
+            snap = raw if isinstance(raw, EntitySnapshot) else EntitySnapshot.from_mapping(raw)
+            if match(snap):
+                matched.append(snap)
 
     if not bf.merge_companion_sensors:
         return [
@@ -526,12 +571,13 @@ def build_filter_preview(
 ) -> dict[str, Any]:
     """Summarize filtered entities, mapped Matter endpoints, and domain/device-type histograms."""
     bf = flt if isinstance(flt, BridgeFilter) else BridgeFilter.from_mapping(flt)
+    match = bf._matcher()
     snapshots = [
         e if isinstance(e, EntitySnapshot) else EntitySnapshot.from_mapping(e)
         for e in entities
     ]
-    matched = [e for e in snapshots if bf.matches(e)]
-    endpoints = map_entities_to_endpoints(matched, bf)
+    matched = [e for e in snapshots if match(e)]
+    endpoints = map_entities_to_endpoints(matched, bf, _prematched=True)
 
     by_domain: dict[str, int] = {}
     by_device_type: dict[str, int] = {}

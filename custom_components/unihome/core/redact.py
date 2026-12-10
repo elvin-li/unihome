@@ -34,25 +34,49 @@ def _scrub_patterns() -> tuple[re.Pattern[str], ...]:
     )
 
 
+_KV_HINTS = ("token", "key", "secret", "password", "ssecurity", "cookie")
+_QS_HINTS = ("code=", "state=", "token=", "secret=")
+
+
 def scrub(text: str) -> str:
     """Remove token-like strings, OAuth callback params, bearer headers and PEM private keys from a log line."""
+    if not text:
+        return text
     pem, url_pw, url_qs, bearer, kv, hex_tok = _scrub_patterns()
-    text = pem.sub(REDACTED, text)
-    text = url_pw.sub(rf"\g<1>{REDACTED}\g<2>", text)
-    text = url_qs.sub(rf"\g<1>{REDACTED}", text)
-    text = bearer.sub(rf"\g<1>\g<2>{REDACTED}", text)
-    text = kv.sub(rf"\g<1>\g<2>{REDACTED}", text)
-    return hex_tok.sub(REDACTED, text)
+    if "PRIVATE KEY-----" in text:
+        text = pem.sub(REDACTED, text)
+    if "://" in text and "@" in text:
+        text = url_pw.sub(rf"\g<1>{REDACTED}\g<2>", text)
+    low = text.lower()
+    if ("?" in text or "&" in text or "#" in text) and any(h in low for h in _QS_HINTS):
+        text = url_qs.sub(rf"\g<1>{REDACTED}", text)
+    if "bearer" in low:
+        text = bearer.sub(rf"\g<1>\g<2>{REDACTED}", text)
+    if any(h in low for h in _KV_HINTS):
+        text = kv.sub(rf"\g<1>\g<2>{REDACTED}", text)
+    if len(text) >= 24:
+        text = hex_tok.sub(REDACTED, text)
+    return text
 
 
 def mask_ip(v: str) -> str:
     """Mask an IPv4 address to ``a.b.c.x`` or an IPv6 address to its ``/64`` prefix."""
+    if not isinstance(v, str):
+        return v
+    if "." in v and ":" not in v:
+        parts = v.split(".")
+        if len(parts) == 4 and all(
+            p.isascii() and p.isdigit() and (len(p) == 1 or p[0] != "0") and int(p) <= 255
+            for p in parts
+        ):
+            return f"{parts[0]}.{parts[1]}.{parts[2]}.x"
+        return v
+    if ":" not in v:
+        return v
     try:
         ip = ipaddress.ip_address(v)
     except ValueError:
         return v
-    if ip.version == 4:
-        return str(ip).rsplit(".", 1)[0] + ".x"
     return str(ipaddress.ip_network(f"{ip}/64", strict=False).network_address) + "x"
 
 

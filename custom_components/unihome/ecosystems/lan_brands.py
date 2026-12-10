@@ -11,8 +11,10 @@ from typing import Any
 
 from unihome.platforms._lan_common import ipv4_broadcast_addrs, norm_mac_colon
 
-from .._util import update_entry_options
+from .._util import norm_mac_hex, update_entry_options, valid_port
 from ..core.redact import MASK
+
+_MAX_SCAN_CACHE = 64
 
 LAN_BRANDS: tuple[str, ...] = (
     "gree",
@@ -74,17 +76,43 @@ def _opt_str(val: Any) -> str:
     return str(val or "").strip()
 
 
-def _valid_port(val: Any, default: int) -> int:
-    try:
-        p = int(val)
-    except (TypeError, ValueError):
-        return default
-    return p if 1 <= p <= 65535 else default
+_valid_port = valid_port
+_norm_mac_hex = norm_mac_hex
 
 
-def _norm_mac_hex(val: Any) -> str:
-    h = "".join(ch for ch in _opt_str(val).lower() if ch in "0123456789abcdef")
-    return h if len(h) == 12 else ""
+def _is_mdns_local_host(host: str) -> bool:
+    return host.strip().lower().rstrip(".").endswith(".local")
+
+
+def _strong_device_identity(brand: str, item: Mapping[str, Any]) -> tuple[str, str]:
+    raw_uid = _opt_str(
+        item.get("ha_id")
+        or item.get("device_id")
+        or item.get("did")
+        or item.get("sid")
+        or item.get("bridge_id")
+    ).lower()
+    mac_hex = _norm_mac_hex(item.get("mac"))
+    uid_mac_hex = _norm_mac_hex(raw_uid) if (":" in raw_uid or "-" in raw_uid or len(raw_uid) == 12) else ""
+    if uid_mac_hex and (not mac_hex or uid_mac_hex == mac_hex):
+        mac_hex = mac_hex or uid_mac_hex
+        if not _opt_str(item.get("ha_id")) and brand != "tuya":
+            raw_uid = ""
+    return raw_uid, mac_hex
+
+
+def _same_brand_device(brand: str, a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
+    uid_a, mac_a = _strong_device_identity(brand, a)
+    uid_b, mac_b = _strong_device_identity(brand, b)
+    if uid_a and uid_b:
+        return uid_a == uid_b
+    if mac_a and mac_b:
+        return mac_a == mac_b
+    host_a = _opt_str(a.get("host") or a.get("ip")).lower()
+    host_b = _opt_str(b.get("host") or b.get("ip")).lower()
+    if brand != "tuya" and host_a and host_b and host_a == host_b:
+        return True
+    return False
 
 
 def _device_match_key(brand: str, item: Mapping[str, Any]) -> tuple[str, str, str]:
@@ -367,9 +395,7 @@ def redact_lan_brand_options(brand: str, raw: Mapping[str, Any] | None) -> dict[
     devs_out: list[dict[str, Any]] = []
     raw_devs = cfg.get("devices")
     if isinstance(raw_devs, Sequence) and not isinstance(raw_devs, (str, bytes)):
-        for d in raw_devs:
-            if not isinstance(d, Mapping):
-                continue
+        for d in dedup_stored_brand_devices(brand, [x for x in raw_devs if isinstance(x, Mapping)]):
             item = _strip_device_secrets(d)
             item["brand"] = brand
             item["host"] = _opt_str(d.get("host"))
@@ -437,6 +463,9 @@ def _configured_brand_index(
                     continue
                 _add_mac(dev.get("mac"))
                 host = _opt_str(dev.get("host")).lower()
+                uid, _ = _strong_device_identity(b, dev)
+                if uid:
+                    configured_keys.add((b, "", uid))
                 if host:
                     configured_keys.add(_device_match_key(b, dev))
                     configured_hosts.add((b, host))
@@ -501,10 +530,12 @@ def _is_row_configured(
 ) -> bool:
     brand = str(item.get("brand") or "")
     mkey = _device_match_key(brand, item)
+    uid, _ = _strong_device_identity(brand, item)
     host = _opt_str(item.get("host")).lower()
     mac = _norm_mac_hex(item.get("mac"))
     return bool(
         mkey in configured_keys
+        or (uid and (brand, "", uid) in configured_keys)
         or (host and (brand, host) in configured_hosts)
         or (mac and mac in configured_macs)
         or (brand == "aqara" and host and host in any_hosts)
@@ -525,8 +556,11 @@ def _annotate_discovered_rows(
     ha_hints: Sequence[Mapping[str, Any]],
     *,
     runtime: Any = None,
+    configured_index: tuple[set[tuple[str, str, str]], set[tuple[str, str]], set[str], set[str]] | None = None,
 ) -> list[dict[str, Any]]:
-    configured_keys, configured_hosts, configured_macs, any_hosts = _configured_brand_index(options, runtime)
+    configured_keys, configured_hosts, configured_macs, any_hosts = (
+        configured_index if configured_index is not None else _configured_brand_index(options, runtime)
+    )
     hint_by_host = _hint_by_host_map(ha_hints)
     out: list[dict[str, Any]] = []
     for item in rows:
@@ -571,7 +605,8 @@ def build_lan_brands_summary(
         total_online += st["online"]
 
     cached_scan = getattr(runtime, "_lan_scan_cache", None) if runtime is not None else None
-    configured_keys, configured_hosts, configured_macs, any_hosts = _configured_brand_index(opts, runtime)
+    cfg_index = _configured_brand_index(opts, runtime)
+    configured_keys, configured_hosts, configured_macs, any_hosts = cfg_index
     raw_ha_hints = extract_ha_brand_hints(hass)
     ha_hints = [
         h
@@ -582,7 +617,9 @@ def build_lan_brands_summary(
     discovered = (
         [
             r
-            for r in _annotate_discovered_rows(cached_scan, opts, raw_ha_hints, runtime=runtime)
+            for r in _annotate_discovered_rows(
+                cached_scan, opts, raw_ha_hints, runtime=runtime, configured_index=cfg_index
+            )
             if not r.get("configured") and r.get("brand") in LAN_BRANDS
         ]
         if isinstance(cached_scan, list)
@@ -985,15 +1022,9 @@ def _find_existing_device(
     brand: str,
     cfg: Mapping[str, Any],
 ) -> Mapping[str, Any] | None:
-    target_key = _device_match_key(brand, cfg)
-    target_host = _opt_str(cfg.get("host")).lower()
     for dev in devices:
-        if _device_match_key(brand, dev) == target_key:
+        if _same_brand_device(brand, dev, cfg):
             return dev
-    if target_host and brand != "tuya":
-        for dev in devices:
-            if _opt_str(dev.get("host")).lower() == target_host:
-                return dev
     return None
 
 
@@ -1010,7 +1041,12 @@ def _build_stored_device(
     existing: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     prev = existing or {}
-    host = _opt_str(cfg.get("host") or prev.get("host"))
+    cfg_host = _opt_str(cfg.get("host"))
+    prev_host = _opt_str(prev.get("host"))
+    if cfg_host and prev_host and _is_mdns_local_host(cfg_host) and not _is_mdns_local_host(prev_host):
+        host = prev_host
+    else:
+        host = cfg_host or prev_host
     if not host:
         raise ValueError("host is required")
     port = _valid_port(cfg.get("port") or prev.get("port"), DEFAULT_PORTS.get(brand, 80))
@@ -1252,6 +1288,72 @@ async def _probe_single_brand_device(
     return _strip_device_secrets(res)
 
 
+def _merge_partial_device(prev: dict[str, Any], raw_dev: Mapping[str, Any]) -> None:
+    prev_host = _opt_str(prev.get("host"))
+    inc_host = _opt_str(raw_dev.get("host"))
+    if inc_host and (not prev_host or (_is_mdns_local_host(prev_host) and not _is_mdns_local_host(inc_host))):
+        prev["host"] = inc_host
+        if raw_dev.get("port"):
+            prev["port"] = raw_dev["port"]
+    for k, v in raw_dev.items():
+        if k in ("host", "port") or v in (None, "", {}, []):
+            continue
+        if k == "features" and isinstance(v, Mapping):
+            merged_f = dict(prev.get("features") or {}) if isinstance(prev.get("features"), Mapping) else {}
+            merged_f.update(v)
+            if merged_f:
+                prev["features"] = merged_f
+        elif k not in prev or prev[k] in (None, "") or k in SECRET_DEVICE_FIELDS | {"ha_id", "vib", "brand_name", "appliance_type"}:
+            prev[k] = v
+
+
+def dedup_stored_brand_devices(
+    brand: str,
+    devices: Sequence[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """Collapse duplicate device entries for *brand* while preferring concrete LAN IPs."""
+    if len(devices) <= 1:
+        return [dict(d) for d in devices if isinstance(d, Mapping)]
+    deduped: list[dict[str, Any]] = []
+    for raw_dev in devices:
+        if not isinstance(raw_dev, Mapping):
+            continue
+        prev = next((d for d in deduped if _same_brand_device(brand, d, raw_dev)), None)
+        if prev is None:
+            deduped.append(dict(raw_dev))
+            continue
+        try:
+            merged = _build_stored_device(brand, raw_dev, prev)
+        except ValueError:
+            _merge_partial_device(prev, raw_dev)
+        else:
+            prev.update(merged)
+    return deduped
+
+
+def sanitize_stored_lan_brands(hass: Any, entry: Any) -> bool:
+    """Collapse duplicate stored LAN brand device records in entry.options before stack build."""
+    opts = getattr(entry, "options", None)
+    if not isinstance(opts, Mapping):
+        return False
+    updates: dict[str, Any] = {}
+    for brand in LAN_BRANDS:
+        bcfg = opts.get(brand)
+        if not isinstance(bcfg, Mapping):
+            continue
+        raw_devs = bcfg.get("devices")
+        if not isinstance(raw_devs, list) or len(raw_devs) <= 1:
+            continue
+        devs = [dict(d) for d in raw_devs if isinstance(d, Mapping)]
+        deduped = dedup_stored_brand_devices(brand, devs)
+        if len(deduped) != len(raw_devs) or deduped != devs:
+            updates[brand] = {**bcfg, "devices": deduped}
+    if updates:
+        update_entry_options(hass, entry, **updates)
+        return True
+    return False
+
+
 def _upsert_brand_device(
     opts: dict[str, Any],
     brand: str,
@@ -1266,6 +1368,7 @@ def _upsert_brand_device(
         existing.update(rec)
     else:
         devs.append(rec)
+    devs = dedup_stored_brand_devices(brand, devs)
     opts[brand] = {"enabled": True, "devices": devs}
     return added, rec
 
@@ -1447,7 +1550,7 @@ async def async_handle_lan_brands_action(
         timeout = float(raw_cfg.get("timeout") or 1.6)
         scan = await async_scan_lan_brands(hass, opts, brands=req_brands, timeout=timeout)
         if runtime is not None:
-            runtime._lan_scan_cache = list(scan["discovered"])
+            runtime._lan_scan_cache = list(scan["discovered"])[:_MAX_SCAN_CACHE]
         return {
             "ok": True,
             "scan": scan,
@@ -1470,8 +1573,9 @@ async def async_handle_lan_brands_action(
     if action in ("save", "create", "update"):
         if brand not in LAN_BRANDS:
             raise ValueError(f"unsupported brand {brand!r}")
+        prev_bcfg = opts.get(brand)
         _upsert_brand_device(opts, brand, raw_cfg)
-        if entry is not None:
+        if entry is not None and opts[brand] != prev_bcfg:
             update_entry_options(hass, entry, **{brand: opts[brand]})
         return {"ok": True, "lan_brands": build_lan_brands_summary(hass, opts, runtime)}
 
@@ -1495,12 +1599,15 @@ async def async_handle_lan_brands_action(
             )
             if not matched:
                 kept.append(dev)
-        opts[brand] = {
-            "enabled": bool(kept) and bool(cur.get("enabled", True)),
-            "devices": kept,
-        }
-        if entry is not None:
-            update_entry_options(hass, entry, **{brand: opts[brand]})
+        if len(kept) != len(devs):
+            new_bcfg = {
+                "enabled": bool(kept) and bool(cur.get("enabled", True)),
+                "devices": kept,
+            }
+            if new_bcfg != cur:
+                opts[brand] = new_bcfg
+                if entry is not None:
+                    update_entry_options(hass, entry, **{brand: new_bcfg})
         return {"ok": True, "lan_brands": build_lan_brands_summary(hass, opts, runtime)}
 
     if action == "toggle":
@@ -1509,30 +1616,34 @@ async def async_handle_lan_brands_action(
         cur = dict(opts.get(brand) or {}) if isinstance(opts.get(brand), Mapping) else {}
         devs = [dict(d) for d in (cur.get("devices") or ()) if isinstance(d, Mapping)]
         enabled_val = msg.get("enabled") if "enabled" in msg and msg["enabled"] is not None else raw_cfg.get("enabled", True)
-        opts[brand] = {"enabled": bool(enabled_val), "devices": devs}
-        if entry is not None:
-            update_entry_options(hass, entry, **{brand: opts[brand]})
+        new_bcfg = {"enabled": bool(enabled_val), "devices": devs}
+        if new_bcfg != cur and (cur or devs or new_bcfg["enabled"]):
+            opts[brand] = new_bcfg
+            if entry is not None:
+                update_entry_options(hass, entry, **{brand: new_bcfg})
         return {"ok": True, "lan_brands": build_lan_brands_summary(hass, opts, runtime)}
 
     if action == "connect_ready":
         scan = await async_scan_lan_brands(hass, opts, brands=LAN_BRANDS, timeout=float(raw_cfg.get("timeout") or 1.6))
         if runtime is not None:
-            runtime._lan_scan_cache = list(scan["discovered"])
+            runtime._lan_scan_cache = list(scan["discovered"])[:_MAX_SCAN_CACHE]
         changed_brands: set[str] = set()
         added = 0
         for item in scan["discovered"]:
             b = str(item.get("brand") or "")
             if b not in LAN_BRANDS or not item.get("ready_zero_key") or item.get("configured"):
                 continue
+            prev_bcfg = opts.get(b)
             was_added, _ = _upsert_brand_device(opts, b, item)
             if was_added:
                 added += 1
-            changed_brands.add(b)
+            if opts[b] != prev_bcfg:
+                changed_brands.add(b)
         if entry is not None and changed_brands:
             update_entry_options(hass, entry, **{b: opts[b] for b in changed_brands})
         summary = build_lan_brands_summary(hass, opts, runtime)
         if runtime is not None:
-            runtime._lan_scan_cache = list(summary["discovered"])
+            runtime._lan_scan_cache = list(summary["discovered"])[:_MAX_SCAN_CACHE]
             scan["discovered"] = list(summary["discovered"])
         else:
             scan["discovered"] = _annotate_discovered_rows(
@@ -1559,6 +1670,7 @@ async def async_handle_lan_brands_action(
                 cur_h = dict(opts.get("haier") or {}) if isinstance(opts.get("haier"), Mapping) else {}
                 h_devs = [dict(d) for d in (cur_h.get("devices") or ()) if isinstance(d, Mapping)]
                 ex = _find_existing_device(h_devs, "haier", hint)
+                h_changed = False
                 if ex is None:
                     h_devs.append({
                         "host": _opt_str(hint.get("host")),
@@ -1570,17 +1682,24 @@ async def async_handle_lan_brands_action(
                         "enabled": True,
                     })
                     imported += 1
+                    h_changed = True
                 elif not ex.get("key") and hint.get("key"):
                     ex["key"] = _opt_str(hint.get("key"))
                     imported += 1
-                opts["haier"] = {"enabled": True, "devices": h_devs}
-                changed_brands.add("haier")
+                    h_changed = True
+                if h_changed:
+                    new_h = {"enabled": True, "devices": h_devs}
+                    if new_h != cur_h:
+                        opts["haier"] = new_h
+                        changed_brands.add("haier")
                 continue
             try:
+                prev_bcfg = opts.get(b)
                 was_added, _ = _upsert_brand_device(opts, b, hint)
                 if was_added:
                     imported += 1
-                changed_brands.add(b)
+                if opts[b] != prev_bcfg:
+                    changed_brands.add(b)
             except ValueError:
                 continue
         if entry is not None and changed_brands:

@@ -197,7 +197,7 @@ async def test_delete_command_updates_state_and_added_to_hass(monkeypatch: pytes
     await ent._store.async_put("d1", "default", "a", "AA")
     await ent.async_delete_command("a")
     await ent.async_delete_command(["", None])
-    assert ent.written == 2 and ent.extra_state_attributes["stored_commands"] == 0
+    assert ent.written == 1 and ent.extra_state_attributes["stored_commands"] == 0
     from custom_components.unihome.entity import UniHomeEntity
 
     async def base(self: Any) -> None:

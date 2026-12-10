@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 from typing import Any
 
 import voluptuous as vol
@@ -43,7 +44,9 @@ def ws_status(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
 @make_ws_cmd("unihome/logs", {vol.Optional("limit"): int}, pass_rt=True)
 def ws_logs(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     limit = _clamp_int(msg.get("limit"), 200, 1, LOG_BUFFER)
-    connection.send_result(msg["id"], {"lines": list(rt.logs.records)[-limit:]})
+    records = rt.logs.records
+    n = len(records)
+    connection.send_result(msg["id"], {"lines": list(itertools.islice(records, max(0, n - limit), n))})
 
 
 @make_ws_cmd("unihome/subscribe", pass_rt=True)
@@ -75,16 +78,29 @@ def ws_settings_get(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) ->
 
 @make_ws_cmd("unihome/settings_set", {vol.Required("options"): dict}, pass_rt=True)
 def ws_settings_set(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
+    cur_opts = dict(rt.entry.options)
+    cur_flat = flat_options(cur_opts)
     try:
-        new = apply_flat(msg.get("options"), dict(rt.entry.options))
+        new = apply_flat(msg.get("options"), cur_opts)
     except SettingsError as e:
         connection.send_error(msg["id"], "invalid_settings", str(e))
         return
-    # The entry update listener rebuilds the stack when a stack setting changes.
-    hass.config_entries.async_update_entry(rt.entry, options=new)
+    new_flat = flat_options(new)
+    cur_aq = cur_opts.get("aqara")
+    cur_ai = cur_opts.get("ai")
+    secrets_changed = (
+        new.get("ble_bindkeys") != (cur_opts.get("ble_bindkeys") or cur_opts.get("bindkeys") or {})
+        or (new.get("aqara") or {}).get("lan_password", "")
+        != (cur_aq.get("lan_password", "") if isinstance(cur_aq, dict) else "")
+        or (new.get("ai") or {}).get("api_key", "")
+        != (cur_ai.get("api_key", "") if isinstance(cur_ai, dict) else "")
+    )
+    if new_flat != cur_flat or secrets_changed:
+        # The entry update listener rebuilds the stack when a stack setting changes.
+        hass.config_entries.async_update_entry(rt.entry, options=new)
     connection.send_result(
         msg["id"],
-        {"options": flat_options(new), "hidden_tabs": hidden_tabs_from_options(new)},
+        {"options": new_flat, "hidden_tabs": hidden_tabs_from_options(new)},
     )
 
 
@@ -104,7 +120,12 @@ def ws_path_set(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> Non
         connection.send_error(msg["id"], "invalid_format", "path must be a path name or null")
         return
     if path:
-        paths = rt.device_payload(did)["paths"]
+        route_state_fn = getattr(rt, "_device_route_state", None)
+        if callable(route_state_fn):
+            paths = route_state_fn(did, rt.hub.device(did))[0]["paths"]
+        else:
+            state_fn = getattr(rt, "device_state_payload", None) or rt.device_payload
+            paths = state_fn(did)["paths"]
         matched = next((p for p in paths if p.get("name") == path), None)
         if matched is None:
             connection.send_error(msg["id"], "invalid_path", "this path cannot reach the device")
@@ -115,12 +136,14 @@ def ws_path_set(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> Non
     if not rt.can_pin():
         connection.send_error(msg["id"], "not_supported", "this UniHome core cannot pin paths yet")
         return
-    pins = {k: v for k, v in (rt.option("pins") or {}).items() if k != did}
+    cur_pins = rt.option("pins") or {}
+    pins = {k: v for k, v in cur_pins.items() if k != did}
     if path:
         pins[did] = path
-    # "pins" is a live key: the update listener applies it without rebuilding the stack
-    update_entry_options(hass, rt.entry, pins=pins)
-    rt.apply_pins()
+    if pins != dict(cur_pins):
+        # "pins" is a live key: the update listener applies it without rebuilding the stack
+        update_entry_options(hass, rt.entry, pins=pins)
+        rt.apply_pins()
     connection.send_result(msg["id"], {"did": did, "path": path or None})
 
 
@@ -349,10 +372,16 @@ async def ws_customizes_set(hass: HomeAssistant, connection: Any, msg: dict, rt:
             return
         if v:
             clean[key] = dict(v)
-    try:
-        rebuilt = await rt.async_apply_customizes(clean)
-        update_entry_options(hass, rt.entry, customizes=clean)
-    except Exception as e:
-        _fail(connection, msg, e)
-        return
+    from unihome.core.customizes.store import get_user_customizes
+
+    cur_customizes = rt.option("customizes") or {}
+    if clean == cur_customizes and (get_user_customizes() or {}) == clean:
+        rebuilt = 0
+    else:
+        try:
+            rebuilt = await rt.async_apply_customizes(clean)
+            update_entry_options(hass, rt.entry, customizes=clean)
+        except Exception as e:
+            _fail(connection, msg, e)
+            return
     connection.send_result(msg["id"], {"ok": True, "user": clean, "rebuilt": rebuilt})

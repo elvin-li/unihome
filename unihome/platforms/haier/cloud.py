@@ -17,6 +17,7 @@ import base64
 import contextlib
 import zlib
 
+from unihome.platforms._lan_common import norm_mac_compact
 from unihome.platforms.haier.protocol import HaierProtocolError
 from unihome.platforms.haier.uss import CHINA_GW_HOST, CHINA_GW_PORT, fetch_china_local_key
 
@@ -45,6 +46,8 @@ _MAX_BODY_BYTES = 256_000
 
 class HaierCloudError(Exception):
     """Error raised during Haier cloud authentication or inventory calls."""
+
+    __slots__ = ("code",)
 
     def __init__(self, code: str, message: str = "") -> None:
         super().__init__(message or code)
@@ -236,6 +239,19 @@ def _token_bundle(
 
 class HaierCloudClient:
     """HTTP client for Haier China SmartHome tokens, device inventory, and uSDK localKey."""
+
+    __slots__ = (
+        "__dict__",
+        "_refresh_cooldown_until",
+        "_session",
+        "account_host",
+        "app_id",
+        "gw_host",
+        "gw_port",
+        "oauth_host",
+        "timeout",
+        "uws_host",
+    )
 
     def __init__(
         self,
@@ -524,7 +540,7 @@ class HaierCloudClient:
         """Fetch cloud digital-model attribute list for *device_id*."""
         cid = creds.client_id or "unihome"
         token, upd, _chg = await self.ensure_access_token(creds)
-        did = device_id.replace(":", "").replace("-", "").strip().upper()
+        did = norm_mac_compact(device_id)
         url = f"{self.uws_host}/shadow/v1/devdigitalmodels"
         body = {"deviceInfoList": [{"deviceId": did}]}
         raw = await self._req_json(
@@ -591,6 +607,25 @@ class HaierCloudClient:
 class HaierCloudWsSession:
     """Persistent Haier cloud WebSocket companion for digital-model attributes and commands."""
 
+    __slots__ = (
+        "_client_id",
+        "_connected",
+        "_device_ids",
+        "_get_creds",
+        "_hb_task",
+        "_heartbeat_s",
+        "_last_cloud_attrs",
+        "_last_fallback_fetch_at",
+        "_on_attrs",
+        "_on_online",
+        "_on_schema",
+        "_schema_synced",
+        "_send_lock",
+        "_stopped",
+        "_task",
+        "_ws",
+    )
+
     def __init__(
         self,
         get_creds: Callable[[], Awaitable[tuple[HaierCloudClient, HaierCredentials] | None]],
@@ -604,7 +639,7 @@ class HaierCloudWsSession:
         self._get_creds = get_creds
         self._device_ids = list(
             dict.fromkeys(
-                d.replace(":", "").replace("-", "").strip().upper()
+                norm_mac_compact(d)
                 for d in device_ids
                 if d
             )
@@ -621,6 +656,8 @@ class HaierCloudWsSession:
         self._hb_task: asyncio.Task[None] | None = None
         self._send_lock = asyncio.Lock()
         self._last_cloud_attrs: dict[str, dict[str, Any]] = {}
+        self._schema_synced: set[str] = set()
+        self._last_fallback_fetch_at = -1e9
 
     @property
     def connected(self) -> bool:
@@ -650,6 +687,8 @@ class HaierCloudWsSession:
         self._hb_task = None
         self._task = None
         self._last_cloud_attrs.clear()
+        self._schema_synced.clear()
+        self._last_fallback_fetch_at = -1e9
 
     async def send_command(
         self,
@@ -662,7 +701,7 @@ class HaierCloudWsSession:
         ws = self._ws
         if ws is None or not self._connected or not cmd_args:
             return False
-        did = device_id.replace(":", "").replace("-", "").strip().upper()
+        did = norm_mac_compact(device_id)
         sn = secrets.token_hex(16)
         payload = {
             "agClientId": self._client_id or "unihome",
@@ -730,7 +769,7 @@ class HaierCloudWsSession:
         if not isinstance(inner, Mapping):
             return
         if btype == "DigitalModel":
-            did = str(inner.get("dev") or "").replace(":", "").replace("-", "").strip().upper()
+            did = norm_mac_compact(str(inner.get("dev") or ""))
             args_b64 = inner.get("args")
             if not did or not isinstance(args_b64, str):
                 return
@@ -745,7 +784,7 @@ class HaierCloudWsSession:
         elif btype in ("DevOnlineNotify", "DevOfflineNotify"):
             online = btype == "DevOnlineNotify"
             for raw_did in inner.get("devs") or ():
-                did = str(raw_did or "").replace(":", "").replace("-", "").strip().upper()
+                did = norm_mac_compact(str(raw_did or ""))
                 if did and self._on_online is not None:
                     with contextlib.suppress(Exception):
                         self._on_online(did, online)
@@ -788,12 +827,15 @@ class HaierCloudWsSession:
             for did in self._device_ids:
                 with contextlib.suppress(Exception):
                     raw_attrs = await client.fetch_digital_model(upd, did)
-                    if raw_attrs and self._on_schema is not None:
-                        with contextlib.suppress(Exception):
-                            self._on_schema(did, raw_attrs)
-                    self._emit_raw_attrs(did, raw_attrs)
-                    if self._on_online is not None and raw_attrs:
-                        self._on_online(did, True)
+                    if raw_attrs:
+                        if did not in self._schema_synced:
+                            self._schema_synced.add(did)
+                            if self._on_schema is not None:
+                                with contextlib.suppress(Exception):
+                                    self._on_schema(did, raw_attrs)
+                        self._emit_raw_attrs(did, raw_attrs)
+                        if self._on_online is not None:
+                            self._on_online(did, True)
 
         try:
             gw = await client.fetch_wss_gateway(upd)
@@ -829,7 +871,10 @@ class HaierCloudWsSession:
             raise
         except Exception:
             if not dm_fetched:
-                await _sync_digital_models()
+                now_m = time.monotonic()
+                if now_m - self._last_fallback_fetch_at >= 60.0:
+                    self._last_fallback_fetch_at = now_m
+                    await _sync_digital_models()
             raise
         return True
 
@@ -849,7 +894,6 @@ class HaierCloudWsSession:
                 finally:
                     self._connected = False
                     self._ws = None
-                    self._last_cloud_attrs.clear()
                     if self._hb_task is not None and not self._hb_task.done():
                         self._hb_task.cancel()
                         with contextlib.suppress(asyncio.CancelledError, Exception):

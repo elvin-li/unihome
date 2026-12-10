@@ -151,7 +151,7 @@ class AiPipeline:
                 pid = plan["id"]
             else:
                 pid = await api.create(plan["settings"])
-            if set_preferred:
+            if set_preferred and preferred != pid:
                 set_pref = getattr(api, "set_preferred", None)
                 if callable(set_pref):
                     res = set_pref(pid)

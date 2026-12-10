@@ -51,70 +51,90 @@ def sync_esphome_specs(
     by_id: dict[str, EspHomeNodeSpec] = {s.node_id: s for s in merged_list}
 
     if hass is not None:
-        entry_dev_mac: dict[str, str] = {}
         try:
-            from homeassistant.helpers import device_registry as dr
+            entries = [
+                e
+                for e in (hass.config_entries.async_entries("esphome") or ())
+                if getattr(e, "source", None) != "ignore"
+            ]
+        except Exception:
+            entries = []
+        if entries:
+            entry_dev_mac: dict[str, str] = {}
+            missing_mac_eids: list[str] = []
+            for entry in entries:
+                data = getattr(entry, "data", {}) or {}
+                entry_id = str(getattr(entry, "entry_id", "") or "")
+                direct_mac = _norm_mac_colon(str(getattr(entry, "unique_id", "") or data.get("mac") or ""))
+                if not direct_mac and entry_id:
+                    missing_mac_eids.append(entry_id)
+            if missing_mac_eids:
+                try:
+                    from homeassistant.helpers import device_registry as dr
 
-            dev_reg = dr.async_get(hass)
-            for dev in iter_device_entries(dev_reg):
-                mac_s = _norm_mac_colon(_dev_mac(dev))
-                if not mac_s:
-                    continue
-                for eid in device_config_entry_ids(dev):
-                    if eid and eid not in entry_dev_mac:
-                        entry_dev_mac[eid] = mac_s
-        except Exception:
-            pass
-        try:
-            entries = hass.config_entries.async_entries("esphome")
-        except Exception:
-            entries = ()
-        for entry in entries:
-            if getattr(entry, "source", None) == "ignore":
-                continue
-            data = getattr(entry, "data", {}) or {}
-            host = str(data.get("host") or "").strip()
-            port = int(data.get("port") or 6053)
-            noise_psk = data.get("noise_psk") or None
-            password = str(data.get("password") or "")
-            entry_title = str(getattr(entry, "title", "") or "")
-            raw_name = str(data.get("device_name") or entry_title or "")
-            entry_id = str(getattr(entry, "entry_id", "") or "")
-            entry_mac = (
-                _norm_mac_colon(str(getattr(entry, "unique_id", "") or data.get("mac") or ""))
-                or entry_dev_mac.get(entry_id, "")
-            )
-            node_id = (
-                _match_spec_id(by_id, raw_name, host, entry_mac, entry_title=entry_title)
-                or (raw_name or entry_id)
-            )
-            official_active = getattr(entry, "disabled_by", None) is None
-            existing = by_id.get(node_id)
-            if existing is not None:
-                if host:
-                    existing.host = host
-                existing.port = port
-                if noise_psk:
-                    existing.noise_psk = str(noise_psk)
-                if password:
-                    existing.password = password
-                if entry_mac and not existing.mac:
-                    existing.mac = entry_mac
-                existing.ha_entry_id = entry_id
-                existing.official_active = official_active
-            elif node_id and host:
-                by_id[node_id] = EspHomeNodeSpec(
-                    node_id=node_id,
-                    name=node_id,
-                    friendly_name=str(getattr(entry, "title", "") or node_id),
-                    host=host,
-                    port=port,
-                    mac=entry_mac,
-                    noise_psk=str(noise_psk) if noise_psk else None,
-                    password=password,
-                    ha_entry_id=entry_id,
-                    official_active=official_active,
+                    dev_reg = dr.async_get(hass)
+                    for_ce = getattr(dr, "async_entries_for_config_entry", None)
+                    if callable(for_ce):
+                        for eid in missing_mac_eids:
+                            for dev in for_ce(dev_reg, eid):
+                                mac_s = _norm_mac_colon(_dev_mac(dev))
+                                if mac_s:
+                                    entry_dev_mac[eid] = mac_s
+                                    break
+                    else:
+                        for dev in iter_device_entries(dev_reg):
+                            mac_s = _norm_mac_colon(_dev_mac(dev))
+                            if not mac_s:
+                                continue
+                            for eid in device_config_entry_ids(dev):
+                                if eid and eid not in entry_dev_mac:
+                                    entry_dev_mac[eid] = mac_s
+                except Exception:
+                    pass
+            for entry in entries:
+                data = getattr(entry, "data", {}) or {}
+                host = str(data.get("host") or "").strip()
+                port = int(data.get("port") or 6053)
+                noise_psk = data.get("noise_psk") or None
+                password = str(data.get("password") or "")
+                entry_title = str(getattr(entry, "title", "") or "")
+                raw_name = str(data.get("device_name") or entry_title or "")
+                entry_id = str(getattr(entry, "entry_id", "") or "")
+                entry_mac = (
+                    _norm_mac_colon(str(getattr(entry, "unique_id", "") or data.get("mac") or ""))
+                    or entry_dev_mac.get(entry_id, "")
                 )
+                node_id = (
+                    _match_spec_id(by_id, raw_name, host, entry_mac, entry_title=entry_title)
+                    or (raw_name or entry_id)
+                )
+                official_active = getattr(entry, "disabled_by", None) is None
+                existing = by_id.get(node_id)
+                if existing is not None:
+                    if host:
+                        existing.host = host
+                    existing.port = port
+                    if noise_psk:
+                        existing.noise_psk = str(noise_psk)
+                    if password:
+                        existing.password = password
+                    if entry_mac and not existing.mac:
+                        existing.mac = entry_mac
+                    existing.ha_entry_id = entry_id
+                    existing.official_active = official_active
+                elif node_id and host:
+                    by_id[node_id] = EspHomeNodeSpec(
+                        node_id=node_id,
+                        name=node_id,
+                        friendly_name=str(getattr(entry, "title", "") or node_id),
+                        host=host,
+                        port=port,
+                        mac=entry_mac,
+                        noise_psk=str(noise_psk) if noise_psk else None,
+                        password=password,
+                        ha_entry_id=entry_id,
+                        official_active=official_active,
+                    )
 
     specs = sorted(by_id.values(), key=lambda s: ((s.friendly_name or s.node_id).lower(), s.node_id))
     manager.set_specs(specs)

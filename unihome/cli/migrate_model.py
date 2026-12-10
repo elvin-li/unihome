@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-import json
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from ._common import pick_attrs, str_pairs
+from ._common import clone_json, pick_attrs, str_pairs
 
 
 SUPPORTED_SOURCES: tuple[str, ...] = (
@@ -193,7 +192,7 @@ class EntitySnapshot:
         out = pick_attrs(self, ("entity_id", "unique_id", "platform", *_ENTITY_SCALAR_FIELDS))
         out["labels"] = sorted(set(self.labels))
         out["aliases"] = sorted(set(self.aliases))
-        out["options"] = json.loads(json.dumps(self.options or {}))
+        out["options"] = clone_json(self.options or {})
         return out
 
     @classmethod

@@ -222,8 +222,13 @@ LOG_BUFFER = 500
 PUSH_COALESCE_S = 0.25
 
 
+_SCALAR_TYPES = frozenset({str, int, bool, float, type(None)})
+
+
 def fast_copy(v: Any) -> Any:
     """Copy nested JSON-like containers (dict/list/set) without copy.deepcopy overhead."""
+    if type(v) in _SCALAR_TYPES:
+        return v
     if isinstance(v, dict):
         return {k: fast_copy(val) for k, val in v.items()}
     if isinstance(v, list):

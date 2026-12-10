@@ -100,6 +100,7 @@ class EventBus:
         def _h(p: Any) -> None:
             if not fut.done() and pred(p):
                 fut.set_result(p)
+                unsub()
 
         unsub = self.subscribe(topic, _h)
         try:

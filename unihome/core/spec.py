@@ -22,6 +22,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Protocol
+from urllib.parse import quote as _url_quote
 
 from unihome.core._io import atomic_write_json
 
@@ -69,7 +70,7 @@ class Urn:
             namespace=sys.intern(parts[1]),
             kind=sys.intern(parts[2]),
             name=sys.intern(parts[3]),
-            value=parts[4] if len(parts) > 4 else "",
+            value=sys.intern(parts[4]) if len(parts) > 4 and parts[4] else "",
             vendor=sys.intern(parts[5]) if len(parts) > 5 and parts[5] else "",
             version=ver,
         )
@@ -115,8 +116,14 @@ class ValueListItem:
     description: str = ""
 
 
+class _PropListCache:
+    """Lazy value-list lookup indices stored outside dataclass fields."""
+
+    __slots__ = ("_list_cache",)
+
+
 @dataclass(slots=True)
-class SpecProperty:
+class SpecProperty(_PropListCache):
     siid: int
     piid: int
     urn: Urn
@@ -154,19 +161,47 @@ class SpecProperty:
     def is_numeric(self) -> bool:
         return self.format in NUMERIC_FORMATS
 
+    def _get_list_cache(
+        self,
+    ) -> tuple[tuple[ValueListItem, ...], frozenset[Any], dict[str, Any], dict[Any, str]]:
+        vl = self.value_list
+        try:
+            cached = self._list_cache
+        except AttributeError:
+            cached = None
+        if cached is None or cached[0] is not vl:
+            vals: list[Any] = []
+            by_desc: dict[str, Any] = {}
+            by_val: dict[Any, str] = {}
+            for item in vl:
+                vals.append(item.value)
+                by_desc.setdefault(_norm(item.description), item.value)
+                by_val.setdefault(item.value, item.description)
+            cached = (vl, frozenset(vals), by_desc, by_val)
+            self._list_cache = cached
+        return cached
+
     def list_value(self, description: str) -> Any:
         """Map a value-list description (case/space-insensitive) to its value."""
+        if not self.value_list:
+            raise KeyError(description)
+        _, _, by_desc, _ = self._get_list_cache()
         want = _norm(description)
-        for item in self.value_list:
-            if _norm(item.description) == want:
-                return item.value
+        if want in by_desc:
+            return by_desc[want]
         raise KeyError(description)
 
     def list_description(self, value: Any) -> str | None:
-        for item in self.value_list:
-            if item.value == value:
-                return item.description
-        return None
+        if not self.value_list:
+            return None
+        _, _, _, by_val = self._get_list_cache()
+        try:
+            return by_val.get(value)
+        except TypeError:
+            for item in self.value_list:
+                if item.value == value:
+                    return item.description
+            return None
 
 
 @dataclass(slots=True)
@@ -378,14 +413,36 @@ def _seq(v: Any, what: str) -> Sequence[Any]:
 
 
 _EMPTY_DESCRIPTIONS = frozenset({"", "na", "n/a"})
+_MAX_ACCESS_POOL = 32
+_ACCESS_POOL: dict[tuple[str, ...], tuple[str, ...]] = {}
+_MAX_VALUE_RANGE_POOL = 256
+_VALUE_RANGE_POOL: dict[tuple[float, float, float | None], ValueRange] = {}
 
 
 def _norm_desc(raw: Any, fallback: str = "") -> str:
     """Return ``raw`` text unless empty or an ``NA``/``N/A`` placeholder, else ``fallback``."""
-    text = str(raw or "")
-    if text.strip().lower() in _EMPTY_DESCRIPTIONS:
+    if type(raw) is str:
+        text = raw
+    elif not raw:
         return fallback
+    else:
+        text = str(raw)
+    if not text:
+        return fallback
+    stripped = text.strip()
+    if not stripped or (len(stripped) <= 3 and stripped.lower() in _EMPTY_DESCRIPTIONS):
+        return fallback
+    if len(text) <= 32 and text.isascii():
+        return sys.intern(text)
     return text
+
+
+def _extract_model(doc: dict[str, Any], model: str | None = None) -> str:
+    raw_model = doc.get("model")
+    m = raw_model.strip() if isinstance(raw_model, str) else ""
+    if not m and isinstance(model, str):
+        m = model.strip()
+    return m
 
 
 def _resolve_doc_urn(doc: dict[str, Any], *, urn: str | None = None, model: str | None = None) -> str:
@@ -397,10 +454,7 @@ def _resolve_doc_urn(doc: dict[str, Any], *, urn: str | None = None, model: str 
             return s
     if isinstance(urn, str) and urn.strip():
         return urn.strip()
-    raw_model = doc.get("model")
-    m = raw_model.strip() if isinstance(raw_model, str) else ""
-    if not m and isinstance(model, str):
-        m = model.strip()
+    m = _extract_model(doc, model)
     if m:
         try:
             from unihome.core.customizes.catalog import bundled_model_urn
@@ -420,13 +474,19 @@ def normalize_spec_descriptions(spec: DeviceSpec) -> DeviceSpec:
         for p in svc.properties.values():
             p.description = _norm_desc(p.description, p.urn.name)
             if p.value_list:
-                p.value_list = tuple(
-                    ValueListItem(
-                        item.value,
-                        _norm_desc(item.description, "" if item.value is None else str(item.value)),
-                    )
-                    for item in p.value_list
-                )
+                vl = p.value_list
+                new_items: list[ValueListItem] | None = None
+                for idx, item in enumerate(vl):
+                    fb = "" if item.value is None else str(item.value)
+                    nd = _norm_desc(item.description, fb)
+                    if nd != item.description:
+                        if new_items is None:
+                            new_items = list(vl[:idx])
+                        new_items.append(ValueListItem(item.value, nd))
+                    elif new_items is not None:
+                        new_items.append(item)
+                if new_items is not None:
+                    p.value_list = tuple(new_items)
         for a in svc.actions.values():
             a.description = _norm_desc(a.description, a.urn.name)
         for e in svc.events.values():
@@ -441,17 +501,24 @@ _PROP_CENTIWATT_HINTS: dict[tuple[str, int, int], bool] = {}
 
 def is_centiwatt_comment_prop(dev_urn: str, siid: int, piid: int) -> bool:
     """Return True if ``(dev_urn, siid, piid)`` had a centiwatt ``comment`` hint when parsed."""
+    if not _PROP_CENTIWATT_HINTS:
+        return False
     return bool(_PROP_CENTIWATT_HINTS.get((dev_urn, siid, piid), False))
 
 
 def _record_centiwatt_hint(dev_urn_raw: str, siid: int, piid: int, comment: Any) -> None:
-    key = (dev_urn_raw, siid, piid)
-    if isinstance(comment, str) and any(tok in comment.lower() for tok in _CENTIWATT_COMMENT_TOKENS):
+    if not comment or not isinstance(comment, str):
+        if _PROP_CENTIWATT_HINTS:
+            _PROP_CENTIWATT_HINTS.pop((dev_urn_raw, siid, piid), None)
+        return
+    low = comment.lower()
+    if any(tok in low for tok in _CENTIWATT_COMMENT_TOKENS):
+        key = (dev_urn_raw, siid, piid)
         if key not in _PROP_CENTIWATT_HINTS and len(_PROP_CENTIWATT_HINTS) >= _MAX_CENTIWATT_HINTS:
             _PROP_CENTIWATT_HINTS.pop(next(iter(_PROP_CENTIWATT_HINTS)), None)
         _PROP_CENTIWATT_HINTS[key] = True
-    else:
-        _PROP_CENTIWATT_HINTS.pop(key, None)
+    elif _PROP_CENTIWATT_HINTS:
+        _PROP_CENTIWATT_HINTS.pop((dev_urn_raw, siid, piid), None)
 
 
 def _parse_property(siid: int, sname: str, d: dict[str, Any], *, dev_urn_raw: str = "") -> SpecProperty:
@@ -470,7 +537,13 @@ def _parse_property(siid: int, sname: str, d: dict[str, Any], *, dev_urn_raw: st
             raise SpecError(f"bad value-range for {siid}.{piid}: not finite")
         if lo > hi:
             lo, hi = hi, lo
-        rng = ValueRange(lo, hi, step)
+        vr_key = (lo, hi, step)
+        rng = _VALUE_RANGE_POOL.get(vr_key)
+        if rng is None:
+            rng = ValueRange(lo, hi, step)
+            if len(_VALUE_RANGE_POOL) >= _MAX_VALUE_RANGE_POOL:
+                _VALUE_RANGE_POOL.pop(next(iter(_VALUE_RANGE_POOL)), None)
+            _VALUE_RANGE_POOL[vr_key] = rng
     raw_vl = _seq(d.get("value-list"), "value-list")
     vl = (
         tuple(
@@ -492,11 +565,16 @@ def _parse_property(siid: int, sname: str, d: dict[str, Any], *, dev_urn_raw: st
     raw_icon = d.get("x-unihome-icon")
     icon = sys.intern(raw_icon.strip()) if isinstance(raw_icon, str) and raw_icon.strip() else None
     raw_access = _seq(d.get("access"), "access")
-    access = (
-        tuple(sys.intern(a) if type(a) is str else str(a) for a in raw_access)
-        if raw_access
-        else ()
-    )
+    if raw_access:
+        access_tup = tuple(sys.intern(a) if type(a) is str else str(a) for a in raw_access)
+        access = _ACCESS_POOL.get(access_tup)
+        if access is None:
+            if len(_ACCESS_POOL) >= _MAX_ACCESS_POOL:
+                _ACCESS_POOL.pop(next(iter(_ACCESS_POOL)), None)
+            _ACCESS_POOL[access_tup] = access_tup
+            access = access_tup
+    else:
+        access = ()
     raw_transform = d.get("x-unihome-transform")
     urn = Urn.parse(str(d.get("type") or ""))
     _record_centiwatt_hint(dev_urn_raw, siid, piid, d.get("comment"))
@@ -609,6 +687,28 @@ class SpecLoader:
       fetcher fails).
     """
 
+    __slots__ = (
+        "__dict__",
+        "_dir",
+        "_fetcher",
+        "_generation",
+        "_has_disk_index",
+        "_index_disk_checked",
+        "_index_loaded_at",
+        "_index_lock",
+        "_index_ttl",
+        "_inflight",
+        "_loop",
+        "_model_urn",
+        "_specs",
+        "_stale_index_doc",
+        "_trans",
+        "_trans_failed",
+        "_trans_inflight",
+        "_trans_picked",
+        "patches",
+    )
+
     def __init__(
         self,
         fetcher: SpecFetcher | None,
@@ -633,9 +733,11 @@ class SpecLoader:
         self._model_urn: dict[str, str] = {}
         self._index_loaded_at: float | None = None
         self._index_disk_checked: bool = False
+        self._has_disk_index: bool = False
         self._stale_index_doc: dict[str, Any] | None = None
         self._index_lock = asyncio.Lock()
         self._trans: dict[str, dict[str, dict[str, str]]] = {}     # urn -> raw {lang: {tag: text}}
+        self._trans_picked: dict[tuple[str, tuple[str, ...]], tuple[int, dict[str, str]]] = {}
         self._trans_failed: dict[str, float] = {}
         self._trans_inflight: dict[str, asyncio.Future[dict[str, dict[str, str]]]] = {}
         self._generation = 0
@@ -675,10 +777,7 @@ class SpecLoader:
         model: str | None = None,
     ) -> DeviceSpec:
         if isinstance(doc, dict) and not str(doc.get("type") or "").strip():
-            raw_model = doc.get("model")
-            m = raw_model.strip() if isinstance(raw_model, str) else ""
-            if not m and isinstance(model, str):
-                m = model.strip()
+            m = _extract_model(doc, model)
             known_urn = self._model_urn.get(m) if m else None
             resolved = _resolve_doc_urn(doc, urn=urn or known_urn, model=m or None)
             if resolved:
@@ -745,10 +844,11 @@ class SpecLoader:
                 if self._index_loaded_at is None and not self._index_disk_checked:
                     self._index_disk_checked = True
                     cached = _index_doc(await asyncio.to_thread(_read_json, self._dir / "index.json"))
-                    if cached:
+                    if cached is not None:
+                        self._has_disk_index = True
                         if time.time() - cached["fetched_at"] < self._index_ttl:
                             self._stale_index_doc = None
-                            self._apply_index(cached["instances"])
+                            self._apply_index(cached["models"] if "models" in cached else cached["instances"])
                             self._index_loaded_at = cached["fetched_at"]
                         else:
                             # Hold the parsed stale doc once so _ensure_index reuses it instead of re-reading index.json.
@@ -785,16 +885,17 @@ class SpecLoader:
                 return spec
             return await self.get(urn)
         if model:
-            u = self._model_urn.get(model)
-            if u is not None:
-                spec = self._specs.get(u)
-                if spec is not None:
-                    return spec
             return await self.get_by_model(model)
         raise SpecError("need urn or model")
 
     # -- translations
     # Per-instance translations from miot-spec multiLanguage, cached on disk next to the instance.
+
+    def _drop_trans_picked(self, urn: str) -> None:
+        if not self._trans_picked:
+            return
+        for k in [k for k in self._trans_picked if k[0] == urn]:
+            del self._trans_picked[k]
 
     async def translations(self, urn: str, lang: str | None) -> dict[str, str]:
         """Translated names for one instance in ``lang``, keyed ``s:<siid>``, ``p:<siid>:<piid>``,
@@ -802,10 +903,24 @@ class SpecLoader:
         an unknown language, or when nothing could be fetched (callers keep the spec text)."""
         if not urn or not lang or lang.lower().startswith("en"):
             return {}
-        from unihome.core.spec_i18n import pick_language
+        from unihome.core.spec_i18n import pick_language, site_keys
 
         raw = await self.raw_translations(urn)
-        return pick_language(raw, lang)
+        if not raw:
+            return {}
+        ckey = (urn, site_keys(str(lang)))
+        raw_id = id(raw)
+        hit = self._trans_picked.get(ckey)
+        if hit is not None and hit[0] == raw_id:
+            self._trans_picked[ckey] = self._trans_picked.pop(ckey)
+            return dict(hit[1])
+        picked = pick_language(raw, lang)
+        if ckey in self._trans_picked:
+            self._trans_picked.pop(ckey)
+        elif len(self._trans_picked) >= 128:
+            self._trans_picked.pop(next(iter(self._trans_picked)), None)
+        self._trans_picked[ckey] = (raw_id, picked)
+        return dict(picked)
 
     async def raw_translations(self, urn: str) -> dict[str, dict[str, str]]:
         if self._loop is None:
@@ -842,7 +957,7 @@ class SpecLoader:
             if isinstance(doc, dict):
                 doc = _clean_translations(doc)
                 self._trans[urn] = doc
-                if len(self._trans) > 16 and self._dir is not None:
+                if len(self._trans) > 4 and self._dir is not None:
                     self._trans.pop(next(iter(self._trans)), None)
                 return doc
         fetch = getattr(self._fetcher, "fetch_translations", None)
@@ -864,7 +979,7 @@ class SpecLoader:
             return {}
         data = _clean_translations(data)
         self._trans[urn] = data
-        if len(self._trans) > 16 and self._dir is not None:
+        if len(self._trans) > 4 and self._dir is not None:
             # Keep RAM footprint tiny: disk cache already stores every fetched lang file.
             self._trans.pop(next(iter(self._trans)), None)
         if path is not None:
@@ -873,11 +988,14 @@ class SpecLoader:
 
     def _reset_transient_caches(self, has_index: bool) -> int:
         self._prune_trans_failed(time.time())
+        self._trans_picked.clear()
         if self._dir is None:
             return 0
+        if has_index:
+            self._has_disk_index = True
         dropped = len(self._trans)
         self._trans.clear()
-        self._index_disk_checked = False
+        self._index_disk_checked = not has_index
         self._stale_index_doc = None
         if self._model_urn and has_index:
             dropped += len(self._model_urn)
@@ -890,13 +1008,21 @@ class SpecLoader:
         from unihome.core.customizes.catalog import clear_market_index_cache
 
         clear_market_index_cache()
-        has_index = bool(self._dir is not None and (self._dir / "index.json").is_file())
+        _parse_urn_cached.cache_clear()
+        _norm_str.cache_clear()
+        _safe_name.cache_clear()
         on_loop = False
         try:
             asyncio.get_running_loop()
             on_loop = True
         except RuntimeError:
             on_loop = False
+        if on_loop:
+            has_index = self._dir is not None and self._has_disk_index
+        else:
+            has_index = bool(
+                self._dir is not None and (self._has_disk_index or (self._dir / "index.json").is_file())
+            )
         if not on_loop and self._loop is not None and self._loop.is_running():
             # Never mutate event-loop dicts from a worker thread; schedule reset on the loop.
             self._loop.call_soon_threadsafe(self._reset_transient_caches, has_index)
@@ -910,6 +1036,7 @@ class SpecLoader:
         self._specs.pop(urn, None)
         self._inflight.pop(urn, None)
         self._trans.pop(urn, None)
+        self._drop_trans_picked(urn)
         self._trans_failed.pop(urn, None)
         self._trans_inflight.pop(urn, None)
         for path in (self._instance_path(urn), self._lang_path(urn)):
@@ -932,6 +1059,7 @@ class SpecLoader:
             await asyncio.to_thread(_write_json, path, doc)
         self._specs[urn] = spec
         self._trans.pop(urn, None)
+        self._drop_trans_picked(urn)
         self._trans_failed.pop(urn, None)
         lp = self._lang_path(urn)
         if lp is not None:
@@ -979,10 +1107,12 @@ class SpecLoader:
             if cached is None and index_path is not None and not self._index_disk_checked:
                 self._index_disk_checked = True
                 cached = _index_doc(await asyncio.to_thread(_read_json, index_path))
+                if cached is not None:
+                    self._has_disk_index = True
             elif index_path is not None:
                 self._index_disk_checked = True
             if cached and now - cached["fetched_at"] < self._index_ttl:
-                self._apply_index(cached["instances"])
+                self._apply_index(cached["models"] if "models" in cached else cached["instances"])
                 self._index_loaded_at = cached["fetched_at"]
                 return
             if self._fetcher is not None:
@@ -993,18 +1123,26 @@ class SpecLoader:
                 except Exception as e:  # fall back to stale cache
                     _LOG.warning("spec index fetch failed: %s", type(e).__name__)
                 else:
-                    self._apply_index(items)
+                    best_models = self._apply_index(items)
                     self._index_loaded_at = now
                     if index_path is not None:
                         await asyncio.to_thread(
-                            _write_json, index_path, {"fetched_at": now, "instances": items}
+                            _write_json, index_path, {"fetched_at": now, "models": best_models}
                         )
+                        self._has_disk_index = True
                     return
             if cached:
-                self._apply_index(cached["instances"])
+                self._apply_index(cached["models"] if "models" in cached else cached["instances"])
                 self._index_loaded_at = now  # stale; retry after ttl
 
-    def _apply_index(self, items: list[dict[str, Any]]) -> None:
+    def _apply_index(self, items: list[dict[str, Any]] | dict[str, str]) -> dict[str, str]:
+        if isinstance(items, dict):
+            models: dict[str, str] = {}
+            for model, urn in items.items():
+                if model and urn and isinstance(model, str) and isinstance(urn, str):
+                    models[model] = urn
+                    self._model_urn.setdefault(model, urn)
+            return models
         best: dict[str, tuple[int, str]] = {}
         for it in items:
             if not isinstance(it, dict):
@@ -1015,14 +1153,21 @@ class SpecLoader:
             status = it.get("status", "released")
             if status not in ("released", None):
                 continue
+            raw_ver = it.get("version")
+            if not raw_ver:
+                parts = urn.split(":")
+                raw_ver = parts[6] if len(parts) > 6 and parts[0] == "urn" and parts[6].isdigit() else 0
             try:
-                ver = int(it.get("version") or Urn.parse(urn).version or 0)
+                ver = int(raw_ver)
             except (TypeError, ValueError, OverflowError):
                 ver = 0
             if model not in best or ver > best[model][0]:
                 best[model] = (ver, urn)
+        best_models: dict[str, str] = {}
         for model, (_, urn) in best.items():
+            best_models[model] = urn
             self._model_urn.setdefault(model, urn)
+        return best_models
 
 
 def _clean_translations(data: Any) -> dict[str, dict[str, str]]:
@@ -1034,20 +1179,31 @@ def _clean_translations(data: Any) -> dict[str, dict[str, str]]:
 
 
 def _index_doc(doc: Any) -> dict[str, Any] | None:
-    """A cached ``index.json`` as ``{"fetched_at": float, "instances": list}``, or None when it
+    """A cached ``index.json`` as ``{"fetched_at": float, "models"|"instances": ...}``, or None when it
     does not have that shape."""
-    if not isinstance(doc, dict) or not isinstance(doc.get("instances") or [], list):
+    if not isinstance(doc, dict):
         return None
     at = doc.get("fetched_at", 0)
     if isinstance(at, bool) or not isinstance(at, (int, float)) or not math.isfinite(at):
         return None
-    return {"fetched_at": float(at), "instances": doc.get("instances") or []}
+    if "models" in doc:
+        models = doc.get("models")
+        if models is None:
+            return {"fetched_at": float(at), "models": {}}
+        if isinstance(models, dict):
+            return {"fetched_at": float(at), "models": models}
+        return None
+    instances = doc.get("instances")
+    if instances is None:
+        return {"fetched_at": float(at), "instances": []}
+    if isinstance(instances, list):
+        return {"fetched_at": float(at), "instances": instances}
+    return None
 
 
 def _read_json(path: Path) -> Any:
     try:
-        with path.open("r", encoding="utf-8") as f:
-            return json.load(f)
+        return json.loads(path.read_bytes())
     except FileNotFoundError:
         return None
     except (OSError, ValueError):
@@ -1131,13 +1287,11 @@ _PLACEHOLDER_SPEC_PREFIXES = ("miot.ble", "miot.mesh", "xiaomi.pdid.", "xiaomi.b
 
 def spec_page_url(model: str | None = None, urn: str | None = None) -> str | None:
     """Public https://home.miot-spec.com/ reference URL for a MIoT model or URN."""
-    import urllib.parse
-
     m = (model or "").strip()
     low = m.lower()
     if m and "." in m and low != "xiaomi.unknown" and not low.startswith(_PLACEHOLDER_SPEC_PREFIXES):
-        return f"{SPEC_SITE_BASE}/spec/{urllib.parse.quote(m, safe='._-')}"
+        return f"{SPEC_SITE_BASE}/spec/{_url_quote(m, safe='._-')}"
     u = (urn or "").strip()
     if u.startswith("urn:"):
-        return f"{SPEC_SITE_BASE}/spec?type={urllib.parse.quote(u, safe=':._-')}"
+        return f"{SPEC_SITE_BASE}/spec?type={_url_quote(u, safe=':._-')}"
     return None

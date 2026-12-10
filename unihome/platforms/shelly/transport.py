@@ -15,6 +15,7 @@ from unihome.platforms._lan_common import (
     CODE_NO_DATA,
     BaseLanPlatformTransport,
     ManagedLanDevice,
+    make_lan_http_session,
     norm_mac_colon,
     norm_mac_compact,
 )
@@ -57,7 +58,7 @@ class ShellyTransport(BaseLanPlatformTransport):
             poll_interval=first.poll_interval if first is not None else 4.0,
             clock=clock,
         )
-        self._converter = C.ShellyConverter()
+        self._converter = C.CONVERTER
         self._external_session = session
         self._owned_session: aiohttp.ClientSession | None = None
         self._register_specs()
@@ -78,22 +79,22 @@ class ShellyTransport(BaseLanPlatformTransport):
             self._register_device(info, meta={"client": client, "config": cfg})
 
     def _register_specs(self) -> None:
-        self._register_spec(C.URN_PLUG, C.PLUG_SPEC_DOC, C.MODEL_PLUG)
-        self._register_spec(C.URN_LIGHT, C.LIGHT_SPEC_DOC, C.MODEL_LIGHT)
+        self._register_spec(C.URN_PLUG, C.get_plug_spec_doc, C.MODEL_PLUG)
+        self._register_spec(C.URN_LIGHT, C.get_light_spec_doc, C.MODEL_LIGHT)
 
     async def start(self) -> None:
-        self._register_specs()
         if self._external_session is None and self._owned_session is None and self._devices:
             max_timeout = max(
                 max(0.5, float(dev.meta["config"].timeout))
                 for dev in self._devices.values()
             )
-            self._owned_session = aiohttp.ClientSession(
-                timeout=aiohttp.ClientTimeout(total=max_timeout)
-            )
+            self._owned_session = make_lan_http_session(timeout=max_timeout)
             for dev in self._devices.values():
                 client: ShellyLanClient = dev.meta["client"]
-                if client._session is None or client._session.closed:
+                if client._owns_session and client._session is not None and not client._session.closed:
+                    with contextlib.suppress(Exception):
+                        await client._session.close()
+                if client._session is None or client._session.closed or client._owns_session:
                     client._session = self._owned_session
                     client._owns_session = False
         await super().start()
@@ -121,12 +122,15 @@ class ShellyTransport(BaseLanPlatformTransport):
 
         info = payload.get("info") if isinstance(payload.get("info"), dict) else {}
         status = payload.get("status") if isinstance(payload.get("status"), dict) else {}
+        extra = dev.info.extra
         raw_mac = str(info.get("mac") or "")
         if raw_mac:
-            dev.info.mac = norm_mac_colon(raw_mac)
-            dev.info.extra["mac"] = norm_mac_compact(raw_mac)
+            compact_mac = norm_mac_compact(raw_mac)
+            if extra.get("mac") != compact_mac:
+                dev.info.mac = norm_mac_colon(raw_mac)
+                extra["mac"] = compact_mac
         raw_name = str(info.get("name") or "")
-        if raw_name and not cfg.name:
+        if raw_name and not cfg.name and dev.info.name != raw_name:
             dev.info.name = raw_name
 
         kind = P.infer_shelly_kind(
@@ -136,21 +140,31 @@ class ShellyTransport(BaseLanPlatformTransport):
             status=status,
         )
         model, urn = C.model_for_kind(kind)
-        dev.info.model = model
-        dev.info.urn = urn
-        dev.info.extra.update(
-            {
-                "gen": int(payload.get("gen") or client.gen),
-                "kind": kind,
-                "device_id": str(info.get("device_id") or dev.info.extra.get("device_id") or ""),
-                "hw_model": str(info.get("model") or dev.info.extra.get("hw_model") or ""),
-                "app": str(info.get("app") or ""),
-                "fw_id": str(info.get("fw_id") or ""),
-            }
-        )
+        if dev.info.model != model:
+            dev.info.model = model
+            dev.info.urn = urn
 
-        prop_values, _ = self._converter.decode(payload, device=dev.info)
-        reported = {(pv.key.siid, pv.key.piid): pv.value for pv in prop_values}
+        gen_val = int(payload.get("gen") or client.gen)
+        dev_id = str(info.get("device_id") or extra.get("device_id") or "")
+        hw_model = str(info.get("model") or extra.get("hw_model") or "")
+        app_val = str(info.get("app") or "")
+        fw_id = str(info.get("fw_id") or "")
+        if (
+            extra.get("gen") != gen_val
+            or extra.get("kind") != kind
+            or extra.get("device_id") != dev_id
+            or extra.get("hw_model") != hw_model
+            or extra.get("app") != app_val
+            or extra.get("fw_id") != fw_id
+        ):
+            extra["gen"] = gen_val
+            extra["kind"] = kind
+            extra["device_id"] = dev_id
+            extra["hw_model"] = hw_model
+            extra["app"] = app_val
+            extra["fw_id"] = fw_id
+
+        reported = self._converter.decode_map(payload, device=dev.info)
         self._apply_reported(dev, reported)
 
     async def _write_props(

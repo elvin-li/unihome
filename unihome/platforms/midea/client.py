@@ -3,13 +3,11 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Iterable
-import contextlib
 from dataclasses import dataclass
-import socket
 from typing import Any
 
 from unihome.net.engine import configure_tcp_socket, safe_close_writer
-from unihome.platforms._lan_common import build_discovery_targets
+from unihome.platforms._lan_common import udp_broadcast_collect
 
 from . import converter as C
 from . import protocol as P
@@ -53,35 +51,23 @@ def _hex_or_bytes(value: str | bytes | None) -> bytes:
     return bytes.fromhex(text)
 
 
-class _MideaDiscoverProtocol(asyncio.DatagramProtocol):
-    """Collects Midea V2/V3 discovery datagrams sent from UDP 6445 / 20086."""
-
-    def __init__(self, targets: list[str]) -> None:
-        self._targets = targets
-        self._transport: asyncio.DatagramTransport | None = None
-        self.results: dict[tuple[str, int], dict[str, Any]] = {}
-
-    def connection_made(self, transport: asyncio.BaseTransport) -> None:
-        self._transport = transport  # type: ignore[assignment]
-        sock = transport.get_extra_info("socket")
-        if sock is not None:
-            with contextlib.suppress(OSError, AttributeError):
-                sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-        for target in self._targets:
-            for port in S.DISCOVERY_PORTS:
-                with contextlib.suppress(OSError):
-                    self._transport.sendto(S.DISCOVERY_MSG, (target, port))
-
-    def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
-        ip = addr[0]
+def _compat_endpoint_factory(fn: Callable[..., Any]) -> Callable[..., Any]:
+    async def _factory(
+        proto_factory: Any,
+        *,
+        local_addr: Any = None,
+        allow_broadcast: bool = True,
+    ) -> Any:
         try:
-            info = S.decode_discovery_response(data, ip=ip)
-        except S.MideaProtocolError:
-            return
-        self.results[(info["ip"], int(info["device_id"]))] = info
+            return await fn(
+                proto_factory,
+                local_addr=local_addr,
+                allow_broadcast=allow_broadcast,
+            )
+        except TypeError:
+            return await fn(proto_factory, local_addr=local_addr)
 
-    def error_received(self, exc: Exception) -> None:
-        _ = exc
+    return _factory
 
 
 async def async_discover_midea(
@@ -91,18 +77,33 @@ async def async_discover_midea(
     create_datagram_endpoint: Callable[..., Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Broadcast/unicast Midea ``DISCOVERY_MSG`` to UDP 6445 & 20086 and decode responses."""
-    targets = build_discovery_targets(hosts)
-    loop = asyncio.get_running_loop()
-    factory = create_datagram_endpoint or loop.create_datagram_endpoint
-    transport, proto = await factory(
-        lambda: _MideaDiscoverProtocol(targets),
-        local_addr=("0.0.0.0", 0),
+    ep_factory = (
+        _compat_endpoint_factory(create_datagram_endpoint)
+        if create_datagram_endpoint is not None
+        else None
     )
-    try:
-        await asyncio.sleep(max(0.01, float(timeout)))
-    finally:
-        transport.close()
-    return list(proto.results.values())
+    host_list = tuple(hosts)
+    per_port = await asyncio.gather(
+        *(
+            udp_broadcast_collect(
+                (S.DISCOVERY_MSG,),
+                port=port,
+                hosts=host_list,
+                timeout=timeout,
+                create_datagram_endpoint=ep_factory,
+            )
+            for port in S.DISCOVERY_PORTS
+        )
+    )
+    results: dict[tuple[str, int], dict[str, Any]] = {}
+    for replies in per_port:
+        for data, addr in replies:
+            try:
+                info = S.decode_discovery_response(data, ip=addr[0])
+            except S.MideaProtocolError:
+                continue
+            results[(info["ip"], int(info["device_id"]))] = info
+    return list(results.values())
 
 
 class MideaLanClient:

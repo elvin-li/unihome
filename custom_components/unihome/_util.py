@@ -10,7 +10,7 @@ import re
 from collections.abc import Callable, Iterator, Mapping
 from typing import Any
 
-from .const import LIVE_KEYS, merged_options
+from .const import DEFAULT_OPTIONS, LIVE_KEYS, merged_options
 
 _MISSING = object()
 _HEX_RE = re.compile(r"[^0-9a-f]")
@@ -24,6 +24,38 @@ def norm_host(raw: Any) -> str:
     """Normalize a hostname by stripping whitespace, trailing dots, and ``.local``/``.lan`` suffixes."""
     h = str(raw or "").strip().lower().rstrip(".")
     return _HOST_SUFFIX_RE.sub("", h)
+
+
+def norm_mac_hex(raw: Any) -> str:
+    """Return 12-char lowercase hex MAC if valid, else ``""``."""
+    h = _HEX_RE.sub("", str(raw or "").lower())
+    return h if len(h) == 12 else ""
+
+
+def valid_port(val: Any, default: int) -> int:
+    """Validate TCP/UDP port integer (rejecting booleans), returning *default* if invalid."""
+    if isinstance(val, bool):
+        return default
+    try:
+        p = int(val)
+    except (TypeError, ValueError):
+        return default
+    return p if 1 <= p <= 65535 else default
+
+
+def iter_pairs(raw: Any) -> Iterator[tuple[str, str]]:
+    """Yield trimmed ``(k, v)`` pairs from HA registry tuples/lists."""
+    for item in raw or ():
+        if isinstance(item, (tuple, list)) and len(item) >= 2:
+            yield str(item[0] or "").strip(), str(item[1] or "").strip()
+
+
+def enum_str(val: Any) -> str:
+    """Extract lowercase string value from an enum or scalar."""
+    if val is None:
+        return ""
+    raw = getattr(val, "value", val)
+    return str(raw).strip().lower()
 
 
 def norm_mac_colon(raw: str) -> str:
@@ -111,14 +143,27 @@ def stack_options(options: Any) -> dict[str, Any]:
 
 def update_entry_options(hass: Any, entry: Any, **updates: Any) -> dict[str, Any]:
     """Merge ``updates`` into ``entry.options`` via ``hass.config_entries.async_update_entry``."""
-    new_opts = {**dict(getattr(entry, "options", None) or {}), **updates}
-    hass.config_entries.async_update_entry(entry, options=new_opts)
+    cur = dict(getattr(entry, "options", None) or {})
+    new_opts = dict(cur)
+    for k, v in updates.items():
+        if k not in cur and k in DEFAULT_OPTIONS and v == DEFAULT_OPTIONS[k]:
+            continue
+        new_opts[k] = v
+    if new_opts != cur:
+        hass.config_entries.async_update_entry(entry, options=new_opts)
     return new_opts
 
 
 def _iter_registry_entries(reg: Any, attr: str) -> Iterator[Any]:
     collection = getattr(reg, attr, None)
     if collection is None:
+        return
+    if type(collection) is dict:
+        yield from collection.values()
+        return
+    data = getattr(collection, "data", None)
+    if isinstance(data, dict):
+        yield from data.values()
         return
     getter = getattr(reg, "async_get", None)
     for item in collection:
@@ -132,6 +177,17 @@ def _iter_registry_entries(reg: Any, attr: str) -> Iterator[Any]:
                 yield entry
         else:
             yield item
+
+
+def iter_area_entries(area_reg: Any) -> Iterator[Any]:
+    """Yield AreaEntry objects preferring HA ``async_list_areas()``."""
+    if area_reg is None:
+        return
+    list_fn = getattr(area_reg, "async_list_areas", None)
+    if callable(list_fn):
+        yield from list_fn()
+        return
+    yield from _iter_registry_entries(area_reg, "areas")
 
 
 def iter_device_entries(dev_reg: Any) -> Iterator[Any]:

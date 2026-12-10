@@ -11,7 +11,11 @@ from typing import Any
 import aiohttp
 
 from unihome.net.engine import configure_tcp_socket, safe_close_writer
-from unihome.platforms._lan_common import norm_mac_compact
+from unihome.platforms._lan_common import (
+    format_http_base_url,
+    make_lan_http_session,
+    norm_mac_compact,
+)
 
 from . import protocol as P
 
@@ -59,11 +63,13 @@ class TpLinkLanClient:
     """Async local LAN client for TP-Link Kasa (XOR TCP 9999) and Tapo (KLAP v2 HTTP)."""
 
     __slots__ = (
+        "_base",
         "_klap_lock",
         "_klap_session",
         "_open_connection",
         "_owns_session",
         "_session",
+        "_supports_emeter",
         "cfg",
         "device_id",
         "mac",
@@ -83,8 +89,10 @@ class TpLinkLanClient:
         self._open_connection = open_connection or asyncio.open_connection
         self._session = session
         self._owns_session = session is None
+        self._base = format_http_base_url(cfg.host, cfg.port)
         self._klap_session: P.KlapSession | None = None
         self._klap_lock = asyncio.Lock()
+        self._supports_emeter: bool | None = None
         self.sysinfo: dict[str, Any] = {}
         self.mac = norm_mac_compact(cfg.mac) if cfg.mac else ""
         self.device_id = cfg.device_id
@@ -103,15 +111,12 @@ class TpLinkLanClient:
         return "kasa"
 
     def _base_url(self) -> str:
-        host = self.cfg.host.strip()
-        if ":" in host and not host.startswith("["):
-            host = f"[{host}]"
-        return f"http://{host}:{self.cfg.port}"
+        return self._base
 
     def _is_bulb(self) -> bool:
         return P.is_bulb_sysinfo(self.sysinfo, model_hint=self.model or self.cfg.model)
 
-    async def _send_kasa(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+    async def _send_kasa_frame(self, frame: bytes) -> dict[str, Any]:
         reader, writer = await asyncio.wait_for(
             self._open_connection(self.cfg.host, self.cfg.port),
             timeout=self.cfg.timeout,
@@ -119,7 +124,6 @@ class TpLinkLanClient:
         try:
             if hasattr(writer, "get_extra_info"):
                 configure_tcp_socket(writer)
-            frame = P.pack_tcp_frame(P.encode_json_command(payload))
             writer.write(frame)
             await asyncio.wait_for(writer.drain(), timeout=self.cfg.timeout)
             raw = await asyncio.wait_for(
@@ -129,6 +133,9 @@ class TpLinkLanClient:
         finally:
             await safe_close_writer(writer, timeout=0.5)
         return P.decode_json_response(raw)
+
+    async def _send_kasa(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        return await self._send_kasa_frame(P.pack_tcp_frame(P.encode_json_command(payload)))
 
     async def _klap_handshake(self, session: aiohttp.ClientSession) -> P.KlapSession:
         auth_hash = P.klap_auth_hash(self.cfg.username, self.cfg.password)
@@ -183,8 +190,7 @@ class TpLinkLanClient:
 
     def _get_session(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
-            timeout = aiohttp.ClientTimeout(total=max(0.5, float(self.cfg.timeout)))
-            self._session = aiohttp.ClientSession(timeout=timeout)
+            self._session = make_lan_http_session(timeout=self.cfg.timeout)
             self._owns_session = True
         return self._session
 
@@ -236,50 +242,49 @@ class TpLinkLanClient:
                 self.name = nick
 
     async def _query_kasa_status(self) -> dict[str, Any]:
-        resp = await self._send_kasa({"system": {"get_sysinfo": {}}})
+        resp = await self._send_kasa_frame(P.GET_SYSINFO_FRAME)
         sys_sec = resp.get("system")
         sysinfo = sys_sec.get("get_sysinfo") if isinstance(sys_sec, Mapping) else None
         if not isinstance(sysinfo, Mapping):
             raise P.TpLinkProtocolError("missing system.get_sysinfo in Kasa response")
         _check_err_code(sysinfo, "get_sysinfo")
-        self.sysinfo = dict(sysinfo)
-        self._update_identity(sysinfo)
+        sysinfo_dict = sysinfo if isinstance(sysinfo, dict) else dict(sysinfo)
+        self.sysinfo = sysinfo_dict
+        self._update_identity(sysinfo_dict)
 
-        is_bulb = P.is_bulb_sysinfo(sysinfo, model_hint=self.cfg.model)
-        feature = str(sysinfo.get("feature") or "").upper()
+        is_bulb = P.is_bulb_sysinfo(sysinfo_dict, model_hint=self.cfg.model)
+        feature = str(sysinfo_dict.get("feature") or "").upper()
         has_emeter = "ENE" in feature
 
         light_state: dict[str, Any] = {}
         emeter: dict[str, Any] = {}
 
         if is_bulb:
-            raw_ls = sysinfo.get("light_state")
+            raw_ls = sysinfo_dict.get("light_state")
             if isinstance(raw_ls, Mapping):
-                light_state = dict(raw_ls)
+                light_state = raw_ls if isinstance(raw_ls, dict) else dict(raw_ls)
             else:
                 with contextlib.suppress(P.TpLinkProtocolError, OSError, TimeoutError):
-                    ls_resp = await self._send_kasa(
-                        {"smartlife.iot.smartbulb.lightingservice": {"get_light_state": {}}}
-                    )
+                    ls_resp = await self._send_kasa_frame(P.GET_LIGHT_STATE_FRAME)
                     ls_sec = ls_resp.get("smartlife.iot.smartbulb.lightingservice", {})
                     if isinstance(ls_sec, Mapping) and isinstance(ls_sec.get("get_light_state"), Mapping):
                         gt = ls_sec["get_light_state"]
                         if gt.get("err_code", 0) == 0:
-                            light_state = dict(gt)
+                            light_state = gt if isinstance(gt, dict) else dict(gt)
         elif has_emeter:
             with contextlib.suppress(P.TpLinkProtocolError, OSError, TimeoutError):
-                em_resp = await self._send_kasa({"emeter": {"get_realtime": {}}})
+                em_resp = await self._send_kasa_frame(P.GET_EMETER_FRAME)
                 em_sec = em_resp.get("emeter")
                 if isinstance(em_sec, Mapping) and isinstance(em_sec.get("get_realtime"), Mapping):
                     rt = em_sec["get_realtime"]
                     if rt.get("err_code", 0) == 0:
-                        emeter = dict(rt)
+                        emeter = rt if isinstance(rt, dict) else dict(rt)
 
         return {
             "protocol": "kasa",
             "is_bulb": is_bulb,
             "has_emeter": has_emeter or bool(emeter),
-            "sysinfo": dict(sysinfo),
+            "sysinfo": sysinfo_dict,
             "emeter": emeter,
             "light_state": light_state,
         }
@@ -289,25 +294,36 @@ class TpLinkLanClient:
         info = resp.get("result")
         if not isinstance(info, Mapping):
             raise P.TpLinkProtocolError("missing result in Tapo get_device_info response")
-        self.sysinfo = dict(info)
-        self._update_identity(info)
+        info_dict = info if isinstance(info, dict) else dict(info)
+        self.sysinfo = info_dict
+        self._update_identity(info_dict)
 
-        is_bulb = P.is_bulb_sysinfo(info, model_hint=self.cfg.model)
+        is_bulb = P.is_bulb_sysinfo(info_dict, model_hint=self.cfg.model)
         emeter: dict[str, Any] = {}
-        if not is_bulb:
-            with contextlib.suppress(P.TpLinkProtocolError, OSError, TimeoutError, aiohttp.ClientError):
+        if not is_bulb and self._supports_emeter is not False:
+            try:
                 em_resp = await self._send_klap({"method": "get_energy_usage"})
+            except P.TpLinkAuthError:
+                pass
+            except P.TpLinkProtocolError:
+                self._supports_emeter = False
+            except (OSError, TimeoutError, aiohttp.ClientError):
+                pass
+            else:
                 res = em_resp.get("result")
                 if isinstance(res, Mapping):
-                    emeter = dict(res)
+                    self._supports_emeter = True
+                    emeter = res if isinstance(res, dict) else dict(res)
+                else:
+                    self._supports_emeter = False
 
         return {
             "protocol": "klap",
             "is_bulb": is_bulb,
             "has_emeter": bool(emeter),
-            "sysinfo": dict(info),
+            "sysinfo": info_dict,
             "emeter": emeter,
-            "light_state": dict(info) if is_bulb else {},
+            "light_state": info_dict if is_bulb else {},
         }
 
     async def query_status(self) -> dict[str, Any]:

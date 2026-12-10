@@ -11,6 +11,9 @@ AlexxIT/XiaomiGateway3; the code here is original to UniHome.
 """
 from __future__ import annotations
 
-from . import ble, catalog, semantics, zigbee
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from . import ble, catalog, semantics, zigbee
 
 __all__ = ["ble", "catalog", "semantics", "zigbee"]

@@ -12,14 +12,25 @@ import math
 import os
 from pathlib import Path
 import re
+import stat
 import time
 from types import MappingProxyType
 from typing import Any
+
+from unihome.ble.ad import (
+    Advertisement,
+    _uuid_to_u16,
+    has_relevant_ble_ad,
+    mac_from_int,
+    parse_ad_structures,
+)
 
 _LOG = logging.getLogger(__name__)
 
 DEFAULT_IDLE_TTL_S = 120.0
 CONNECT_TIMEOUT_S = 10.0
+_MAX_YAML_BYTES = 512 * 1024
+_UNSET = object()
 
 SWITCH_ALLOWED: tuple[str, ...] = ("A1.开关",)
 _BLOCKED_SWITCH_TOKENS: tuple[str, ...] = (
@@ -79,13 +90,27 @@ _API_KEY_RE = re.compile(r"^\s*key:\s*[\"']?([^\"'\s#]+)[\"']?")
 
 def is_fake_ip(value: str) -> bool:
     """Return True if *value* falls inside proxy/TUN reserved fake-IP ranges."""
+    s = value.strip()
+    if not s or s.endswith(".local") or (":" not in s and (not s[0].isdigit() or "." not in s)):
+        return False
     try:
-        addr = ipaddress.ip_address(value.strip())
+        addr = ipaddress.ip_address(s)
     except ValueError:
         return False
     if addr.version == 4:
         return addr in _FAKE_NET_V4
     return addr in _FAKE_NET_V6
+
+
+def _fast_int(val: Any, default: int) -> int:
+    if type(val) is int:
+        return val
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return default
 
 
 def _strip_quotes(raw: str) -> str:
@@ -97,53 +122,60 @@ def _strip_quotes(raw: str) -> str:
 
 def parse_esphome_yaml(path: Path) -> EspHomeNodeSpec | None:
     """Parse lightweight node metadata from an ESPHome YAML file without full YAML loading."""
-    if not path.is_file() or path.name.startswith("."):
+    if path.name.startswith("."):
         return None
     try:
-        text = path.read_text(encoding="utf-8", errors="ignore")
+        st = path.stat()
+        if not stat.S_ISREG(st.st_mode) or st.st_size > _MAX_YAML_BYTES:
+            return None
+        subs: dict[str, str] = {}
+        in_subs = False
+        in_api = False
+        in_encryption = False
+        port = 6053
+        use_address = ""
+        api_key = ""
+        total_chars = 0
+
+        with path.open("r", encoding="utf-8", errors="ignore") as fh:
+            for raw_line in fh:
+                total_chars += len(raw_line)
+                if total_chars > _MAX_YAML_BYTES:
+                    return None
+                line = raw_line.rstrip("\r\n")
+                stripped = line.strip()
+                if not stripped or stripped.startswith("#"):
+                    continue
+                indent = len(line) - len(line.lstrip(" "))
+                if indent == 0:
+                    in_subs = stripped == "substitutions:"
+                    in_api = stripped == "api:"
+                    in_encryption = False
+                    continue
+                if in_subs:
+                    m = _SUBST_KEY_RE.match(line)
+                    if m:
+                        subs[m.group(1)] = _strip_quotes(m.group(2))
+                    continue
+                if in_api:
+                    if stripped == "encryption:":
+                        in_encryption = True
+                        continue
+                    if indent <= 2:
+                        in_encryption = False
+                    pm = _PORT_RE.match(line)
+                    if pm:
+                        port = int(pm.group(1))
+                    elif in_encryption:
+                        km = _API_KEY_RE.match(line)
+                        if km and not km.group(1).startswith("!secret"):
+                            api_key = km.group(1)
+                    continue
+                hm = _HOST_RE.match(line)
+                if hm and not use_address:
+                    use_address = hm.group(1)
     except OSError:
         return None
-
-    subs: dict[str, str] = {}
-    in_subs = False
-    in_api = False
-    in_encryption = False
-    port = 6053
-    use_address = ""
-    api_key = ""
-
-    for line in text.splitlines():
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        indent = len(line) - len(line.lstrip(" "))
-        if indent == 0:
-            in_subs = stripped == "substitutions:"
-            in_api = stripped == "api:"
-            in_encryption = False
-            continue
-        if in_subs:
-            m = _SUBST_KEY_RE.match(line)
-            if m:
-                subs[m.group(1)] = _strip_quotes(m.group(2))
-            continue
-        if in_api:
-            if stripped == "encryption:":
-                in_encryption = True
-                continue
-            if indent <= 2:
-                in_encryption = False
-            pm = _PORT_RE.match(line)
-            if pm:
-                port = int(pm.group(1))
-            elif in_encryption:
-                km = _API_KEY_RE.match(line)
-                if km and not km.group(1).startswith("!secret"):
-                    api_key = km.group(1)
-            continue
-        hm = _HOST_RE.match(line)
-        if hm and not use_address:
-            use_address = hm.group(1)
 
     name = subs.get("node_name") or path.stem
     friendly = subs.get("node_name_friendly") or name
@@ -225,10 +257,21 @@ class _NodeRuntime:
     supports_mesh_service: bool = False
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     connected_event: asyncio.Event = field(default_factory=asyncio.Event)
+    _by_name: dict[str, int] = field(default_factory=dict)
+    _by_name_keys: set[int] | None = None
 
 
 class _SimpleReconnectLoop:
     """Lightweight fallback reconnect runner backed by `ReconnectingRunner`."""
+
+    __slots__ = (
+        "_client",
+        "_on_connect",
+        "_on_connect_error",
+        "_on_disconnect",
+        "_retry_delay_s",
+        "_runner",
+    )
 
     def __init__(
         self,
@@ -310,6 +353,9 @@ class EspHomeManager:
         self._state_listeners: set[Callable[[str, int, Any], Any]] = set()
         self._node_listeners: set[Callable[[str, bool], Any]] = set()
         self._ble_adv_listeners: set[Callable[[Any], Any]] = set()
+        self._state_listeners_snap: tuple[Callable[[str, int, Any], Any], ...] = ()
+        self._node_listeners_snap: tuple[Callable[[str, bool], Any], ...] = ()
+        self._ble_adv_listeners_snap: tuple[Callable[[Any], Any], ...] = ()
 
     @property
     def idle_ttl_s(self) -> float:
@@ -344,20 +390,38 @@ class EspHomeManager:
     def add_ble_adv_listener(self, cb: Callable[[Any], Any]) -> Callable[[], None]:
         """Register an additional listener receiving parsed BLE ``Advertisement`` frames."""
         self._ble_adv_listeners.add(cb)
+        self._ble_adv_listeners_snap = tuple(self._ble_adv_listeners)
         for node_id, rt in list(self._nodes.items()):
             if rt.connected and rt.client is not None and rt.ble_unsub is None:
                 self._subscribe_ble_proxy(node_id, rt, rt.client)
-        return lambda: self._ble_adv_listeners.discard(cb)
+
+        def _unsub() -> None:
+            self._ble_adv_listeners.discard(cb)
+            self._ble_adv_listeners_snap = tuple(self._ble_adv_listeners)
+
+        return _unsub
 
     def add_state_listener(self, cb: Callable[[str, int, Any], Any]) -> Callable[[], None]:
         """Register callback(node_id, key, raw_state) invoked on incoming ESPHome frames."""
         self._state_listeners.add(cb)
-        return lambda: self._state_listeners.discard(cb)
+        self._state_listeners_snap = tuple(self._state_listeners)
+
+        def _unsub() -> None:
+            self._state_listeners.discard(cb)
+            self._state_listeners_snap = tuple(self._state_listeners)
+
+        return _unsub
 
     def add_node_listener(self, cb: Callable[[str, bool], Any]) -> Callable[[], None]:
         """Register callback(node_id, connected) invoked when a node connects or disconnects."""
         self._node_listeners.add(cb)
-        return lambda: self._node_listeners.discard(cb)
+        self._node_listeners_snap = tuple(self._node_listeners)
+
+        def _unsub() -> None:
+            self._node_listeners.discard(cb)
+            self._node_listeners_snap = tuple(self._node_listeners)
+
+        return _unsub
 
     def _spawn_bg(self, coro: Any, *, label: str = "esphome_bg") -> None:
         try:
@@ -394,7 +458,7 @@ class EspHomeManager:
                 ble_conn_unsub()
 
     def _emit_state(self, node_id: str, key: int, state: Any) -> None:
-        for cb in list(self._state_listeners):
+        for cb in self._state_listeners_snap:
             try:
                 res = cb(node_id, key, state)
                 if asyncio.iscoroutine(res):
@@ -403,7 +467,7 @@ class EspHomeManager:
                 _LOG.debug("esphome state listener error for %s/%s: %s", node_id, key, err)
 
     def _emit_node(self, node_id: str, connected: bool) -> None:
-        for cb in list(self._node_listeners):
+        for cb in self._node_listeners_snap:
             try:
                 res = cb(node_id, connected)
                 if asyncio.iscoroutine(res):
@@ -481,6 +545,32 @@ class EspHomeManager:
         """Return discovered ESPHome user services keyed by service name."""
         rt = self._nodes.get(node_id)
         return dict(rt.services) if rt is not None else {}
+
+    def has_service(self, node_id: str, service_name: str) -> bool:
+        """Return True when *service_name* is registered on *node_id* in O(1) without copying."""
+        rt = self._nodes.get(node_id)
+        return bool(rt is not None and service_name in rt.services)
+
+    def ble_feature_flags(self, node_id: str) -> int:
+        """Return Bluetooth proxy feature flags for *node_id* in O(1) without allocating."""
+        rt = self._nodes.get(node_id)
+        if rt is None:
+            return 0
+        return int(rt.device_info.get("bluetooth_proxy_feature_flags") or 0)
+
+    def ble_connections_free(self, node_id: str) -> int:
+        """Return available BLE proxy connection slots for *node_id* in O(1) without allocating."""
+        rt = self._nodes.get(node_id)
+        if rt is None:
+            return 0
+        if rt.ble_slots_free > 0:
+            return rt.ble_slots_free
+        client = rt.client if rt.connected else None
+        if client is not None and hasattr(client, "connections_free"):
+            with contextlib.suppress(TypeError, ValueError):
+                return int(client.connections_free or 0)
+        flags = int(rt.device_info.get("bluetooth_proxy_feature_flags") or 0)
+        return 1 if (flags & 0x02) and rt.ble_slots_limit == 0 else 0
 
     def node_health(self, node_id: str) -> dict[str, Any]:
         """Return Bluetooth proxy and connection health telemetry for *node_id*."""
@@ -582,6 +672,8 @@ class EspHomeManager:
                 "entity_category": getattr(info, "entity_category", 0),
                 "device_class": str(getattr(info, "device_class", "") or ""),
             }
+        rt._by_name = {meta["name"]: key for key, meta in rt.entities.items()}
+        rt._by_name_keys = set(rt.entities)
 
         def _on_state(state: Any) -> None:
             key = getattr(state, "key", None)
@@ -642,39 +734,24 @@ class EspHomeManager:
     def _subscribe_ble_proxy(self, node_id: str, rt: _NodeRuntime, client: Any) -> None:
         if rt.spec.official_active:
             return
-        if (self._ble_adv_callback is None and not self._ble_adv_listeners) or rt.ble_unsub is not None:
+        if (self._ble_adv_callback is None and not self._ble_adv_listeners_snap) or rt.ble_unsub is not None:
             return
         proxy_flags = int(rt.device_info.get("bluetooth_proxy_feature_flags") or 0)
         if proxy_flags <= 0:
             return
-        from unihome.ble.ad import (
-            Advertisement,
-            _uuid_to_u16,
-            has_relevant_ble_ad,
-            mac_from_int,
-            parse_ad_structures,
-        )
-
-        def _safe_int(val: Any, default: int) -> int:
-            if val is None or isinstance(val, bool):
-                return default
-            try:
-                return int(val)
-            except (TypeError, ValueError):
-                return default
 
         def _emit_ble_adv(adv: Advertisement) -> None:
             cb_ble = self._ble_adv_callback
             if cb_ble is not None:
                 cb_ble(adv)
-            for listener in list(self._ble_adv_listeners):
+            for listener in self._ble_adv_listeners_snap:
                 try:
                     listener(adv)
                 except Exception as err:
                     _LOG.debug("ble adv listener error for %s: %s", node_id, err)
 
         def _on_ble_raw(resp: Any) -> None:
-            if self._ble_adv_callback is None and not self._ble_adv_listeners:
+            if self._ble_adv_callback is None and not self._ble_adv_listeners_snap:
                 return
             now = time.monotonic()
             t_raw = self._tracked_addrs
@@ -687,14 +764,14 @@ class EspHomeManager:
                     continue
                 raw_data = getattr(item, "data", None)
                 try:
-                    addr_int = addr if (isinstance(addr, int) and not isinstance(addr, bool)) else None
+                    addr_int = addr if type(addr) is int else None
                     if tracked is not None and raw_data is not None:
                         is_tracked = addr_int is not None and addr_int in tracked
                         if not is_tracked and not has_relevant_ble_ad(raw_data):
                             continue
                     mac = addr if isinstance(addr, str) else mac_from_int(int(addr))
-                    rssi = _safe_int(getattr(item, "rssi", -75), -75)
-                    atype = _safe_int(getattr(item, "address_type", 0), 0)
+                    rssi = _fast_int(getattr(item, "rssi", -75), -75)
+                    atype = _fast_int(getattr(item, "address_type", 0), 0)
                     if raw_data is not None:
                         adv = parse_ad_structures(
                             mac,
@@ -752,86 +829,97 @@ class EspHomeManager:
             except Exception as err:
                 _LOG.debug("subscribe_bluetooth_le_advertisements failed for %s: %s", node_id, err)
 
+    @staticmethod
+    def _resolve_reconnect_logic_cls() -> Any:
+        try:
+            from aioesphomeapi import ReconnectLogic as _RL  # type: ignore[import-not-found]
+
+            return _RL
+        except ImportError:
+            return None
+
+    async def _start_node_persistent(
+        self,
+        node_id: str,
+        rt: _NodeRuntime,
+        *,
+        reconnect_cls: Any = _UNSET,
+    ) -> bool:
+        if rt.spec.official_active or rt.reconnect_logic is not None:
+            return False
+        if is_fake_ip(rt.spec.host):
+            rt.last_error = f"fake_ip_rejected:{rt.spec.host}"
+            return False
+        rl_cls = self._resolve_reconnect_logic_cls() if reconnect_cls is _UNSET else reconnect_cls
+        client = self._resolve_client(rt.spec)
+
+        async def _on_connect(_nid: str = node_id, _rt: _NodeRuntime = rt, _cli: Any = client) -> None:
+            async with _rt.lock:
+                try:
+                    await self._populate_runtime(_nid, _rt, _cli)
+                except Exception as err:
+                    _rt.last_error = str(err)
+                    _rt.connected = False
+                    _rt.connected_event.clear()
+                    _LOG.debug("esphome %s populate failed on connect (%s): %s", _nid, type(err).__name__, err)
+                    self._emit_node(_nid, False)
+                    with contextlib.suppress(Exception):
+                        await _cli.disconnect()
+                    return
+            self._emit_node(_nid, True)
+
+        async def _on_disconnect(_expected: bool, _nid: str = node_id, _rt: _NodeRuntime = rt) -> None:
+            self._clear_unsubs(_rt)
+            _rt.connected = False
+            _rt.connected_event.clear()
+            self._emit_node(_nid, False)
+
+        async def _on_connect_error(err: Exception, _nid: str = node_id, _rt: _NodeRuntime = rt) -> None:
+            self._clear_unsubs(_rt)
+            _rt.last_error = str(err)
+            _rt.connected = False
+            _rt.connected_event.clear()
+            self._emit_node(_nid, False)
+
+        if rl_cls is not None and hasattr(client, "zeroconf_manager"):
+            rl = rl_cls(
+                client=client,
+                on_connect=_on_connect,
+                on_disconnect=_on_disconnect,
+                zeroconf_instance=self._zeroconf_instance,
+                name=rt.spec.name or rt.spec.node_id,
+                on_connect_error=_on_connect_error,
+            )
+        else:
+            rl = _SimpleReconnectLoop(
+                client=client,
+                on_connect=_on_connect,
+                on_disconnect=_on_disconnect,
+                on_connect_error=_on_connect_error,
+                retry_delay_s=self._reconnect_retry_s,
+            )
+        rt.client = client
+        rt.reconnect_logic = rl
+        try:
+            await rl.start()
+        except Exception:
+            rt.reconnect_logic = None
+            rt.client = None
+            rt.connected = False
+            with contextlib.suppress(Exception):
+                await client.disconnect()
+            raise
+        return True
+
     async def start_persistent(self) -> list[str]:
         """Start persistent ReconnectLogic tasks for all configured non-fake nodes."""
         if not self._persistent:
             return []
         started: list[str] = []
-        ReconnectLogic = None
-        try:
-            from aioesphomeapi import ReconnectLogic as _RL  # type: ignore[import-not-found]
-
-            ReconnectLogic = _RL
-        except ImportError:
-            ReconnectLogic = None
-
+        rl_cls = self._resolve_reconnect_logic_cls()
         for node_id, rt in list(self._nodes.items()):
-            if rt.spec.official_active:
-                continue
-            if rt.reconnect_logic is not None:
-                continue
-            if is_fake_ip(rt.spec.host):
-                rt.last_error = f"fake_ip_rejected:{rt.spec.host}"
-                continue
-            client = self._resolve_client(rt.spec)
-
-            async def _on_connect(_nid: str = node_id, _rt: _NodeRuntime = rt, _cli: Any = client) -> None:
-                async with _rt.lock:
-                    try:
-                        await self._populate_runtime(_nid, _rt, _cli)
-                    except Exception as err:
-                        _rt.last_error = str(err)
-                        _rt.connected = False
-                        _rt.connected_event.clear()
-                        _LOG.debug("esphome %s populate failed on connect (%s): %s", _nid, type(err).__name__, err)
-                        self._emit_node(_nid, False)
-                        with contextlib.suppress(Exception):
-                            await _cli.disconnect()
-                        return
-                self._emit_node(_nid, True)
-
-            async def _on_disconnect(_expected: bool, _nid: str = node_id, _rt: _NodeRuntime = rt) -> None:
-                self._clear_unsubs(_rt)
-                _rt.connected = False
-                _rt.connected_event.clear()
-                self._emit_node(_nid, False)
-
-            async def _on_connect_error(err: Exception, _nid: str = node_id, _rt: _NodeRuntime = rt) -> None:
-                self._clear_unsubs(_rt)
-                _rt.last_error = str(err)
-                _rt.connected = False
-                _rt.connected_event.clear()
-                self._emit_node(_nid, False)
-
-            if ReconnectLogic is not None and hasattr(client, "zeroconf_manager"):
-                rl = ReconnectLogic(
-                    client=client,
-                    on_connect=_on_connect,
-                    on_disconnect=_on_disconnect,
-                    zeroconf_instance=self._zeroconf_instance,
-                    name=rt.spec.name or rt.spec.node_id,
-                    on_connect_error=_on_connect_error,
-                )
-            else:
-                rl = _SimpleReconnectLoop(
-                    client=client,
-                    on_connect=_on_connect,
-                    on_disconnect=_on_disconnect,
-                    on_connect_error=_on_connect_error,
-                    retry_delay_s=self._reconnect_retry_s,
-                )
-            rt.client = client
-            rt.reconnect_logic = rl
-            try:
-                await rl.start()
-            except Exception:
-                rt.reconnect_logic = None
-                rt.client = None
-                rt.connected = False
-                with contextlib.suppress(Exception):
-                    await client.disconnect()
-                raise
-            started.append(node_id)
+            if await self._start_node_persistent(node_id, rt, reconnect_cls=rl_cls):
+                started.append(node_id)
         return started
 
     async def connect(self, node_id: str) -> dict[str, Any]:
@@ -851,8 +939,15 @@ class EspHomeManager:
                     await rl.stop()
             if self._persistent:
                 rt.connected_event.clear()
-                started = await self.start_persistent()
-                if rt.reconnect_logic is not None and node_id in started:
+                if (
+                    "start_persistent" in self.__dict__
+                    or type(self).start_persistent is not EspHomeManager.start_persistent
+                ):
+                    started = await self.start_persistent()
+                    ok = rt.reconnect_logic is not None and node_id in started
+                else:
+                    ok = await self._start_node_persistent(node_id, rt)
+                if ok:
                     with contextlib.suppress(TimeoutError):
                         await asyncio.wait_for(
                             rt.connected_event.wait(),
@@ -938,14 +1033,12 @@ class EspHomeManager:
         rt = self._nodes[node_id]
         async with rt.lock:
             rt.last_active = time.monotonic()
-            target_key = next(
-                (
-                    k
-                    for k, meta in rt.entities.items()
-                    if meta.get("name") == entity_name or meta.get("object_id") == entity_name
-                ),
-                None,
-            )
+            target_key = self._entities_by_name(rt).get(entity_name)
+            if target_key is None:
+                target_key = next(
+                    (k for k, meta in rt.entities.items() if meta.get("object_id") == entity_name),
+                    None,
+                )
             target_meta = rt.entities.get(target_key) if target_key is not None else None
             if not _is_switch_allowed(entity_name, target_meta):
                 raise PermissionError(f"switch_not_allowed:{entity_name}")
@@ -1074,12 +1167,19 @@ class EspHomeManager:
             await asyncio.gather(*pending, return_exceptions=True)
         self._bg_tasks.clear()
 
+    @staticmethod
+    def _entities_by_name(rt: _NodeRuntime) -> dict[str, int]:
+        if rt._by_name_keys is None or rt._by_name_keys != rt.entities.keys():
+            rt._by_name = {meta["name"]: key for key, meta in rt.entities.items()}
+            rt._by_name_keys = set(rt.entities)
+        return rt._by_name
+
     def snapshot_node(self, node_id: str) -> dict[str, Any]:
         """Return JSON-serializable status & curated metrics for *node_id*."""
         rt = self._nodes[node_id]
         metrics: dict[str, Any] = {}
         switches: list[dict[str, Any]] = []
-        by_name = {meta["name"]: key for key, meta in rt.entities.items()}
+        by_name = self._entities_by_name(rt)
 
         for raw_name, metric_key, unit, precision in ESP_FIELDS:
             key = by_name.get(raw_name)

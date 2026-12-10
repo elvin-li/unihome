@@ -147,13 +147,18 @@ class AdaptivePoller:
                 stagger = random.uniform(0.0, min(self.min_interval, 5.0))
                 if stagger > 0:
                     with contextlib.suppress(TimeoutError):
-                        await asyncio.wait_for(wake.wait(), stagger)
+                        async with asyncio.timeout(stagger):
+                            await wake.wait()
                     wake.clear()
                     if did not in self._keys:
                         return
+            can_reach = getattr(self.transport, "can_reach", None)
             while did in self._keys:
                 try:
-                    if did in self._forced or not self.pushed(did):
+                    if callable(can_reach) and not can_reach(did):
+                        self._forced.discard(did)
+                        self._interval[did] = self.max_interval
+                    elif did in self._forced or not self.pushed(did):
                         self._forced.discard(did)
                         await self.poll_once(did)
                     else:
@@ -172,8 +177,11 @@ class AdaptivePoller:
                 delay = self._interval.get(did, self.min_interval)
                 if self.min_interval >= 0.5:
                     delay = delay * (0.9 + 0.2 * random.random())
+                if delay >= 30.0:
+                    delay = float(round(delay))
                 with contextlib.suppress(TimeoutError):
-                    await asyncio.wait_for(wake.wait(), delay)
+                    async with asyncio.timeout(delay):
+                        await wake.wait()
                 wake.clear()
         finally:
             if me is not None and self._tasks.get(did) is me:

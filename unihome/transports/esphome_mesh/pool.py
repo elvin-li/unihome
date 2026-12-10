@@ -15,6 +15,7 @@ from typing import Any
 from unihome.ble import mesh as meshmod
 from unihome.ble.ad import Advertisement
 from unihome.ble.adapter import BleAdapter
+from unihome.ble.mibeacon import mac_to_bytes
 from unihome.core.types import TransportKind
 from unihome.net.backoff import Backoff, after_session
 from unihome.net.engine import finish_cleanup
@@ -42,6 +43,7 @@ ROAM_RSSI_DELTA_DB = 6
 ROAM_COOLDOWN_S = 30.0
 _MAX_CANDIDATES = 256
 _MAX_BACKOFF_ENTRIES = 256
+_MAX_PROXY_TRACKERS = 256
 _MAX_GATT_HANDLE_CACHE = 64
 _MAX_HEALTH_SEEDS = 64
 _GATT_SAR_PACE_S = 0.012
@@ -175,10 +177,7 @@ class ProxyHealth:
 
 
 def _mac_to_int(mac: str) -> int:
-    clean = mac.strip().replace(":", "").replace("-", "")
-    if len(clean) != 12:
-        raise ValueError(f"invalid MAC address: {mac!r}")
-    return int(clean, 16)
+    return int.from_bytes(mac_to_bytes(mac), "big")
 
 
 async def _write_gatt_chunks_paced(
@@ -238,6 +237,10 @@ class _NearbyProxy:
     rssi: int
     last_seen: float
     service_data: bytes
+    cached_nid: bytes = b""
+    cached_dev_count: int = -1
+    cached_matched: bool = False
+    cached_matched_addr: int | None = None
 
 
 @dataclass(slots=True)
@@ -258,6 +261,15 @@ class ActiveGattSession:
 class SharedProxyAdapter:
     """Socket-sharing adapter reusing an existing ``EspHomeManager`` node connection."""
 
+    __slots__ = (
+        "_conn_unsubs",
+        "_mgr",
+        "_notify_unsubs",
+        "_on_gatt_notify",
+        "name",
+        "rtt_ms",
+    )
+
     def __init__(self, manager: Any, node_id: str, on_gatt_notify: Callable[[str, int, int, bytes], None]) -> None:
         self._mgr = manager
         self.name = node_id
@@ -276,6 +288,9 @@ class SharedProxyAdapter:
 
     @property
     def connections_free(self) -> int:
+        fn = getattr(self._mgr, "ble_connections_free", None)
+        if callable(fn):
+            return int(fn(self.name))
         health = self._mgr.node_health(self.name)
         free = int(health.get("ble_slots_free") or 0)
         if free > 0:
@@ -291,12 +306,19 @@ class SharedProxyAdapter:
         client = self._client
         if client is not None and hasattr(client, "supports_remote_caching"):
             return bool(client.supports_remote_caching)
+        fn = getattr(self._mgr, "ble_feature_flags", None)
+        if callable(fn):
+            flags = int(fn(self.name))
+            return bool(flags & BLE_PROXY_FEATURE_REMOTE_CACHING) if flags else True
         health = self._mgr.node_health(self.name)
         flags = int(health.get("bluetooth_proxy_feature_flags") or 0)
         return bool(flags & BLE_PROXY_FEATURE_REMOTE_CACHING) if flags else True
 
     @property
     def supports_adv_tx(self) -> bool:
+        fn = getattr(self._mgr, "has_service", None)
+        if callable(fn):
+            return bool(fn(self.name, "send_mesh_pdu"))
         health = self._mgr.node_health(self.name)
         if health.get("supports_mesh_service"):
             return True
@@ -494,6 +516,9 @@ class EspHomeProxyPool:
         self._bg_tasks: set[asyncio.Task[Any]] = set()
         self._running = False
         self._mgr_unsubs: list[Callable[[], None]] = []
+        self._attached_managers: list[Any] = []
+        self._tracked_addr_cache_key: tuple[int, int, int, int] | None = None
+        self._tracked_addr_cache_val: frozenset[int] = frozenset()
         self._mesh_unsub: Callable[[], None] | None = None
         self._adv_unsub: Callable[[], None] | None = None
         self._in_adapter_forward = False
@@ -506,13 +531,53 @@ class EspHomeProxyPool:
         if self._mesh_unsub is None:
             self._mesh_unsub = self.adapter.add_mesh_listener(self._on_decoded_mesh_message)
 
+    def _tracked_addr_ints(self) -> frozenset[int]:
+        keys_obj = getattr(self.adapter, "keys", None)
+        by_mac = getattr(keys_obj, "_by_mac", None)
+        devs_obj = getattr(self.adapter, "_devs", None)
+        st_devs = self.state.devices
+        st_rev = getattr(self.state, "_rev", len(st_devs))
+        cache_key = (
+            id(by_mac) if isinstance(by_mac, Mapping) else 0,
+            len(by_mac) if isinstance(by_mac, Mapping) else 0,
+            len(devs_obj) if isinstance(devs_obj, Mapping) else 0,
+            st_rev,
+        )
+        if cache_key == self._tracked_addr_cache_key:
+            return self._tracked_addr_cache_val
+        addrs: set[int] = set()
+        if isinstance(by_mac, Mapping):
+            for mac in by_mac:
+                if mac:
+                    with contextlib.suppress(ValueError):
+                        addrs.add(_mac_to_int(mac))
+        if isinstance(devs_obj, Mapping):
+            for mac in devs_obj:
+                if mac:
+                    with contextlib.suppress(ValueError):
+                        addrs.add(_mac_to_int(mac))
+        for dev in st_devs.values():
+            if dev.mac:
+                with contextlib.suppress(ValueError):
+                    addrs.add(_mac_to_int(dev.mac))
+        frozen = frozenset(addrs)
+        self._tracked_addr_cache_key = cache_key
+        self._tracked_addr_cache_val = frozen
+        return frozen
+
     def _on_adapter_adv(self, adv: Advertisement) -> None:
-        if not self._in_adapter_forward and adv.mesh_proxy:
-            self.ingest_advertisement(
-                adv,
-                proxy_key=adv.source_node,
-                forward_to_adapter=False,
-            )
+        if self._in_adapter_forward or not adv.mesh_proxy:
+            return
+        if adv.source_node in self._shared_nodes and any(
+            getattr(mgr, "_ble_adv_callback", None) == self.adapter.ingest_advertisement
+            for mgr in self._attached_managers
+        ):
+            return
+        self.ingest_advertisement(
+            adv,
+            proxy_key=adv.source_node,
+            forward_to_adapter=False,
+        )
 
     def _on_decoded_mesh_message(self, msg: meshmod.MeshMessage, _source_node: str) -> None:
         self.correlator.resolve(msg)
@@ -537,6 +602,11 @@ class EspHomeProxyPool:
     def _breaker_for(self, proxy_key: str) -> ProxyCircuitBreaker:
         br = self._breakers.get(proxy_key)
         if br is None:
+            if len(self._breakers) >= _MAX_PROXY_TRACKERS:
+                evict = next((k for k in self._breakers if k not in self._clients and k not in self._configs), None)
+                if evict is None:
+                    evict = next(iter(self._breakers))
+                self._breakers.pop(evict, None)
             br = ProxyCircuitBreaker()
             self._breakers[proxy_key] = br
         return br
@@ -544,6 +614,11 @@ class EspHomeProxyPool:
     def _health_for(self, proxy_key: str) -> ProxyHealth:
         h = self._health.get(proxy_key)
         if h is None:
+            if len(self._health) >= _MAX_PROXY_TRACKERS:
+                evict = next((k for k in self._health if k not in self._clients and k not in self._configs), None)
+                if evict is None:
+                    evict = next(iter(self._health))
+                self._health.pop(evict, None)
             h = ProxyHealth()
             self._health[proxy_key] = h
         return h
@@ -698,6 +773,8 @@ class EspHomeProxyPool:
         dec = self.decoder
         if dec is None:
             return 0
+        dec_nid = dec.network_id
+        dec_devs = len(dec.device_keys)
         now = time.monotonic()
         cutoff = now - self._candidate_ttl_s
         matched_count = 0
@@ -705,7 +782,14 @@ class EspHomeProxyPool:
             if entry.last_seen < cutoff:
                 self._nearby_proxies.pop(k, None)
                 continue
-            matched, matched_addr = dec.match_proxy_adv(entry.service_data)
+            if entry.cached_nid == dec_nid and entry.cached_dev_count == dec_devs:
+                matched, matched_addr = entry.cached_matched, entry.cached_matched_addr
+            else:
+                matched, matched_addr = dec.match_proxy_adv(entry.service_data)
+                entry.cached_nid = dec_nid
+                entry.cached_dev_count = dec_devs
+                entry.cached_matched = matched
+                entry.cached_matched_addr = matched_addr
             if not matched:
                 continue
             matched_count += 1
@@ -803,9 +887,19 @@ class EspHomeProxyPool:
 
     def attach_esphome_manager(self, manager: Any) -> Callable[[], None]:
         """Share existing ``EspHomeManager`` ``:6053`` sockets without opening duplicates."""
+        self._attached_managers.append(manager)
         for nid in manager.node_ids():
             if manager.get_client(nid) is not None:
                 self._bind_shared_node(manager, nid)
+
+        bound_tracked = False
+        if (
+            getattr(manager, "_tracked_addrs", None) is None
+            and getattr(manager, "_ble_adv_callback", None) in (None, self.adapter.ingest_advertisement)
+            and callable(getattr(manager, "set_tracked_addrs", None))
+        ):
+            manager.set_tracked_addrs(self._tracked_addr_ints)
+            bound_tracked = True
 
         def _on_node(node_id: str, connected: bool) -> None:
             if connected:
@@ -814,13 +908,23 @@ class EspHomeProxyPool:
                 self._unbind_shared_node(node_id)
 
         def _on_adv(adv: Advertisement) -> None:
-            self.ingest_advertisement(adv, proxy_key=adv.source_node)
+            already_forwarded = getattr(manager, "_ble_adv_callback", None) == self.adapter.ingest_advertisement
+            self.ingest_advertisement(
+                adv,
+                proxy_key=adv.source_node,
+                forward_to_adapter=not already_forwarded,
+            )
 
         unsub_node = manager.add_node_listener(_on_node)
         unsub_adv = manager.add_ble_adv_listener(_on_adv)
         self._mgr_unsubs.extend((unsub_node, unsub_adv))
 
         def _detach() -> None:
+            if manager in self._attached_managers:
+                self._attached_managers.remove(manager)
+            if bound_tracked and getattr(manager, "_tracked_addrs", None) == self._tracked_addr_ints:
+                with contextlib.suppress(Exception):
+                    manager.set_tracked_addrs(None)
             for u in (unsub_node, unsub_adv):
                 with contextlib.suppress(Exception):
                     u()
@@ -890,6 +994,7 @@ class EspHomeProxyPool:
             with contextlib.suppress(Exception):
                 unsub()
         self._mgr_unsubs.clear()
+        self._attached_managers.clear()
         if self._adv_unsub is not None:
             with contextlib.suppress(Exception):
                 self._adv_unsub()
@@ -1030,20 +1135,49 @@ class EspHomeProxyPool:
         self.adv_total += 1
         if snode:
             self._health_for(snode).observe_rssi(adv.rssi)
-        if adv.mesh_proxy and snode and adv.mac:
+        mesh_proxy = adv.mesh_proxy
+        nearby_entry: _NearbyProxy | None = None
+        if mesh_proxy and snode and adv.mac:
+            sdata = mesh_proxy if isinstance(mesh_proxy, bytes) else bytes(mesh_proxy)
             nkey = (snode, adv.mac)
-            self._nearby_proxies[nkey] = _NearbyProxy(
-                proxy_key=snode,
-                ble_mac=adv.mac,
-                address_type=adv.address_type,
-                rssi=adv.rssi,
-                last_seen=now,
-                service_data=bytes(adv.mesh_proxy),
-            )
-            if len(self._nearby_proxies) > _MAX_CANDIDATES:
-                _prune_stale_entries(self._nearby_proxies, now - self._candidate_ttl_s, cap_to=_MAX_CANDIDATES)
-        if self.decoder is not None and adv.mesh_proxy:
-            matched, matched_addr = self.decoder.match_proxy_adv(adv.mesh_proxy)
+            nearby_entry = self._nearby_proxies.get(nkey)
+            if nearby_entry is not None:
+                nearby_entry.address_type = adv.address_type
+                nearby_entry.rssi = adv.rssi
+                nearby_entry.last_seen = now
+                if nearby_entry.service_data != sdata:
+                    nearby_entry.service_data = sdata
+                    nearby_entry.cached_nid = b""
+                    nearby_entry.cached_dev_count = -1
+                    nearby_entry.cached_matched = False
+                    nearby_entry.cached_matched_addr = None
+            else:
+                nearby_entry = _NearbyProxy(
+                    proxy_key=snode,
+                    ble_mac=adv.mac,
+                    address_type=adv.address_type,
+                    rssi=adv.rssi,
+                    last_seen=now,
+                    service_data=sdata,
+                )
+                self._nearby_proxies[nkey] = nearby_entry
+                if len(self._nearby_proxies) > _MAX_CANDIDATES:
+                    _prune_stale_entries(self._nearby_proxies, now - self._candidate_ttl_s, cap_to=_MAX_CANDIDATES)
+        dec = self.decoder
+        if dec is not None and mesh_proxy:
+            if nearby_entry is not None:
+                dec_nid = dec.network_id
+                dec_devs = len(dec.device_keys)
+                if nearby_entry.cached_nid == dec_nid and nearby_entry.cached_dev_count == dec_devs:
+                    matched, matched_addr = nearby_entry.cached_matched, nearby_entry.cached_matched_addr
+                else:
+                    matched, matched_addr = dec.match_proxy_adv(nearby_entry.service_data)
+                    nearby_entry.cached_nid = dec_nid
+                    nearby_entry.cached_dev_count = dec_devs
+                    nearby_entry.cached_matched = matched
+                    nearby_entry.cached_matched_addr = matched_addr
+            else:
+                matched, matched_addr = dec.match_proxy_adv(mesh_proxy)
             if matched and snode and adv.mac:
                 key = (snode, adv.mac)
                 prev = self._candidates.get(key)
@@ -1082,7 +1216,7 @@ class EspHomeProxyPool:
                 self._in_adapter_forward = False
         else:
             count = 0
-        if count and (self.has_active_gatt or self.has_adv_tx):
+        if dec is not None and (count or (not forward_to_adapter and (adv.mesh_messages or adv.mesh_beacons))):
             self._schedule_pending_segment_acks()
         return count
 
@@ -1115,9 +1249,15 @@ class EspHomeProxyPool:
             self._schedule_pending_segment_acks()
 
     def _schedule_pending_segment_acks(self) -> None:
-        if self.decoder is None or (not self.has_active_gatt and not self.has_adv_tx):
+        dec = self.decoder
+        if dec is None:
             return
-        acks = self.decoder.pop_pending_segment_acks()
+        pending = getattr(dec, "_pending_seg_acks", None)
+        if pending is not None and not pending:
+            return
+        if not self.has_active_gatt and not self.has_adv_tx:
+            return
+        acks = dec.pop_pending_segment_acks()
         if not acks:
             return
         self._spawn_bg(self._send_segment_acks(acks), name="mesh-seg-ack")

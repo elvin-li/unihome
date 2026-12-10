@@ -25,8 +25,8 @@ from unihome.core.types import (
     is_write_ok,
 )
 from unihome.net.backoff import Backoff, capped_doubling, extended_delay, stable_after
-from unihome.net.engine import cancel_tasks, chunked, finish_cleanup, record_connected
-from unihome.transports._common import normalize_excluded
+from unihome.net.engine import cancel_tasks, chunked, finish_cleanup, record_connected, tcp_probe
+from unihome.transports._common import is_strict_int, normalize_excluded
 from unihome.transports.base import AmbiguousTransportError, NotSupported, Transport, TransportError
 
 from . import mdns, protocol as P
@@ -44,7 +44,13 @@ from .certs import (
 )
 from .mqtt import MqttClient, MqttError
 from .renew import cert_not_after
-from .ssh_bridge import CentralSshBridge, CentralSshConfig, CentralSshError, probe_central_ssh
+from .ssh_bridge import (
+    CentralSshBridge,
+    CentralSshConfig,
+    CentralSshError,
+    CentralSshProbe,
+    probe_central_ssh,
+)
 
 _LOG = logging.getLogger(__name__)
 
@@ -60,11 +66,18 @@ _NON_MIOT_PREFIXES = (
 _NON_MIOT_PROTOCOLS = frozenset(p.rstrip(":") for p in _NON_MIOT_PREFIXES)
 
 
-def _select_cert_client_id(bundle: Any, cfg_cid: str | None, cur_cid: str | None) -> str:
+def _select_cert_client_id(
+    bundle: Any,
+    cfg_cid: str | None,
+    cur_cid: str | None,
+    *,
+    cn: str | None = None,
+) -> str:
     bundle_cid = str(getattr(bundle, "client_id", "") or "").strip() if bundle is not None else ""
     candidates = [c for c in (bundle_cid, str(cfg_cid or "").strip(), str(cur_cid or "").strip()) if c]
     if bundle is not None:
-        cn = cert_common_name(bundle.cert_pem)
+        if cn is None:
+            cn = cert_common_name(bundle.cert_pem)
         parts = cn.split(".")
         if len(parts) >= 4 and parts[0] == "mips" and len(parts[2]) == 40:
             cn_hash = parts[2].lower()
@@ -154,6 +167,8 @@ class CentralMipsTransport(Transport):
         self._discover_timeout = cfg.discover_timeout
         self._rediscover = cfg.rediscover_interval
         self._cert_gen: int | None = None
+        self._ssl_cache: tuple[Any, Any, Any, Any, str, str, float | None] | None = None
+        self._upgraded_ssh_probe: CentralSshProbe | None = None
         self._drop_task: asyncio.Task | None = None
         self._bg_tasks: set[asyncio.Task[Any]] = set()
         # idle | waiting_certs | cert_rejected | no_hub | connecting | connected | disabled
@@ -339,14 +354,34 @@ class CentralMipsTransport(Transport):
                 with contextlib.suppress(Exception):
                     await bridge.stop()
         try:
-            probe = await probe_central_ssh(ssh_cfg)
-            return bool(probe.reachable and probe.recommended_mode)
+            cfg = ssh_cfg.validated()
+            if cfg.mode == "lan_direct" and cfg.plaintext and cfg.lan_port > 0:
+                if await tcp_probe(cfg.host, cfg.lan_port, timeout=min(0.6, cfg.connect_timeout)) is not None:
+                    self._upgraded_ssh_probe = CentralSshProbe(
+                        reachable=True,
+                        host=cfg.host,
+                        local_mips_port=cfg.lan_port,
+                        plaintext_available=True,
+                        central_running=True,
+                        lan_direct_open=True,
+                        recommended_mode="lan_direct",
+                    )
+                    return True
+            if await tcp_probe(cfg.host, cfg.port, timeout=min(1.5, cfg.connect_timeout)) is None:
+                return False
+            probe = await probe_central_ssh(cfg)
+            if probe.reachable and probe.recommended_mode:
+                self._upgraded_ssh_probe = probe
+                return True
+            return False
         except (CentralSshError, TimeoutError, ValueError, OSError):
             return False
 
     async def _wait_lost_or_cert(self) -> str | bool:
         """Wait while connected. Returns truthy reason when cert changed or SSH fast-link is ready."""
         last_ssh_probe = time.monotonic()
+        ssh_interval = self.config.ssh_upgrade_interval
+        max_ssh_interval = max(600.0, ssh_interval) if ssh_interval > 0 else 600.0
         while not self._lost.is_set() and not self._stopping:
             lost = asyncio.ensure_future(self._lost.wait())
             poke = asyncio.ensure_future(self._cert_poke.wait())
@@ -361,7 +396,7 @@ class CentralMipsTransport(Transport):
                 and self.config.ssh_upgrade_interval > 0
             )
             if can_probe_ssh:
-                wait_s = min(wait_s, self.config.ssh_upgrade_interval)
+                wait_s = min(wait_s, ssh_interval)
             try:
                 await asyncio.wait(waiters, timeout=wait_s, return_when=asyncio.FIRST_COMPLETED)
             finally:
@@ -374,10 +409,11 @@ class CentralMipsTransport(Transport):
                 return False
             if await self._cert_changed():
                 return True
-            if can_probe_ssh and (time.monotonic() - last_ssh_probe) >= self.config.ssh_upgrade_interval:
+            if can_probe_ssh and (time.monotonic() - last_ssh_probe) >= ssh_interval:
                 last_ssh_probe = time.monotonic()
                 if await self._probe_ssh_upgrade():
                     return "ssh"
+                ssh_interval = min(max(ssh_interval * 2.0, self.config.ssh_upgrade_interval), max_ssh_interval)
         return False
 
     async def _cert_changed(self) -> bool:
@@ -492,14 +528,19 @@ class CentralMipsTransport(Transport):
         use_tls = True
         channel: str | None = None
 
+        cached_probe, self._upgraded_ssh_probe = self._upgraded_ssh_probe, None
         if use_ssh and ssh_cfg is not None:
             self.state = "connecting"
             try:
-                bridge = (
-                    self._ssh_bridge_factory(ssh_cfg)
-                    if self._ssh_bridge_factory is not None
-                    else CentralSshBridge(ssh_cfg)
-                )
+                if self._ssh_bridge_factory is not None:
+                    bridge = self._ssh_bridge_factory(ssh_cfg)
+                elif cached_probe is not None and cached_probe.host == ssh_cfg.host:
+                    async def _cached_probe(_cfg: CentralSshConfig, _p: CentralSshProbe = cached_probe) -> CentralSshProbe:
+                        return _p
+
+                    bridge = CentralSshBridge(ssh_cfg, probe_fn=_cached_probe)
+                else:
+                    bridge = CentralSshBridge(ssh_cfg)
                 self._starting_bridge = bridge
                 host, port = await bridge.start()
                 use_tls = bridge.use_tls
@@ -533,7 +574,7 @@ class CentralMipsTransport(Transport):
                 if bridge is not None:
                     await bridge.stop()
                 self.state = "waiting_certs"
-                self._note_error(f"certs: {type(exc).__name__}")
+                self._record_error(f"certs: {type(exc).__name__}")
                 raise TransportError(f"cert provider failed: {type(exc).__name__}") from exc
         else:
             if not (self.config.client_id or self.client_id):
@@ -552,30 +593,38 @@ class CentralMipsTransport(Transport):
                     raise
 
         self.state = "connecting"
-        client_id = (
-            _select_cert_client_id(bundle, self.config.client_id, self.client_id)
-            if use_tls and bundle is not None
-            else (
+        ctx = None
+        expected_pin: Any = None
+        own_uid = ""
+        cached_expires_at: float | None = None
+        if use_tls and bundle is not None:
+            try:
+                cache = self._ssl_cache
+                if cache is not None and cache[0] == bundle and cache[1] is build_ssl_context_with_pin:
+                    _b, _fn, ctx, expected_pin, cn, own_uid, cached_expires_at = cache
+                else:
+                    def _build_tls() -> tuple[Any, Any, str, str, float | None]:
+                        built_ctx, pin_first = build_ssl_context_with_pin(bundle)
+                        exp_pin = (cert_pins_for_bundle(bundle) or pin_first) if pin_first is not None else None
+                        leaf_cn = cert_common_name(bundle.cert_pem)
+                        return built_ctx, exp_pin, leaf_cn, uid_from_cn(leaf_cn), cert_not_after(bundle.cert_pem)
+
+                    ctx, expected_pin, cn, own_uid, cached_expires_at = await asyncio.to_thread(_build_tls)
+                    self._ssl_cache = (bundle, build_ssl_context_with_pin, ctx, expected_pin, cn, own_uid, cached_expires_at)
+            except Exception as exc:
+                if bridge is not None:
+                    await bridge.stop()
+                self._record_error(f"certs: {type(exc).__name__}")
+                raise TransportError(f"client certs unusable: {type(exc).__name__}") from exc
+            client_id = _select_cert_client_id(bundle, self.config.client_id, self.client_id, cn=cn)
+        else:
+            client_id = (
                 self.config.client_id
                 or (bundle.client_id if bundle is not None else "")
                 or self.client_id
                 or _fallback_client_id()
             )
-        )
         self.client_id = client_id
-        ctx = None
-        expected_pin: Any = None
-        own_uid = None
-        if use_tls and bundle is not None:
-            try:
-                ctx, pin_first = await asyncio.to_thread(build_ssl_context_with_pin, bundle)
-                expected_pin = (cert_pins_for_bundle(bundle) or pin_first) if pin_first is not None else None
-                own_uid = uid_from_cn(cert_common_name(bundle.cert_pem))
-            except Exception as exc:
-                if bridge is not None:
-                    await bridge.stop()
-                self._note_error(f"certs: {type(exc).__name__}")
-                raise TransportError(f"client certs unusable: {type(exc).__name__}") from exc
 
         ports = [port]
         if bridge is None and use_tls and port in (8883, 18883):
@@ -623,11 +672,11 @@ class CentralMipsTransport(Transport):
             if exc.auth and use_tls:
                 # A refused cert triggers immediate renewal instead of blind retries.
                 self.state = "cert_rejected"
-                self._note_error("hub rejected the client certificate; renewing")
+                self._record_error("hub rejected the client certificate; renewing")
                 self._report_auth_failure()
             else:
                 self.state = "idle"
-                self._note_error(str(exc))
+                self._record_error(str(exc))
             raise TransportError(str(exc)) from exc
         self._last_failed_endpoint = None
         resolved_ep = (host, port)
@@ -636,7 +685,7 @@ class CentralMipsTransport(Transport):
         port = connected_port
         if use_tls and bundle is not None:
             self._cert_pem = bundle.cert_pem
-            self.cert_expires_at = cert_not_after(bundle.cert_pem)
+            self.cert_expires_at = cached_expires_at
             want_uid = self._expected_uid or own_uid
             peer_uid = uid_from_cn(
                 peer_common_name(client.peer_cert) or peer_common_name_der(client.peer_cert_der)
@@ -649,7 +698,7 @@ class CentralMipsTransport(Transport):
                 if bridge is not None:
                     await bridge.stop()
                 self.state = "no_hub"
-                self._note_error("hub belongs to another home")
+                self._record_error("hub belongs to another home")
                 raise TransportError("hub cert uid does not match this home")
         else:
             self._cert_pem = None
@@ -738,7 +787,7 @@ class CentralMipsTransport(Transport):
         )
 
     def _on_close(self, exc: BaseException | None) -> None:
-        self._note_error(f"link lost: {type(exc).__name__ if exc else 'closed'}")
+        self._record_error(f"link lost: {type(exc).__name__ if exc else 'closed'}")
         if self._stopping:
             return
         if self._drop_task is None or self._drop_task.done():
@@ -787,9 +836,6 @@ class CentralMipsTransport(Transport):
     def _ssh_enabled(self) -> bool:
         return bool(self.config.ssh and self.config.ssh.get("enabled") and self.config.ssh.get("host"))
 
-    def _note_error(self, msg: str) -> None:
-        self._record_error(msg)
-
     def _on_ping_rtt(self, rtt_ms: float) -> None:
         if self._rtt_seed:
             self._rtt_seed = False
@@ -823,7 +869,7 @@ class CentralMipsTransport(Transport):
         client = self._mqtt
         if client is None or not client.connected:
             raise TransportError("central_mips not connected")
-        if self._pending:
+        if len(self._pending) > 32:
             self._drain_stale_pending()
         rid = self._next_rpc_id()
         sent = False
@@ -854,13 +900,13 @@ class CentralMipsTransport(Transport):
                         stale.cancel()
         except TimeoutError as exc:
             if count_error:
-                self._note_error(f"{method} timeout")
+                self._record_error(f"{method} timeout")
             if sent:
                 raise AmbiguousTransportError(f"{method} timed out") from exc
             raise TransportError(f"{method} timed out") from exc
         except MqttError as exc:
             if count_error:
-                self._note_error(str(exc))
+                self._record_error(str(exc))
             if sent or "ack timeout" in str(exc).lower() or isinstance(exc.__cause__, TimeoutError):
                 raise AmbiguousTransportError(str(exc)) from exc
             raise TransportError(str(exc)) from exc
@@ -981,7 +1027,8 @@ class CentralMipsTransport(Transport):
         result = self._unwrap_devlist(await self._request(P.M_DEVLIST, P.devlist_payload(dids)))
         fresh = {d.did: d for d in _parse_devlist(result)}
         old = self._devices
-        merged = {did: d for did, d in old.items() if did not in dids}
+        did_set = set(dids)
+        merged = {did: d for did, d in old.items() if did not in did_set}
         merged.update(fresh)  # a named did missing from the answer has left the hub
         self._apply_devices(merged, publish=False)
         await self._sync_subscriptions()
@@ -1144,7 +1191,7 @@ class CentralMipsTransport(Transport):
         if keys and all(isinstance(r, BaseException) for r in results):
             if countable_errs:
                 first_msg = str(countable_errs[0])
-                self._note_error(f"{P.M_GET} timeout" if "timed out" in first_msg else first_msg)
+                self._record_error(f"{P.M_GET} timeout" if "timed out" in first_msg else first_msg)
             raise TransportError(f"get_props failed: {results[0]}")
         out = [
             r if isinstance(r, PropValue)
@@ -1194,7 +1241,7 @@ class CentralMipsTransport(Transport):
             self._drain_stale_pending(batch_rids)
         if values and len(errs) == len(values):
             first_msg = str(errs[0])
-            self._note_error(f"{P.M_SET} timeout" if "timed out" in first_msg else first_msg)
+            self._record_error(f"{P.M_SET} timeout" if "timed out" in first_msg else first_msg)
         self._record_did_rtts(rtt_by_did)
         if out and all(o.code in (-4003, -4004) for o in out):
             raise NotSupported("central_mips: device not bound to hub")
@@ -1240,7 +1287,7 @@ class CentralMipsTransport(Transport):
             rep = P.decode_reply(payload)
             if rep is None:
                 return
-            fut = self._pending.get(rep[0])
+            fut = self._pending.pop(rep[0], None)
             if fut is not None and not fut.done():
                 fut.set_result(rep[1])
             return
@@ -1257,7 +1304,7 @@ class CentralMipsTransport(Transport):
                 continue
             if n.kind == "property":
                 raw_code = n.body.get("code")
-                if isinstance(raw_code, int) and not isinstance(raw_code, bool) and raw_code != 0:
+                if is_strict_int(raw_code) and raw_code != 0:
                     continue
                 self.bus.publish(B.PROP, PropValue(key=PropKey(n.did, n.siid, n.iid),
                                                    value=n.body["value"], source=self.kind))
@@ -1338,9 +1385,7 @@ def _unwrap_get_item(res: dict[str, Any], k: PropKey) -> dict[str, Any]:
 
 
 def _int_code(v: Any) -> int | None:
-    if isinstance(v, int) and not isinstance(v, bool):
-        return v
-    return None
+    return v if is_strict_int(v) else None
 
 
 def _set_code(res: Any, did: str) -> int:
@@ -1367,7 +1412,7 @@ def _set_code(res: Any, did: str) -> int:
             code = _int_code(items.get("code"))
             if code is not None:
                 return 0 if is_write_ok(code) else code
-        elif items == "ok" or (isinstance(items, int) and not isinstance(items, bool) and items == 0):
+        elif items == "ok" or (is_strict_int(items) and items == 0):
             return 0
         if isinstance(res.get("error"), dict):
             code = _int_code(res["error"].get("code"))

@@ -121,11 +121,15 @@ def build_backup_payload(
     return payload
 
 
-def save_backup_file(config_dir: str | Path, payload: Mapping[str, Any]) -> Path:
-    verified = verify_backup_payload(dict(payload))
+def _write_verified_backup(config_dir: str | Path, verified: Mapping[str, Any]) -> Path:
     path = backup_dir_for(config_dir) / f"{verified['backup_id']}.json"
     atomic_write_json(path, verified)
     return path
+
+
+def save_backup_file(config_dir: str | Path, payload: Mapping[str, Any]) -> Path:
+    verified = verify_backup_payload(dict(payload))
+    return _write_verified_backup(config_dir, verified)
 
 
 def load_backup_file(
@@ -221,5 +225,5 @@ def import_backup_file(config_dir: str | Path, data_or_path: dict[str, Any] | st
             raise MigrationIntegrityError(f"Invalid backup JSON string: {exc}") from exc
 
     verified = verify_backup_payload(doc)
-    save_backup_file(config_dir, verified)
+    _write_verified_backup(config_dir, verified)
     return verified

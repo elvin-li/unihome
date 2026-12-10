@@ -11,10 +11,11 @@ from typing import Any
 from urllib.parse import urlencode
 
 from unihome.platforms._lan_common import (
-    SimpleDatagramProtocol,
-    build_discovery_targets,
     cached_insecure_ssl_context,
+    format_http_base_url,
+    make_lan_http_session,
     norm_mac_compact,
+    udp_broadcast_collect,
 )
 
 from . import converter as C
@@ -53,9 +54,6 @@ class DaikinDiscoveryInfo:
     raw: dict[str, str] = field(default_factory=dict)
 
 
-_DiscoveryProtocol = SimpleDatagramProtocol
-
-
 async def async_discover_daikin(
     hosts: Iterable[str] = (),
     timeout: float = 1.5,
@@ -64,35 +62,16 @@ async def async_discover_daikin(
     include_broadcast: bool | None = None,
 ) -> list[DaikinDiscoveryInfo]:
     """Discover Daikin LAN adapters by sending ``DAIKIN_UDP/common/basic_info`` to UDP 30050."""
-    explicit: list[str] = []
-    seen_hosts: set[str] = set()
-    for raw_host in hosts:
-        h = str(raw_host or "").strip()
-        if h and h not in seen_hosts:
-            seen_hosts.add(h)
-            explicit.append(h)
-
-    if explicit and include_broadcast is not True:
-        targets = explicit
-    else:
-        targets = build_discovery_targets(explicit)
-
-    loop = asyncio.get_running_loop()
-    transport, proto = await loop.create_datagram_endpoint(
-        _DiscoveryProtocol,
-        local_addr=("0.0.0.0", 0),
-        allow_broadcast=True,
+    del include_broadcast
+    replies = await udp_broadcast_collect(
+        (P.UDP_DISCOVERY_PAYLOAD,),
+        port=int(port),
+        hosts=hosts,
+        timeout=timeout,
     )
-    try:
-        for target in targets:
-            with contextlib.suppress(OSError):
-                transport.sendto(P.UDP_DISCOVERY_PAYLOAD, (target, port))
-        await asyncio.sleep(max(0.05, float(timeout)))
-    finally:
-        transport.close()
 
     found: dict[str, DaikinDiscoveryInfo] = {}
-    for data, addr in proto.replies:
+    for data, addr in replies:
         parsed = P.parse_daikin_response(data, strict=False)
         if parsed.get("ret") != "OK":
             continue
@@ -127,8 +106,12 @@ class DaikinLanClient:
     """Async HTTP/1.1 client for Daikin BRP069, BRP072, BRP072C, and SkyFi/Airbase adapters."""
 
     __slots__ = (
+        "_base_url",
+        "_external_session",
         "_open_connection",
         "_registered",
+        "_sensor_supported",
+        "_session",
         "_ssl_context",
         "_variant",
         "basic_info",
@@ -143,12 +126,17 @@ class DaikinLanClient:
         *,
         open_connection: Callable[..., Any] | None = None,
         ssl_context: ssl.SSLContext | None = None,
+        session: Any | None = None,
     ) -> None:
         self.cfg = cfg
-        self._open_connection = open_connection or asyncio.open_connection
+        self._open_connection = open_connection
         self._ssl_context = ssl_context
+        self._external_session = session
+        self._session = session
         self._variant: str | None = cfg.variant
         self._registered = False
+        self._sensor_supported: bool | None = None
+        self._base_url = format_http_base_url(cfg.host, cfg.port, tls=self.use_ssl)
         self.basic_info: dict[str, str] = {}
         self.last_control_state: dict[str, str] = {}
         self.last_sensor_state: dict[str, str] = {}
@@ -169,7 +157,39 @@ class DaikinLanClient:
             headers["X-Daikin-uuid"] = self.cfg.uuid
         return headers
 
+    def _ensure_session(self) -> Any:
+        if self._session is None or self._session.closed:
+            self._session = make_lan_http_session(timeout=self.cfg.timeout)
+        return self._session
+
+    async def close(self) -> None:
+        """Close owned HTTP session, if any."""
+        if self._session is not None and self._session is not self._external_session:
+            sess = self._session
+            self._session = None
+            with contextlib.suppress(Exception):
+                await sess.close()
+
+    async def _http_get(self, path: str) -> tuple[int, dict[str, str], bytes]:
+        if self._open_connection is not None:
+            return await self._raw_get(path)
+        import aiohttp
+
+        sess = self._ensure_session()
+        kwargs: dict[str, Any] = {}
+        hdrs = self._headers()
+        if hdrs:
+            kwargs["headers"] = hdrs
+        if sess is self._external_session:
+            kwargs["timeout"] = aiohttp.ClientTimeout(total=max(0.5, float(self.cfg.timeout)))
+        if self.use_ssl:
+            kwargs["ssl"] = self._ssl_context or cached_insecure_ssl_context()
+        async with sess.get(f"{self._base_url}{path}", **kwargs) as resp:
+            body = await resp.read()
+            return resp.status, {}, body
+
     async def _raw_get(self, path: str) -> tuple[int, dict[str, str], bytes]:
+        assert self._open_connection is not None
         connect_kwargs: dict[str, Any] = {}
         if self.use_ssl:
             connect_kwargs["ssl"] = self._ssl_context or cached_insecure_ssl_context()
@@ -196,11 +216,11 @@ class DaikinLanClient:
                 await asyncio.wait_for(writer.wait_closed(), timeout=0.5)
 
     async def _request(self, path: str, *, strict: bool = True) -> tuple[int, dict[str, str]]:
-        status, _headers, body = await self._raw_get(path)
+        status, _headers, body = await self._http_get(path)
         if status == 403 and self.cfg.uuid and self.cfg.key and not self._registered:
             self._registered = True
             await self.register_terminal()
-            status, _headers, body = await self._raw_get(path)
+            status, _headers, body = await self._http_get(path)
         if status == 404 and not strict:
             return 404, {}
         if status == 403:
@@ -244,18 +264,20 @@ class DaikinLanClient:
         else:
             _, data = await self._request(P.endpoint_paths(self._variant).basic_info, strict=True)
         self.basic_info = data
-        return dict(data)
+        return data
 
     async def get_control_info(self) -> dict[str, str]:
         """Fetch current AC control parameters (``pow``, ``mode``, ``stemp``, ``shum``, ``f_rate``, ``f_dir``)."""
         if self._variant is None:
             await self.get_basic_info()
         _, data = await self._request(P.endpoint_paths(self.variant).control_info, strict=True)
-        self.last_control_state = dict(data)
-        return dict(data)
+        self.last_control_state = data
+        return data
 
     async def get_sensor_info(self) -> dict[str, str]:
         """Fetch indoor/outdoor temperature and humidity sensor readings."""
+        if self._sensor_supported is False:
+            return {}
         if self._variant is None:
             await self.get_basic_info()
         status, data = await self._request(
@@ -263,12 +285,14 @@ class DaikinLanClient:
             strict=False,
         )
         if status == 404:
+            self._sensor_supported = False
             self.last_sensor_state = {}
             return {}
+        self._sensor_supported = True
         if data.get("ret") != "OK":
             raise P.DaikinProtocolError(f"Daikin sensor_info error ret={data.get('ret')!r}")
-        self.last_sensor_state = dict(data)
-        return dict(data)
+        self.last_sensor_state = data
+        return data
 
     async def refresh(self) -> dict[str, str]:
         """Fetch basic (once), control, and sensor info and return a merged state mapping."""
@@ -335,6 +359,8 @@ async def probe_daikin_lan(
             "port": port,
             "error": str(exc),
         }
+    finally:
+        await client.close()
 
     return {
         "reachable": True,

@@ -16,7 +16,7 @@ DEFAULT_MODE = "on"
 
 
 class UniHomeWaterHeater(UniHomeEntity, WaterHeaterEntity):
-    __slots__ = ("_attr_supported_features",)
+    __slots__ = ()
 
     async_turn_on = const_role_method("on", True)
     async_turn_off = const_role_method("on", False)
@@ -32,19 +32,18 @@ class UniHomeWaterHeater(UniHomeEntity, WaterHeaterEntity):
     def __init__(self, rt, info, desc, use_device_name=False) -> None:
         super().__init__(rt, info, desc, use_device_name)
         self.init_temperature_range(WaterHeaterEntity, desc, with_step=True)
+        has_on = self.has("on")
+        mode_descs = self.vlist_descriptions("mode")
+        modes = mode_descs or ([DEFAULT_MODE] if has_on else [])
+        self._attr_operation_list = ([STATE_OFF] if has_on else []) + modes
         f = F(0)
         if self.has("target_temperature"):
             f |= F.TARGET_TEMPERATURE
-        if self.has("on"):
+        if has_on:
             f |= F.ON_OFF
-        if self.has("on") or self.vlist("mode"):
+        if has_on or mode_descs:
             f |= F.OPERATION_MODE
         self._attr_supported_features = f
-
-    @property
-    def operation_list(self) -> list[str]:
-        modes = self.vlist_descriptions("mode") or ([DEFAULT_MODE] if self.has("on") else [])
-        return ([STATE_OFF] if self.has("on") else []) + modes
 
     @property
     def current_operation(self) -> str | None:

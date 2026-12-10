@@ -58,6 +58,15 @@ def str_pairs(items: Any) -> list[tuple[str, str]]:
     ]
 
 
+def clone_json(value: Any) -> Any:
+    """Clone nested JSON containers (dict/Mapping/list) without ``copy.deepcopy`` overhead."""
+    if isinstance(value, Mapping):
+        return {k: clone_json(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [clone_json(v) for v in value]
+    return value
+
+
 def atomic_write_json(path: Path, data: Any, *, indent: int = 2, mode: int = 0o600) -> None:
     """Atomically write *data* as UTF-8 JSON, fsyncing and cleaning up temp files on error."""
     _atomic_write_json(path, data, mode=mode, indent=indent, trailing_newline=False)

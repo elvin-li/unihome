@@ -18,7 +18,6 @@ from ._platform_helpers import (
     lookup_role_method,
     make_platform_setup,
     role_describe_prop,
-    role_vlist_prop,
 )
 from .entity import UniHomeEntity, _value_matches
 
@@ -38,9 +37,11 @@ def _parse_humidity_enum(vlist: list[tuple[Any, str]]) -> tuple[tuple[Any, int],
 
 
 class UniHomeHumidifier(UniHomeEntity, HumidifierEntity):
-    __slots__ = ("_attr_device_class", "_hum_enum", "_ratio")
+    __slots__ = (
+        "_hum_enum",
+        "_ratio",
+    )
 
-    available_modes = role_vlist_prop("mode")
     mode = role_describe_prop("mode")
     async_turn_on = const_role_method("on", True)
     async_turn_off = const_role_method("on", False)
@@ -62,7 +63,9 @@ class UniHomeHumidifier(UniHomeEntity, HumidifierEntity):
             if hr:
                 self._attr_min_humidity = float(round(float(hr[0]) * self._ratio))
                 self._attr_max_humidity = float(round(float(hr[1]) * self._ratio))
-        if self.vlist("mode"):
+        modes = self.vlist_descriptions("mode")
+        if modes:
+            self._attr_available_modes = modes
             self._attr_supported_features = HumidifierEntityFeature.MODES
 
     @property

@@ -78,6 +78,8 @@ class MqttClient(_n.MqttClient):
             name="mqtt-client")
         self._tls, self._tls_insecure, self._ca = tls, tls_insecure, ca_file
         self._handlers: dict[str, list[MessageHandler]] = {}
+        self._exact_handlers: dict[str, list[MessageHandler]] = {}
+        self._wild_handlers: list[tuple[str, list[MessageHandler]]] = []
         self._tasks: set[asyncio.Task] = set()
 
     # ---- lifecycle
@@ -103,7 +105,13 @@ class MqttClient(_n.MqttClient):
     # ---- subscriptions
     def subscribe_handler(self, topic_filter: str, handler: MessageHandler) -> None:
         """Register a handler; the filter is sent to the broker on every (re)connect."""
-        lst = self._handlers.setdefault(topic_filter, [])
+        lst = self._handlers.get(topic_filter)
+        if lst is None:
+            lst = self._handlers[topic_filter] = []
+            if "+" in topic_filter or "#" in topic_filter:
+                self._wild_handlers.append((topic_filter, lst))
+            else:
+                self._exact_handlers[topic_filter] = lst
         if handler not in lst:
             lst.append(handler)
         self.add_subscription(topic_filter, 0)
@@ -165,23 +173,30 @@ class MqttClient(_n.MqttClient):
         return ctx
 
     async def _connect_once(self) -> None:
-        self._ssl = await asyncio.to_thread(self._make_ssl)   # re-read the CA file on every connect
+        self._ssl = await asyncio.to_thread(self._make_ssl) if self._tls else None
         await super()._connect_once()
         _LOG.info("MQTT connected to %s:%s", self.host, self.port)
 
+    def _invoke_handler(self, handler: MessageHandler, msg: Message) -> None:
+        try:
+            res = handler(msg)
+            if asyncio.iscoroutine(res):
+                t = asyncio.get_running_loop().create_task(self._guard(res))
+                self._tasks.add(t)
+                t.add_done_callback(self._tasks.discard)
+        except Exception:
+            _LOG.exception("MQTT handler failed for %s", msg.topic)
+
     def _deliver(self, m: _n.Publish) -> None:
         msg = Message(m.topic, m.payload, m.retain, m.qos)
-        for filt, handlers in tuple(self._handlers.items()):
-            if topic_matches(filt, msg.topic):
-                for h in handlers:
-                    try:
-                        res = h(msg)
-                        if asyncio.iscoroutine(res):
-                            t = asyncio.get_running_loop().create_task(self._guard(res))
-                            self._tasks.add(t)
-                            t.add_done_callback(self._tasks.discard)
-                    except Exception:
-                        _LOG.exception("MQTT handler failed for %s", msg.topic)
+        exact = self._exact_handlers.get(m.topic)
+        if exact:
+            for h in tuple(exact):
+                self._invoke_handler(h, msg)
+        for filt, handlers in tuple(self._wild_handlers):
+            if topic_matches(filt, m.topic):
+                for h in tuple(handlers):
+                    self._invoke_handler(h, msg)
 
     @staticmethod
     async def _guard(coro: Awaitable[None]) -> None:

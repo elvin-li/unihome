@@ -31,6 +31,7 @@ from dataclasses import dataclass, field, fields
 from typing import Any
 
 from unihome.net.engine import finish_cleanup, kill_process, tcp_probe, validate_host
+from unihome.transports._common import is_strict_int, is_valid_port
 
 _LOG = logging.getLogger(__name__)
 
@@ -63,11 +64,11 @@ def validate_user(user: str) -> str:
 
 
 def validate_port(port: int, *, allow_zero: bool = False) -> int:
-    if isinstance(port, bool) or not isinstance(port, int):
-        raise ValueError("invalid port")
     lo = 0 if allow_zero else 1
-    if not lo <= port <= 65535:
-        raise ValueError("port out of range")
+    if not is_valid_port(port, min_port=lo):
+        if is_strict_int(port):
+            raise ValueError("port out of range")
+        raise ValueError("invalid port")
     return port
 
 
@@ -186,7 +187,7 @@ def parse_probe_output(
         _, _, tail = token.rpartition(":")
         if tail.isdigit():
             p = int(tail)
-            if 1 <= p <= 65535:
+            if is_valid_port(p):
                 found_ports.add(p)
     best_port = 0
     for cand in _MIPS_LOOPBACK_CANDIDATES:
@@ -268,6 +269,23 @@ def _make_askpass(password: str, holder: list[str] | None = None) -> tuple[str, 
     env["SSH_ASKPASS_REQUIRE"] = "force"
     env["DISPLAY"] = env.get("DISPLAY") or "none"
     return path, env
+
+
+def _ensure_known_hosts_dir(known_hosts: str) -> None:
+    """Create parent directory for ``known_hosts`` (mode 0700) if configured."""
+    if known_hosts:
+        parent = os.path.dirname(known_hosts)
+        if parent:
+            with contextlib.suppress(OSError):
+                os.makedirs(parent, mode=0o700, exist_ok=True)
+
+
+def _prepare_ssh_env(password: str, known_hosts: str, holder: list[str] | None = None) -> dict[str, str] | None:
+    """Prepare ``known_hosts`` parent dir and optional ``SSH_ASKPASS`` in a single worker thread hop."""
+    _ensure_known_hosts_dir(known_hosts)
+    if password:
+        return _make_askpass(password, holder)[1]
+    return None
 
 
 def _remove_askpass(path: str) -> None:
@@ -371,8 +389,8 @@ async def probe_central_ssh(
     env: dict[str, str] | None = None
     legacy = False
     try:
-        if cfg.password:
-            _, env = await asyncio.to_thread(_make_askpass, cfg.password, askpass_holder)
+        if cfg.password or cfg.known_hosts:
+            env = await asyncio.to_thread(_prepare_ssh_env, cfg.password, cfg.known_hosts, askpass_holder)
         rc, out, err = await runner(argv, env, cfg.connect_timeout + 4.0)
         if rc != 0 and needs_legacy_rsa(err):
             # Old dropbear hub: retry once with ssh-rsa re-enabled.
@@ -521,9 +539,10 @@ class CentralSshBridge:
         askpass_holder: list[str] = []
         env: dict[str, str] | None = None
         try:
-            if cfg.password:
-                _, env = await asyncio.to_thread(_make_askpass, cfg.password, askpass_holder)
-                self._askpass = askpass_holder[0]
+            if cfg.password or cfg.known_hosts:
+                env = await asyncio.to_thread(_prepare_ssh_env, cfg.password, cfg.known_hosts, askpass_holder)
+                if askpass_holder:
+                    self._askpass = askpass_holder[0]
             legacy = self._legacy_rsa
             while True:
                 argv, target_host, target_port = build_argv(legacy)

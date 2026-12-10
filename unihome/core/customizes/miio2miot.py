@@ -26,15 +26,13 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from unihome.core.customizes.spec_patch import is_finite_number as _finite_num
+
 DATA = Path(__file__).parent / "data" / "miio2miot.json"
 _DATA_LOCK = threading.RLock()
 _PROP_KEY = re.compile(r"^prop\.(\d+)\.(\d+)$")
 _ACTION_KEY = re.compile(r"^action\.(\d+)\.(\d+)$")
 _DIV_TEMPLATE = re.compile(r"^\{\{\s*value(?:\|default\(0(?:,\s*true)?\))?\s*/\s*([0-9.]+)\s*\}\}$")
-
-
-def _finite_num(v: Any) -> bool:
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
 
 
 @dataclass(slots=True)
@@ -46,6 +44,25 @@ class MiioRule:
     mapping: dict[str, Any] | None = None       # miio value (as text) -> spec value
     fmt: str | None = None
     ratio: float | None = None
+    _div_denom: float | None = field(default=None, init=False, repr=False, compare=False)
+    _set_method_fn: Any = field(default=None, init=False, repr=False, compare=False)
+    _set_shape_fn: Any = field(default=None, init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        if self.template:
+            m = _DIV_TEMPLATE.match(self.template.strip())
+            if m:
+                try:
+                    denom = float(m.group(1))
+                    if denom != 0 and math.isfinite(denom):
+                        self._div_denom = denom
+                except ValueError:
+                    pass
+        if self.set_template:
+            norm = _norm_tpl(self.set_template)
+            self._set_method_fn = _SET_METHOD_SHAPES.get(norm)
+            if self._set_method_fn is None:
+                self._set_shape_fn = _SET_SHAPES.get(norm)
 
     def decode(self, raw: Any) -> Any:
         v = raw
@@ -66,18 +83,13 @@ class MiioRule:
             if math.isfinite(scaled):
                 return round(scaled, 6)
             return v
-        if self.template:
-            m = _DIV_TEMPLATE.match(self.template.strip())
-            if m:
-                try:
-                    denom = float(m.group(1))
-                    if denom == 0 or not math.isfinite(denom):
-                        return v
-                    num = float(v or 0)
-                    out = num / denom
-                    return out if math.isfinite(out) else v
-                except (TypeError, ValueError, ZeroDivisionError, OverflowError):
-                    return v
+        if self._div_denom is not None:
+            try:
+                num = float(v or 0)
+                out = num / self._div_denom
+                return out if math.isfinite(out) else v
+            except (TypeError, ValueError, ZeroDivisionError, OverflowError):
+                return v
         return v
 
     def encode(self, value: Any) -> tuple[str, Any] | None:
@@ -85,12 +97,11 @@ class MiioRule:
         if not self.setter:
             return None
         if self.set_template:
-            norm = _norm_tpl(self.set_template)
-            mfn = _SET_METHOD_SHAPES.get(norm)
-            if mfn is not None:
-                return mfn(value)
-            params = _set_shape(self.set_template, value)
-            return (self.setter, params) if params is not None else None
+            if self._set_method_fn is not None:
+                return self._set_method_fn(value)
+            if self._set_shape_fn is not None:
+                return self.setter, self._set_shape_fn(value)
+            return None
         if self.mapping is not None:
             for k, v in self.mapping.items():
                 if v == value:
@@ -117,6 +128,18 @@ class MiioRule:
 class MiioActionRule:
     setter: str
     set_template: str | None = None
+    _set_method_fn: Any = field(default=None, init=False, repr=False, compare=False)
+    _set_shape_fn: Any = field(default=None, init=False, repr=False, compare=False)
+    _is_segment: bool = field(default=False, init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        if self.set_template:
+            norm = _norm_tpl(self.set_template)
+            self._set_method_fn = _SET_METHOD_SHAPES.get(norm)
+            if self._set_method_fn is None:
+                self._is_segment = "app_segment_clean" in (self.setter or "") or "params[0]" in norm
+                if not self._is_segment:
+                    self._set_shape_fn = _SET_SHAPES.get(norm)
 
     def encode(self, params: Iterable[Any] = ()) -> tuple[str, Any] | None:
         """``(method, params)`` for an action call, or None when unsupported."""
@@ -124,14 +147,13 @@ class MiioActionRule:
             return None
         plist = list(params)
         if self.set_template:
-            norm = _norm_tpl(self.set_template)
-            mfn = _SET_METHOD_SHAPES.get(norm)
-            if mfn is not None:
-                return mfn(plist[0] if plist else None)
-            if "app_segment_clean" in self.setter or "params[0]" in norm:
+            if self._set_method_fn is not None:
+                return self._set_method_fn(plist[0] if plist else None)
+            if self._is_segment:
                 return self.setter, _segment_params(plist)
-            out = _set_shape(self.set_template, plist[0] if plist else None)
-            return (self.setter, out) if out is not None else None
+            if self._set_shape_fn is not None:
+                return self.setter, self._set_shape_fn(plist[0] if plist else None)
+            return None
         return self.setter, plist
 
 
@@ -150,7 +172,7 @@ def _int(v: Any, default: int) -> int:
 
 
 def _norm_tpl(tpl: str) -> str:
-    return re.sub(r"\s+", " ", tpl.strip())
+    return " ".join(tpl.split())
 
 
 def _segment_params(plist: list[Any]) -> list[Any]:
@@ -246,14 +268,16 @@ class MiioModelMap:
 @lru_cache(maxsize=1)
 def _data_cached() -> dict[str, Any]:
     try:
-        if DATA.is_file():
-            raw = json.loads(DATA.read_text(encoding="utf-8"))
-        else:
-            gz_path = DATA.with_suffix(".json.gz")
-            if not gz_path.is_file():
-                return {}
-            with gzip.open(gz_path, "rt", encoding="utf-8") as fh:
+        try:
+            with open(DATA, "rb") as fh:
                 raw = json.load(fh)
+        except FileNotFoundError:
+            gz_path = DATA.with_suffix(".json.gz")
+            try:
+                with gzip.open(gz_path, "rb") as fh:
+                    raw = json.load(fh)
+            except FileNotFoundError:
+                return {}
         models_obj = raw.get("models") if isinstance(raw, dict) else None
         return dict(models_obj) if isinstance(models_obj, dict) else {}
     except (OSError, ValueError, RecursionError):
@@ -270,14 +294,30 @@ _data.cache_clear = _data_cached.cache_clear  # type: ignore[attr-defined]
 
 
 _LOWER_CACHE: tuple[dict[str, Any], int, dict[str, str]] | None = None
+_ACTIVE_DATA_REF: tuple[dict[str, Any], int] | None = None
+
+
+def _sync_data_cache() -> dict[str, Any]:
+    global _ACTIVE_DATA_REF
+    data = _data()
+    with _DATA_LOCK:
+        ref = _ACTIVE_DATA_REF
+        if ref is None or ref[0] is not data or ref[1] != len(data):
+            _ACTIVE_DATA_REF = (data, len(data))
+            _compiled_model.cache_clear()
+            _is_unsupported_legacy_cached.cache_clear()
+    return data
 
 
 def clear_cache() -> None:
     """Release the cached miio2miot mapping table."""
-    global _LOWER_CACHE
+    global _LOWER_CACHE, _ACTIVE_DATA_REF
     with _DATA_LOCK:
         _LOWER_CACHE = None
+        _ACTIVE_DATA_REF = None
         _data_cached.cache_clear()
+        _compiled_model.cache_clear()
+        _is_unsupported_legacy_cached.cache_clear()
 
 
 def _lookup_raw(model: str) -> Any:
@@ -333,18 +373,26 @@ def models() -> list[str]:
     return sorted(k for k in _data() if isinstance(k, str))
 
 
-def is_unsupported_legacy(model: str | None) -> bool:
-    """True when ``miio2miot`` marks the model ``without_props`` (custom RPCs instead of MIoT/get_prop)."""
-    if not isinstance(model, str) or not model:
-        return False
+@lru_cache(maxsize=256)
+def _is_unsupported_legacy_cached(model: str) -> bool:
     e = _entry(model)
     return bool(e and e.get("without_props"))
 
 
-def for_model(model: str | None) -> MiioModelMap | None:
-    """The map for ``model``, or None (unknown, or needs custom read commands)."""
+def is_unsupported_legacy(model: str | None) -> bool:
+    """True when ``miio2miot`` marks the model ``without_props`` (custom RPCs instead of MIoT/get_prop)."""
     if not isinstance(model, str) or not model:
-        return None
+        return False
+    _sync_data_cache()
+    return _is_unsupported_legacy_cached(model)
+
+
+is_unsupported_legacy.cache_info = _is_unsupported_legacy_cached.cache_info  # type: ignore[attr-defined]
+is_unsupported_legacy.cache_clear = _is_unsupported_legacy_cached.cache_clear  # type: ignore[attr-defined]
+
+
+@lru_cache(maxsize=256)
+def _compiled_model(model: str) -> MiioModelMap | None:
     e = _entry(model)
     if not e or e.get("without_props"):
         return None
@@ -392,3 +440,11 @@ def for_model(model: str | None) -> MiioModelMap | None:
             fmt=spec.get("format") if isinstance(spec.get("format"), str) else None,
             ratio=ratio)
     return out if (out.rules or out.actions) else None
+
+
+def for_model(model: str | None) -> MiioModelMap | None:
+    """The map for ``model``, or None (unknown, or needs custom read commands)."""
+    if not isinstance(model, str) or not model:
+        return None
+    _sync_data_cache()
+    return _compiled_model(model)

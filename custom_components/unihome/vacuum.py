@@ -11,7 +11,6 @@ from ._platform_helpers import (
     lookup_role_method,
     make_platform_setup,
     role_describe_prop,
-    role_vlist_prop,
 )
 from .entity import UniHomeEntity, first_keyword
 
@@ -63,9 +62,10 @@ def activity_word(description: str) -> str | None:
 
 
 class UniHomeVacuum(UniHomeEntity, StateVacuumEntity):
-    __slots__ = ("_attr_supported_features", "_status_writable")
+    __slots__ = ("_status_writable",)
 
-    fan_speed_list = role_vlist_prop("fan_level", empty_none=False)
+    _unrecorded_attributes = frozenset({"battery_level"})
+
     fan_speed = role_describe_prop("fan_level")
     async_set_fan_speed = lookup_role_method("fan_level", "fan_speed")
 
@@ -91,7 +91,9 @@ class UniHomeVacuum(UniHomeEntity, StateVacuumEntity):
                 f |= VacuumEntityFeature.PAUSE
             if self._status_value_for("dock") is not None:
                 f |= VacuumEntityFeature.RETURN_HOME
-        if self.vlist("fan_level"):
+        fan_list = self.vlist_descriptions("fan_level")
+        self._attr_fan_speed_list = fan_list
+        if fan_list:
             f |= VacuumEntityFeature.FAN_SPEED
         self._attr_supported_features = f
 

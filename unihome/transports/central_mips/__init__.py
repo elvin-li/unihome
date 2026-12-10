@@ -12,6 +12,8 @@ if TYPE_CHECKING:
 class _SyncCertAdapter:
     """Wrap a sync ``central_cert()`` provider (stack / HA account) as an async CertProvider."""
 
+    __slots__ = ("_p",)
+
     def __init__(self, provider) -> None:
         self._p = provider
 

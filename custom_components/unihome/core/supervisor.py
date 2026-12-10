@@ -30,8 +30,6 @@ import time
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
-from unihome.core.types import PropKey
-
 from .stack_adapter import kind_str
 
 _LOG = logging.getLogger(__name__)
@@ -50,6 +48,7 @@ REPORT_MERGE_S = 1.0            # pushes closer than this belong to one report
 GAP_SAMPLES = 16
 MIN_GAP_SAMPLES = 3
 READ_CONCURRENCY = 8
+_MAX_TRACKED_DIDS = 4096
 
 EVENT_KEEP = 1024               # remembered event identities
 EVENT_TTL_S = 3600.0
@@ -206,6 +205,10 @@ class ReadScheduler:
             return
         if last is not None:
             self._gaps.setdefault(did, collections.deque(maxlen=GAP_SAMPLES)).append(now - last)
+        elif len(self._last_push) >= _MAX_TRACKED_DIDS:
+            oldest = next(iter(self._last_push))
+            self._last_push.pop(oldest, None)
+            self._gaps.pop(oldest, None)
         self._last_push[did] = now
 
     def usual_gap(self, did: str) -> float | None:
@@ -314,12 +317,14 @@ class ReadScheduler:
             if not pairs:
                 return False
             seen = False
+            state_get = state.get
             for siid, piid in pairs:
-                pv = state.get(PropKey(did, siid, piid))
+                pv = state_get((did, siid, piid))
                 if pv is None or getattr(pv, "code", 0) != 0:
                     continue
                 seen = True
-                if kind_str(getattr(pv, "source", "")) != "cloud_http":
+                src = getattr(pv, "source", "")
+                if src != "cloud_http" and (type(src) is str or kind_str(src) != "cloud_http"):
                     return False
             return seen
         seen = False
@@ -327,7 +332,8 @@ class ReadScheduler:
             if getattr(k, "did", None) != did or getattr(pv, "code", 0) != 0:
                 continue
             seen = True
-            if kind_str(getattr(pv, "source", "")) != "cloud_http":
+            src = getattr(pv, "source", "")
+            if src != "cloud_http" and (type(src) is str or kind_str(src) != "cloud_http"):
                 return False
         return seen
 
@@ -381,8 +387,20 @@ class ReadScheduler:
         if now < self._next_silence:
             return []
         self._next_silence = now + SILENCE_CHECK_S
+        push_list = list(push_dids)
+        push_set = set(push_list)
+        hub_devs = getattr(getattr(self.rt, "hub", None), "devices", None)
+        excluded = getattr(self.rt, "excluded", ()) or ()
+        if isinstance(hub_devs, Mapping) and hub_devs:
+            stale = [
+                d
+                for d in (set(self._last_push) | set(self._gaps) | set(self.last_read) | set(self.boot_read))
+                if d not in push_set and (d not in hub_devs or d in excluded)
+            ]
+            for d in stale:
+                self.forget(d)
         quiet = []
-        for did in push_dids:
+        for did in push_list:
             heard = max(self._last_push.get(did, -1.0), self.last_read.get(did, -1.0),
                         self.boot_read.get(did, -1.0))
             if heard < 0:
@@ -418,11 +436,29 @@ def source_timestamp(ev: Any) -> Any:
     return None
 
 
-def _args_sig(ev: Any) -> str:
+def _freeze_val(v: Any) -> Any:
+    if v is None or isinstance(v, (bool, int, float, str, bytes)):
+        return v
+    if isinstance(v, dict):
+        try:
+            return tuple(sorted((k, _freeze_val(val)) for k, val in v.items()))
+        except TypeError:
+            return tuple((str(k), _freeze_val(val)) for k, val in v.items())
+    if isinstance(v, (list, tuple)):
+        return tuple(_freeze_val(x) for x in v)
+    if isinstance(v, set):
+        return frozenset(_freeze_val(x) for x in v)
+    return repr(v)
+
+
+def _args_sig(ev: Any) -> Any:
+    args = getattr(ev, "args", None)
+    if not args:
+        return ()
     try:
-        return repr(sorted((sorted(a.items()) if isinstance(a, dict) else a) for a in ev.args or ()))
-    except Exception:
-        return repr(getattr(ev, "args", None))
+        return tuple(sorted(_freeze_val(a) for a in args))
+    except TypeError:
+        return tuple(_freeze_val(a) for a in args)
 
 
 class EventGate:
@@ -547,6 +583,7 @@ class Supervisor:
         self.cert_error: str = ""             # set by report_cert_renewal()
         # id(transport) -> (transport, unsubscribe or None when the path cannot notify)
         self._subs: dict[int, tuple[Any, Callable[[], None] | None]] = {}
+        self._path_ids: tuple[int, ...] = ()
         self._polled = True                   # some path cannot notify: keep the polling timer
         self._look_handle: asyncio.Handle | None = None
         self._loop_thread = threading.get_ident()
@@ -614,6 +651,7 @@ class Supervisor:
                 with contextlib.suppress(Exception):
                     unsub()
         self._subs.clear()
+        self._path_ids = ()
         self._polled = True
         self.reads.cancel()
         self._dismiss_central_notice()
@@ -622,6 +660,10 @@ class Supervisor:
 
     def _sync_paths(self, paths: list[tuple[str, Any]]) -> None:
         """Subscribe to paths that joined the router, drop the ones that left."""
+        path_ids = tuple(id(t) for _, t in paths)
+        if path_ids == self._path_ids:
+            return
+        self._path_ids = path_ids
         current: dict[int, Any] = {id(t): t for _, t in paths}
         for key in [k for k in self._subs if k not in current]:
             t, unsub = self._subs.pop(key)
@@ -760,7 +802,19 @@ class Supervisor:
         self._sync_paths(paths)
         for t, first in self.watch.observe(paths):
             self.on_path_back(t, boot=first)
-        central = self._central(paths)
+        central: list[Any] = []
+        conflicts_set: set[str] = set()
+        push_kinds: set[str] = set()
+        for _, t in paths:
+            k = kind_str(getattr(t, "kind", ""))
+            if k == "central_mips":
+                central.append(t)
+            elif k == "esphome_mesh":
+                for c in getattr(getattr(t, "pool", None), "subscription_conflicts", None) or ():
+                    if c:
+                        conflicts_set.add(str(c))
+            if getattr(t, "supports_push", False):
+                push_kinds.add(k)
         active_central = self._active_central_from(central) if central else []
         if active_central:
             down = [t for t in active_central if self.watch.down_for(t) >= CENTRAL_DOWN_GRACE_S]
@@ -778,26 +832,21 @@ class Supervisor:
             self.issues.raise_issue(ISSUE_CERT, {"error": cert})
         else:
             self.issues.clear(ISSUE_CERT)
-        conflicts = sorted({
-            str(c)
-            for _, t in paths
-            if kind_str(getattr(t, "kind", "")) == "esphome_mesh"
-            for c in (getattr(getattr(t, "pool", None), "subscription_conflicts", None) or ())
-            if c
-        })
-        if conflicts:
+        if conflicts_set:
             self.issues.raise_issue(
                 ISSUE_ESPHOME_CONFLICT,
-                {"proxies": ", ".join(conflicts)},
+                {"proxies": ", ".join(sorted(conflicts_set))},
                 severity="warning",
             )
         else:
             self.issues.clear(ISSUE_ESPHOME_CONFLICT)
         if self.clock() >= self.reads._next_silence:
-            self.reads.check_silence(self._push_dids(paths))
+            self.reads.check_silence(self._push_dids_for_kinds(push_kinds))
 
     def _push_dids(self, paths: list[tuple[str, Any]]) -> list[str]:
-        push = {kind_str(t.kind) for _, t in paths if getattr(t, "supports_push", False)}
+        return self._push_dids_for_kinds({kind_str(t.kind) for _, t in paths if getattr(t, "supports_push", False)})
+
+    def _push_dids_for_kinds(self, push: set[str]) -> list[str]:
         if not push:
             return []
         excluded = getattr(self.rt, "excluded", ())

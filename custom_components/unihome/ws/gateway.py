@@ -41,14 +41,12 @@ async def ws_root_detect(hass: HomeAssistant, connection: Any, msg: dict, rt: An
 }, pass_rt=True)
 async def ws_root_attach(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Directly register an already-rooted gateway whose MQTT port 1883 is open."""
-    try:
+    async def _work() -> dict[str, Any]:
         row = await rt.wizard.attach_existing(msg.get("host"), msg.get("model"))
-    except Exception as e:
-        _fail(connection, msg, e)
-        return
-    saved_host = str(row["host"])
-    _save_gateway_entry(hass, rt, saved_host, row)
-    connection.send_result(msg["id"], {"ok": True, "gateway": row})
+        _save_gateway_entry(hass, rt, str(row["host"]), row)
+        return {"ok": True, "gateway": row}
+
+    await _answer(connection, msg, _work)
 
 
 @make_ws_cmd("unihome/root_plan", {
@@ -159,14 +157,12 @@ async def ws_central_ssh_probe(hass: HomeAssistant, connection: Any, msg: dict, 
     """Read-only SSH probe of a Xiaomi hardware central hub router."""
     from unihome.transports.central_mips.ssh_bridge import CentralSshConfig, probe_central_ssh
 
-    from ..core.redact import MASK
     from ..core.stack_adapter import central_ssh_known_hosts
 
     stored = rt.option("central_ssh") or {}
     host = str(msg.get("host") or "").strip()
-    pwd = str(msg.get("password") or "")
-    if (not pwd or pwd == MASK) and host and host == str(stored.get("host") or ""):
-        pwd = str(stored.get("password") or "")
+    stored_pwd = stored.get("password") if host and host == str(stored.get("host") or "") else ""
+    pwd = _resolve_masked_secret(msg.get("password"), stored_pwd, keep=bool(stored_pwd))
     raw_lan = (
         msg["lan_port"]
         if "lan_port" in msg and msg["lan_port"] is not None
@@ -290,20 +286,16 @@ async def _tcp_port_open(
 }, pass_rt=True)
 async def ws_central_host_save(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Save a manual non-SSH Xiaomi central hub host/port (auto-probing 8883/18883)."""
-    import ipaddress
-    from ..core.settings import _HOSTNAME
+    from ..core.settings import host_ok
 
     host = str(msg.get("host") or "").strip()
     port = msg.get("port", 18883)
     if not _is_valid_port(port):
         connection.send_error(msg["id"], "invalid_settings", "port must be 1..65535")
         return
-    try:
-        ipaddress.ip_address(host)
-    except ValueError:
-        if not host or not _HOSTNAME.match(host):
-            connection.send_error(msg["id"], "invalid_settings", "invalid central hub host")
-            return
+    if not host or not host_ok(host):
+        connection.send_error(msg["id"], "invalid_settings", "invalid central hub host")
+        return
     if not await _tcp_port_open(host, port, 0.8, hass) and port in (8883, 18883):
         alt = 8883 if port == 18883 else 18883
         if await _tcp_port_open(host, alt, 0.8, hass):
@@ -342,7 +334,10 @@ def ws_central_host_clear(hass: HomeAssistant, connection: Any, msg: dict, rt: A
         ]
     else:
         hosts = []
-    next_opts: dict[str, Any] = {**rt.entry.options, "central_hosts": hosts}
+    cur_opts = dict(rt.entry.options)
+    updates: dict[str, Any] = {}
+    if ("central_hosts" in cur_opts or hosts) and cur_opts.get("central_hosts") != hosts:
+        updates["central_hosts"] = hosts
     retrust_cleared = False
     if msg.get("retrust"):
         pins = dict(rt.option("central_pins") or {})
@@ -367,7 +362,8 @@ def ws_central_host_clear(hass: HomeAssistant, connection: Any, msg: dict, rt: A
         else:
             retrust_cleared = bool(pins)
             pins = {}
-        next_opts["central_pins"] = pins
+        if ("central_pins" in cur_opts or pins) and cur_opts.get("central_pins") != pins:
+            updates["central_pins"] = pins
         if isinstance(getattr(rt, "applied_options", None), dict):
             rt.applied_options["central_pins"] = dict(pins)
         for _name, t in getattr(rt, "_router_transports", lambda: ())():
@@ -379,7 +375,8 @@ def ws_central_host_clear(hass: HomeAssistant, connection: Any, msg: dict, rt: A
                             cp.retrust(ck)
                     else:
                         cp.retrust(None)
-    hass.config_entries.async_update_entry(rt.entry, options=next_opts)
+    if updates:
+        update_entry_options(hass, rt.entry, **updates)
     connection.send_result(
         msg["id"], {"ok": True, "central_hosts": hosts, "retrust_cleared": retrust_cleared}
     )

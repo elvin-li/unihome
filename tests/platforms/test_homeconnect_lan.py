@@ -588,3 +588,99 @@ def test_homeconnect_pause_does_not_fallback_to_child_lock_uid524() -> None:
     conv = hc_conv.HomeConnectConverter(features={})
     dev = hc_conv.device_info("homeconnect:1", host="192.0.2.244")
     assert conv.encode_action(ActionCall("homeconnect:1", *hc_conv.ACT_PAUSE_PROGRAM), device=dev) is None
+
+
+def test_homeconnect_entry_platform_options_dedups_ip_and_mdns_same_ha_id() -> None:
+    from unihome.platforms.homeconnect import entry_platform_options
+
+    psk64 = base64.b64encode(b"k" * 32).decode("ascii")
+    opts = {
+        "homeconnect": {
+            "enabled": True,
+            "devices": [
+                {
+                    "host": "192.0.2.244",
+                    "psk": psk64,
+                    "device_id": "294050535841001629",
+                    "mac": "c8:d7:78:ec:81:ef",
+                    "tls": True,
+                },
+                {
+                    "host": "bosch-dishwasher-294050535841001629.local",
+                    "psk": psk64,
+                    "ha_id": "294050535841001629",
+                    "device_id": "294050535841001629",
+                    "mac": "c8:d7:78:ec:81:ef",
+                    "vib": "SJS4HMB99C",
+                    "appliance_type": "Dishwasher",
+                    "brand": "Bosch",
+                    "tls": True,
+                },
+                {
+                    "host": "192.0.2.245",
+                    "psk": psk64,
+                    "ha_id": "294050535841009999",
+                    "vib": "SJS4HMB99C",
+                    "appliance_type": "Dishwasher",
+                    "brand": "Bosch",
+                    "tls": True,
+                },
+            ],
+        }
+    }
+    norm = entry_platform_options(opts)
+    assert norm is not None
+    lan = norm["transports"]["lan"]
+    assert len(lan) == 2
+    assert lan[0]["host"] == "192.0.2.244"
+    assert lan[0]["ha_id"] == "294050535841001629"
+    assert lan[0]["vib"] == "SJS4HMB99C"
+    assert lan[1]["ha_id"] == "294050535841009999"
+    assert lan[1]["host"] == "192.0.2.245"
+
+
+@pytest.mark.asyncio
+async def test_homeconnect_client_connect_uses_threaded_resolver_and_strips_ssl_repr(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    psk64 = base64.b64encode(b"k" * 32).decode("ascii")
+    captured_connectors: list[aiohttp.TCPConnector] = []
+
+    class _FakeSession:
+        def __init__(self, *, connector: aiohttp.TCPConnector | None = None, **_kw: Any) -> None:
+            if connector is not None:
+                captured_connectors.append(connector)
+            self._connector = connector
+
+        async def ws_connect(self, _url: str, **_kw: Any) -> Any:
+            raise OSError(
+                "Cannot connect to host bosch-dishwasher-294050535841001629.local:443 "
+                "ssl:<ssl.SSLContext object at 0x120422090> [Domain name not found]"
+            )
+
+        async def close(self) -> None:
+            if self._connector is not None:
+                await self._connector.close()
+
+    monkeypatch.setattr(aiohttp, "ClientSession", _FakeSession)
+    monkeypatch.setattr(
+        "unihome.platforms.homeconnect.client.build_psk_ssl_context",
+        lambda _psk: ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT),
+    )
+    cli = HomeConnectLanClient(
+        HomeConnectConfig(
+            host="bosch-dishwasher-294050535841001629.local",
+            port=443,
+            psk=psk64,
+            tls=True,
+        )
+    )
+    with pytest.raises(ConnectionError) as exc_info:
+        await cli.connect()
+    await cli.close()
+
+    assert captured_connectors
+    assert isinstance(captured_connectors[0]._resolver, aiohttp.ThreadedResolver)
+    msg = str(exc_info.value)
+    assert "[Domain name not found]" in msg
+    assert "SSLContext object at" not in msg

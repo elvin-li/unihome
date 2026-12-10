@@ -21,7 +21,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from .catalog import clean_text
+from .catalog import clean_text, is_zh
 
 KIND_MEDIA_PLAYER = "media_player"
 KIND_XIAOAI = "xiaoai"
@@ -37,9 +37,10 @@ TTS_CHUNK_MIN = 25
 TTS_CHUNK_MAX = 40
 ATTEMPT_TIMEOUT_S = 25.0          # a HomePod over AirPlay can take a while to wake
 ALERT_REPEAT_S = 3600.0           # the same alert text is not spoken again within an hour
+MAX_ALERTS = 64
 RATE_PER_MIN = 6
-_SENTENCE_SPLIT_RE = re.compile(r"([^。！？.!?;；]+[。！？.!?;；]*)")
-_CLAUSE_SPLIT_RE = re.compile(r"([^，,、\s]+[，,、\s]*)")
+_SENTENCE_SPLIT_RE: re.Pattern[str] | None = None
+_CLAUSE_SPLIT_RE: re.Pattern[str] | None = None
 _AIRPLAY_ACCESS_HINT = (
     "AirPlay failed or timed out. Check Apple Home -> Home Settings -> "
     "Speakers & TV Access -> Anyone on Same Network (no password), or switch to Music Assistant."
@@ -71,9 +72,13 @@ TEST_TEXT = {"zh": "这是 UniHome AI 的语音测试。", "en": "This is a UniH
 class VoiceError(ValueError):
     """Bad voice settings."""
 
+    __slots__ = ()
+
 
 class SpeakError(Exception):
     """One target could not speak; ``code`` is a short machine word."""
+
+    __slots__ = ("code", "hint")
 
     def __init__(self, code: str, *, hint: str = "") -> None:
         super().__init__(code)
@@ -96,6 +101,9 @@ def airplay_access_hint(err_code: str, detail: str = "") -> str:
 def _slice_piece(piece: str, max_chars: int) -> list[str]:
     if len(piece) <= max_chars:
         return [piece]
+    global _CLAUSE_SPLIT_RE
+    if _CLAUSE_SPLIT_RE is None:
+        _CLAUSE_SPLIT_RE = re.compile(r"([^，,、\s]+[，,、\s]*)")
     parts = [p.strip() for p in _CLAUSE_SPLIT_RE.findall(piece) if p.strip()]
     out: list[str] = []
     for p in parts:
@@ -119,6 +127,9 @@ def split_tts_chunks(
         return []
     if len(cleaned) <= max_chars:
         return [cleaned]
+    global _SENTENCE_SPLIT_RE
+    if _SENTENCE_SPLIT_RE is None:
+        _SENTENCE_SPLIT_RE = re.compile(r"([^。！？.!?;；]+[。！？.!?;；]*)")
     sentences = [s.strip() for s in _SENTENCE_SPLIT_RE.findall(cleaned) if s.strip()]
     pieces: list[str] = []
     for s in sentences:
@@ -367,7 +378,7 @@ class Speaker:
                   only: VoiceTarget | None = None, force: bool = False) -> dict[str, Any]:
         """Speak ``text``. Returns ``{"ok", "skipped", "attempts"}``; never raises."""
         line = clean_text(text, MAX_SPEAK)
-        lg = "zh" if str(lang or "").lower().startswith("zh") else "en"
+        lg = "zh" if is_zh(lang) else "en"
         out: dict[str, Any] = {"ok": False, "skipped": "", "attempts": []}
         targets = [only] if only is not None else list(cfg.targets)
         why = (
@@ -382,7 +393,10 @@ class Speaker:
         if kind != KIND_TEST:
             self._window.append(self.clock())
         if kind == KIND_ALERT:
+            self._alerts.pop(line, None)
             self._alerts[line] = self.clock()
+            while len(self._alerts) > MAX_ALERTS:
+                del self._alerts[next(iter(self._alerts))]
         for t in targets:
             row = await self._one(t, line, lg)
             out["attempts"].append(row)

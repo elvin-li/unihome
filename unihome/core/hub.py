@@ -82,7 +82,11 @@ _UNSET = object()
 
 
 def _is_ble_source(source: Any) -> bool:
-    return source is TransportKind.BLE or source == "ble" or getattr(source, "value", None) == "ble" or str(source) == "ble"
+    if source is TransportKind.BLE:
+        return True
+    if type(source) is str:
+        return source == "ble"
+    return source == "ble" or getattr(source, "value", None) == "ble" or str(source) == "ble"
 
 
 _PLACEHOLDER_MODEL_PREFIXES = _PLACEHOLDER_SPEC_PREFIXES
@@ -145,7 +149,7 @@ def _decode_pv_with_spec(spec: DeviceSpec, key: PropKey, pv: PropValue, val: Any
             decoded = val
         else:
             decoded = decode_value(p, val)
-    if type(decoded) is not type(val) or (decoded is not val and decoded != val):
+    if decoded is not val and (type(decoded) is not type(val) or decoded != val):
         # Copy so the shared bus payload is never mutated across subscribers.
         if type(pv) is PropValue:
             pv = PropValue(key=key, value=decoded, code=0, ts=pv.ts, source=pv.source)
@@ -377,15 +381,15 @@ class Hub:
 
         v_model = new.model
         if v_model and info.model != v_model and not (
-            info.model and not is_placeholder_model(info.model) and is_placeholder_model(v_model)
+            is_placeholder_model(v_model) and info.model and not is_placeholder_model(info.model)
         ):
             info.model = sys.intern(v_model) if type(v_model) is str else v_model
             changed = True
         v_name = new.name
         if v_name and info.name != v_name and not (
-            info.name
+            is_placeholder_name(v_name, did=did, model=v_model)
+            and info.name
             and not is_placeholder_name(info.name, did=did, model=info.model)
-            and is_placeholder_name(v_name, did=did, model=v_model)
         ):
             info.name = v_name
             changed = True
@@ -615,6 +619,16 @@ class Hub:
                     continue
             self._bridge_virtual_prop(pv, vpiid)
 
+    def _prune_write_ts(self, now: float) -> None:
+        wts = self._write_ts
+        if len(wts) == 1:
+            k, t = next(iter(wts.items()))
+            if now - t >= 2.5:
+                del wts[k]
+        else:
+            for k in [k for k, t in wts.items() if now - t >= 2.5]:
+                del wts[k]
+
     def _store(
         self,
         pv: PropValue,
@@ -633,8 +647,8 @@ class Hub:
                 if p_ts is not None and p_ts >= read_t0:
                     return False
             if self._write_ts:
-                w_ts = self._write_ts.get(key)
-                if w_ts is not None and (time.monotonic() - w_ts) < 2.5:
+                self._prune_write_ts(time.monotonic())
+                if key in self._write_ts:
                     return False
         state = self._state
         cur = state.get(key)
@@ -815,6 +829,8 @@ class Hub:
         res = await self.router.set_props(out)
         sent = {pv.key: pv for pv in out}
         now = time.monotonic()
+        if self._write_ts:
+            self._prune_write_ts(now)
         for r in res:
             if r.key not in sent:
                 continue

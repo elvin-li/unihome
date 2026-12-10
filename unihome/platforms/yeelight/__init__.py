@@ -6,7 +6,12 @@ from typing import Any
 
 from unihome.core.bus import EventBus
 from unihome.core.types import TransportKind
-from unihome.platforms._lan_common import extract_spec_loader, normalize_lan_platform_options
+from unihome.platforms._lan_common import (
+    coerce_port,
+    extract_spec_loader,
+    make_platform_getattr,
+    normalize_lan_platform_options,
+)
 from unihome.platforms.base import (
     DeviceCatalog,
     DeviceModel,
@@ -81,6 +86,8 @@ _PASSTHROUGH_KEYS = (
 class YeelightSsdpDiscovery:
     """Active SSDP UDP multicast discovery for Yeelight Wi-Fi bulbs."""
 
+    __slots__ = ()
+
     name = "ssdp"
     active = True
 
@@ -125,9 +132,9 @@ class YeelightPlatform(Platform):
     version = "1"
 
     def __init__(self) -> None:
-        from .converter import MODEL, YeelightConverter
+        from .converter import CONVERTER, MODEL
 
-        self._converter = YeelightConverter()
+        self._converter = CONVERTER
         self._specs = (
             TransportSpec(
                 "lan",
@@ -173,9 +180,12 @@ class YeelightPlatform(Platform):
         from .protocol import DEFAULT_PORT
         from .transport import YeelightTransport
 
-        port = int(opts.get("port") or DEFAULT_PORT)
-        if not 1 <= port <= 65535:
-            raise ValueError(f"yeelight port out of range: {port}")
+        raw_port = opts.get("port")
+        if raw_port not in (None, "") and not isinstance(raw_port, bool):
+            p_check = int(raw_port)
+            if not 1 <= p_check <= 65535:
+                raise ValueError(f"yeelight port out of range: {p_check}")
+        port = coerce_port(raw_port, DEFAULT_PORT)
 
         cfg = YeelightConfig(
             host=str(opts["host"]).strip(),
@@ -205,7 +215,7 @@ def _normalize_device_entry(raw: Mapping[str, Any]) -> dict[str, Any] | None:
         return None
     entry: dict[str, Any] = {
         "host": host,
-        "port": int(raw.get("port") or DEFAULT_PORT),
+        "port": coerce_port(raw.get("port"), DEFAULT_PORT),
     }
     for key in _PASSTHROUGH_KEYS:
         val = raw.get(key)
@@ -219,28 +229,7 @@ def entry_platform_options(options: Mapping[str, Any]) -> dict[str, Any] | None:
     return normalize_lan_platform_options(options, "yeelight", _normalize_device_entry)
 
 
-def __getattr__(name: str) -> Any:
-    if name == "platform":
-        val = YeelightPlatform()
-        globals()["platform"] = val
-        return val
-    target = _EXPORTS.get(name)
-    if target is None:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    sub = target[0]
-    if sub == ".client":
-        from . import client as mod
-    elif sub == ".converter":
-        from . import converter as mod
-    elif sub == ".protocol":
-        from . import protocol as mod
-    elif sub == ".transport":
-        from . import transport as mod
-    else:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    val = getattr(mod, target[1])
-    globals()[name] = val
-    return val
+__getattr__ = make_platform_getattr(__name__, globals(), _EXPORTS, lambda: YeelightPlatform)
 
 
 def __dir__() -> list[str]:

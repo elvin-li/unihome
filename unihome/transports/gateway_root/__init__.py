@@ -15,13 +15,15 @@ from typing import TYPE_CHECKING, Any
 
 from unihome.net.engine import make_lazy_getattr
 
-from .mqtt_bridge import GatewayRootConfig, GatewayRootTransport, MqttBridge, is_mesh_urn
-
 if TYPE_CHECKING:
+    from .mqtt_bridge import GatewayRootConfig, GatewayRootTransport, MqttBridge
     from .root import RootManager, RootPlan, RootResult, RootStep
     from .shell import ShellResult, ShellRunner, SshShell, TelnetShell
 
 _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
+    "GatewayRootConfig": (".mqtt_bridge", "GatewayRootConfig"),
+    "GatewayRootTransport": (".mqtt_bridge", "GatewayRootTransport"),
+    "MqttBridge": (".mqtt_bridge", "MqttBridge"),
     "RootManager": (".root", "RootManager"),
     "RootPlan": (".root", "RootPlan"),
     "RootResult": (".root", "RootResult"),
@@ -62,6 +64,8 @@ def _is_mesh_or_ble_device(d: Any) -> bool:
     if proto in ("ble", "ble_mesh", "mesh"):
         return True
     urn = str(getattr(d, "urn", "") or "").strip().lower()
+    from .mqtt_bridge import is_mesh_urn
+
     if is_mesh_urn(urn):
         return True
     model = str(getattr(d, "model", "") or "").strip().lower()
@@ -166,6 +170,8 @@ def create_transport(kind, bus, options=None, providers=None):
     import dataclasses
 
     from unihome.core.types import TransportKind
+
+    from .mqtt_bridge import GatewayRootConfig, GatewayRootTransport
 
     if TransportKind(kind) is not TransportKind.GATEWAY_ROOT:
         raise ValueError(f"gateway_root cannot build {kind}")

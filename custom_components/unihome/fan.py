@@ -57,7 +57,6 @@ def speed_from_pct(pct: Any, lo: int, hi: int, step: int = 1) -> int:
 
 class UniHomeFan(UniHomeEntity, FanEntity):
     __slots__ = (
-        "_attr_supported_features",
         "_levels",
         "_preset_role",
         "_speed",
@@ -118,6 +117,7 @@ class UniHomeFan(UniHomeEntity, FanEntity):
             self._attr_speed_count = len(self._levels)
         if self._preset_role:
             f |= FanEntityFeature.PRESET_MODE
+            self._attr_preset_modes = self.vlist_descriptions(self._preset_role) or None
         if self.has("swing"):
             f |= FanEntityFeature.OSCILLATE
         if self.has("direction"):
@@ -179,10 +179,6 @@ class UniHomeFan(UniHomeEntity, FanEntity):
             if low in ("forward", "fwd", "cw", "normal", "0", "false"):
                 return "forward"
         return None
-
-    @property
-    def preset_modes(self) -> list[str] | None:
-        return self.vlist_descriptions(self._preset_role) if self._preset_role else None
 
     @property
     def preset_mode(self) -> str | None:

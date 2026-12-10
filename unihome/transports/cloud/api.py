@@ -15,6 +15,7 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping
 from typing import Any
 
 from unihome.core.types import ActionCall, DeviceInfo, PropKey, PropValue, TransportKind
+from unihome.transports._common import coerce_int, is_strict_int
 from unihome.transports.base import DEVICE_OFFLINE_CODES, DeviceOffline, TransportError
 
 _LOG = logging.getLogger(__name__)
@@ -27,6 +28,16 @@ _MESH_URN_RE = re.compile(r":0000[cC]8[0-9a-fA-F]{2}$")
 _WIFI_OVERRIDE_MODELS = frozenset({"xiaomi.light.bar2"})
 _SPLIT_DID_RE = re.compile(r"^(.+)\.s(\d+)$")
 _PID_PROTOCOLS = {"6": "ble", "16": "mesh", "3": "zigbee", "0": "wifi"}
+_KNOWN_DEVICE_KEYS = frozenset({
+    "did", "model", "name", "spec_type", "urn", "token", "localip", "local_ip",
+    "mac", "parent_id", "isOnline", "is_online", "protocol",
+})
+_KEEP_CLOUD_EXTRA_KEYS = frozenset({
+    "pid", "pdid", "uid", "owner", "fw_version", "split_names", "extra",
+})
+_KEEP_INNER_EXTRA_KEYS = frozenset({
+    "fw_version", "pdid", "pid",
+})
 
 
 class CloudError(TransportError):
@@ -59,7 +70,7 @@ def _result(body: Any, what: str) -> Any:
     code = body.get("code", 0)
     if code not in (0, None):
         # JSON may carry any type here: only an int code can be an offline code
-        if type(code) is int and code in DEVICE_OFFLINE_CODES:
+        if is_strict_int(code) and code in DEVICE_OFFLINE_CODES:
             raise CloudDeviceOffline(f"{what}: device offline (cloud code {code})", code=code)
         raise CloudError(f"{what}: cloud code {code} {body.get('message', '')}".strip(), code=code)
     return body.get("result")
@@ -71,17 +82,10 @@ _BAD_ROW = (KeyError, TypeError, ValueError, OverflowError)
 
 def _int_field(v: Any) -> int:
     """Parse an integer ID/code while rejecting booleans and non-finite floats."""
-    if isinstance(v, bool):
-        raise TypeError("bool is not an integer field")
-    if isinstance(v, int):
-        return v
-    if isinstance(v, float):
-        if not math.isfinite(v):
-            raise OverflowError("non-finite float")
-        return int(v)
-    if isinstance(v, str):
-        return int(v.strip())
-    raise TypeError(f"bad integer field {type(v).__name__}")
+    out = coerce_int(v)
+    if out is None:
+        raise ValueError(f"bad integer field {type(v).__name__}")
+    return out
 
 
 def _did_field(v: Any) -> str:
@@ -216,8 +220,18 @@ def parse_device(d: dict[str, Any]) -> DeviceInfo | None:
     did_s = str(did)
     urn_s = str(d.get("spec_type") or d.get("urn") or "")
     online = d.get("isOnline", d.get("is_online"))
-    known = {"did", "model", "name", "spec_type", "urn", "token", "localip", "local_ip",
-             "mac", "parent_id", "isOnline", "is_online", "protocol"}
+    extra: dict[str, Any] = {}
+    for k in _KEEP_CLOUD_EXTRA_KEYS:
+        if k not in d:
+            continue
+        v = d[k]
+        if k == "extra":
+            if isinstance(v, Mapping):
+                inner = {ik: v[ik] for ik in _KEEP_INNER_EXTRA_KEYS if ik in v}
+                if inner:
+                    extra["extra"] = inner
+        else:
+            extra[k] = v
     return DeviceInfo(
         did=did_s,
         model=str(model),
@@ -229,7 +243,7 @@ def parse_device(d: dict[str, Any]) -> DeviceInfo | None:
         parent_did=_opt_str(d.get("parent_id")),
         protocol=_infer_protocol(did_s, urn_s, d),
         online=None if online is None else bool(online),
-        extra={k: v for k, v in d.items() if k not in known},
+        extra=extra,
     )
 
 
@@ -374,7 +388,8 @@ class CloudApi(abc.ABC):
         return by_key
 
     async def prop_get(self, keys: Iterable[PropKey], source: TransportKind) -> list[PropValue]:
-        keys = list(keys)
+        if not isinstance(keys, (list, tuple)):
+            keys = list(keys)
         non_readable: dict[tuple[str, int, int], int] | None = getattr(self, "_non_readable_props", None)
         if non_readable is None:
             non_readable = {}
@@ -474,6 +489,8 @@ class CloudApi(abc.ABC):
                     and is_lumi_motion_model(did_models.get(k.did))
                 ):
                     prev_ut = seen_ut.get(kt)
+                    if kt not in seen_ut and len(seen_ut) >= 4096:
+                        seen_ut.pop(next(iter(seen_ut)))
                     seen_ut[kt] = ut
                     if (now_wall - ut) > 90.0 or (prev_ut is not None and ut <= prev_ut and (now_wall - ut) > 5.0):
                         val = False
@@ -481,7 +498,8 @@ class CloudApi(abc.ABC):
         return out
 
     async def prop_set(self, values: Iterable[PropValue], source: TransportKind) -> list[PropValue]:
-        values = list(values)
+        if not isinstance(values, (list, tuple)):
+            values = list(values)
         out: list[PropValue] = []
         for i in range(0, len(values), self.max_batch):
             chunk = values[i:i + self.max_batch]
@@ -524,7 +542,9 @@ class CloudApi(abc.ABC):
 
     def account_uid(self) -> str:
         """Xiaomi user id if the auth style knows it without a request."""
-        return ""
+        auth = getattr(self, "auth", None)
+        tok = getattr(auth, "_token", None) if auth is not None else None
+        return str(tok.get("user_id") or "") if isinstance(tok, Mapping) else ""
 
     async def get_homes(self) -> list[dict[str, Any]]:
         payload = {"fg": True, "fetch_share": True, "fetch_share_dev": True,
@@ -535,8 +555,16 @@ class CloudApi(abc.ABC):
         homes: list[dict[str, Any]] = []
         for raw_h in _rows(res.get("homelist")) + _rows(res.get("share_home_list")):
             h = dict(raw_h)
+            if "dids" in h:
+                h["dids"] = _str_list(h["dids"])
             if isinstance(h.get("roomlist"), list):
-                h["roomlist"] = [dict(r) for r in _rows(h["roomlist"])]
+                rooms: list[dict[str, Any]] = []
+                for raw_r in _rows(h["roomlist"]):
+                    r = dict(raw_r)
+                    if "dids" in r:
+                        r["dids"] = _str_list(r["dids"])
+                    rooms.append(r)
+                h["roomlist"] = rooms
             homes.append(h)
         by_home = {str(h.get("id")): h for h in homes if h.get("id") is not None}
         seen_max: set[str] = set()
@@ -561,7 +589,7 @@ class CloudApi(abc.ABC):
                     continue
                 p_dids = _str_list(p_home.get("dids"))
                 if p_dids:
-                    target["dids"] = [*_str_list(target.get("dids")), *p_dids]
+                    target.setdefault("dids", []).extend(p_dids)
                 room_list = target.get("roomlist")
                 if not isinstance(room_list, list):
                     room_list = []
@@ -586,7 +614,7 @@ class CloudApi(abc.ABC):
                         by_room[str(rid)] = r_target
                     r_dids = _str_list(p_room.get("dids"))
                     if r_dids:
-                        r_target["dids"] = [*_str_list(r_target.get("dids")), *r_dids]
+                        r_target.setdefault("dids", []).extend(r_dids)
             cur_res = page
         return homes
 
@@ -696,7 +724,7 @@ class CloudApi(abc.ABC):
 
     async def blemesh_query_model(self, pdid_or_model: int | str) -> Any:
         """Query BLE Mesh model definitions via ``/v2/blemesh/query_model``."""
-        if isinstance(pdid_or_model, int) and not isinstance(pdid_or_model, bool):
+        if is_strict_int(pdid_or_model):
             payload: dict[str, Any] = {"pdid": pdid_or_model}
         else:
             raw = str(pdid_or_model or "").strip()

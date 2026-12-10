@@ -138,8 +138,73 @@ def _join(sets: list[set[str]], logic: str) -> set[str]:
     return set.union(*sets) if logic == "or" else set.intersection(*sets)
 
 
+def matches(info: Any, f: Mapping[str, Any]) -> bool:
+    """Return True when single *info* passes normalized filter *f* without dict allocations."""
+    if is_default(f):
+        return True
+    homes = f.get("homes") or ()
+    extra = getattr(info, "extra", None) or {}
+    if homes:
+        home = str(extra.get("home") or extra.get("home_name") or "")
+        if home and home not in homes:
+            return False
+    logic = f.get("logic", "or")
+    is_and = logic == "and"
+    has_inc = False
+    inc_hit = False
+    has_exc = False
+    exc_hit = is_and  # for "and", starts True and clears on first miss; for "or", starts False
+    did_val: str | None = None
+    room_val: str | None = None
+    conn_val: str | None = None
+    model_val: str | None = None
+
+    for c in CATEGORIES:
+        body = f.get(c) or {}
+        items = body.get("items") or ()
+        if not items:
+            continue
+        if c == "devices":
+            if did_val is None:
+                did_val = str(info.did)
+            val = did_val
+        elif c == "rooms":
+            if room_val is None:
+                room_val = str(extra.get("room") or extra.get("room_name") or "")
+            val = room_val
+        elif c == "connection":
+            if conn_val is None:
+                conn_val = connection_of(info)
+            val = conn_val
+        else:
+            if model_val is None:
+                model_val = str(getattr(info, "model", "") or "")
+            val = model_val
+        hit = val in items
+        if body.get("mode") == "include":
+            has_inc = True
+            if is_and:
+                if not hit:
+                    return False
+                inc_hit = True
+            elif hit:
+                inc_hit = True
+        else:
+            has_exc = True
+            if is_and:
+                if not hit:
+                    exc_hit = False
+            elif hit:
+                return False
+    if has_inc and not inc_hit:
+        return False
+    return not (has_exc and exc_hit)
+
+
 def included(devices: Iterable[Any], f: Mapping[str, Any]) -> set[str]:
     """dids that pass the filter (``f`` must already be normalized)."""
+    if is_default(f):
+        return {str(d.did) for d in devices}
     homes = set(f.get("homes") or ())
     by_did: dict[str, dict[str, str]] = {}
     for d in devices:
@@ -208,4 +273,4 @@ def choices(
 
 
 __all__ = ["CATEGORIES", "DEFAULT_FILTERS", "FilterError", "choices", "default_filters", "facts",
-           "included", "is_default", "normalize", "preview", "stored"]
+           "included", "is_default", "matches", "normalize", "preview", "stored"]

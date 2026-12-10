@@ -15,34 +15,20 @@ is opted in); :func:`get_manager` creates the manager on first use from the pane
 """
 from __future__ import annotations
 
-import inspect
 import logging
 import time
 from collections.abc import Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from .._util import accepts_kw
-
-from unihome.voice.mina import (
-    ACCOUNT_BASE,
-    API_BASE,
-    PROFILE_BASE,
-    AccountSession,
-    MinaAuthError,
-    MinaClient,
-    MinaDevice,
-    MinaError,
-    PassTokenExchange,
-    Record,
-)
-from unihome.voice.xiaoai_bridge import (
-    BridgeSettings,
-    BridgeSettingsError,
-    XiaoAiBridge,
-    parse_settings,
-)
-
+from .. import _util
 from ..const import DOMAIN
+
+if TYPE_CHECKING:
+    from unihome.voice.mina import AccountSession, MinaDevice, Record
+    from unihome.voice.xiaoai_bridge import BridgeSettings
+
+    class XiaoAiSettingsError(Exception):
+        pass
 
 _LOG = logging.getLogger(__name__)
 
@@ -51,39 +37,70 @@ STORE_VERSION = 1
 _MANAGERS = "xiaoai_managers"
 ANSWER_NOT_READY = "UniHome AI 还没有准备好。"
 TTS_DEDUP_WINDOW_S = 5.0
+_SESSION_CACHE_TTL_S = 30.0
+_MAX_RECORD_DEVICES = 32
+_MAX_RECORDS_PER_DEV = 8
 _ALLOWED_SETTINGS = frozenset({"enabled", "triggers", "interval_s", "stop_xiaoai"})
 
 
-class _BridgeMinaClient(MinaClient):
-    """MinaClient wrapper preserving last valid conversation records on empty or invalid replies."""
+def _make_bridge_mina_client_cls() -> type[Any]:
+    from unihome.voice.mina import MinaAuthError, MinaClient, MinaError
 
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
-        super().__init__(*args, **kwargs)
-        self._last_records: dict[str, list[Record]] = {}
+    class _BridgeMinaClient(MinaClient):
+        """MinaClient wrapper preserving last valid conversation records on empty or invalid replies."""
 
-    async def conversations(self, dev: MinaDevice, *, limit: int = 2) -> list[Record]:
-        try:
-            recs = await super().conversations(dev, limit=limit)
-        except MinaAuthError:
-            raise
-        except MinaError as err:
-            msg = str(err)
-            if any(p in msg for p in ("conversation reply", "non-JSON", "unexpected reply")):
-                cached = self._last_records.get(dev.device_id)
-                if cached:
-                    return list(cached[-limit:])
-            raise
-        if recs:
-            self._last_records[dev.device_id] = list(recs)
-            return recs
-        cached = self._last_records.get(dev.device_id)
-        if cached:
-            return list(cached[-limit:])
-        return list(recs) if recs is not None else []
+        __slots__ = ("_last_records",)
+
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            self._last_records: dict[str, list[Record]] = {}
+
+        async def conversations(self, dev: MinaDevice, *, limit: int = 2) -> list[Record]:
+            try:
+                recs = await super().conversations(dev, limit=limit)
+            except MinaAuthError:
+                raise
+            except MinaError as err:
+                msg = str(err)
+                if any(p in msg for p in ("conversation reply", "non-JSON", "unexpected reply")):
+                    cached = self._last_records.get(dev.device_id)
+                    if cached:
+                        return list(cached[-limit:])
+                raise
+            if recs:
+                cap = max(limit, _MAX_RECORDS_PER_DEV)
+                did = dev.device_id
+                if did in self._last_records:
+                    del self._last_records[did]
+                elif len(self._last_records) >= _MAX_RECORD_DEVICES:
+                    self._last_records.pop(next(iter(self._last_records)))
+                self._last_records[did] = list(recs[-cap:])
+                return recs
+            cached = self._last_records.get(dev.device_id)
+            if cached:
+                return list(cached[-limit:])
+            return list(recs) if recs is not None else []
+
+    globals()["_BridgeMinaClient"] = _BridgeMinaClient
+    return _BridgeMinaClient
 
 
-class XiaoAiSettingsError(BridgeSettingsError):
-    pass
+def _make_settings_error_cls() -> type[Exception]:
+    from unihome.voice.xiaoai_bridge import BridgeSettingsError
+
+    class XiaoAiSettingsError(BridgeSettingsError):
+        pass
+
+    globals()["XiaoAiSettingsError"] = XiaoAiSettingsError
+    return XiaoAiSettingsError
+
+
+def __getattr__(name: str) -> Any:
+    if name == "_BridgeMinaClient":
+        return _make_bridge_mina_client_cls()
+    if name == "XiaoAiSettingsError":
+        return _make_settings_error_cls()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def _cookie_pass_token(api: Any) -> tuple[str, str] | None:
@@ -107,29 +124,60 @@ def _cookie_pass_token(api: Any) -> tuple[str, str] | None:
 
 def account_session_source(rt: Any):
     """An async callable returning the :class:`AccountSession` of the existing cloud login."""
+    cached_key: Any = None
+    cached_at = -999.0
+    cached_val: AccountSession | None = None
+    has_cache = False
 
     async def source() -> AccountSession | None:
+        nonlocal cached_key, cached_at, cached_val, has_cache
+        from unihome.voice.mina import AccountSession
+
         acc = getattr(rt, "account", None)
         if acc is None:
+            has_cache = False
             return None
-        tok: Mapping[str, Any] | None = None
         store = getattr(acc, "token_store", None)
+        api = getattr(acc, "api", None)
+        acc_data = getattr(acc, "data", None)
+        state_key = (
+            id(acc),
+            id(store),
+            id(api),
+            getattr(acc, "auth_failed", None),
+            acc_data.get("user_id") if isinstance(acc_data, Mapping) else None,
+            acc_data.get("auth_style") if isinstance(acc_data, Mapping) else None,
+        )
+        now = time.monotonic()
+        if has_cache and state_key == cached_key and 0.0 <= (now - cached_at) < _SESSION_CACHE_TTL_S:
+            return cached_val
+
+        tok: Mapping[str, Any] | None = None
+        load_ok = True
         if store is not None:
             try:
                 tok = await store.load()
             except Exception:
                 tok = None
+                load_ok = False
         tok = tok if isinstance(tok, Mapping) else {}
         uid = str(tok.get("user_id") or "")
         pt = tok.get("pass_token")
+        result: AccountSession | None = None
         if isinstance(pt, str) and pt and uid:
-            return AccountSession(user_id=uid, pass_token=pt)
-        found = _cookie_pass_token(getattr(acc, "api", None))
-        if found is not None:
-            cuid, cpt = found
-            if cuid or uid:
-                return AccountSession(user_id=cuid or uid, pass_token=cpt)
-        return None
+            result = AccountSession(user_id=uid, pass_token=pt)
+        else:
+            found = _cookie_pass_token(api)
+            if found is not None:
+                cuid, cpt = found
+                if cuid or uid:
+                    result = AccountSession(user_id=cuid or uid, pass_token=cpt)
+        if load_ok:
+            cached_key = state_key
+            cached_at = now
+            cached_val = result
+            has_cache = True
+        return result
 
     return source
 
@@ -153,10 +201,7 @@ class _LazyMinaSession:
 
                 create_session = getattr(aiohttp_client, "async_create_clientsession", None)
                 if callable(create_session) and self._hass is not None:
-                    if accepts_kw(create_session, "cookie_jar"):
-                        created = create_session(self._hass, cookie_jar=aiohttp.DummyCookieJar())
-                    else:
-                        created = create_session(self._hass)
+                    created = create_session(self._hass, cookie_jar=aiohttp.DummyCookieJar())
             except Exception:
                 created = None
             self._session = created if created is not None else aiohttp.ClientSession(
@@ -176,26 +221,44 @@ class _LazyMinaSession:
 
     async def close(self) -> None:
         if self._session is not None and not getattr(self._session, "closed", False):
-            close = getattr(self._session, "close", None)
-            if callable(close):
-                res = close()
-                if inspect.isawaitable(res):
-                    await res
+            await _util.close_obj(self._session)
+
+
+def _open_store(hass: Any) -> Any:
+    data = getattr(hass, "data", None)
+    if isinstance(data, Mapping):
+        u_data = data.get(DOMAIN)
+        if isinstance(u_data, Mapping) and u_data.get("xiaoai_store") is not None:
+            return u_data["xiaoai_store"]
+    from homeassistant.helpers.storage import Store
+
+    return Store(hass, STORE_VERSION, STORE_KEY, private=True)
 
 
 class XiaoAiManager:
+    __slots__ = (
+        "hass",
+        "rt",
+        "_store",
+        "_own_session",
+        "_session",
+        "client",
+        "_clock",
+        "_tts_dedup_window_s",
+        "_last_tts",
+        "bridge",
+        "_loaded",
+        "_closed",
+    )
+
     def __init__(self, hass: Any, rt: Any, *, store: Any = None, session: Any = None,
                  endpoints: Mapping[str, str] | None = None, **bridge_kw: Any) -> None:
+        from unihome.voice.mina import ACCOUNT_BASE, API_BASE, PROFILE_BASE, PassTokenExchange
+        from unihome.voice.xiaoai_bridge import XiaoAiBridge
+
         self.hass = hass
         self.rt = rt
-        if store is None:
-            from homeassistant.helpers.storage import Store
-
-            try:
-                store = Store(hass, STORE_VERSION, STORE_KEY, private=True)
-            except TypeError:
-                store = Store(hass, STORE_VERSION, STORE_KEY)
-        self._store = store
+        self._store = store if store is not None else _open_store(hass)
         if session is not None:
             self._own_session = False
             self._session = session
@@ -205,11 +268,12 @@ class XiaoAiManager:
         ep = dict(endpoints or {})
         tokens = PassTokenExchange(self._session, account_session_source(rt),
                                    account_base=ep.get("account_base", ACCOUNT_BASE))
-        self.client = _BridgeMinaClient(self._session, tokens, api_base=ep.get("api_base", API_BASE),
-                                        profile_base=ep.get("profile_base", PROFILE_BASE))
+        client_cls = globals().get("_BridgeMinaClient") or _make_bridge_mina_client_cls()
+        self.client = client_cls(self._session, tokens, api_base=ep.get("api_base", API_BASE),
+                                 profile_base=ep.get("profile_base", PROFILE_BASE))
         self._clock = bridge_kw.get("clock") or time.monotonic
         self._tts_dedup_window_s = TTS_DEDUP_WINDOW_S
-        self._last_tts: dict[str, tuple[str, float]] = {}
+        self._last_tts: dict[str, tuple[int, int, float]] = {}
         self.bridge = XiaoAiBridge(self.client, ask=self._ask, speak=self._speak, **bridge_kw)
         self._loaded = False
         self._closed = False
@@ -229,6 +293,8 @@ class XiaoAiManager:
             raw = await self._store.async_load()
         except Exception:
             raw = None
+        from unihome.voice.xiaoai_bridge import parse_settings
+
         self.bridge.configure(parse_settings(raw, strict=False))
 
     async def async_stop(self) -> None:
@@ -239,35 +305,43 @@ class XiaoAiManager:
             await self.bridge.async_stop()
         finally:
             if self._own_session and self._session is not None and not getattr(self._session, "closed", False):
-                close = getattr(self._session, "close", None)
-                if callable(close):
-                    res = close()
-                    if inspect.isawaitable(res):
-                        await res
+                await _util.close_obj(self._session)
 
     async def _save(self, s: BridgeSettings) -> None:
+        if s == self.settings:
+            return
         await self._store.async_save(s.to_store())
         self.bridge.configure(s)
 
     async def async_set(self, changes: Mapping[str, Any]) -> BridgeSettings:
         """Change bridge-wide settings (``enabled``, ``triggers``, ``interval_s``,
         ``stop_xiaoai``). Speakers are changed with :meth:`async_set_speaker`."""
+        from unihome.voice.xiaoai_bridge import parse_settings
+
         await self.async_load()
         for k in changes:
             if k not in _ALLOWED_SETTINGS:
-                raise XiaoAiSettingsError(f"unknown setting {min(x for x in changes if x not in _ALLOWED_SETTINGS)}")
+                err_cls = globals().get("XiaoAiSettingsError") or _make_settings_error_cls()
+                raise err_cls(f"unknown setting {min(x for x in changes if x not in _ALLOWED_SETTINGS)}")
         s = parse_settings({**self.settings.to_store(), **dict(changes)}, strict=True)
         await self._save(s)
         return s
 
     async def async_set_speaker(self, did: str, enabled: bool) -> BridgeSettings:
+        from unihome.voice.xiaoai_bridge import parse_settings
+
         await self.async_load()
-        cur = [d for d in self.settings.speakers if d != did]
+        in_list = did in self.settings.speakers
+        if bool(enabled) == in_list:
+            return self.settings
         if enabled:
             known = {d.miot_did for d in await self.bridge.speakers()}
             if did not in known:
-                raise XiaoAiSettingsError("this speaker is not in the cloud account")
-            cur.append(did)
+                err_cls = globals().get("XiaoAiSettingsError") or _make_settings_error_cls()
+                raise err_cls("this speaker is not in the cloud account")
+            cur = [*self.settings.speakers, did]
+        else:
+            cur = [d for d in self.settings.speakers if d != did]
         s = parse_settings({**self.settings.to_store(), "speakers": cur}, strict=True)
         await self._save(s)
         return s
@@ -301,16 +375,24 @@ class XiaoAiManager:
         """MIoT play-text on the speaker through the hub; Mina text-to-speech if that fails."""
         speaker_key = did or getattr(dev, "miot_did", "") or getattr(dev, "device_id", "")
         norm_text = text.strip()
+        tts_sig = hash(norm_text) if norm_text else 0
+        tts_len = len(norm_text)
         now = float(self._clock())
         if norm_text and self._tts_dedup_window_s > 0:
             prev = self._last_tts.get(speaker_key)
             if (
                 prev is not None
-                and prev[0] == norm_text
-                and 0.0 <= (now - prev[1]) < self._tts_dedup_window_s
+                and prev[0] == tts_sig
+                and prev[1] == tts_len
+                and 0.0 <= (now - prev[2]) < self._tts_dedup_window_s
             ):
                 _LOG.debug("xiaoai: suppressed duplicate tts on %s", speaker_key)
                 return
+            if len(self._last_tts) > 32:
+                for expired_k in [
+                    k for k, v in self._last_tts.items() if (now - v[2]) >= self._tts_dedup_window_s
+                ]:
+                    self._last_tts.pop(expired_k, None)
         hub = getattr(self.rt, "hub", None)
         if hub is not None and did in (getattr(hub, "devices", None) or {}):
             try:
@@ -324,14 +406,14 @@ class XiaoAiManager:
                     if isinstance(rc, bool) or rc != 0:
                         raise RuntimeError(f"play-text rejected: {rc}")
                 if norm_text:
-                    self._last_tts[speaker_key] = (norm_text, now)
+                    self._last_tts[speaker_key] = (tts_sig, tts_len, now)
                 return
             except Exception as e:
                 _LOG.debug("xiaoai: play-text failed (%s), using Mina tts", type(e).__name__)
         if not await self.client.tts(dev, text):
             raise RuntimeError("speaker refused the text")
         if norm_text:
-            self._last_tts[speaker_key] = (norm_text, now)
+            self._last_tts[speaker_key] = (tts_sig, tts_len, now)
 
 
 def _entry_id(rt: Any) -> str:
@@ -358,6 +440,8 @@ def get_manager(hass: Any, rt: Any) -> XiaoAiManager:
 
     def _unload() -> None:
         # plain callback (HA calls it synchronously); the stop itself runs as a task
+        from unihome.voice.xiaoai_bridge import BridgeSettings
+
         if managers.get(key) is mgr:
             managers.pop(key, None)
         mgr.bridge.configure(BridgeSettings())          # loop ends at once
@@ -370,8 +454,32 @@ def get_manager(hass: Any, rt: Any) -> XiaoAiManager:
     return mgr
 
 
-async def async_attach(hass: Any, rt: Any) -> XiaoAiManager:
-    """Setup hook: load the stored settings; the loop starts only if a speaker is opted in."""
+async def async_attach(hass: Any, rt: Any, *, lazy_when_disabled: bool = False) -> XiaoAiManager | None:
+    """Setup hook: load stored settings and start the bridge only when enabled with speakers."""
+    data = getattr(hass, "data", None)
+    u_data = data.get(DOMAIN) if isinstance(data, Mapping) else None
+    managers = u_data.get(_MANAGERS) if isinstance(u_data, Mapping) else None
+    key = _entry_id(rt)
+    existing = managers.get(key) if isinstance(managers, Mapping) else None
+    if existing is not None and existing.rt is rt and not existing._closed:
+        await existing.async_load()
+        return existing
+
+    if lazy_when_disabled:
+        store = _open_store(hass)
+        try:
+            raw = await store.async_load()
+        except Exception:
+            raw = None
+        if not (isinstance(raw, Mapping) and raw.get("enabled") and raw.get("speakers")):
+            return None
+        from unihome.voice.xiaoai_bridge import parse_settings
+
+        mgr = get_manager(hass, rt)
+        mgr._loaded = True
+        mgr.bridge.configure(parse_settings(raw, strict=False))
+        return mgr
+
     mgr = get_manager(hass, rt)
     await mgr.async_load()
     return mgr
@@ -387,6 +495,8 @@ async def async_detach(hass: Any, rt: Any) -> None:
     mgr = managers.get(key)
     if mgr is None or mgr.rt is not rt:
         return
+    from unihome.voice.xiaoai_bridge import BridgeSettings
+
     managers.pop(key, None)
     mgr.bridge.configure(BridgeSettings())
     await mgr.async_stop()

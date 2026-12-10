@@ -338,27 +338,40 @@ def day_cost(tariff: Tariff, row: dict[str, Any], month_kwh_before: float) -> fl
     return cost
 
 
-def day_period_costs(tariff: Tariff, row: dict[str, Any], month_kwh_before: float) -> dict[str, float]:
-    """Split a day's cost across TOU periods summing strictly to day_cost."""
+def _day_cost_parts(
+    tariff: Tariff,
+    row: dict[str, Any],
+    month_kwh_before: float,
+) -> tuple[float, dict[str, float]]:
     costs = dict.fromkeys(PERIODS, 0.0)
     total = float(row.get("total_usage") or 0.0)
     if total <= 0:
-        return costs
-    dc = day_cost(tariff, row, month_kwh_before)
-    avg = tier_cost(tariff, month_kwh_before, month_kwh_before + total) / total
+        return 0.0, costs
+    base_cost = tier_cost(tariff, month_kwh_before, month_kwh_before + total)
+    avg = base_cost / total
+    dc = base_cost
     timed = 0.0
     for period in PERIODS:
         kwh = float(row.get(PERIOD_FIELDS[period]) or 0.0)
         timed += kwh
-        costs[period] += kwh * (avg + tariff.adj(period))
+        adj = tariff.adj(period)
+        dc += kwh * adj
+        costs[period] += kwh * (avg + adj)
     untimed = total - timed
     if untimed > 1e-6:
-        costs["flat"] += untimed * (avg + tariff.adj("flat"))
+        flat_adj = tariff.adj("flat")
+        dc += untimed * flat_adj
+        costs["flat"] += untimed * (avg + flat_adj)
     resid = dc - sum(costs.values())
     if resid:
         key = max(PERIODS, key=lambda p: costs[p]) if any(costs.values()) else "flat"
         costs[key] += resid
-    return costs
+    return dc, costs
+
+
+def day_period_costs(tariff: Tariff, row: dict[str, Any], month_kwh_before: float) -> dict[str, float]:
+    """Split a day's cost across TOU periods summing strictly to day_cost."""
+    return _day_cost_parts(tariff, row, month_kwh_before)[1]
 
 
 def month_key(date: str) -> str:
@@ -378,8 +391,7 @@ def estimate_month(tariff: Tariff, rows: list[dict[str, Any]], *, base_kwh: floa
     for row in sorted(rows, key=lambda r: r["date"]):
         usage = float(row.get("total_usage") or 0.0)
         before = cum
-        cost = day_cost(tariff, row, before)
-        periods = day_period_costs(tariff, row, before)
+        cost, periods = _day_cost_parts(tariff, row, before)
         cum += max(usage, 0.0)
         out.append({
             "date": row["date"],

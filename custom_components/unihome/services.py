@@ -25,6 +25,7 @@ from homeassistant.exceptions import HomeAssistantError, Unauthorized
 
 from ._util import now_local
 from .core import stack_adapter as sa
+from .entity import effective_platform
 from .const import (
     CLOUD_API_ALLOW,
     SERVICE_AI_COMMAND,
@@ -249,9 +250,7 @@ def _matching_entity_ids(
                 except Exception:
                     reg = False
             if reg:
-                platform = sa.kind_str(getattr(desc, "platform", ""))
-                if (getattr(desc, "options", None) or {}).get("binary_text") and platform == "binary_sensor":
-                    platform = "sensor"
+                platform = effective_platform(desc) or sa.kind_str(getattr(desc, "platform", ""))
                 eid = reg.async_get_entity_id(platform, DOMAIN, uid)
         if isinstance(eid, str) and eid and eid not in seen:
             seen.add(eid)

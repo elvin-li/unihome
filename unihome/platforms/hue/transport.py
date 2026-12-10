@@ -12,7 +12,11 @@ import aiohttp
 from unihome.core.bus import EventBus
 from unihome.core.types import PropValue, TransportKind
 from unihome.net.engine import record_connected
-from unihome.platforms._lan_common import BaseLanPlatformTransport, ManagedLanDevice
+from unihome.platforms._lan_common import (
+    BaseLanPlatformTransport,
+    ManagedLanDevice,
+    make_lan_http_session,
+)
 from unihome.transports.base import TransportError
 
 from . import converter as C
@@ -49,14 +53,18 @@ class HueTransport(BaseLanPlatformTransport):
             poll_interval=first.poll_interval if first is not None else 15.0,
             clock=clock,
         )
-        self._converter = C.HueConverter()
-        self._register_spec(C.URN, C.SPEC_DOC, C.MODEL)
+        self._converter = C.CONVERTER
+        self._register_spec(C.URN, C.get_spec_doc, C.MODEL)
         self._sync_lock = asyncio.Lock()
         self._last_sync_at = 0.0
+        self._external_session = session
+        self._owned_session: aiohttp.ClientSession | None = None
         self._bridges: list[tuple[HueConfig, HueBridgeClient]] = []
+        self._bridge_sync: list[tuple[int, float]] = []
         for cfg in cfg_list:
             client = HueBridgeClient(cfg, session=session)
             self._bridges.append((cfg, client))
+            self._bridge_sync.append((0, 0.0))
 
     def _upsert_light(
         self,
@@ -67,17 +75,19 @@ class HueTransport(BaseLanPlatformTransport):
         light_id = str(light.get("id") or "").strip()
         if not light_id:
             return None
-        info = C.light_device_info(light, host=cfg.host, bridge_id=cfg.bridge_id)
-        dev = self._register_device(
-            info,
-            meta={
-                "cfg": cfg,
-                "client": client,
-                "light_id": light_id,
-            },
-        )
-        pvs, _ = self._converter.decode(light, device=dev.info)
-        reported = {(pv.key.siid, pv.key.piid): pv.value for pv in pvs}
+        did = C.make_did(light_id)
+        dev = self._devices.get(did)
+        if dev is None:
+            info = C.light_device_info(light, host=cfg.host, bridge_id=cfg.bridge_id)
+            dev = self._register_device(
+                info,
+                meta={
+                    "cfg": cfg,
+                    "client": client,
+                    "light_id": light_id,
+                },
+            )
+        reported = self._converter.decode_map(light, device=dev.info)
         if reported:
             self._apply_reported(dev, reported)
         else:
@@ -116,11 +126,9 @@ class HueTransport(BaseLanPlatformTransport):
                 if dev is None:
                     self._upsert_light(cfg, client, item)
                 else:
-                    pvs, _ = self._converter.decode(item, device=dev.info)
-                    if pvs:
-                        self._apply_reported(
-                            dev, {(pv.key.siid, pv.key.piid): pv.value for pv in pvs}
-                        )
+                    reported = self._converter.decode_map(item, device=dev.info)
+                    if reported:
+                        self._apply_reported(dev, reported)
 
     async def _sync_bridge(self, cfg: HueConfig, client: HueBridgeClient) -> None:
         t0 = self._clock()
@@ -135,29 +143,74 @@ class HueTransport(BaseLanPlatformTransport):
                 lambda evs, _cfg=cfg, _cli=client: self._on_bridge_events(_cfg, _cli, evs)
             )
 
+    def _bridge_has_pending(self, client: HueBridgeClient) -> bool:
+        return any(
+            dev.pending for dev in self._devices.values() if dev.meta.get("client") is client
+        )
+
     async def _sync_all_bridges(self) -> None:
         async with self._sync_lock:
-            for cfg, client in self._bridges:
+            for idx, (cfg, client) in enumerate(self._bridges):
                 if not self._started:
                     break
+                now = self._clock()
+                fail_streak, next_sync_at = self._bridge_sync[idx]
+                if next_sync_at > now and (
+                    fail_streak > 0 or (client.listening and not self._bridge_has_pending(client))
+                ):
+                    continue
                 try:
                     await self._sync_bridge(cfg, client)
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:
+                    fail_streak += 1
+                    base = max(0.5, self._poll_interval)
+                    backoff = min(base * (2 ** min(fail_streak - 1, 5)), base * 6.0)
+                    self._bridge_sync[idx] = (fail_streak, self._clock() + backoff)
+                    for dev in self._devices.values():
+                        if dev.meta.get("client") is client:
+                            self._set_online(dev, False)
                     self._record_error(exc, disconnect=False)
+                else:
+                    if client.listening and not self._bridge_has_pending(client):
+                        next_at = self._clock() + max(self._poll_interval, 60.0)
+                    else:
+                        next_at = 0.0
+                    self._bridge_sync[idx] = (0, next_at)
             self._last_sync_at = self._clock()
 
     async def start(self) -> None:
-        self._register_spec(C.URN, C.SPEC_DOC, C.MODEL)
+        if self._external_session is None and self._owned_session is None and self._bridges:
+            max_timeout = max(max(0.5, float(cfg.timeout)) for cfg, _ in self._bridges)
+            self._owned_session = make_lan_http_session(timeout=max_timeout)
+            for _cfg, client in self._bridges:
+                if (
+                    client._session is not None
+                    and client._session is not client._external_session
+                    and not client._session.closed
+                ):
+                    with contextlib.suppress(Exception):
+                        await client._session.close()
+                client._external_session = self._owned_session
+                client._session = self._owned_session
         await super().start()
         await self._sync_all_bridges()
 
     async def stop(self) -> None:
         await super().stop()
-        for _cfg, client in self._bridges:
+        for idx, (_cfg, client) in enumerate(self._bridges):
+            self._bridge_sync[idx] = (0, 0.0)
             with contextlib.suppress(Exception):
                 await client.close()
+            if self._owned_session is not None and client._session is self._owned_session:
+                client._session = None
+                client._external_session = None
+        if self._owned_session is not None:
+            sess = self._owned_session
+            self._owned_session = None
+            with contextlib.suppress(Exception):
+                await sess.close()
 
     async def _run_poll_cycle(self) -> None:
         if self._clock() - self._last_sync_at < 0.5:
@@ -171,9 +224,9 @@ class HueTransport(BaseLanPlatformTransport):
         light = await client.get_light(light_id)
         rtt_ms = max(0.0, (self._clock() - t0) * 1000.0)
         self._record_rtt(rtt_ms, alpha=0.3, clock=self._clock)
-        pvs, _ = self._converter.decode(light, device=dev.info)
-        if pvs:
-            self._apply_reported(dev, {(pv.key.siid, pv.key.piid): pv.value for pv in pvs})
+        reported = self._converter.decode_map(light, device=dev.info)
+        if reported:
+            self._apply_reported(dev, reported)
         else:
             self._set_online(dev, True)
             record_connected(self.health, clock=self._clock)

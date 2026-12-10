@@ -22,6 +22,8 @@ _SENSITIVE_FIELDS = frozenset({"auth_token", "token", "password", "secret", "pas
 class MatterBridgeClientError(RuntimeError):
     """Raised when a bridge API request fails or returns invalid data."""
 
+    __slots__ = ("status",)
+
     def __init__(self, message: str, *, status: int = 0) -> None:
         super().__init__(message)
         self.status = status
@@ -151,7 +153,7 @@ def _flatten_devices(node: Any, out: list[dict[str, Any]], *, depth: int = 0) ->
 class MatterBridgeClient:
     """Async client supporting Home Assistant Matter Hub (HAMH) and Matterbridge APIs."""
 
-    __slots__ = ("_auth_token", "_session", "backend", "base_url", "timeout_s")
+    __slots__ = ("_auth_token", "_owned_session", "_session", "backend", "base_url", "timeout_s")
 
     def __init__(
         self,
@@ -168,6 +170,20 @@ class MatterBridgeClient:
         self._auth_token = str(auth_token or "").strip()
         self.timeout_s = max(0.5, float(timeout_s))
         self._session = session
+        self._owned_session: Any = None
+
+    async def close(self) -> None:
+        """Close the client-owned aiohttp session, if any."""
+        sess = self._owned_session
+        self._owned_session = None
+        if sess is not None and not getattr(sess, "closed", False):
+            await sess.close()
+
+    async def __aenter__(self) -> MatterBridgeClient:
+        return self
+
+    async def __aexit__(self, *_exc: Any) -> None:
+        await self.close()
 
     def _headers(self, *, has_body: bool = False) -> dict[str, str]:
         hdrs: dict[str, str] = {"Accept": "application/json"}
@@ -209,9 +225,13 @@ class MatterBridgeClient:
         try:
             import aiohttp
 
+            sess = self._owned_session
+            if sess is None or getattr(sess, "closed", False):
+                sess = aiohttp.ClientSession()
+                self._owned_session = sess
             client_to = aiohttp.ClientTimeout(total=to)
-            async with aiohttp.ClientSession(timeout=client_to) as sess, sess.request(
-                method, url, data=body_bytes, headers=hdrs
+            async with sess.request(
+                method, url, data=body_bytes, headers=hdrs, timeout=client_to
             ) as resp:
                 text = await resp.text()
                 try:
@@ -275,7 +295,12 @@ class MatterBridgeClient:
             st, data = await self._request("GET", "/api/health", timeout_s=min(2.0, self.timeout_s))
             if st < 400 and isinstance(data, dict):
                 health_data = data
-                if "matter" in json.dumps(data).lower() or "bridges" in data or "version" in data:
+                if (
+                    "version" in data
+                    or "bridges" in data
+                    or "matter" in data
+                    or "matter" in json.dumps(data).lower()
+                ):
                     st2, bdata = await self._request("GET", "/api/matter/bridges", timeout_s=1.5)
                     if st2 < 400 and isinstance(bdata, (list, dict)):
                         self.backend = "hamh"

@@ -107,7 +107,8 @@ class LinkClient:
     # ---- connect + handshake -------------------------------------------
     async def connect(self) -> None:
         try:
-            await asyncio.wait_for(self._open_and_handshake(), self._connect_timeout)
+            async with asyncio.timeout(self._connect_timeout):
+                await self._open_and_handshake()
         except TimeoutError as exc:
             await finish_cleanup(self._abort(LinkError("connect timeout")))
             raise LinkError("connect timeout") from exc
@@ -177,7 +178,8 @@ class LinkClient:
                 raise LinkError("link not open")
             w.write(frame)
             try:
-                await asyncio.wait_for(w.drain(), timeout=self._write_timeout)
+                async with asyncio.timeout(self._write_timeout):
+                    await w.drain()
             except TimeoutError:
                 timed_out = True
         if timed_out:
@@ -192,12 +194,9 @@ class LinkClient:
         self._pending[seq] = fut
         try:
             frame = C.encode_frame(ftype, seq, body)
-
-            async def _send_and_wait() -> Any:
+            async with asyncio.timeout(timeout):
                 await self._send(frame)
                 return await fut
-
-            return await asyncio.wait_for(_send_and_wait(), timeout)
         except TimeoutError as exc:
             raise LinkError("request timeout") from exc
         except (OSError, RuntimeError) as exc:
@@ -314,10 +313,8 @@ class LinkClient:
                     self._ping_t0.clear()
                 self._ping_t0[seq] = time.perf_counter()
                 try:
-                    await asyncio.wait_for(
-                        self._send(C.encode_frame(C.PING, seq)),
-                        timeout=self._keepalive,
-                    )
+                    async with asyncio.timeout(self._keepalive):
+                        await self._send(C.encode_frame(C.PING, seq))
                 except (TimeoutError, LinkError, OSError, RuntimeError):
                     self._ping_t0.pop(seq, None)
                     if not self.is_open:

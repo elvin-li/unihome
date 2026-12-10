@@ -134,7 +134,7 @@ def pack_frame(
         flags_type = msg_type & 0x7F
         body = raw
     hdr = _HDR_STRUCT.pack(FRAME_MAGIC, FRAME_VERSION, flags_type, seq & 0xFFFF, len(body))
-    crc = crc16_ccitt(hdr + body)
+    crc = binascii.crc_hqx(body, binascii.crc_hqx(hdr, 0xFFFF))
     return hdr + body + _U16_BE.pack(crc)
 
 

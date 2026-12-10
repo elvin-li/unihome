@@ -55,10 +55,14 @@ def test_ai_commands_stay_admin_only():
     from custom_components.unihome.ws.ai import AI_COMMANDS
 
     src = (CC / "ws" / "ai.py").read_text(encoding="utf-8")
-    # Every handler uses @websocket_api.require_admin directly or via _ai_async_cmd / _rule_cmd factories.
-    assert "@websocket_api.require_admin" in src.split("def _ai_async_cmd(", 1)[1].split("def ws_", 1)[0]
-    assert "@websocket_api.require_admin" in src.split("def _rule_cmd(", 1)[1].split("def handler(", 1)[0]
-    assert src.count("@websocket_api.require_admin") + src.count("@_ai_async_cmd(") == len(AI_COMMANDS) - 1
+    common_src = (CC / "ws" / "common.py").read_text(encoding="utf-8")
+    # Every handler uses @websocket_api.require_admin directly or via make_ws_cmd / _rule_cmd factories.
+    assert "@websocket_api.require_admin" in common_src.split("def make_ws_cmd(", 1)[1] or (
+        "websocket_api.require_admin(" in common_src.split("def make_ws_cmd(", 1)[1]
+    )
+    assert "make_ws_cmd(" in src.split("def _rule_cmd(", 1)[1].split("def handler(", 1)[0]
+    direct = src.count("@websocket_api.require_admin") + src.count("@make_ws_cmd(") + src.count("= _rule_cmd(") - 1
+    assert direct == len(AI_COMMANDS)
 
 
 def test_ai_page_is_lazy_and_versioned():

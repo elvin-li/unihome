@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+import contextlib
 import ssl
 import time
 from typing import Any
@@ -12,6 +13,7 @@ from unihome.core.types import PropValue, TransportKind
 from unihome.platforms._lan_common import (
     BaseLanPlatformTransport,
     ManagedLanDevice,
+    make_lan_http_session,
     norm_mac_colon,
     norm_mac_compact,
 )
@@ -52,8 +54,10 @@ class DaikinTransport(BaseLanPlatformTransport):
             poll_interval=first.poll_interval if first is not None else 4.0,
             clock=clock,
         )
-        self._converter = C.DaikinConverter()
-        self._register_spec(C.URN, C.SPEC_DOC, C.MODEL)
+        self._converter = C.CONVERTER
+        self._open_connection = open_connection
+        self._owned_session: Any | None = None
+        self._register_spec(C.URN, C._build_spec_doc, C.MODEL)
         for cfg in cfg_list:
             client = DaikinLanClient(
                 cfg,
@@ -71,8 +75,40 @@ class DaikinTransport(BaseLanPlatformTransport):
             self._register_device(info, meta={"client": client, "config": cfg})
 
     async def start(self) -> None:
-        self._register_spec(C.URN, C.SPEC_DOC, C.MODEL)
+        self._register_spec(C.URN, C._build_spec_doc, C.MODEL)
+        if self._open_connection is None and self._owned_session is None and self._devices:
+            max_timeout = max(
+                max(0.5, float(dev.meta["config"].timeout))
+                for dev in self._devices.values()
+            )
+            self._owned_session = make_lan_http_session(timeout=max_timeout)
+            for dev in self._devices.values():
+                client: DaikinLanClient = dev.meta["client"]
+                if (
+                    client._session is not None
+                    and client._session is not client._external_session
+                    and not client._session.closed
+                ):
+                    with contextlib.suppress(Exception):
+                        await client._session.close()
+                client._external_session = self._owned_session
+                client._session = self._owned_session
         await super().start()
+
+    async def stop(self) -> None:
+        await super().stop()
+        for dev in self._devices.values():
+            client: DaikinLanClient = dev.meta["client"]
+            with contextlib.suppress(Exception):
+                await client.close()
+            if self._owned_session is not None and client._session is self._owned_session:
+                client._session = None
+                client._external_session = None
+        if self._owned_session is not None:
+            sess = self._owned_session
+            self._owned_session = None
+            with contextlib.suppress(Exception):
+                await sess.close()
 
     async def _poll_device(self, dev: ManagedLanDevice) -> None:
         client: DaikinLanClient = dev.meta["client"]

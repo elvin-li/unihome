@@ -84,7 +84,7 @@ DEVICES: {devices}"""
 
 
 class RuleError(ValueError):
-    pass
+    __slots__ = ()
 
 
 def _hhmm(v: Any, what: str) -> str:
@@ -440,6 +440,7 @@ class RuleEngine:
                 elif tt in ("time", "interval"):
                     self.has_timed_triggers = True
         if not has_state:
+            self._last.clear()
             return
         cat = self._catalog()
         for r in enabled_rules:
@@ -455,6 +456,16 @@ class RuleEngine:
                 self._watch.setdefault(key, []).append(_CompiledWatch(rid, t["prop"], op, want))
                 if key not in self._last:
                     self._last[key] = self._read(*key)
+        for key in [k for k in self._last if k not in self._watch]:
+            del self._last[key]
+        self._prune_wrote(self.clock())
+
+    def _prune_wrote(self, now: float) -> None:
+        if not self._wrote:
+            return
+        ttl = max(self.echo_s, self.fight_s)
+        for key in [k for k, w in self._wrote.items() if now - w[0] >= ttl]:
+            del self._wrote[key]
 
     @staticmethod
     def _key(cat: Catalog, ref: dict[str, Any]) -> tuple[str, int, int] | None:
@@ -550,10 +561,15 @@ class RuleEngine:
             t.cancel()
 
     def _conditions_ok(self, cat: Catalog, r: dict[str, Any]) -> bool:
-        local = self.now_local()
-        now_min = local.hour * 60 + local.minute
-        for c in r.get("conditions") or ():
+        conds = r.get("conditions") or ()
+        if not conds:
+            return True
+        now_min: int | None = None
+        for c in conds:
             if c["type"] == "time":
+                if now_min is None:
+                    local = self.now_local()
+                    now_min = local.hour * 60 + local.minute
                 if not in_window(now_min, c["after"], c["before"]):
                     return False
                 continue
@@ -570,17 +586,20 @@ class RuleEngine:
             return {"ran": False, "why": "already running"}
         st = self._stats[rid]
         now = self.clock()
+        self._prune_wrote(now)
         runs = st.runs
         while runs and now - runs[0] >= 3600:
             runs.popleft()
-        skip = ""
         if st.last_run is not None and now - st.last_run < r.get("cooldown_s",
                                                                    DEFAULT_COOLDOWN):
-            skip = "cooldown"
-        elif len(runs) >= r.get("max_per_hour", DEFAULT_PER_HOUR):
-            skip = "max runs per hour"
+            st.skipped = "cooldown"
+            return {"ran": False, "why": "cooldown"}
+        if len(runs) >= r.get("max_per_hour", DEFAULT_PER_HOUR):
+            st.skipped = "max runs per hour"
+            return {"ran": False, "why": "max runs per hour"}
         cat = self._catalog()
-        if not skip and not self._conditions_ok(cat, r):
+        skip = ""
+        if not self._conditions_ok(cat, r):
             skip = "conditions not met"
         steps = []
         if not skip:

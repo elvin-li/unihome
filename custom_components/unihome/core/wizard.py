@@ -11,8 +11,6 @@
 """
 from __future__ import annotations
 
-import asyncio
-import contextlib
 import ipaddress
 import logging
 from collections.abc import Awaitable, Callable
@@ -73,15 +71,22 @@ def _default_host_runner():
     return LocalExecRunner()
 
 
+_MISSING = object()
+
+
+def _cap_scrub(val: Any) -> str:
+    raw = str(val or "")
+    if not raw:
+        return ""
+    if len(raw) > MAX_OUTPUT * 2:
+        raw = raw[:MAX_OUTPUT * 2]
+    return scrub(raw)[:MAX_OUTPUT]
+
+
 async def _probe_tcp(host: str, port: int, timeout: float = 1.0) -> bool:
-    try:
-        _r, w = await asyncio.wait_for(asyncio.open_connection(host, port), timeout)
-    except (OSError, TimeoutError):
-        return False
-    w.close()
-    with contextlib.suppress(Exception):
-        await asyncio.wait_for(w.wait_closed(), 0.5)
-    return True
+    from unihome.net.engine import tcp_probe
+
+    return (await tcp_probe(host, port, timeout=timeout)) is not None
 
 
 class RootWizard:
@@ -100,11 +105,12 @@ class RootWizard:
     def _known(self, host: str) -> Any:
         return next((d for d in self._devices() if d.ip == host), None)
 
-    def _device(self, host: str, model: str, did: str) -> Any:
+    def _device(self, host: str, model: str, did: str, *, known: Any = _MISSING) -> Any:
         """Registry device for the host (with its token) or a bare one for an unknown host."""
         from unihome.core.types import DeviceInfo
 
-        known = self._known(host)
+        if known is _MISSING:
+            known = self._known(host)
         if known is not None and (not model or known.model == model):
             return known
         return DeviceInfo(did=did or f"gwroot:{host}", model=model, ip=host)
@@ -127,8 +133,9 @@ class RootWizard:
                 "mqtt_unreachable",
                 "Port 1883 is not reachable on this gateway; ensure telnet/MQTT is enabled first",
             )
-        model_hint = _str(model) or getattr(self._known(host), "model", "")
-        klass = self._manager_factory().classify(self._device(host, model_hint, ""))
+        known = self._known(host)
+        model_hint = _str(model) or getattr(known, "model", "")
+        klass = self._manager_factory().classify(self._device(host, model_hint, "", known=known))
         if klass == "unknown":
             klass = "multimode_gw1"
         row = gateway_entry(host, {"model_class": klass})
@@ -175,8 +182,8 @@ class RootWizard:
             results.append({
                 "description": steps[i].description if i < len(steps) else "",
                 "ok": bool(r.ok), "exit_code": r.exit_code,
-                "stdout": scrub(str(getattr(r, "stdout", "") or ""))[:MAX_OUTPUT],
-                "stderr": scrub(str(getattr(r, "stderr", "") or ""))[:MAX_OUTPUT],
+                "stdout": _cap_scrub(getattr(r, "stdout", "")),
+                "stderr": _cap_scrub(getattr(r, "stderr", "")),
             })
         return {
             "executed": bool(res.executed),

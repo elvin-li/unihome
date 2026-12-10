@@ -17,6 +17,7 @@ import asyncio
 import contextlib
 import hashlib
 import inspect
+import json
 import logging
 import re
 import secrets
@@ -124,19 +125,30 @@ class LiveCloudApi:
 class StoreTokenStore:
     """:class:`unihome.transports.cloud.TokenStore` on top of an HA ``Store``."""
 
-    __slots__ = ("_store",)
+    __slots__ = ("_last", "_store")
 
     def __init__(self, store: Any) -> None:
         self._store = store
+        self._last: dict[str, Any] | None = None
 
     async def load(self) -> dict[str, Any] | None:
         data = await self._store.async_load()
-        return dict(data) if data else None
+        if data:
+            out = dict(data)
+            self._last = dict(out)
+            return out
+        self._last = None
+        return None
 
     async def save(self, data: dict[str, Any]) -> None:
-        await self._store.async_save(dict(data))
+        copy = dict(data)
+        if self._last == copy:
+            return
+        await self._store.async_save(copy)
+        self._last = dict(copy)
 
     async def clear(self) -> None:
+        self._last = None
         remove = getattr(self._store, "async_remove", None)
         if callable(remove):
             await remove()
@@ -145,6 +157,12 @@ class StoreTokenStore:
 
     def __repr__(self) -> str:
         return "StoreTokenStore(<private>)"
+
+
+def _snapshot_sig(data: Mapping[str, Any]) -> str:
+    payload = {k: v for k, v in data.items() if k != "fetched_at"}
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
+    return hashlib.blake2b(raw.encode("utf-8"), digest_size=16).hexdigest()
 
 
 def snapshot_to_dict(snap: Any) -> dict[str, Any]:
@@ -160,11 +178,21 @@ def snapshot_to_dict(snap: Any) -> dict[str, Any]:
     tokens = dict(getattr(snap, "miio_tokens", None) or {})
     devices = []
     for d in getattr(snap, "devices", None) or ():
-        row = {f: getattr(d, f, None) for f in _DEVICE_FIELDS}
-        row["token"] = row["token"] or tokens.get(d.did)
+        row: dict[str, Any] = {}
+        for f in _DEVICE_FIELDS:
+            val = getattr(d, f, None)
+            if val not in (None, ""):
+                row[f] = val
+        if "token" not in row:
+            tok = tokens.get(d.did)
+            if tok:
+                row["token"] = tok
         room = rooms.get(d.did)
         if room:
-            row["room"], row["home"] = room
+            if room[0]:
+                row["room"] = room[0]
+            if room[1]:
+                row["home"] = room[1]
         fw = cloud_fw_version(getattr(d, "extra", None))
         if fw:
             row["fw_version"] = fw
@@ -180,20 +208,26 @@ def snapshot_to_dict(snap: Any) -> dict[str, Any]:
     central = None
     if cert is not None:
         key = cert.key_pem.decode() if isinstance(cert.key_pem, bytes) else str(cert.key_pem)
-        central = {"cn": cert.cn, "cert_pem": str(cert.cert_pem), "key_pem": key,
-                   "ca_pem": str(getattr(cert, "ca_pem", "") or ""),
-                   "client_id": str(getattr(cert, "client_id", "") or "")}
+        central = {"cn": cert.cn, "cert_pem": str(cert.cert_pem), "key_pem": key}
+        ca_pem = str(getattr(cert, "ca_pem", "") or "")
+        if ca_pem:
+            central["ca_pem"] = ca_pem
+        cid = str(getattr(cert, "client_id", "") or "")
+        if cid:
+            central["client_id"] = cid
     scenes = []
     for s in getattr(snap, "scenes", None) or ():
         sid = str(getattr(s, "id", "") or "").strip()
         sname = str(getattr(s, "name", "") or "").strip()
         if sid and sname:
-            scenes.append({
-                "id": sid,
-                "name": sname[:120],
-                "home_id": str(getattr(s, "home_id", "") or "").strip(),
-                "icon": str(getattr(s, "icon", "") or "").strip(),
-            })
+            srow: dict[str, Any] = {"id": sid, "name": sname[:120]}
+            home_id = str(getattr(s, "home_id", "") or "").strip()
+            if home_id:
+                srow["home_id"] = home_id
+            icon = str(getattr(s, "icon", "") or "").strip()
+            if icon:
+                srow["icon"] = icon
+            scenes.append(srow)
     from unihome.ble.mibeacon import is_placeholder_bindkey
 
     homes = [
@@ -313,10 +347,6 @@ async def _default_sync(api: Any, region: str, client_id: str = "", want_central
     return await sync_account(api, region=region, **kw)
 
 
-def _accepts_client_id(fn: Any) -> bool:
-    return _accepts_kw(fn, "client_id")
-
-
 def _default_restore(region: str, token_store: Any, token_data: Mapping[str, Any] | None = None) -> Any:
     """API object from a saved session token (OAuth2 or legacy). No network until the first request."""
     from unihome.transports.cloud import CloudEndpoints, LegacyApi, LegacyAuth, OAuthApi, OAuthClient
@@ -336,14 +366,26 @@ def _default_restore(region: str, token_store: Any, token_data: Mapping[str, Any
     return LegacyApi(LegacyAuth(ep, token_store))
 
 
-def _call_restore(fn: Any, region: str, token_store: Any, token_data: Mapping[str, Any] | None) -> Any:
+def _restore_accepts_token_data(fn: Any) -> bool:
     try:
         params = list(inspect.signature(fn).parameters.values())
     except (TypeError, ValueError):
-        return fn(region, token_store)
+        return False
     has_var = any(p.kind is p.VAR_POSITIONAL for p in params)
     pos = [p for p in params if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
-    if has_var or len(pos) >= 3:
+    return has_var or len(pos) >= 3
+
+
+def _call_restore(
+    fn: Any,
+    region: str,
+    token_store: Any,
+    token_data: Mapping[str, Any] | None,
+    *,
+    accepts_3: bool | None = None,
+) -> Any:
+    wants_3 = _restore_accepts_token_data(fn) if accepts_3 is None else accepts_3
+    if wants_3:
         return fn(region, token_store, token_data)
     return fn(region, token_store)
 
@@ -371,19 +413,24 @@ class CloudAccountManager:
             from homeassistant.helpers.storage import Store
 
             def store_factory(key: str) -> Any:
-                try:
-                    return Store(hass, STORE_VERSION, key, private=True)
-                except TypeError:
-                    return Store(hass, STORE_VERSION, key)
+                return Store(hass, STORE_VERSION, key, private=True)
 
         self._snap_store = store_factory(SNAPSHOT_KEY)
         self.token_store = StoreTokenStore(store_factory(TOKEN_KEY))
         self._login_factory = login_factory
         self._sync = sync
+        self._init_sync = sync
+        self._sync_accepts_client_id = _accepts_kw(sync, "client_id")
+        self._sync_accepts_want_cert = _accepts_kw(sync, "want_central_cert")
         self._restore = restore
+        self._init_restore = restore
+        self._restore_accepts_3 = _restore_accepts_token_data(restore) if restore is not None else False
         self._fetch_qr = fetch_qr
         self._manual_bindkeys = manual_bindkeys or dict
         self.data: dict[str, Any] = {}
+        self._saved_sig: str | None = None
+        self._devices_cache: tuple[Any, Any, int, tuple[Any, ...]] | None = None
+        self._cert_exp_cache: tuple[Any, float | None] | None = None
         self.api: Any = None
         self._keys: Any = None
         self._allow_session: bool = True
@@ -400,14 +447,34 @@ class CloudAccountManager:
 
     # ---------------------------------------------------------------- persistence
 
+    async def _async_save_snapshot(self, *, force: bool = False, delay_s: float = 0.0) -> None:
+        store = getattr(self, "_snap_store", None)
+        if store is None:
+            return
+        sig = _snapshot_sig(self.data)
+        if not force and sig == self._saved_sig:
+            return
+        if delay_s > 0.0:
+            delay_fn = getattr(store, "async_delay_save", None)
+            if callable(delay_fn):
+                self._saved_sig = sig
+                delay_fn(lambda: self.data, delay_s)
+                return
+        await store.async_save(self.data)
+        self._saved_sig = sig
+
     async def async_load(self, *, auto_import: bool = True, allow_session: bool = True) -> None:
         self._allow_session = bool(allow_session)
         raw = dict(await self._snap_store.async_load() or {})
         logged_out = bool(raw.get("logged_out"))
+        self._devices_cache = None
+        self._cert_exp_cache = None
         if logged_out and not raw.get("devices") and not raw.get("user_id") and not raw.get("auth_style"):
             self.data = {}
+            self._saved_sig = None
         else:
             self.data = raw
+            self._saved_sig = _snapshot_sig(self.data) if raw else None
         if not allow_session:
             old, self.api = self.api, None
             if old is not None:
@@ -420,7 +487,14 @@ class CloudAccountManager:
         tok = await self.token_store.load()
         if self.data and self.api is None and self._restore is not None and tok:
             try:
-                self.api = _call_restore(self._restore, self.data.get("region", "cn"), self.token_store, tok)
+                acc3 = self._restore_accepts_3 if self._restore is self._init_restore else None
+                self.api = _call_restore(
+                    self._restore,
+                    self.data.get("region", "cn"),
+                    self.token_store,
+                    tok,
+                    accepts_3=acc3,
+                )
             except Exception as exc:
                 _LOG.warning("cloud session could not be restored: %s", type(exc).__name__)
         if auto_import and not logged_out and not self.data and self.api is None and self.hass is not None:
@@ -452,17 +526,16 @@ class CloudAccountManager:
         self.client_id = new_cid
         old_ca = str((cur_central or {}).get("ca_pem") or "")
         self.data["central"] = None
+        self._cert_exp_cache = None
         if self.api is not None:
             try:
-                if await self._issue_central("xiaomi_home_coexist_dedupe"):
+                if await self._issue_central("xiaomi_home_coexist_dedupe", _persist=False):
                     c = self.data.get("central")
                     if isinstance(c, dict) and not c.get("ca_pem") and old_ca:
                         c["ca_pem"] = old_ca
-                        await self._snap_store.async_save(self.data)
-                    return
             except Exception as exc:
                 _LOG.warning("central cert rotation after xiaomi_home dedupe failed: %s", type(exc).__name__)
-        await self._snap_store.async_save(self.data)
+        await self._async_save_snapshot()
 
     async def async_import_xiaomi_home(
         self,
@@ -489,7 +562,8 @@ class CloudAccountManager:
         tok = imported.token_record()
         await self.token_store.save(tok)
         try:
-            api = _call_restore(self._restore, imported.region, self.token_store, tok)
+            acc3 = self._restore_accepts_3 if self._restore is self._init_restore else None
+            api = _call_restore(self._restore, imported.region, self.token_store, tok, accepts_3=acc3)
         except Exception as exc:
             _LOG.warning("imported xiaomi_home session could not be restored: %s", type(exc).__name__)
             return False
@@ -541,7 +615,9 @@ class CloudAccountManager:
                 elif isinstance(cur_c, dict) and not cur_c.get("ca_pem") and imported_ca:
                     cur_c["ca_pem"] = imported_ca
                 self.data = merged
-        await self._snap_store.async_save(self.data)
+        self._devices_cache = None
+        self._cert_exp_cache = None
+        await self._async_save_snapshot()
         self._refresh_keys()
         self._cert_renewed()
         self._auth_restored()
@@ -574,6 +650,7 @@ class CloudAccountManager:
 
     async def async_mark_logged_out(self) -> None:
         """Persist explicit opt-out / logout so startup skips xiaomi_home auto-import."""
+        self._saved_sig = None
         await self._snap_store.async_save({"logged_out": True})
 
     async def async_logout(self) -> None:
@@ -582,6 +659,8 @@ class CloudAccountManager:
             self._renewer = None
         old = self.api
         self.data, self.api = {}, None
+        self._devices_cache = None
+        self._cert_exp_cache = None
         self.auth_failed = False
         self._done.clear()
         self._syncing.clear()
@@ -618,11 +697,22 @@ class CloudAccountManager:
     # ------------------------------------------------------------------ providers
 
     def devices(self) -> Iterable[Any]:
+        data = self.data
+        raw_devs = data.get("devices") or ()
+        cache = self._devices_cache
+        if (
+            cache is not None
+            and cache[0] is data
+            and cache[1] is raw_devs
+            and cache[2] == len(raw_devs)
+        ):
+            return cache[3]
+
         from unihome.core.types import DeviceInfo
         from unihome.transports.cloud.api import fold_split_devices, infer_device_protocol
 
         out = []
-        for row in self.data.get("devices") or ():
+        for row in raw_devs:
             if not row.get("did"):
                 continue
             extra: dict[str, Any] = {k: row[k] for k in ("room", "home") if row.get(k)}
@@ -650,7 +740,9 @@ class CloudAccountManager:
                 urn=urn_s, token=row.get("token") or None, ip=ip_val,
                 mac=row.get("mac") or None, parent_did=row.get("parent_did") or None,
                 protocol=protocol, extra=extra))
-        return fold_split_devices(out)
+        folded = tuple(fold_split_devices(out))
+        self._devices_cache = (data, raw_devs, len(raw_devs), folded)
+        return folded
 
     def known_rooms(self) -> list[tuple[str, str]]:
         """Return deduplicated ``(room_name, home_name)`` pairs from Xiaomi homes and devices."""
@@ -687,17 +779,28 @@ class CloudAccountManager:
             overrides = {}
             self.data["room_overrides"] = overrides
         cur_ovr = overrides.get(d_str)
-        changed = not isinstance(cur_ovr, Mapping) or cur_ovr.get("room") != r_str or (h_str and cur_ovr.get("home") != h_str)
-        overrides[d_str] = {"room": r_str, "home": h_str}
+        existing_home = str(cur_ovr.get("home") or "").strip() if isinstance(cur_ovr, Mapping) else ""
+        eff_home = h_str or existing_home
+        changed = (
+            not isinstance(cur_ovr, Mapping)
+            or cur_ovr.get("room") != r_str
+            or cur_ovr.get("home") != eff_home
+        )
+        if changed:
+            overrides[d_str] = {"room": r_str, "home": eff_home}
+        row_changed = False
         for row in self.data.get("devices") or ():
             if isinstance(row, dict) and str(row.get("did") or "") == d_str and not row.get("room"):
                 row["room"] = r_str
-                if h_str and not row.get("home"):
-                    row["home"] = h_str
+                if eff_home and not row.get("home"):
+                    row["home"] = eff_home
                 changed = True
+                row_changed = True
+        if row_changed:
+            self._devices_cache = None
         if changed and getattr(self, "_snap_store", None) is not None:
             with contextlib.suppress(Exception):
-                await self._snap_store.async_save(self.data)
+                await self._async_save_snapshot(delay_s=5.0)
 
     def cloud(self) -> Mapping[str, Any] | None:
         if self.api is None:
@@ -732,9 +835,15 @@ class CloudAccountManager:
     # -------------------------------------------------------- central cert renewal
 
     def central_cert_expires(self) -> float | None:
+        pem = (self.data.get("central") or {}).get("cert_pem")
+        cache = self._cert_exp_cache
+        if cache is not None and cache[0] == pem:
+            return cache[1]
         from unihome.transports.central_mips.renew import cert_not_after
 
-        return cert_not_after((self.data.get("central") or {}).get("cert_pem"))
+        exp = cert_not_after(pem)
+        self._cert_exp_cache = (pem, exp)
+        return exp
 
     def _central_pem(self) -> str | None:
         c = self.data.get("central") or {}
@@ -751,7 +860,7 @@ class CloudAccountManager:
                     return "-"
         return c["cert_pem"]
 
-    async def _issue_central(self, reason: str) -> bool:
+    async def _issue_central(self, reason: str, *, _persist: bool = True) -> bool:
         from unihome.transports.cloud.account import issue_central_cert
 
         if self.api is None or not self.client_id:
@@ -771,7 +880,9 @@ class CloudAccountManager:
         key = cert.key_pem.decode() if isinstance(cert.key_pem, bytes) else str(cert.key_pem)
         self.data["central"] = {"cn": cert.cn, "cert_pem": str(cert.cert_pem), "key_pem": key,
                                 "ca_pem": str(old.get("ca_pem") or ""), "client_id": self.client_id}
-        await self._snap_store.async_save(self.data)
+        self._cert_exp_cache = None
+        if _persist:
+            await self._async_save_snapshot()
         return True
 
     def _cert_renewed(self) -> None:
@@ -893,7 +1004,9 @@ class CloudAccountManager:
             return {}
         return {str(k): dict(v) for k, v in raw.items() if isinstance(v, Mapping)}
 
-    async def async_sync_ble_mesh_keys(self, dids: Iterable[str] | None = None) -> dict[str, Any]:
+    async def async_sync_ble_mesh_keys(
+        self, dids: Iterable[str] | None = None, *, _persist: bool = True
+    ) -> dict[str, Any]:
         """Sync BLE Mesh control keys from Xiaomi Cloud ``/v2/blemesh/*`` when available."""
         if self.api is None:
             return {"ok": False, "reason": "not_logged_in", "count": 0, "dids": []}
@@ -963,17 +1076,31 @@ class CloudAccountManager:
         if parsed:
             from unihome.ble.mibeacon import is_placeholder_bindkey
 
-            bindkeys = self.data.setdefault("bindkeys", {})
-            if isinstance(bindkeys, dict):
-                for did, rec in parsed.items():
-                    bk = rec.get("beaconkey")
-                    if isinstance(bk, str) and bk and not is_placeholder_bindkey(bk):
+            changed = False
+            bindkeys = self.data.get("bindkeys")
+            if not isinstance(bindkeys, dict):
+                bindkeys = self.data["bindkeys"] = {}
+            for did, rec in parsed.items():
+                bk = rec.get("beaconkey")
+                if isinstance(bk, str) and bk and not is_placeholder_bindkey(bk):
+                    if bindkeys.get(did) != bk:
                         bindkeys[did] = bk
-            existing = self.ble_mesh_keys()
-            existing.update(parsed)
-            self.data["ble_mesh_keys"] = existing
-            await self._snap_store.async_save(self.data)
-            self._refresh_keys()
+                        changed = True
+            raw_existing = self.data.get("ble_mesh_keys")
+            existing: dict[str, dict[str, Any]] = (
+                {str(k): dict(v) for k, v in raw_existing.items() if isinstance(v, Mapping)}
+                if isinstance(raw_existing, Mapping)
+                else {}
+            )
+            for did, rec in parsed.items():
+                if existing.get(did) != rec:
+                    existing[did] = rec
+                    changed = True
+            if changed:
+                self.data["ble_mesh_keys"] = existing
+                if _persist:
+                    await self._async_save_snapshot()
+                    self._refresh_keys()
         return {"ok": True, "count": len(parsed), "dids": sorted(parsed)}
 
     async def async_refresh_devices_incremental(self) -> dict[str, Any]:
@@ -1016,12 +1143,14 @@ class CloudAccountManager:
                 1 for k, v in (merged.get("bindkeys") or {}).items() if v and old_bks.get(k) != v
             )
             self.data = merged
-            await self._snap_store.async_save(self.data)
-            self._refresh_keys()
+            self._devices_cache = None
+            self._cert_exp_cache = None
             mesh_keys_added = 0
             if added_dids or not self.ble_mesh_keys():
-                mres = await self.async_sync_ble_mesh_keys(added_dids or None)
+                mres = await self.async_sync_ble_mesh_keys(added_dids or None, _persist=False)
                 mesh_keys_added = int(mres.get("count") or 0) if isinstance(mres, Mapping) else 0
+            await self._async_save_snapshot()
+            self._refresh_keys()
             return {
                 "ok": True,
                 "added_dids": added_dids,
@@ -1436,8 +1565,10 @@ class CloudAccountManager:
                     self.client_id = str(old_central["client_id"])
             self._allow_session = True
             self.data = merged
+            self._devices_cache = None
+            self._cert_exp_cache = None
             old, self.api = self.api, api
-            await self._snap_store.async_save(self.data)
+            await self._async_save_snapshot()
             if old is not None and old is not api:
                 await _close_obj(old)
             self._refresh_keys()
@@ -1581,7 +1712,9 @@ class CloudAccountManager:
         if same_user:
             self._merge_same_user(merged, self.data)
         self.data = merged
-        await self._snap_store.async_save(self.data)
+        self._devices_cache = None
+        self._cert_exp_cache = None
+        await self._async_save_snapshot()
         self._refresh_keys()
         self._cert_renewed()
         self._auth_restored()
@@ -1589,9 +1722,15 @@ class CloudAccountManager:
 
     async def _run_sync(self, api: Any, region: str, *, want_central_cert: bool = True) -> Any:
         kw: dict[str, Any] = {}
-        if self.client_id and _accepts_client_id(self._sync):
+        if self._sync is self._init_sync:
+            wants_cid = self._sync_accepts_client_id
+            wants_cert_kw = self._sync_accepts_want_cert
+        else:
+            wants_cid = _accepts_kw(self._sync, "client_id")
+            wants_cert_kw = _accepts_kw(self._sync, "want_central_cert")
+        if self.client_id and wants_cid:
             kw["client_id"] = self.client_id
-        if not want_central_cert and _accepts_kw(self._sync, "want_central_cert"):
+        if not want_central_cert and wants_cert_kw:
             kw["want_central_cert"] = False
         return await self._sync(api, region, **kw)
 

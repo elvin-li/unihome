@@ -22,6 +22,12 @@ from .crypto import coerce_local_key, derive_session_key, hmac_sha256
 _LOG = logging.getLogger(__name__)
 MAX_RECV_BUF = 65536
 
+_EXPECT_NEG_RESP = frozenset({P.SESS_KEY_NEG_RESP})
+_EXPECT_NONE: frozenset[int] = frozenset()
+_EXPECT_DP_QUERY = frozenset({P.DP_QUERY, P.DP_QUERY_NEW, P.STATUS})
+_EXPECT_CONTROL = frozenset({P.CONTROL, P.CONTROL_NEW, P.STATUS})
+_EXPECT_HEARTBEAT = frozenset({P.HEART_BEAT})
+
 
 @dataclass(slots=True)
 class TuyaDeviceConfig:
@@ -57,6 +63,8 @@ class TuyaDiscoveredDevice:
 
 
 class _UdpDiscoveryProtocol(asyncio.DatagramProtocol):
+    __slots__ = ("_on_beacon",)
+
     def __init__(self, on_beacon: Callable[[dict[str, Any], tuple[str, int]], None]) -> None:
         self._on_beacon = on_beacon
 
@@ -238,11 +246,6 @@ class TuyaLanClient:
         self._seqno = (self._seqno % 0xFFFFFFFF) + 1
         return self._seqno
 
-    def _active_key(self) -> bytes:
-        if self.version in ("3.4", "3.5") and self.session_key is not None:
-            return self.session_key
-        return self._local_key
-
     async def start(self) -> None:
         """Start persistent TCP reconnect loop with heartbeat and push."""
         if not self._stopped:
@@ -379,22 +382,29 @@ class TuyaLanClient:
                 w.future.set_exception(ConnectionError(msg))
 
     def _resolve_waiters(self, frame: P.TuyaFrame) -> bool:
-        matched: _PendingWaiter | None = None
-        for w in self._waiters:
+        waiters = self._waiters
+        if not waiters:
+            return False
+        matched_idx = -1
+        fallback_idx = -1
+        allow_fallback = frame.seqno == 0
+        live: list[_PendingWaiter] = []
+        for w in waiters:
             if w.future.done():
                 continue
-            if w.seqno == frame.seqno and (not w.cmds or frame.cmd in w.cmds):
-                matched = w
-                break
-        if matched is None and frame.seqno == 0:
-            for w in self._waiters:
-                if not w.future.done() and (not w.cmds or frame.cmd in w.cmds):
-                    matched = w
-                    break
-        if matched is None:
+            idx = len(live)
+            live.append(w)
+            if matched_idx < 0 and (not w.cmds or frame.cmd in w.cmds):
+                if w.seqno == frame.seqno:
+                    matched_idx = idx
+                elif allow_fallback and fallback_idx < 0:
+                    fallback_idx = idx
+        pick = matched_idx if matched_idx >= 0 else fallback_idx
+        if pick < 0:
+            self._waiters = live
             return False
-        with contextlib.suppress(ValueError):
-            self._waiters.remove(matched)
+        matched = live.pop(pick)
+        self._waiters = live
         matched.future.set_result(frame)
         return True
 
@@ -491,7 +501,7 @@ class TuyaLanClient:
                     return None
                 frame = await asyncio.wait_for(waiter.future, wait_timeout)
             finally:
-                if waiter is not None and waiter in self._waiters:
+                if waiter is not None and self._waiters:
                     with contextlib.suppress(ValueError):
                         self._waiters.remove(waiter)
             rtt_ms = max(0.0, (self._clock() - t0) * 1000.0)
@@ -506,7 +516,7 @@ class TuyaLanClient:
         resp_frame = await self._send_and_wait(
             P.SESS_KEY_NEG_START,
             client_nonce,
-            expect_cmds=frozenset({P.SESS_KEY_NEG_RESP}),
+            expect_cmds=_EXPECT_NEG_RESP,
             timeout=self.cfg.connect_timeout,
             wait_response=True,
         )
@@ -531,7 +541,7 @@ class TuyaLanClient:
         await self._send_and_wait(
             P.SESS_KEY_NEG_FINISH,
             finish_hmac,
-            expect_cmds=frozenset(),
+            expect_cmds=_EXPECT_NONE,
             wait_response=False,
         )
 
@@ -543,7 +553,7 @@ class TuyaLanClient:
         frame = await self._send_and_wait(
             cmd,
             body,
-            expect_cmds=frozenset({P.DP_QUERY, P.DP_QUERY_NEW, P.STATUS}),
+            expect_cmds=_EXPECT_DP_QUERY,
             wait_response=True,
         )
         assert frame is not None
@@ -560,7 +570,7 @@ class TuyaLanClient:
         frame = await self._send_and_wait(
             cmd,
             body,
-            expect_cmds=frozenset({P.CONTROL, P.CONTROL_NEW, P.STATUS}),
+            expect_cmds=_EXPECT_CONTROL,
             wait_response=True,
         )
         assert frame is not None
@@ -576,7 +586,7 @@ class TuyaLanClient:
         await self._send_and_wait(
             P.HEART_BEAT,
             b"",
-            expect_cmds=frozenset({P.HEART_BEAT}),
+            expect_cmds=_EXPECT_HEARTBEAT,
             wait_response=True,
         )
 

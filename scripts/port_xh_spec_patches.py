@@ -66,15 +66,6 @@ def build_summary(doc: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def normalize_file(path: Path, *, source: str = DEFAULT_SOURCE) -> dict[str, Any]:
-    """Read, validate, and return the canonically normalized patch document from ``path``."""
-    doc = json.loads(path.read_text(encoding="utf-8"))
-    errs = validate_document(doc)
-    if errs:
-        raise ValueError("; ".join(errs[:10]))
-    return normalize_document(doc, source=source)
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(

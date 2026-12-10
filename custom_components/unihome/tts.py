@@ -8,32 +8,20 @@ from homeassistant.components import tts
 from homeassistant.core import callback
 
 from unihome.ai.presets import voices_for_endpoint
-from unihome.ai.speech import SUPPORTED_LANGUAGES as _SUPPORTED_LANGUAGES
 
-from .ai.entity_base import _UniHomeAiEntityMixin, make_setup_entry
+from .ai.entity_base import SUPPORTED_LANGUAGES, _UniHomeAiEntityMixin, make_setup_entry
 
 _LOG = logging.getLogger(__name__)
-
-SUPPORTED_LANGUAGES: list[str] = list(_SUPPORTED_LANGUAGES)
 
 
 class UniHomeTtsEntity(_UniHomeAiEntityMixin, tts.TextToSpeechEntity):
     """OpenAI-compatible TTS entity backed by :class:`unihome.ai.speech.TtsClient`."""
 
     _attr_name = "UniHome TTS"
+    _attr_default_language = "zh-CN"
+    _attr_supported_languages = SUPPORTED_LANGUAGES
+    _attr_supported_options = [tts.ATTR_VOICE]
     _unique_suffix = "_ai_tts"
-
-    @property
-    def default_language(self) -> str:
-        return "zh-CN"
-
-    @property
-    def supported_languages(self) -> list[str]:
-        return SUPPORTED_LANGUAGES
-
-    @property
-    def supported_options(self) -> list[str]:
-        return [tts.ATTR_VOICE]
 
     @property
     def default_options(self) -> dict[str, Any]:

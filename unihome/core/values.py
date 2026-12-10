@@ -21,8 +21,11 @@ _INT_BOUNDS: dict[str, tuple[int, int]] = {
     "int64": (-(2**63), 2**63 - 1),
 }
 
-_TRUE = {"true", "on", "yes", "1", "open"}
-_FALSE = {"false", "off", "no", "0", "close", "closed"}
+_TRUE = frozenset({"true", "on", "yes", "1", "open"})
+_FALSE = frozenset({"false", "off", "no", "0", "close", "closed"})
+_SAFE_FALSE = _FALSE | frozenset({"", "disabled", "disable"})
+_NUM_HEAD_CHARS = frozenset("+-.0123456789iInN")
+_apply_transform_fn: Callable[[Any, Any], Any] | None = None
 
 
 class SpecValueError(ValueError):
@@ -68,16 +71,26 @@ def _to_number(prop: SpecProperty, v: Any) -> float:
 
 
 def _from_list(prop: SpecProperty, v: Any) -> Any:
-    values = [i.value for i in prop.value_list]
+    vl = prop.value_list
+    values = [i.value for i in vl]
     if isinstance(v, str):
-        is_num = _numeric_str(v)
+        s = v.strip()
+        is_num = False
+        parsed_f: float | None = None
+        if s and s[0] in _NUM_HEAD_CHARS:
+            try:
+                parsed_f = float(s)
+                is_num = True
+            except ValueError:
+                is_num = False
         try_desc = not is_num
         if is_num and prop.format in INT_FORMATS:
-            try:
-                f = float(v.strip())
-                try_desc = not math.isfinite(f) or f != int(f) or int(f) not in values
-            except ValueError:
+            assert parsed_f is not None
+            if not math.isfinite(parsed_f):
                 try_desc = True
+            else:
+                iv = int(parsed_f)
+                try_desc = parsed_f != iv or iv not in values
         elif is_num:
             try_desc = v not in values
         if try_desc:
@@ -87,13 +100,17 @@ def _from_list(prop: SpecProperty, v: Any) -> Any:
                 if not is_num:
                     raise SpecValueError(
                         f"{_where(prop)}: {v!r} not in value-list "
-                        f"{[i.description for i in prop.value_list]}"
+                        f"{[i.description for i in vl]}"
                     ) from None
     if prop.format in INT_FORMATS:
-        f = _to_number(prop, v)
-        if f != int(f):
-            raise SpecValueError(f"{_where(prop)}: not an integer: {v!r}")
-        cand: Any = int(f)
+        if type(v) is int:
+            cand: Any = v
+        else:
+            f = _to_number(prop, v)
+            iv = int(f)
+            if f != iv:
+                raise SpecValueError(f"{_where(prop)}: not an integer: {v!r}")
+            cand = iv
     else:
         cand = v if (prop.format != "string" or isinstance(v, str)) else str(v)
     if cand not in values:
@@ -203,35 +220,39 @@ def coerce_action_params(
 
 def decode_value(prop: SpecProperty, value: Any) -> Any:
     """Lenient decode of a value received from a device (never raises)."""
+    global _apply_transform_fn
     out = _decode(prop, value)
     t = getattr(prop, "transform", None)
     if t:
-        from unihome.core.customizes.spec_patch import apply_transform
+        fn = _apply_transform_fn
+        if fn is None:
+            from unihome.core.customizes.spec_patch import apply_transform as fn
 
-        return apply_transform(t, out)
+            _apply_transform_fn = fn
+        return fn(t, out)
     return out
 
 
-def safe_float(v: Any) -> float | None:
-    """Convert *v* to a finite float, returning ``None`` for bools or invalid values."""
+def safe_float(v: Any, default: float | None = None) -> float | None:
+    """Convert *v* to a finite float, returning *default* for bools or invalid values."""
     if v is None or isinstance(v, bool):
-        return None
+        return default
     if isinstance(v, (int, float)):
         try:
             f = float(v)
         except OverflowError:
-            return None
-        return f if math.isfinite(f) else None
+            return default
+        return f if math.isfinite(f) else default
     if isinstance(v, str):
         s = v.strip()
-        if not s:
-            return None
+        if not s or s[0] not in _NUM_HEAD_CHARS:
+            return default
         try:
             f = float(s)
         except ValueError:
-            return None
-        return f if math.isfinite(f) else None
-    return None
+            return default
+        return f if math.isfinite(f) else default
+    return default
 
 
 def safe_bool(v: Any) -> bool | None:
@@ -252,21 +273,63 @@ def safe_bool(v: Any) -> bool | None:
         low = v.strip().lower()
         if low in _TRUE:
             return True
-        if low in _FALSE or low in ("", "disabled", "disable"):
+        if low in _SAFE_FALSE:
             return False
         return None
     return bool(v)
 
 
 def _decode(prop: SpecProperty, value: Any) -> Any:
-    try:
-        if prop.format == "bool":
-            return _to_bool(prop, value)
-        if prop.format in INT_FORMATS:
-            f = _to_number(prop, value)
-            return int(f) if f == int(f) else f
-        if prop.format == "float":
-            return _to_number(prop, value)
-    except SpecValueError:
+    fmt = prop.format
+    if fmt == "bool":
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, (int, float)) and value in (0, 1):
+            return bool(value)
+        if isinstance(value, str):
+            low = value.strip().lower()
+            if low in _TRUE:
+                return True
+            if low in _FALSE:
+                return False
+        return value
+    if fmt in INT_FORMATS:
+        if type(value) is int:
+            return value
+        if isinstance(value, bool):
+            return int(value)
+        if isinstance(value, float):
+            if math.isfinite(value):
+                iv = int(value)
+                return iv if value == iv else value
+            return value
+        if isinstance(value, str):
+            s = value.strip()
+            if s and s[0] in _NUM_HEAD_CHARS:
+                try:
+                    f = float(s)
+                except ValueError:
+                    return value
+                if math.isfinite(f):
+                    iv = int(f)
+                    return iv if f == iv else f
+        return value
+    if fmt == "float":
+        if type(value) is float:
+            return value if math.isfinite(value) else value
+        if isinstance(value, (int, bool)):
+            try:
+                f = float(value)
+                return f if math.isfinite(f) else value
+            except OverflowError:
+                return value
+        if isinstance(value, str):
+            s = value.strip()
+            if s and s[0] in _NUM_HEAD_CHARS:
+                try:
+                    f = float(s)
+                except ValueError:
+                    return value
+                return f if math.isfinite(f) else value
         return value
     return value

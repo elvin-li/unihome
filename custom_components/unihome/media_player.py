@@ -23,6 +23,8 @@ F = MediaPlayerEntityFeature
 
 
 class UniHomeMediaPlayer(UniHomeEntity, MediaPlayerEntity):
+    __slots__ = ()
+
     async_mute_volume = set_role_arg_method("mute", "mute", bool)
     async_media_play = run_action_method("play")
     async_media_pause = run_action_method("pause")

@@ -10,6 +10,8 @@ MAX_MESSAGE = 1000
 
 
 class UniHomeNotify(UniHomeEntity, NotifyEntity):
+    __slots__ = ()
+
     def __init__(self, rt, info, desc, use_device_name=False) -> None:
         super().__init__(rt, info, desc, use_device_name)
         inputs = list(self.desc_opts.get("inputs") or [None])

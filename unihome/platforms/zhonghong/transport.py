@@ -20,17 +20,16 @@ from typing import Any
 from unihome.core.bus import AVAILABILITY, DEVICES, PROP, AvailEvent, DevicesEvent, EventBus
 from unihome.core.types import ActionCall, DeviceInfo, PropKey, PropValue, TransportKind
 from unihome.net.engine import record_connected
-from unihome.platforms._lan_common import register_platform_spec
+from unihome.platforms._lan_common import (
+    CODE_NO_DATA,
+    CODE_TIMEOUT as CODE_NO_ECHO,
+    register_platform_spec,
+)
 from unihome.transports.base import NotSupported, Transport, TransportError
 
 from . import converter as C
 from . import protocol as P
 from .client import ZhongHongClient, ZhongHongConfig, ZhongHongUdpClient
-
-#: result code of a write the gateway never echoed
-CODE_NO_ECHO = -2
-#: result code of a read for a unit that has not reported yet (MIoT cache miss)
-CODE_NO_DATA = -4001
 
 
 @dataclass(slots=True)
@@ -358,9 +357,9 @@ class ZhongHongTransport(Transport):
             for i in range(0, len(p), 3):
                 if p[i + 2] not in (0x00, P.ONLINE_OK, P.ONLINE_OFF):
                     return
-            self._last_all_payload = None
             self._st_all_since_bus_query = 0
             self._bus_query_cooldown = 0.0
+            bus_changed = False
             was_bus_known = self._bus_known
             seen_addrs: set[tuple[int, int]] = set()
             bus_addrs: set[tuple[int, int]] = set()
@@ -377,22 +376,18 @@ class ZhongHongTransport(Transport):
                 if unit is None:
                     cached_rec = self._pending_discovery.pop(addr, None)
                     if online_byte == P.ONLINE_OK:
+                        bus_changed = True
                         unit = self._unit(*addr, announce=False)
                         new.append(unit.info)
                         if cached_rec is not None:
-                            cr_on = False if cached_rec[2] == P.ONLINE_OFF or cached_rec[2] > 0x03 else (cached_rec[2] != 0)
-                            self._apply_status(
-                                unit,
-                                P.UnitStatus(
-                                    cached_rec[0], cached_rec[1], cr_on,
-                                    cached_rec[3], cached_rec[4], cached_rec[5],
-                                    cached_rec[6], cached_rec[7], cached_rec[8],
-                                ),
-                            )
+                            self._apply_raw_record(unit, cached_rec)
                             if not unit.pending and unit.online is True:
                                 unit.raw_status = cached_rec
                 if unit is not None and online_byte in (P.ONLINE_OFF, P.ONLINE_OK):
-                    self._set_unit_online(unit, online_byte == P.ONLINE_OK)
+                    want_online = online_byte == P.ONLINE_OK
+                    if unit.online is not want_online:
+                        bus_changed = True
+                    self._set_unit_online(unit, want_online)
             if seen_addrs:
                 self._bus_known = True
                 if bus_addrs != self._bus_addrs:
@@ -407,6 +402,7 @@ class ZhongHongTransport(Transport):
                     if addr in seen_addrs:
                         continue
                     if not was_bus_known and addr not in self._configured_addrs:
+                        bus_changed = True
                         if unit.timer is not None:
                             unit.timer.cancel()
                             unit.timer = None
@@ -421,7 +417,10 @@ class ZhongHongTransport(Transport):
                                 AVAILABILITY, AvailEvent(unit.info.did, False, self.kind, origin=self)
                             )
                     elif unit.online is not False:
+                        bus_changed = True
                         self._set_unit_online(unit, False)
+            if bus_changed:
+                self._last_all_payload = None
             if new:
                 self._announce(new)
             return
@@ -457,7 +456,6 @@ class ZhongHongTransport(Transport):
                 and p.startswith(unit.raw_status, i)
             ):
                 continue
-            rec = p[i : i + 9]
             raw_on = p[i + 2]
             if unit is None:
                 room_raw = p[i + 6]
@@ -473,45 +471,34 @@ class ZhongHongTransport(Transport):
                     continue
                 if not self._bus_known and frame.control in (P.ST_ONE, P.ST_SOME) and addr not in self._configured_addrs:
                     if addr in self._pending_discovery or len(self._pending_discovery) < 16:
-                        self._pending_discovery[addr] = rec
+                        self._pending_discovery[addr] = p[i : i + 9]
                     need_bus_query = True
                     continue
                 if self._bus_known and addr not in self._bus_addrs:
                     if addr not in self._rejected_bus_addrs:
                         if addr in self._pending_discovery or len(self._pending_discovery) < 16:
-                            self._pending_discovery[addr] = rec
+                            self._pending_discovery[addr] = p[i : i + 9]
                         need_bus_query = True
                     continue
             elif raw_on == P.ONLINE_OFF or raw_on > 0x03:
                 self._set_unit_online(unit, False)
                 continue
-            online = raw_on != 0
-            st = P.UnitStatus(
-                p[i],
-                p[i + 1],
-                online,
-                p[i + 3],
-                p[i + 4],
-                p[i + 5],
-                p[i + 6],
-                p[i + 7],
-                p[i + 8],
-            )
             if unit is None:
                 self._pending_discovery.pop(addr, None)
                 unit = self._unit(*addr)
+            err_byte = p[i + 7]
             prev_err = unit.error_code
-            unit.error_code = st.error
-            self._apply_status(unit, st)
+            unit.error_code = err_byte
+            self._apply_raw_record(unit, p, i)
             if not unit.pending:
                 self._pending_addrs.discard(addr)
                 if unit.online is True:
-                    unit.raw_status = rec
-            if st.error == 0:
+                    unit.raw_status = p[i : i + 9]
+            if err_byte == 0:
                 if unit.fault_text is not None:
                     unit.fault_text = None
                     unit.info.extra.pop("fault_code", None)
-            elif prev_err != st.error and unit.fault_text is None:
+            elif prev_err != err_byte and unit.fault_text is None:
                 need_fault_query = True
 
         if need_bus_query:
@@ -528,10 +515,25 @@ class ZhongHongTransport(Transport):
             p if frame.control == P.ST_ALL and not self._pending_addrs and not self._pending_discovery else None
         )
 
-    def _apply_status(self, unit: _Unit, st: P.UnitStatus) -> None:
+    def _apply_raw_record(self, unit: _Unit, buf: bytes, offset: int = 0) -> None:
         self._set_unit_online(unit, True, clear_raw=False)
+        raw_on = buf[offset + 2]
+        on_val = False if raw_on == P.ONLINE_OFF or raw_on > 0x03 else (raw_on != 0)
+        tgt = buf[offset + 3]
+        mode_b = buf[offset + 4]
+        fan_b = buf[offset + 5]
+        room_raw = buf[offset + 6]
+        room_s = room_raw - 256 if room_raw >= 0x80 else room_raw
+        props = (
+            (C.ON, on_val),
+            (C.MODE, mode_b if mode_b in C._MODE_TEXT else None),
+            (C.TARGET, tgt if tgt else None),
+            (C.FAULT, buf[offset + 7]),
+            (C.FAN, fan_b if fan_b in C._FAN_TEXT else None),
+            (C.ROOM, float(room_s) if -40 <= room_s <= 100 else None),
+        )
         now = self._clock()
-        for prop, v in C.status_values(st).items():
+        for prop, v in props:
             old_shown = unit.shown(prop)
             unit.values[prop] = v
             p = unit.pending.get(prop)

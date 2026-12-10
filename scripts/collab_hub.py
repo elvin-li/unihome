@@ -20,6 +20,11 @@ import sys
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from unihome.core._io import atomic_write_json  # noqa: E402
+
 DEFAULT_ROOT = REPO_ROOT / ".collab"
 
 OWNERSHIP_MATRIX: dict[str, dict[str, Any]] = {
@@ -221,12 +226,6 @@ def _read_cursors_unlocked(cursors_path: Path) -> dict[str, int]:
     return {}
 
 
-def _write_json_atomic(path: Path, payload: Any) -> None:
-    tmp = path.with_name(f"{path.name}.tmp")
-    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    tmp.replace(path)
-
-
 @contextlib.contextmanager
 def _locked_hub(root: Path):
     root.mkdir(parents=True, exist_ok=True)
@@ -245,11 +244,11 @@ def init_hub(root: Path = DEFAULT_ROOT) -> dict[str, Any]:
         matrix_path = root / "ownership_matrix.json"
         findings_path = root / "findings.jsonl"
         cursors_path = root / "cursors.json"
-        _write_json_atomic(matrix_path, _matrix_payload())
+        atomic_write_json(matrix_path, _matrix_payload(), fsync=False)
         if not findings_path.exists():
             findings_path.write_text("", encoding="utf-8")
         if not cursors_path.exists():
-            _write_json_atomic(cursors_path, {})
+            atomic_write_json(cursors_path, {}, fsync=False)
     return {
         "root": str(root),
         "matrix": str(matrix_path),
@@ -324,7 +323,7 @@ def pull_findings(
             latest = max(int(item.get("seq", 0)) for item in findings)
             if latest > cursors.get(target, 0):
                 cursors[target] = latest
-                _write_json_atomic(cursors_path, cursors)
+                atomic_write_json(cursors_path, cursors, fsync=False)
     return matched
 
 

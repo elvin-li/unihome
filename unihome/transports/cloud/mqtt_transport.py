@@ -9,7 +9,6 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
-import re
 import secrets
 import ssl as _ssl
 from collections.abc import Callable, Iterable
@@ -20,9 +19,9 @@ from unihome.core.bus import EventBus
 from unihome.core.types import ActionCall, DeviceInfo, Event, PropKey, PropValue, TransportKind
 from unihome.net.engine import cancel_tasks, finish_cleanup, record_connected
 from unihome.net.jsonwire import loads
-from unihome.transports._common import normalize_excluded, parse_devices_bus_payload
+from unihome.transports._common import coerce_int, normalize_excluded, parse_devices_bus_payload
 from unihome.transports.base import NotSupported, Transport, TransportError
-from unihome.transports.cloud.api import AuthError
+from unihome.transports.cloud.api import AuthError, is_ghost_cloud_did
 from unihome.transports.cloud.mqtt_client import MqttClient
 from unihome.transports.cloud.oauth import OAuthClient
 from unihome.transports.cloud.regions import CloudEndpoints
@@ -34,7 +33,6 @@ _NON_CLOUD_DID_PREFIXES = (
     "homeconnect:", "zhonghong:", "tuya:", "gree:", "daikin:", "broadlink:",
     "midea:", "shelly:", "tplink:", "wiz:", "yeelight:", "hue:",
 )
-_SPLIT_DID_RE = re.compile(r"\.s\d+$")
 _RC_SESSION_TAKEN_OVER = 0x8E
 
 
@@ -50,7 +48,7 @@ def _is_cloud_watchable_did(did: str) -> bool:
         return False
     if "#" in did and (did.startswith("#") or did.endswith("#") or "##" in did):
         return False
-    if _SPLIT_DID_RE.search(did):
+    if is_ghost_cloud_did(did):
         return False
     return not did.lower().startswith(_NON_CLOUD_DID_PREFIXES)
 
@@ -358,6 +356,7 @@ class CloudMqttTransport(Transport):
             self._pending_watch.difference_update(did_list)
 
     async def unwatch(self, did: str) -> None:
+        self._known_dids.discard(did)
         self._pending_watch.discard(did)
         if did in self._watched:
             self._watched.discard(did)
@@ -370,21 +369,16 @@ class CloudMqttTransport(Transport):
     # ---- push decode ----
     @staticmethod
     def _parse_int(v: Any) -> int:
-        if isinstance(v, bool) or v is None:
-            raise TypeError("invalid int")
-        if isinstance(v, int):
-            return v
-        if isinstance(v, float):
-            if not v.is_integer():
-                raise ValueError("non-integer float")
-            return int(v)
-        if isinstance(v, str):
-            return int(v.strip())
-        raise TypeError("invalid int")
+        out = coerce_int(v)
+        if out is None:
+            raise ValueError("invalid int")
+        return out
 
     def _on_message(self, topic: str, payload: bytes, qos: int, retain: bool) -> None:
+        if not topic.startswith("device/"):
+            return
         parts = topic.split("/")
-        if len(parts) < 3 or parts[0] != "device":
+        if len(parts) < 3:
             return
         kind = parts[2]
         if kind == "up":

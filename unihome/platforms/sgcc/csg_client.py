@@ -24,7 +24,7 @@ from cryptography.hazmat.primitives import padding as sym_padding, serialization
 from cryptography.hazmat.primitives.asymmetric import padding as asym_padding
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
-from .client import ApiAuthError, ApiError, ApiSessionDead
+from .client import ApiAuthError, ApiError, ApiSessionDead, _dump
 from .store import atomic_write_json
 
 BASE_APP = "https://95598.csg.cn/ucs/ma/zt/"
@@ -73,7 +73,7 @@ def _credential_pubkey() -> Any:
 
 def encrypt_params(payload: dict[str, Any]) -> str:
     """Encrypt CSG login parameter payload with AES-128-CBC (PKCS7 padding)."""
-    raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    raw = _dump(payload).encode("utf-8")
     padder = sym_padding.PKCS7(128).padder()
     padded = padder.update(raw) + padder.finalize()
     enc = _param_cipher().encryptor()
@@ -111,8 +111,28 @@ def _month_span(start_iso: str, end_iso: str) -> list[tuple[int, int]]:
     return months
 
 
+def _csg_meta(acct: dict[str, Any]) -> tuple[str, str, str]:
+    meta = acct.get("_csg") if isinstance(acct.get("_csg"), dict) else {}
+    return (
+        str(meta.get("area_code") or AREACODE_GUANGDONG),
+        str(meta.get("binding_id") or ""),
+        str(meta.get("metering_point_id") or ""),
+    )
+
+
 class CSGApi:
     """Pure-HTTP client for China Southern Power Grid (南方电网) 95598 APIs."""
+
+    __slots__ = (
+        "_login_gate",
+        "_opener",
+        "_saved_pair",
+        "_timeout",
+        "auth_token",
+        "cooldown_until",
+        "customer_number",
+        "state_path",
+    )
 
     def __init__(
         self,
@@ -131,6 +151,7 @@ class CSGApi:
         self._timeout = float(timeout)
         self._opener = opener
         self.cooldown_until = 0.0
+        self._saved_pair: tuple[str, str] | None = None
 
     def _load_session(self) -> None:
         if not self.state_path or not self.state_path.is_file():
@@ -140,13 +161,20 @@ class CSGApi:
         except Exception:
             return
         if isinstance(data, dict):
+            disk_tok = str(data.get("auth_token") or "").strip()
+            disk_cust = str(data.get("customer_number") or "").strip()
             if not self.auth_token:
-                self.auth_token = str(data.get("auth_token") or "").strip()
+                self.auth_token = disk_tok
             if not self.customer_number:
-                self.customer_number = str(data.get("customer_number") or "").strip()
+                self.customer_number = disk_cust
+            if disk_tok:
+                self._saved_pair = (disk_tok, disk_cust)
 
     def _save_session(self) -> None:
         if not self.state_path or not self.auth_token:
+            return
+        pair = (self.auth_token, self.customer_number)
+        if pair == self._saved_pair:
             return
         with contextlib.suppress(Exception):
             atomic_write_json(
@@ -157,7 +185,9 @@ class CSGApi:
                     "saved_at": int(time.time()),
                 },
                 indent=None,
+                separators=(",", ":"),
             )
+            self._saved_pair = pair
 
     def _post(
         self,
@@ -183,7 +213,7 @@ class CSGApi:
             if self.customer_number:
                 headers["custNumber"] = self.customer_number
 
-        body = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else b"null"
+        body = _dump(payload).encode("utf-8") if payload is not None else b"null"
         req = urllib.request.Request(url, data=body, headers=headers, method="POST")
         try:
             if self._opener is not None:
@@ -338,7 +368,8 @@ class CSGApi:
         self._save_session()
 
     def close(self) -> None:
-        return None
+        _param_cipher.cache_clear()
+        _credential_pubkey.cache_clear()
 
     def accounts(self) -> list[dict[str, Any]]:
         _, data = self._post("eleCustNumber/queryBindEleUsers", {}, with_auth=True)
@@ -386,9 +417,7 @@ class CSGApi:
         return out
 
     def balance(self, acct: dict[str, Any]) -> dict[str, Any]:
-        meta = acct.get("_csg") if isinstance(acct.get("_csg"), dict) else {}
-        area_code = str(meta.get("area_code") or AREACODE_GUANGDONG)
-        binding_id = str(meta.get("binding_id") or "")
+        area_code, binding_id, _ = _csg_meta(acct)
         _, data = self._post(
             "charge/queryUserAccountNumberSurplus",
             {"areaCode": area_code, "eleCustId": binding_id},
@@ -406,9 +435,7 @@ class CSGApi:
         }
 
     def month_bills(self, acct: dict[str, Any], year: int) -> dict[str, Any]:
-        meta = acct.get("_csg") if isinstance(acct.get("_csg"), dict) else {}
-        area_code = str(meta.get("area_code") or AREACODE_GUANGDONG)
-        binding_id = str(meta.get("binding_id") or "")
+        area_code, binding_id, _ = _csg_meta(acct)
         _, data = self._post(
             "charge/getAnalyzeFeeDetails",
             {
@@ -437,10 +464,7 @@ class CSGApi:
         return {"mothEleList": moth_list}
 
     def daily(self, acct: dict[str, Any], start_iso: str, end_iso: str) -> list[dict[str, Any]]:
-        meta = acct.get("_csg") if isinstance(acct.get("_csg"), dict) else {}
-        area_code = str(meta.get("area_code") or AREACODE_GUANGDONG)
-        binding_id = str(meta.get("binding_id") or "")
-        mp_id = str(meta.get("metering_point_id") or "")
+        area_code, binding_id, mp_id = _csg_meta(acct)
         rows: list[dict[str, Any]] = []
         for year, month in _month_span(start_iso, end_iso):
             _, data = self._post(

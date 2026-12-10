@@ -8,7 +8,7 @@ import logging
 import math
 import re
 from collections.abc import Callable, Mapping
-from functools import partial
+from functools import lru_cache, partial
 from types import SimpleNamespace
 from typing import Any
 
@@ -61,7 +61,6 @@ from ..const import DOMAIN
 _ESP_BACKUP_RE = re.compile(r"^(.+?)_esphome_backup(?:_\d+)?$")
 _ESP_SUFFIX_RE = re.compile(r"^(.+)_(\d+)$")
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
-_NON_HEX_RE = re.compile(r"[^0-9a-f]")
 _SPACE_SEP_RE = re.compile(r"[\s_\-]+")
 _LEGACY_SUBDEV_TAIL_RE = re.compile(r"@\d+$")
 _TAIL_DIGITS_RE = re.compile(r"(\d+)$")
@@ -276,6 +275,7 @@ def _esp_int(raw: Any) -> int | None:
     return int(val) if isinstance(val, int) else None
 
 
+@lru_cache(maxsize=64)
 def _esp_model_enum(cls_name: str, code: int) -> Any:
     try:
         from aioesphomeapi import model as api_model
@@ -392,12 +392,8 @@ class _UniHomeEspEntity(_EspBaseEntity):
     """Base mixin shared by all bridged ESPHome HA entities."""
 
     __slots__ = (
-        "_attr_entity_category",
-        "_attr_entity_registry_enabled_default",
-        "_attr_name",
-        "_attr_unique_id",
-        "_info",
         "_key",
+        "_last_snap",
     )
 
     def __init__(
@@ -409,8 +405,8 @@ class _UniHomeEspEntity(_EspBaseEntity):
         esp_kind: str,
     ) -> None:
         super().__init__(bridge, node_id, mac)
-        self._info = info
         self._key = int(info.key)
+        self._last_snap: Any = None
         object_id = str(getattr(info, "object_id", "") or "").strip()
         self._attr_name = str(getattr(info, "name", "") or f"{esp_kind}_{self._key}")
         if object_id:
@@ -426,13 +422,13 @@ class _UniHomeEspEntity(_EspBaseEntity):
 
     def _raw_state(self) -> Any:
         mgr = self._bridge.manager
-        raw_fn = getattr(mgr, "raw_state", None)
-        if callable(raw_fn):
-            return raw_fn(self._node_id, self._key)
         nodes = getattr(mgr, "_nodes", None)
         if isinstance(nodes, Mapping):
             rt = nodes.get(self._node_id)
             return rt.raw_states.get(self._key) if rt is not None else None
+        raw_fn = getattr(mgr, "raw_state", None)
+        if callable(raw_fn):
+            return raw_fn(self._node_id, self._key)
         return mgr.raw_states(self._node_id).get(self._key)
 
     def _valid_state(self) -> Any:
@@ -449,8 +445,14 @@ class _UniHomeEspEntity(_EspBaseEntity):
         return not (st is not None and bool(getattr(st, "missing_state", False)))
 
     def notify_state(self) -> None:
-        if self.hass is not None:
-            self.async_write_ha_state()
+        if self.hass is None:
+            return
+        if not getattr(self, "_attr_force_update", False):
+            snap = (self.available, self._raw_state())
+            if snap == self._last_snap:
+                return
+            self._last_snap = snap
+        self.async_write_ha_state()
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
@@ -460,11 +462,13 @@ class _UniHomeEspEntity(_EspBaseEntity):
 class UniHomeEspSensor(_UniHomeEspEntity, SensorEntity):
     """Bridged ESPHome numeric or text sensor."""
 
+    __slots__ = ("_dec",)
     _unrecorded_attributes = frozenset({"full_value"})
 
     def __init__(self, bridge: EspHomeHaBridge, node_id: str, mac: str, info: Any, esp_kind: str) -> None:
         super().__init__(bridge, node_id, mac, info, esp_kind)
         is_text = esp_kind == "text_sensor"
+        self._dec: int | None = None
         self._attr_device_class = _coerce_enum(SensorDeviceClass, getattr(info, "device_class", None))
         if not is_text:
             unit = str(getattr(info, "unit_of_measurement", "") or "").strip()
@@ -472,6 +476,7 @@ class UniHomeEspSensor(_UniHomeEspEntity, SensorEntity):
             dec = getattr(info, "accuracy_decimals", None)
             if isinstance(dec, int) and not isinstance(dec, bool) and 0 <= dec <= 6:
                 self._attr_suggested_display_precision = dec
+                self._dec = dec
             sc = getattr(info, "state_class", None)
             if isinstance(sc, int) and sc in _STATE_CLASS_INT_MAP:
                 self._attr_state_class = _coerce_enum(SensorStateClass, _STATE_CLASS_INT_MAP[sc])
@@ -487,9 +492,8 @@ class UniHomeEspSensor(_UniHomeEspEntity, SensorEntity):
         if isinstance(val, float):
             if math.isnan(val):
                 return None
-            dec = getattr(self._info, "accuracy_decimals", None)
-            if isinstance(dec, int) and not isinstance(dec, bool) and 0 <= dec <= 6:
-                return round(val, dec)
+            if self._dec is not None:
+                return round(val, self._dec)
             if abs(val) < 1e9 and not val.is_integer():
                 return round(val, 4)
             return val
@@ -509,7 +513,7 @@ class UniHomeEspSensor(_UniHomeEspEntity, SensorEntity):
 class UniHomeEspBinarySensor(_UniHomeEspEntity, BinarySensorEntity):
     """Bridged ESPHome binary sensor."""
 
-    __slots__ = ("_attr_device_class",)
+    __slots__ = ()
     is_on = _esp_bool_prop(valid=True)
 
     def __init__(self, bridge: EspHomeHaBridge, node_id: str, mac: str, info: Any, esp_kind: str) -> None:
@@ -520,7 +524,7 @@ class UniHomeEspBinarySensor(_UniHomeEspEntity, BinarySensorEntity):
 class UniHomeEspSwitch(_UniHomeEspEntity, SwitchEntity):
     """Bridged ESPHome switch."""
 
-    __slots__ = ("_attr_assumed_state", "_attr_device_class")
+    __slots__ = ()
     is_on = _esp_bool_prop(valid=True)
 
     def __init__(self, bridge: EspHomeHaBridge, node_id: str, mac: str, info: Any, esp_kind: str) -> None:
@@ -1253,9 +1257,7 @@ def _norm_esp_token(raw: str) -> str:
     return _NON_ALNUM_RE.sub("_", str(raw or "").strip().lower()).strip("_")
 
 
-def _clean_hex_mac(raw: str) -> str:
-    h = _NON_HEX_RE.sub("", str(raw or "").lower())
-    return h if len(h) == 12 else ""
+_clean_hex_mac = _util.norm_mac_hex
 
 
 _entry_name_variants = partial(_util.name_variants, sep="_", include_compact=True)
@@ -1384,6 +1386,13 @@ def _looks_like_collision_suffix(eid: str, base_eid: str, suffix: str, *names: A
     return True
 
 
+def _str_aliases(entry: Any) -> set[str]:
+    raw = getattr(entry, "aliases", None) if entry is not None else None
+    if not raw:
+        return set()
+    return {a for a in raw if isinstance(a, str)}
+
+
 def _copy_missing_metadata(
     upd_fn: Callable[..., Any],
     target_eid: str,
@@ -1394,29 +1403,25 @@ def _copy_missing_metadata(
 ) -> None:
     if source_entry is None or not target_eid:
         return
-    base_kw: dict[str, Any] = {}
+    kw: dict[str, Any] = {}
     for fld in ("name", "icon", "area_id"):
         val = getattr(source_entry, fld, None)
         cur_val = getattr(target_entry, fld, None) if target_entry is not None else None
         if val and not cur_val:
-            base_kw[fld] = val
-    if base_kw:
+            kw[fld] = val
+    if include_sets:
+        src_aliases = _str_aliases(source_entry)
+        if src_aliases and not _str_aliases(target_entry):
+            kw["aliases"] = src_aliases
+        val = getattr(source_entry, "labels", None)
+        cur_val = getattr(target_entry, "labels", None) if target_entry is not None else None
+        if val and not cur_val:
+            kw["labels"] = set(val)
+    if kw:
         try:
-            upd_fn(target_eid, **base_kw)
+            upd_fn(target_eid, **kw)
         except Exception as err:
             _LOG.debug("Failed to copy metadata onto %s: %s", target_eid, err)
-    if include_sets:
-        set_kw: dict[str, Any] = {}
-        for fld in ("aliases", "labels"):
-            val = getattr(source_entry, fld, None)
-            cur_val = getattr(target_entry, fld, None) if target_entry is not None else None
-            if val and not cur_val:
-                set_kw[fld] = set(val)
-        if set_kw:
-            try:
-                upd_fn(target_eid, **set_kw)
-            except Exception as err:
-                _LOG.debug("Failed to copy aliases/labels onto %s: %s", target_eid, err)
 
 
 def _norm_esp_name(raw: str) -> str:
@@ -1564,7 +1569,7 @@ def _snapshot_entry_metadata(entry_obj: Any) -> Any:
         name=getattr(entry_obj, "name", None),
         icon=getattr(entry_obj, "icon", None),
         area_id=getattr(entry_obj, "area_id", None),
-        aliases=set(getattr(entry_obj, "aliases", None) or ()),
+        aliases=_str_aliases(entry_obj),
         labels=set(getattr(entry_obj, "labels", None) or ()),
         original_name=getattr(entry_obj, "original_name", None),
         config_entry_id=getattr(entry_obj, "config_entry_id", None),
@@ -1680,25 +1685,53 @@ def _collect_official_esphome_entries(
             from homeassistant.helpers import device_registry as dr
 
             dev_reg = dr.async_get(hass)
-            for dev in _util.iter_device_entries(dev_reg):
-                conns = getattr(dev, "connections", None) or ()
-                idents = getattr(dev, "identifiers", None) or ()
-                mac_hit = bool(hex_mac) and any(
-                    isinstance(c, (tuple, list)) and len(c) >= 2 and c[0] == "mac" and _clean_hex_mac(str(c[1])) == hex_mac
-                    for c in conns
-                )
-                ident_hit = bool(hex_mac) and any(
-                    isinstance(i, (tuple, list)) and len(i) >= 2 and i[0] == "esphome" and _clean_hex_mac(str(i[1])) == hex_mac
-                    for i in idents
-                )
-                entry_hit = bool(
-                    matched_entry_ids
-                    and any(cid in matched_entry_ids for cid in _util.device_config_entry_ids(dev))
-                )
-                if mac_hit or ident_hit or entry_hit:
-                    did = getattr(dev, "id", None)
-                    if did:
-                        dev_ids.add(did)
+            entries_for_ce = getattr(dr, "async_entries_for_config_entry", None)
+            get_devs = getattr(dev_reg, "async_get_devices", None)
+            if callable(entries_for_ce) and (not hex_mac or callable(get_devs)):
+                for cid in matched_entry_ids:
+                    for dev in entries_for_ce(dev_reg, cid):
+                        if did := getattr(dev, "id", None):
+                            dev_ids.add(did)
+                if hex_mac and callable(get_devs):
+                    colon_mac = ":".join(hex_mac[i : i + 2] for i in range(0, 12, 2))
+                    for dev in get_devs(connections={("mac", colon_mac)}):
+                        if did := getattr(dev, "id", None):
+                            dev_ids.add(did)
+                    for dev in get_devs(
+                        identifiers={
+                            ("esphome", hex_mac),
+                            ("esphome", colon_mac),
+                            ("esphome", colon_mac.upper()),
+                        }
+                    ):
+                        if did := getattr(dev, "id", None):
+                            dev_ids.add(did)
+            else:
+                for dev in _util.iter_device_entries(dev_reg):
+                    conns = getattr(dev, "connections", None) or ()
+                    idents = getattr(dev, "identifiers", None) or ()
+                    mac_hit = bool(hex_mac) and any(
+                        isinstance(c, (tuple, list))
+                        and len(c) >= 2
+                        and c[0] == "mac"
+                        and _util.norm_mac_hex(str(c[1])) == hex_mac
+                        for c in conns
+                    )
+                    ident_hit = bool(hex_mac) and any(
+                        isinstance(i, (tuple, list))
+                        and len(i) >= 2
+                        and i[0] == "esphome"
+                        and _util.norm_mac_hex(str(i[1])) == hex_mac
+                        for i in idents
+                    )
+                    entry_hit = bool(
+                        matched_entry_ids
+                        and any(cid in matched_entry_ids for cid in _util.device_config_entry_ids(dev))
+                    )
+                    if mac_hit or ident_hit or entry_hit:
+                        did = getattr(dev, "id", None)
+                        if did:
+                            dev_ids.add(did)
         except Exception:
             pass
     if not matched_entry_ids and not dev_ids:
@@ -1743,6 +1776,25 @@ def _collect_official_esphome_entries(
 
 class EspHomeHaBridge:
     """Connect `EspHomeManager` state streams to dynamic Home Assistant entities."""
+
+    __slots__ = (
+        "_rt",
+        "_manager",
+        "_adders",
+        "_added_uids",
+        "_entities_by_key",
+        "_entities_by_node",
+        "_update_entities",
+        "_cleaned_dup_nodes",
+        "_latest_cli_version",
+        "_reclaim_task",
+        "_reclaim_dirty",
+        "_handover_tasks",
+        "_unsub_state",
+        "_unsub_node",
+        "_unsub_entry_changed",
+        "__dict__",
+    )
 
     def __init__(self, runtime: Any) -> None:
         self._rt = runtime
@@ -1974,27 +2026,6 @@ class EspHomeHaBridge:
             matches.append((ent_entry, uid, eid, base_eid))
         return matches
 
-    def _has_pending_suffix_reclaim(self, domain: str | None = None) -> bool:
-        hass = getattr(self._rt, "hass", None)
-        if hass is None:
-            return False
-        try:
-            from homeassistant.helpers import entity_registry as er
-
-            ent_reg = er.async_get(hass)
-        except Exception:
-            return False
-        active_official_cids = _active_official_esphome_cids(hass)
-        entry_id = str(getattr(getattr(self._rt, "entry", None), "entry_id", "") or "").strip() or None
-        for _ent_entry, _uid, _eid, base_eid in self._suffixed_esphome_entries(ent_reg, domain, entry_id=entry_id):
-            holder = _util.get_entity_entry(ent_reg, base_eid)
-            if holder is None:
-                if _is_eid_available(hass, base_eid):
-                    return True
-            elif _is_inactive_official_esphome_entity(holder, active_official_cids):
-                return True
-        return False
-
     def schedule_reclaim_suffixed(self, domain: str | None = None) -> None:
         hass = getattr(self._rt, "hass", None)
         if hass is None:
@@ -2036,13 +2067,15 @@ class EspHomeHaBridge:
         return self._latest_cli_version
 
     def is_node_connected(self, node_id: str) -> bool:
-        is_conn = getattr(self._manager, "is_connected", None)
-        if callable(is_conn):
-            return bool(is_conn(node_id))
         nodes = getattr(self._manager, "_nodes", None)
         if isinstance(nodes, Mapping):
             rec = nodes.get(node_id)
-            return bool(getattr(rec, "connected", False)) if rec is not None else False
+            if rec is None or not getattr(rec, "connected", False):
+                return False
+            return getattr(rec, "client", None) is not None if hasattr(rec, "client") else True
+        is_conn = getattr(self._manager, "is_connected", None)
+        if callable(is_conn):
+            return bool(is_conn(node_id))
         try:
             snap = self._manager.snapshot_node(node_id)
             return bool(snap.get("connected"))
@@ -2177,21 +2210,37 @@ class EspHomeHaBridge:
         upd_fn = getattr(ent_reg, "async_update_entity", None)
         if callable(upd_fn):
             for ent in _collect_official_esphome_entries(hass, ent_reg, mac, spec, disabled_only=False):
-                m = _ESP_BACKUP_RE.match(str(getattr(ent, "entity_id", "") or ""))
+                cur_eid = str(getattr(ent, "entity_id", "") or "")
+                m = _ESP_BACKUP_RE.match(cur_eid)
                 if not m:
                     continue
                 orig_eid = m.group(1)
-                if _util.get_entity_entry(ent_reg, orig_eid) is None:
+                if (
+                    orig_eid
+                    and cur_eid != orig_eid
+                    and _util.get_entity_entry(ent_reg, orig_eid) is None
+                    and _is_eid_available(hass, orig_eid)
+                ):
                     with contextlib.suppress(Exception):
-                        upd_fn(ent.entity_id, new_entity_id=orig_eid)
+                        upd_fn(cur_eid, new_entity_id=orig_eid)
 
         if removed > 0:
             try:
                 dev_reg = dr.async_get(hass)
                 target_ident = (DOMAIN, f"esphome:{mac}")
-                for dev in list(_util.iter_device_entries(dev_reg)):
-                    if target_ident not in (getattr(dev, "identifiers", None) or ()):
-                        continue
+                get_devs = getattr(dev_reg, "async_get_devices", None)
+                if callable(get_devs):
+                    cand_devs = list(get_devs(identifiers={target_ident}))
+                elif callable(get_dev := getattr(dev_reg, "async_get_device", None)):
+                    d = get_dev(identifiers={target_ident})
+                    cand_devs = [d] if d is not None else []
+                else:
+                    cand_devs = [
+                        d
+                        for d in _util.iter_device_entries(dev_reg)
+                        if target_ident in (getattr(d, "identifiers", None) or ())
+                    ]
+                for dev in cand_devs:
                     cfg_entries = set(_util.device_config_entry_ids(dev))
                     if cfg_entries and (not unihome_entry_id or cfg_entries != {unihome_entry_id}):
                         continue
@@ -2250,79 +2299,26 @@ class EspHomeHaBridge:
         )
         return ok
 
-    def _reclaim_suffixed_step(self, domain: str | None = None) -> bool:
-        """Reclaim available suffixed entities and return whether any remain pending."""
+    def _reclaim_suffixed_impl(
+        self, domain: str | None = None, *, check_pending: bool = False
+    ) -> tuple[int, bool]:
         hass = getattr(self._rt, "hass", None)
         if hass is None:
-            return False
+            return 0, False
         try:
             from homeassistant.helpers import entity_registry as er
 
             ent_reg = er.async_get(hass)
         except Exception:
-            return False
+            return 0, False
         upd_fn = getattr(ent_reg, "async_update_entity", None)
         if not callable(upd_fn):
-            return False
+            return 0, False
 
         entry_id = str(getattr(getattr(self._rt, "entry", None), "entry_id", "") or "").strip() or None
         suffixed = self._suffixed_esphome_entries(ent_reg, domain, entry_id=entry_id)
         if not suffixed:
-            return False
-        mem_by_uid: dict[str, list[Any]] = {}
-        for node_ents in self._entities_by_node.values():
-            for mem_ent in node_ents:
-                m_uid = getattr(mem_ent, "unique_id", None)
-                if m_uid:
-                    mem_by_uid.setdefault(m_uid, []).append(mem_ent)
-
-        active_official_cids = _active_official_esphome_cids(hass)
-        entry = getattr(self._rt, "entry", None)
-        pending = False
-        for ent_entry, uid, eid, base_eid in suffixed:
-            mems = mem_by_uid.get(uid, ())
-            is_live = any(getattr(m, "hass", None) is not None for m in mems)
-            if not self._reclaim_base_entity_id(
-                hass,
-                ent_reg,
-                upd_fn,
-                eid,
-                base_eid,
-                active_official_cids,
-                ent_entry,
-                entry=entry,
-                is_live=is_live,
-            ):
-                holder = _util.get_entity_entry(ent_reg, base_eid)
-                if (holder is None and _is_eid_available(hass, base_eid)) or (
-                    holder is not None and _is_inactive_official_esphome_entity(holder, active_official_cids)
-                ):
-                    pending = True
-                continue
-            for mem_ent in mems:
-                if getattr(mem_ent, "hass", None) is None:
-                    mem_ent.entity_id = base_eid
-        return pending
-
-    def reclaim_suffixed_entities(self, domain: str | None = None) -> int:
-        """Reclaim numeric collision suffixes (e.g. ``*_2``) for UniHome ESPHome entities."""
-        hass = getattr(self._rt, "hass", None)
-        if hass is None:
-            return 0
-        try:
-            from homeassistant.helpers import entity_registry as er
-
-            ent_reg = er.async_get(hass)
-        except Exception:
-            return 0
-        upd_fn = getattr(ent_reg, "async_update_entity", None)
-        if not callable(upd_fn):
-            return 0
-
-        entry_id = str(getattr(getattr(self._rt, "entry", None), "entry_id", "") or "").strip() or None
-        suffixed = self._suffixed_esphome_entries(ent_reg, domain, entry_id=entry_id)
-        if not suffixed:
-            return 0
+            return 0, False
         mem_by_uid: dict[str, list[Any]] = {}
         for node_ents in self._entities_by_node.values():
             for mem_ent in node_ents:
@@ -2333,6 +2329,7 @@ class EspHomeHaBridge:
         active_official_cids = _active_official_esphome_cids(hass)
         entry = getattr(self._rt, "entry", None)
         reclaimed = 0
+        pending = False
 
         for ent_entry, uid, eid, base_eid in suffixed:
             mems = mem_by_uid.get(uid, ())
@@ -2348,13 +2345,26 @@ class EspHomeHaBridge:
                 entry=entry,
                 is_live=is_live,
             ):
+                if check_pending:
+                    holder = _util.get_entity_entry(ent_reg, base_eid)
+                    if (holder is None and _is_eid_available(hass, base_eid)) or (
+                        holder is not None and _is_inactive_official_esphome_entity(holder, active_official_cids)
+                    ):
+                        pending = True
                 continue
-
             for mem_ent in mems:
                 if getattr(mem_ent, "hass", None) is None:
                     mem_ent.entity_id = base_eid
             reclaimed += 1
-        return reclaimed
+        return reclaimed, pending
+
+    def _reclaim_suffixed_step(self, domain: str | None = None) -> bool:
+        """Reclaim available suffixed entities and return whether any remain pending."""
+        return self._reclaim_suffixed_impl(domain=domain, check_pending=True)[1]
+
+    def reclaim_suffixed_entities(self, domain: str | None = None) -> int:
+        """Reclaim numeric collision suffixes (e.g. ``*_2``) for UniHome ESPHome entities."""
+        return self._reclaim_suffixed_impl(domain=domain, check_pending=False)[0]
 
     def _adopt_disabled_official_esphome_entities(
         self,
@@ -2678,9 +2688,24 @@ class EspHomeHaBridge:
             to_add.setdefault(domain, []).append(ent)
             pending_adopt[-1] = (domain, esp_kind, info, ent)
 
-        if pending_adopt:
+        needs_reclaim = bool(to_add) or any(
+            ent is None
+            or not (eid := str(getattr(ent, "entity_id", "") or ""))
+            or (
+                (m_suf := _ESP_SUFFIX_RE.match(eid)) is not None
+                and _looks_like_collision_suffix(
+                    eid,
+                    m_suf.group(1),
+                    m_suf.group(2),
+                    getattr(info, "name", None),
+                    getattr(info, "object_id", None),
+                )
+            )
+            for _dom, _kind, info, ent in pending_adopt
+        )
+        if pending_adopt and needs_reclaim:
             self._adopt_disabled_official_esphome_entities(node_id, mac, spec, pending_adopt, dinfo=dinfo)
-        if _reclaim_suffix:
+        if _reclaim_suffix and needs_reclaim:
             self.reclaim_suffixed_entities(domain=only_domain)
 
         added_total = 0

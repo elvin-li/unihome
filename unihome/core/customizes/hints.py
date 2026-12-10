@@ -9,11 +9,27 @@ import contextlib
 from dataclasses import dataclass, field
 from typing import Any
 
-from unihome.core.customizes.names import first_prop, match_props, match_services
+from unihome.core.customizes.names import _ref, first_prop, match_props, match_services
 from unihome.core.customizes.store import Customizes, load_customizes
 from unihome.core.spec import DeviceSpec
+from unihome.core.values import safe_float
 
 Ref = tuple[int, int]
+
+_KNOWN_HINT_KEYS = frozenset({
+    "miot_type",
+    "interval_seconds",
+    "chunk_properties",
+    "parallel_updates",
+    "unreadable_properties",
+    "auto_cloud",
+    "cloud_delay_update",
+    "local_delay_update",
+    "chunk_coordinators",
+    "state_property",
+    "exclude_miot_properties",
+    "exclude_miot_services",
+})
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,10 +62,10 @@ class DeviceHints:
 
         Excluded properties are removed. Chunk props that are not in the spec are dropped.
         """
-        valid = {(p.siid, p.piid) for p in spec.iter_props() if p.readable or p.notifiable}
-        valid -= self.exclude_props
         if self.unreadable:
             return []
+        valid = {(p.siid, p.piid) for p in spec.iter_props() if p.readable or p.notifiable}
+        valid -= self.exclude_props
         if self.chunks:
             out = []
             for c in self.chunks:
@@ -67,24 +83,13 @@ class DeviceHints:
         return [refs[i:i + n] for i in range(0, len(refs), n)]
 
 
-def _ref(p: Any) -> Ref:
-    return (p.siid, p.piid)
-
-
-def _to_float(v: Any) -> float | None:
-    try:
-        return float(v)
-    except (TypeError, ValueError):
-        return None
-
-
 def device_hints(spec: DeviceSpec | None, model: str, customizes: Customizes | None = None) -> DeviceHints:
     """Collect the behaviour hints for ``model``. ``spec`` may be None (names then stay unresolved)."""
     cz = customizes or load_customizes()
     opts = cz.model_options(model)
     h = DeviceHints(model=model)
     h.miot_type = opts.get("miot_type") or None
-    h.poll_interval = _to_float(opts.get("interval_seconds"))
+    h.poll_interval = safe_float(opts.get("interval_seconds"))
     if opts.get("chunk_properties") is not None:
         with contextlib.suppress(TypeError, ValueError):
             h.batch_size = max(1, int(opts["chunk_properties"]))
@@ -92,16 +97,11 @@ def device_hints(spec: DeviceSpec | None, model: str, customizes: Customizes | N
     h.parallel_updates = int(pu) if isinstance(pu, int) and not isinstance(pu, bool) else None
     h.unreadable = bool(opts.get("unreadable_properties"))
     h.auto_cloud = bool(opts.get("auto_cloud"))
-    h.cloud_delay_update = _to_float(opts.get("cloud_delay_update"))
-    h.local_delay_update = _to_float(opts.get("local_delay_update"))
+    h.cloud_delay_update = safe_float(opts.get("cloud_delay_update"))
+    h.local_delay_update = safe_float(opts.get("local_delay_update"))
     h.stat_power_cost = {k: v for k, v in opts.items() if k.startswith("stat_power_cost") or k == "miio_prop_cal_day_power_cost_template"}
 
-    known = {
-        "miot_type", "interval_seconds", "chunk_properties", "parallel_updates", "unreadable_properties",
-        "auto_cloud", "cloud_delay_update", "local_delay_update", "chunk_coordinators", "state_property",
-        "exclude_miot_properties", "exclude_miot_services",
-    }
-    h.extra = {k: v for k, v in opts.items() if k not in known and not k.startswith("stat_power_cost")}
+    h.extra = {k: v for k, v in opts.items() if k not in _KNOWN_HINT_KEYS and not k.startswith("stat_power_cost")}
 
     if spec is not None:
         excluded: set[Ref] = set()
@@ -117,7 +117,7 @@ def device_hints(spec: DeviceSpec | None, model: str, customizes: Customizes | N
         chunks = []
         for c in opts.get("chunk_coordinators") or []:
             refs = tuple(dict.fromkeys(_ref(p) for p in match_props(spec, c.get("props") or [])))
-            iv = _to_float(c.get("interval"))
+            iv = safe_float(c.get("interval"))
             if refs and iv:
                 chunks.append(PollChunk(iv, refs))
         h.chunks = tuple(chunks)

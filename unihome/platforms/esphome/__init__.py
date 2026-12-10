@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from unihome.net.engine import make_lazy_getattr
 
 from .manager import (
     DEFAULT_IDLE_TTL_S,
@@ -16,13 +16,13 @@ from .manager import (
     scan_yaml_dir,
 )
 
-_UPDATER_EXPORTS = frozenset({
-    "compare_version",
-    "find_esphome_cli",
-    "get_esphome_versions",
-    "ota_update_node",
-    "upgrade_esphome_core",
-})
+_LAZY_EXPORTS: dict[str, tuple[str, str]] = {
+    "compare_version": (".updater", "compare_version"),
+    "find_esphome_cli": (".updater", "find_esphome_cli"),
+    "get_esphome_versions": (".updater", "get_esphome_versions"),
+    "ota_update_node": (".updater", "ota_update_node"),
+    "upgrade_esphome_core": (".updater", "upgrade_esphome_core"),
+}
 
 __all__ = [
     "DEFAULT_IDLE_TTL_S",
@@ -41,15 +41,7 @@ __all__ = [
     "upgrade_esphome_core",
 ]
 
-
-def __getattr__(name: str) -> Any:
-    if name in _UPDATER_EXPORTS:
-        from . import updater as _mod
-
-        val = getattr(_mod, name)
-        globals()[name] = val
-        return val
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+__getattr__ = make_lazy_getattr(__name__, globals(), _LAZY_EXPORTS)
 
 
 def __dir__() -> list[str]:

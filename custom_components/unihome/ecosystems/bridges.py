@@ -290,6 +290,14 @@ def inspect_native_exposure(hass: Any) -> dict[str, Any]:
             has_store = isinstance(data, Mapping) and data_key in data
             if has_store:
                 exposed_available = True
+                states_mgr = getattr(hass, "states", None)
+                live_eids: list[str] = []
+                if states_mgr is not None and hasattr(states_mgr, "async_all"):
+                    live_eids = [
+                        eid
+                        for st in states_mgr.async_all()
+                        if (eid := str(getattr(st, "entity_id", "") or ""))
+                    ]
                 for assistant in KNOWN_EXPOSURE_ASSISTANTS:
                     settings = ee.async_get_assistant_settings(hass, assistant)
                     eids: list[str] = []
@@ -298,12 +306,10 @@ def inspect_native_exposure(hass: Any) -> dict[str, Any]:
                             if isinstance(opts, Mapping) and opts.get("should_expose") is True:
                                 eids.append(str(eid))
                     # Also evaluate live states via async_should_expose when states exist
-                    states_mgr = getattr(hass, "states", None)
-                    if states_mgr is not None and hasattr(states_mgr, "async_all"):
+                    if live_eids:
                         seen = set(eids)
-                        for st in states_mgr.async_all():
-                            eid = str(getattr(st, "entity_id", "") or "")
-                            if not eid or eid in seen:
+                        for eid in live_eids:
+                            if eid in seen:
                                 continue
                             try:
                                 if ee.async_should_expose(hass, assistant, eid):
@@ -381,7 +387,7 @@ def detect_cross_bridge_overlaps(
         mb_cfg = matter_bridge_summary.get("config")
         if isinstance(mb_cfg, Mapping) and mb_cfg.get("enabled"):
             flt = BridgeFilter.from_mapping(mb_cfg.get("filter") if isinstance(mb_cfg.get("filter"), Mapping) else None)
-            snaps = _collect_ha_entities(hass)
+            snaps = _collect_ha_entities(hass, flt)
             preview = build_filter_preview(snaps, flt, sample_limit=2000)
             for ep in preview.get("endpoints") or ():
                 eid = str(ep.get("entity_id") or "").strip()

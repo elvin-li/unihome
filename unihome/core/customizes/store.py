@@ -30,7 +30,7 @@ _specificity = pattern_specificity
 
 
 def _clone(v: Any) -> Any:
-    if isinstance(v, dict):
+    if isinstance(v, Mapping):
         return {k: _clone(x) for k, x in v.items()}
     if isinstance(v, list):
         return [_clone(x) for x in v]
@@ -54,7 +54,7 @@ def _merge_opts(into: dict[str, Any], new: Mapping[str, Any]) -> None:
         if isinstance(v, list) and isinstance(into.get(k), list) and k not in _REPLACE_LISTS:
             into[k] = _union(into[k], v)
         else:
-            into[k] = _clone(v) if isinstance(v, (list, dict)) else v
+            into[k] = _clone(v) if isinstance(v, (list, Mapping)) else v
 
 
 def _compile_glob(pat: str) -> tuple[str, int, int, str, str]:
@@ -94,6 +94,7 @@ class Customizes:
     _plans: dict[Any, Any] = field(default_factory=dict, init=False, repr=False, compare=False)
     # finished entity lists per (spec object, model); same bound, dropped with this object
     _ents: dict[Any, Any] = field(default_factory=dict, init=False, repr=False, compare=False)
+    _known_models: list[str] | None = field(default=None, init=False, repr=False, compare=False)
 
     # -- lookup
 
@@ -190,14 +191,19 @@ class Customizes:
             self._hits.clear()
             self._plans.clear()
             self._ents.clear()
+            self._known_models = None
 
     def has_model(self, model: str) -> bool:
         return bool(self._ordered(model, self.models) or self._ordered(model, self.entities))
 
     def known_models(self) -> list[str]:
         """Exact model names (no globs) that have any customization."""
-        names = {m for m in (*self.models, *self.entities) if not has_glob(m)}
-        return sorted(names)
+        with self._lock:
+            cached = self._known_models
+            if cached is None:
+                names = {m for m in (*self.models, *self.entities) if not has_glob(m)}
+                cached = self._known_models = sorted(names)
+            return list(cached)
 
     # -- layering
 
@@ -313,14 +319,15 @@ def shipped_summary() -> dict[str, Any]:
 @lru_cache(maxsize=1)
 def _shipped_cached() -> Customizes:
     try:
-        if DATA_FILE.is_file():
-            doc = json.loads(DATA_FILE.read_text(encoding="utf-8"))
-        else:
+        try:
+            with open(DATA_FILE, "rb") as fh:
+                doc = json.load(fh)
+        except FileNotFoundError:
             gz_file = DATA_FILE.with_suffix(".json.gz")
-            if gz_file.is_file():
-                with gzip.open(gz_file, "rt", encoding="utf-8") as fh:
+            try:
+                with gzip.open(gz_file, "rb") as fh:
                     doc = json.load(fh)
-            else:
+            except FileNotFoundError:
                 doc = {}
     except (OSError, ValueError, RecursionError):
         return Customizes()

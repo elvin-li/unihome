@@ -38,10 +38,44 @@ _CONFIGURATION_URL = f"homeassistant://{PANEL_URL_PATH}"
 
 _LOG = logging.getLogger(__name__)
 _MISSING = object()
+_AI_UNSET = object()
 _BASE_ENTITY_ON_PUSH = UniHomeEntity._on_push
 _FLEX_PROP_NAME_RE = re.compile(r"flex[-_]?switch|flex[-_]?mode|intel+igent[-_]?switch|lingdong")
 _FLEX_DESC_RE = re.compile(r"灵动|凌动|flex\s*switch", re.I)
 _FLEX_ON_VAL_RE = re.compile(r"^(?:on|open|enable|enabled|开启|打开|开|是)$", re.I)
+_DIGIT_RE = re.compile(r"\d+")
+_ZH_EXTRA = {
+    "Today Power Cost": "今日用电量",
+    "Month Power Cost": "本月用电量",
+    "Gateway MQTT": "网关 MQTT 连接",
+    "Gateway Alarm": "网关警戒",
+    "Gateway Buzzer": "网关蜂鸣器",
+    "Gateway LED": "网关指示灯",
+    "Battery": "电池电量",
+    "Battery low": "低电量",
+    "Chip temperature": "芯片温度",
+    "Action": "按键事件",
+}
+_APPLIANCE_PREFIXES = ("homeconnect:", "haier:")
+_BRIDGED_PROTOCOLS = frozenset({
+    "homeconnect",
+    "haier",
+    "haier_lan",
+    "daikin",
+    "gree",
+    "midea",
+    "webostv",
+    "apple_tv",
+    "sonos",
+})
+_MESH_GATEWAY_MODEL_TOKENS = (
+    "router.rd08",
+    "router.be",
+    ".gateway.",
+    ".wifispeaker.",
+    ".soundbox.",
+    "xiaomi.hub.",
+)
 
 
 def find_switch_flex_prop(spec: Any, model: str = "") -> tuple[int, int, Any] | None:
@@ -142,9 +176,10 @@ class LogBuffer(logging.Handler):
             msg = "(unformattable log record)"
         row = {"ts": record.created, "level": record.levelname.lower(), "logger": record.name, "msg": msg[:500]}
         self.records.append(row)
-        for cb in tuple(self.listeners):
-            with contextlib.suppress(Exception):
-                cb(row)
+        if self.listeners:
+            for cb in tuple(self.listeners):
+                with contextlib.suppress(Exception):
+                    cb(row)
 
 
 def _trim_all_caches(loader: Any) -> None:
@@ -214,6 +249,9 @@ class UniHomeRuntime:
         self._unsubs: list[Callable[[], None]] = []
         self._panel_subs: list[Callable[[dict[str, Any]], None]] = []
         self._log_cancels: list[Callable[[], None]] = []
+        self._shared_log_pending: collections.deque[dict[str, Any]] | None = None
+        self._shared_log_handle: asyncio.TimerHandle | None = None
+        self._shared_log_cb: Callable[[dict[str, Any]], None] | None = None
         self._dirty: set[str] = set()
         self._dirty_state_only: set[str] = set()
         self._flush_handle: asyncio.TimerHandle | None = None
@@ -230,10 +268,15 @@ class UniHomeRuntime:
         self._cloud_stats: dict[str, dict[str, Any]] = {}
         self._cloud_stat_specs: dict[str, tuple[str, str, float]] = {}
         self._product_names: dict[str, str] = {}
+        self._active_product_names: dict[tuple[bool, str], str] = {}
+        self._known_catalog_models: set[str] = set()
+        self._dev_reg_sig: dict[str, tuple[Any, ...]] = {}
+        self._ble_checked_unknown_macs: dict[str, float] = {}
         self._product_names_loaded: bool = False
         self._product_names_warming: bool = False
         self._product_names_preload_task: asyncio.Task[Any] | None = None
         self._bridged_ha_cache: dict[str, dict[str, Any]] = {}
+        self._ai: Any = _AI_UNSET
         self._stopped = False
         self._started_at: float = time.monotonic()
         self._local_ready_ev: asyncio.Event | None = None
@@ -274,6 +317,28 @@ class UniHomeRuntime:
         from .core.device_notices import DeviceNotices
 
         self.notices = DeviceNotices(self)        # device added / removed notices
+
+    @property
+    def ai(self) -> Any:
+        ai = getattr(self, "_ai", _AI_UNSET)
+        if ai is _AI_UNSET:
+            if not getattr(self, "_stopped", False) and getattr(self, "hass", None) is not None:
+                from .ai.control import attach as attach_ai
+
+                ai = attach_ai(self.hass, self)
+                self._ai = ai
+                return ai
+            return None
+        return ai
+
+    @ai.setter
+    def ai(self, value: Any) -> None:
+        self._ai = value
+
+    @property
+    def attached_ai(self) -> Any:
+        ai = getattr(self, "_ai", _AI_UNSET)
+        return None if ai is _AI_UNSET else ai
 
     @property
     def esphome_bridge(self) -> Any:
@@ -318,6 +383,14 @@ class UniHomeRuntime:
     _cloud_stats: dict[str, dict[str, Any]] | None = None
     _cloud_stat_specs: dict[str, tuple[str, str, float]] | None = None
     _product_names: dict[str, str] | None = None
+    _active_product_names: dict[tuple[bool, str], str] | None = None
+    _known_catalog_models: set[str] | None = None
+    _dev_reg_sig: dict[str, tuple[Any, ...]] | None = None
+    _ble_checked_unknown_macs: dict[str, float] | None = None
+    _shared_log_pending: collections.deque[dict[str, Any]] | None = None
+    _shared_log_handle: asyncio.TimerHandle | None = None
+    _shared_log_cb: Callable[[dict[str, Any]], None] | None = None
+    _ai: Any = None
     _product_names_loaded: bool = False
     _product_names_warming: bool = False
     _product_names_preload_task: asyncio.Task[Any] | None = None
@@ -466,12 +539,29 @@ class UniHomeRuntime:
     def product_name(self, model: str | None, *, lang: str | None = None) -> str:
         if not model:
             return ""
+        m = str(model).strip()
+        if not m:
+            return ""
+        extra = getattr(self, "_product_names", None)
+        if extra is not None:
+            ev = extra.get(m)
+            if isinstance(ev, str):
+                ev_s = ev.strip()
+                if ev_s:
+                    return ev_s
+        resolved_lang = lang or self._ui_lang()
+        is_zh = str(resolved_lang or "zh").strip().lower().startswith("zh")
+        active = getattr(self, "_active_product_names", None)
+        if active:
+            hit = active.get((is_zh, m))
+            if hit:
+                return hit
         from unihome.core.customizes.product_names import product_name as _pname
 
         return _pname(
             model,
-            lang=lang or self._ui_lang(),
-            extra=getattr(self, "_product_names", None),
+            lang=resolved_lang,
+            extra=extra,
             allow_io=self._allow_product_names_io(),
         )
 
@@ -596,11 +686,32 @@ class UniHomeRuntime:
 
     def invalidate_ble_cache(self) -> None:
         """Clear cached BLE bindkeys and MiBeacon cipher state after settings/account updates."""
+        checked = getattr(self, "_ble_checked_unknown_macs", None)
+        if isinstance(checked, dict):
+            checked.clear()
         ble = getattr(getattr(self, "stack", None), "ble", None)
         fn = getattr(ble, "forget_cache", None)
         if callable(fn):
             with contextlib.suppress(Exception):
                 fn()
+
+    async def _async_apply_account(self, acct: Any = None) -> bool:
+        apply_acc = getattr(getattr(self, "stack", None), "apply_account", None)
+        if not callable(apply_acc):
+            return False
+        cloud_fn = getattr(acct, "cloud", None) if acct is not None else None
+        session = cloud_fn() if callable(cloud_fn) else None
+        try:
+            n_params = len(inspect.signature(apply_acc).parameters)
+        except (TypeError, ValueError):
+            n_params = 2
+        if n_params >= 2 or _util.accepts_kw(apply_acc, "session"):
+            await sa.maybe_await(apply_acc(None, session))
+        elif n_params >= 1:
+            await sa.maybe_await(apply_acc(None))
+        else:
+            await sa.maybe_await(apply_acc())
+        return True
 
     @callback
     def _on_auth_ok(self) -> None:
@@ -612,21 +723,7 @@ class UniHomeRuntime:
     async def async_cloud_resumed(self) -> int:
         """A fresh session is in place: add cloud paths that were missing, refresh the cloud ones."""
         try:
-            apply_acc = getattr(self.stack, "apply_account", None)
-            if callable(apply_acc):
-                cloud_fn = getattr(self.account, "cloud", None) if self.account is not None else None
-                session = cloud_fn() if callable(cloud_fn) else None
-                try:
-                    n_params = len(inspect.signature(apply_acc).parameters)
-                except (TypeError, ValueError):
-                    n_params = 2
-                if n_params >= 2 or _util.accepts_kw(apply_acc, "session"):
-                    await sa.maybe_await(apply_acc(None, session))
-                elif n_params >= 1:
-                    await sa.maybe_await(apply_acc(None))
-                else:
-                    await sa.maybe_await(apply_acc())
-            else:
+            if not await self._async_apply_account(self.account):
                 await sa.maybe_await(self.stack.rescan())
         except Exception as e:
             _LOG.warning("rescan after cloud login failed: %s", type(e).__name__)
@@ -806,16 +903,17 @@ class UniHomeRuntime:
             poll_backoff[did] = (fails, time.monotonic() + delay)
 
         def _notify_read(did: str, pvs: Iterable[Any]) -> None:
-            pairs = {
+            pairs = list(dict.fromkeys(
                 (pv.key.siid, pv.key.piid)
                 for pv in pvs
                 if getattr(pv, "code", -1) == 0 and getattr(pv, "key", None) is not None
-            }
-            for pair in pairs:
-                try:
-                    self._notify(did, "prop", pair)
-                except Exception:
-                    _LOG.debug("poll notify for %s failed", did)
+            ))
+            if not pairs:
+                return
+            try:
+                self._notify_props_batch(did, pairs)
+            except Exception:
+                _LOG.debug("poll notify for %s failed", did)
 
         async def _poll_one(did: str) -> int:
             async with sem:
@@ -914,6 +1012,15 @@ class UniHomeRuntime:
         for name in ("unihome", "custom_components.unihome"):
             logging.getLogger(name).removeHandler(self.logs)
         self.logs.listeners.clear()
+        shared_log_h = getattr(self, "_shared_log_handle", None)
+        if shared_log_h is not None:
+            shared_log_h.cancel()
+            self._shared_log_handle = None
+        shared_log_pending = getattr(self, "_shared_log_pending", None)
+        if shared_log_pending is not None:
+            shared_log_pending.clear()
+            self._shared_log_pending = None
+        self._shared_log_cb = None
         for cancel_log in tuple(getattr(self, "_log_cancels", ())):
             with contextlib.suppress(Exception):
                 cancel_log()
@@ -1014,6 +1121,10 @@ class UniHomeRuntime:
         heavy_read_at = getattr(self, "_heavy_read_at", None)
         if heavy_read_at is not None:
             heavy_read_at.clear()
+        for cache_attr in ("_dev_reg_sig", "_active_product_names", "_known_catalog_models", "_ble_checked_unknown_macs"):
+            cache_obj = getattr(self, cache_attr, None)
+            if cache_obj is not None:
+                cache_obj.clear()
         router = getattr(getattr(self, "stack", None), "router", None)
         if router is not None and getattr(self, "hass", None) is not None:
             await async_save_seeds(self.hass, router)
@@ -1065,11 +1176,41 @@ class UniHomeRuntime:
         if not panel_active:
             with contextlib.suppress(Exception):
                 self._bridged_ha_cache.clear()
+            lat = getattr(self, "latency_history", None)
+            if isinstance(lat, dict):
+                lat.clear()
             with contextlib.suppress(Exception):
+                from .core import settings as _settings
                 from unihome.core.customizes.catalog import clear_market_cache
-                from unihome.core.customizes.product_names import clear_product_names_cache
+                from unihome.core.customizes.product_names import (
+                    clear_product_names_cache,
+                    is_product_names_cached,
+                    load_product_names,
+                )
                 from unihome.core.customizes.store import clear_caches as clear_cust_caches
 
+                clear_schema = getattr(_settings, "clear_schema_cache", None)
+                if callable(clear_schema):
+                    clear_schema()
+                if is_product_names_cached():
+                    zh_map, en_map = load_product_names(allow_io=False)
+                    active_names: dict[tuple[bool, str], str] = {}
+                    known_models: set[str] = set()
+                    devices = getattr(getattr(self, "hub", None), "devices", None) or {}
+                    for d in devices.values():
+                        m = str(getattr(d, "model", "") or "").strip()
+                        if not m:
+                            continue
+                        zh_val = zh_map.get(m) or en_map.get(m) or ""
+                        en_val = en_map.get(m) or zh_map.get(m) or ""
+                        if zh_val:
+                            active_names[(True, m)] = zh_val
+                        if en_val:
+                            active_names[(False, m)] = en_val
+                        if m in zh_map:
+                            known_models.add(m)
+                    self._active_product_names = active_names
+                    self._known_catalog_models = known_models
                 clear_product_names_cache()
                 clear_market_cache()
                 clear_cust_caches()
@@ -1105,14 +1246,18 @@ class UniHomeRuntime:
                 await asyncio.sleep(pause_s)
         return total
 
+    def _has_panel_subs(self) -> bool:
+        return bool(getattr(self, "_panel_subs", None)) or "panel_push" in getattr(self, "__dict__", ())
+
     async def _async_finish_deferred_add(self, dids: list[str]) -> None:
         try:
             await self._async_add_dids_paced(dids, batch_size=24, concurrency=6, pause_s=0.04)
             if getattr(self, "_stopped", False):
                 return
             self.apply_pins()
-            with contextlib.suppress(Exception):
-                self.panel_push("devices", self.devices_payload())
+            if self._has_panel_subs():
+                with contextlib.suppress(Exception):
+                    self.panel_push("devices", self.devices_payload())
             if getattr(self, "entry", None) is not None and self.option("auto_enable_switch_flex_mode", False):
                 self.schedule_switch_flex_mode()
             self._schedule_memory_trim()
@@ -1284,7 +1429,7 @@ class UniHomeRuntime:
                 await acct.async_record_device_room(did, room_name, home_name)
             assigned += 1
             _LOG.info("Auto-assigned BLE/Mesh device %s to room %s (%s)", did, room_name, why)
-        if assigned and not getattr(self, "_stopped", False):
+        if assigned and not getattr(self, "_stopped", False) and getattr(self, "_panel_subs", None):
             with contextlib.suppress(Exception):
                 self.panel_push("devices", self.devices_payload())
         return assigned
@@ -1313,6 +1458,41 @@ class UniHomeRuntime:
             self._mesh_self_healer = healer
         return healer
 
+    def _has_mesh_gateway_candidate(self) -> bool:
+        """Fast pre-check for a LAN BLE Mesh gateway candidate without importing/creating ``mesh_self_healer``."""
+        def _ok(raw_obj: Any) -> bool:
+            if isinstance(raw_obj, Mapping):
+                did = raw_obj.get("did")
+                model = raw_obj.get("model")
+                ip = raw_obj.get("localip") or raw_obj.get("ip")
+                token = raw_obj.get("token")
+            else:
+                did = getattr(raw_obj, "did", None)
+                model = getattr(raw_obj, "model", None)
+                ip = getattr(raw_obj, "ip", None)
+                token = getattr(raw_obj, "token", None)
+            if not did or not ip or not token or not model:
+                return False
+            ml = str(model).lower()
+            return any(tok in ml for tok in _MESH_GATEWAY_MODEL_TOKENS)
+
+        for info in (getattr(getattr(self, "hub", None), "devices", None) or {}).values():
+            if _ok(info):
+                return True
+        acct = getattr(self, "account", None)
+        if acct is not None:
+            acct_data = getattr(acct, "data", None)
+            if isinstance(acct_data, Mapping):
+                for raw in acct_data.get("devices") or ():
+                    if _ok(raw):
+                        return True
+            devs_fn = getattr(acct, "devices", None)
+            if callable(devs_fn):
+                for info in devs_fn() or ():
+                    if _ok(info):
+                        return True
+        return False
+
     def start_ble_mesh_self_heal_watchdog(self, *, interval_s: float = 90.0) -> None:
         """Start periodic 90s LAN gateway poll for factory-reset BLE Mesh switches."""
         if getattr(self, "_stopped", False) or getattr(self, "entry", None) is None:
@@ -1332,7 +1512,7 @@ class UniHomeRuntime:
             if getattr(self, "_stopped", False) or not self.option("ble_mesh_reset_self_heal", True):
                 return
             acct = getattr(self, "account", None)
-            if acct is not None and getattr(acct, "api", None) is not None:
+            if acct is not None and getattr(acct, "api", None) is not None and self._has_mesh_gateway_candidate():
                 self._spawn(self.mesh_self_healer.async_check_and_heal(force=False))
             if not getattr(self, "_stopped", False):
                 self.start_ble_mesh_self_heal_watchdog(interval_s=interval_s)
@@ -1401,20 +1581,36 @@ class UniHomeRuntime:
         if acct is None or getattr(acct, "api", None) is None:
             return
         now = time.monotonic()
+        mac = _util.norm_mac_colon(rec.get("mac") or "") or str(rec.get("mac") or "").strip().lower()
+        checked = getattr(self, "_ble_checked_unknown_macs", None)
+        if checked is None:
+            checked = self._ble_checked_unknown_macs = {}
+        if mac:
+            prev_ts = checked.get(mac)
+            if prev_ts is not None and (now - prev_ts) < 1800.0:
+                return
         if now - float(getattr(self, "_last_auto_ble_join_ts", -999.0)) < 90.0:
             return
+        if mac:
+            if len(checked) >= 256:
+                expired = [k for k, ts in checked.items() if (now - ts) >= 1800.0]
+                for k in expired:
+                    del checked[k]
+                if len(checked) >= 512:
+                    checked.clear()
+            checked[mac] = now
         if getattr(self, "_ble_discover_handle", None) is not None:
             return
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
-            self._spawn(self.async_discover_and_join_ble_mesh(force=False))
+            self._spawn(self.async_discover_and_join_ble_mesh(force=False, include_candidates=False))
             return
 
         def _fire() -> None:
             self._ble_discover_handle = None
             if not getattr(self, "_stopped", False):
-                self._spawn(self.async_discover_and_join_ble_mesh(force=False))
+                self._spawn(self.async_discover_and_join_ble_mesh(force=False, include_candidates=False))
 
         self._ble_discover_handle = loop.call_later(4.0, _fire)
 
@@ -1422,7 +1618,7 @@ class UniHomeRuntime:
         """Trigger background incremental BLE/Mesh discovery and auto-join."""
         if getattr(self, "_stopped", False):
             return
-        self._spawn(self.async_discover_and_join_ble_mesh(force=force))
+        self._spawn(self.async_discover_and_join_ble_mesh(force=force, include_candidates=False))
 
     def ble_discovered_candidates(self, *, max_age_s: float = 600.0) -> list[dict[str, Any]]:
         """Return nearby unprovisioned or newly spotted BLE/Mesh candidates with predicted rooms."""
@@ -1477,7 +1673,9 @@ class UniHomeRuntime:
             })
         return out
 
-    async def async_discover_and_join_ble_mesh(self, *, force: bool = False) -> dict[str, Any]:
+    async def async_discover_and_join_ble_mesh(
+        self, *, force: bool = False, include_candidates: bool = True
+    ) -> dict[str, Any]:
         """Sync newly paired cloud BLE/Mesh devices, hot-add them to HA, and assign nearest rooms."""
         if getattr(self, "_stopped", False):
             return {"ok": False, "joined_count": 0, "joined_dids": [], "assigned_rooms": 0, "candidates": []}
@@ -1494,7 +1692,7 @@ class UniHomeRuntime:
                     "joined_count": 0,
                     "joined_dids": [],
                     "assigned_rooms": 0,
-                    "candidates": self.ble_discovered_candidates(),
+                    "candidates": self.ble_discovered_candidates() if include_candidates else [],
                 }
             self._last_auto_ble_join_ts = now
             self.apply_ble_discovery_options()
@@ -1504,22 +1702,13 @@ class UniHomeRuntime:
             inc_fn = getattr(acct, "async_refresh_devices_incremental", None) if acct is not None else None
             if acct is not None and getattr(acct, "api", None) is not None and callable(inc_fn):
                 sync_res = await inc_fn()
-                apply_acc = getattr(self.stack, "apply_account", None)
-                if callable(apply_acc):
-                    cloud_fn = getattr(acct, "cloud", None)
-                    session = cloud_fn() if callable(cloud_fn) else None
-                    with contextlib.suppress(Exception):
-                        try:
-                            n_params = len(inspect.signature(apply_acc).parameters)
-                        except (TypeError, ValueError):
-                            n_params = 2
-                        if n_params >= 2 or _util.accepts_kw(apply_acc, "session"):
-                            await sa.maybe_await(apply_acc(None, session))
-                        elif n_params >= 1:
-                            await sa.maybe_await(apply_acc(None))
-                        else:
-                            await sa.maybe_await(apply_acc())
-                else:
+                applied = False
+                with contextlib.suppress(Exception):
+                    apply_fn = getattr(self, "_async_apply_account", None)
+                    applied = await (
+                        apply_fn(acct) if callable(apply_fn) else UniHomeRuntime._async_apply_account(self, acct)
+                    )
+                if not applied and getattr(getattr(self, "stack", None), "apply_account", None) is None:
                     self.invalidate_ble_cache()
             else:
                 self.invalidate_ble_cache()
@@ -1542,9 +1731,9 @@ class UniHomeRuntime:
                 with contextlib.suppress(Exception):
                     await self.async_add_device(did, force_retry=True)
             assigned = 0
-            if getattr(self, "entry", None) is not None and self.option("auto_assign_ble_mesh_room", True):
+            if (joined_dids or force) and getattr(self, "entry", None) is not None and self.option("auto_assign_ble_mesh_room", True):
                 assigned = await self.async_assign_ble_mesh_room(joined_dids if joined_dids else None)
-            if joined_dids and not getattr(self, "_stopped", False):
+            if joined_dids and not getattr(self, "_stopped", False) and getattr(self, "_panel_subs", None):
                 with contextlib.suppress(Exception):
                     self.panel_push("devices", self.devices_payload())
             return {
@@ -1554,7 +1743,7 @@ class UniHomeRuntime:
                 "joined_count": len(joined_dids),
                 "updated_keys": int(sync_res.get("updated_keys") or 0),
                 "assigned_rooms": assigned,
-                "candidates": self.ble_discovered_candidates(),
+                "candidates": self.ble_discovered_candidates() if include_candidates else [],
             }
 
     def schedule_ble_mesh_room_assign(self, dids: Iterable[str] | None = None, *, delay_s: float = 0.0) -> None:
@@ -1607,18 +1796,6 @@ class UniHomeRuntime:
 
             descs = localize(spec, descs, tr or {}, lang=lang)
         if lang.lower().startswith("zh"):
-            _ZH_EXTRA = {
-                "Today Power Cost": "今日用电量",
-                "Month Power Cost": "本月用电量",
-                "Gateway MQTT": "网关 MQTT 连接",
-                "Gateway Alarm": "网关警戒",
-                "Gateway Buzzer": "网关蜂鸣器",
-                "Gateway LED": "网关指示灯",
-                "Battery": "电池电量",
-                "Battery low": "低电量",
-                "Chip temperature": "芯片温度",
-                "Action": "按键事件",
-            }
             out: list[Any] = []
             for d in descs:
                 if d.name in _ZH_EXTRA:
@@ -1896,7 +2073,8 @@ class UniHomeRuntime:
                 self.hub.set_spec(did, spec)
             entities += await self._rebuild_entities(did)
             rebuilt += 1
-        self.panel_push("devices", self.devices_payload())
+        if self._has_panel_subs():
+            self.panel_push("devices", self.devices_payload())
         return {"devices": rebuilt, "entities": entities, "failed": failed, "specs": len(done_urns)}
 
     async def async_apply_customizes(self, rules: dict[str, Any]) -> int:
@@ -1933,7 +2111,8 @@ class UniHomeRuntime:
                 ):
                     await self._rebuild_entities(did)
                     rebuilt += 1
-        self.panel_push("devices", self.devices_payload())
+        if self._has_panel_subs():
+            self.panel_push("devices", self.devices_payload())
         return rebuilt
 
     async def _rebuild_entities(self, did: str) -> int:
@@ -2014,7 +2193,7 @@ class UniHomeRuntime:
             if self.hub.device(did) is not None:
                 await self.async_add_device(did)
                 added += 1
-        if dropped or added or before != self.excluded:
+        if self._has_panel_subs() and (dropped or added or before != self.excluded):
             self.panel_push("devices", self.devices_payload())
             rows = self.transport_rows()
             self.panel_push("status", {
@@ -2090,6 +2269,9 @@ class UniHomeRuntime:
         forget = getattr(getattr(self.stack, "router", None), "forget_device", None)
         if callable(forget):
             forget(did)
+        dev_reg_sig = getattr(self, "_dev_reg_sig", None)
+        if dev_reg_sig is not None:
+            dev_reg_sig.pop(did, None)
         dev_reg = dr.async_get(self.hass)
         dev = self._lookup_ha_device(dev_reg, did)
         if dev is not None:
@@ -2347,8 +2529,7 @@ class UniHomeRuntime:
         if len(pprops) == 1:
             did, val = pprops.popitem()
             if type(val) is list:
-                for pair in val:
-                    self._notify(did, "prop", pair)
+                self._notify_props_batch(did, val)
             else:
                 self._notify(did, "prop", val)
             return
@@ -2356,8 +2537,7 @@ class UniHomeRuntime:
         pprops.clear()
         for did, val in items:
             if type(val) is list:
-                for pair in val:
-                    self._notify(did, "prop", pair)
+                self._notify_props_batch(did, val)
             else:
                 self._notify(did, "prop", val)
 
@@ -2445,14 +2625,25 @@ class UniHomeRuntime:
             self.account is not None
             and not self._product_names_warming
             and getattr(info, "model", None)
-            and str(info.model).strip() not in self._product_names
         ):
-            from unihome.core.customizes.product_names import is_queryable_miot_model, load_product_names
-
             m_str = str(info.model).strip()
-            allow_io = self._allow_product_names_io()
-            if is_queryable_miot_model(m_str) and m_str not in load_product_names(allow_io=allow_io)[0]:
-                self._spawn(self._async_warm_product_names())
+            known_models = getattr(self, "_known_catalog_models", None)
+            if (
+                m_str
+                and m_str not in self._product_names
+                and not (known_models and m_str in known_models)
+            ):
+                from unihome.core.customizes.product_names import is_queryable_miot_model, load_product_names
+
+                if is_queryable_miot_model(m_str):
+                    allow_io = self._allow_product_names_io()
+                    zh_map = load_product_names(allow_io=allow_io)[0]
+                    if m_str in zh_map:
+                        if known_models is None:
+                            known_models = self._known_catalog_models = set()
+                        known_models.add(m_str)
+                    else:
+                        self._spawn(self._async_warm_product_names())
         self._notify(info.did, "device", None)
 
     def subscribe(self, did: str, cb: DeviceCb) -> Callable[[], None]:
@@ -2466,6 +2657,51 @@ class UniHomeRuntime:
         did = ent.did
         ent_listeners[did] = (*ent_listeners.get(did, ()), ent)
         return _EntUnsub(ent_listeners, ent)
+
+    def _notify_props_batch(self, did: str, pairs: Iterable[Any]) -> None:
+        if self._stopped or did in self.excluded:
+            return
+        pair_list = pairs if isinstance(pairs, (list, tuple)) else list(pairs)
+        if not pair_list:
+            return
+        if len(pair_list) == 1 or "_notify" in getattr(self, "__dict__", {}):
+            for pair in pair_list:
+                self._notify(did, "prop", pair)
+            return
+        ent_listeners = self._ent_listeners
+        if ent_listeners:
+            ecbs = ent_listeners.get(did)
+            if ecbs:
+                for ent in ecbs:
+                    if type(ent)._on_push is _BASE_ENTITY_ON_PUSH:
+                        refs = ent._refs
+                        matched = next((p for p in pair_list if p in refs), None)
+                        if matched is not None:
+                            try:
+                                ent._on_push("prop", matched)
+                            except Exception:
+                                _LOG.exception("entity update failed for %s", did)
+                    else:
+                        for pair in pair_list:
+                            try:
+                                ent._on_push("prop", pair)
+                            except Exception:
+                                _LOG.exception("entity update failed for %s", did)
+        cbs = self._listeners.get(did)
+        if cbs:
+            for pair in pair_list:
+                for cb in cbs:
+                    try:
+                        cb("prop", pair)
+                    except Exception:
+                        _LOG.exception("entity update failed for %s", did)
+        if self._panel_subs:
+            state_only = getattr(self, "_dirty_state_only", None)
+            if did not in self._dirty and state_only is not None:
+                state_only.add(did)
+            self._dirty.add(did)
+            if self._flush_handle is None:
+                self._flush_handle = self.hass.loop.call_later(PUSH_COALESCE_S, self._flush_panel)
 
     def _notify(self, did: str, kind: str, payload: Any) -> None:
         if self._stopped or did in self.excluded:
@@ -2516,6 +2752,46 @@ class UniHomeRuntime:
 
     # ---------------------------------------------------------------- panel
 
+    def _flush_shared_logs(self) -> None:
+        self._shared_log_handle = None
+        pending = getattr(self, "_shared_log_pending", None)
+        if not pending or getattr(self, "_stopped", False) or not self._panel_subs:
+            if pending is not None:
+                pending.clear()
+            return
+        while pending and not getattr(self, "_stopped", False) and self._panel_subs:
+            self.panel_push("log", pending.popleft())
+
+    def _on_shared_log_row(self, row: dict[str, Any]) -> None:
+        if getattr(self, "_stopped", False) or not self._panel_subs:
+            return
+        if self._shared_log_handle is None:
+            self.panel_push("log", row)
+            loop = getattr(self.hass, "loop", None)
+            if not getattr(self, "_stopped", False) and self._panel_subs and loop is not None:
+                self._shared_log_handle = loop.call_later(PUSH_COALESCE_S, self._flush_shared_logs)
+            return
+        pending = self._shared_log_pending
+        if pending is None:
+            pending = self._shared_log_pending = collections.deque(maxlen=128)
+        pending.append(row)
+
+    def _shared_log_listener(self, row: dict[str, Any]) -> None:
+        if getattr(self, "_stopped", False) or not self._panel_subs:
+            return
+        loop = getattr(self.hass, "loop", None)
+        if loop is not None:
+            try:
+                if asyncio.get_running_loop() is loop:
+                    self._on_shared_log_row(row)
+                    return
+            except RuntimeError:
+                pass
+            with contextlib.suppress(RuntimeError):
+                loop.call_soon_threadsafe(self._on_shared_log_row, row)
+            return
+        self.panel_push("log", row)
+
     def panel_subscribe(self, cb: Callable[[dict[str, Any]], None]) -> Callable[[], None]:
         """Push ``{event, data}`` messages (docs/ui.md, ``unihome/subscribe``) to ``cb``."""
         closed = False
@@ -2530,57 +2806,12 @@ class UniHomeRuntime:
 
         self._panel_subs.append(safe_cb)
         loop = getattr(self.hass, "loop", None)
-        pending_logs: collections.deque[dict[str, Any]] = collections.deque(maxlen=LOG_BUFFER)
-        log_handle: asyncio.TimerHandle | None = None
-
-        def _flush_logs() -> None:
-            nonlocal log_handle
-            log_handle = None
-            if closed or getattr(self, "_stopped", False):
-                pending_logs.clear()
-                return
-            while pending_logs and not closed and not getattr(self, "_stopped", False):
-                safe_cb({"event": "log", "data": pending_logs.popleft()})
-
-        def _cancel_log_handle() -> None:
-            nonlocal log_handle
-            if log_handle is not None:
-                log_handle.cancel()
-                log_handle = None
-            pending_logs.clear()
-
-        log_cancels = getattr(self, "_log_cancels", None)
-        if log_cancels is None:
-            log_cancels = self._log_cancels = []
-        log_cancels.append(_cancel_log_handle)
-
-        def _on_log_row(row: dict[str, Any]) -> None:
-            nonlocal log_handle
-            if closed or getattr(self, "_stopped", False):
-                return
-            if log_handle is None:
-                safe_cb({"event": "log", "data": row})
-                if not closed and not getattr(self, "_stopped", False) and loop is not None:
-                    log_handle = loop.call_later(PUSH_COALESCE_S, _flush_logs)
-                return
-            pending_logs.append(row)
-
-        def log_cb(row: dict[str, Any]) -> None:
-            if closed or getattr(self, "_stopped", False):
-                return
-            if loop is not None:
-                try:
-                    if asyncio.get_running_loop() is loop:
-                        _on_log_row(row)
-                        return
-                except RuntimeError:
-                    pass
-                with contextlib.suppress(RuntimeError):
-                    loop.call_soon_threadsafe(_on_log_row, row)
-                return
-            safe_cb({"event": "log", "data": row})
-
-        self.logs.listeners.append(log_cb)
+        if self._shared_log_pending is None:
+            self._shared_log_pending = collections.deque(maxlen=128)
+        if self._shared_log_cb is None:
+            self._shared_log_cb = self._shared_log_listener
+        if self._shared_log_cb not in self.logs.listeners:
+            self.logs.listeners.append(self._shared_log_cb)
         if self._sample_handle is None and not getattr(self, "_stopped", False) and self._panel_subs and loop is not None:
             self._sample_handle = loop.call_later(SAMPLE_S, self._sample)
 
@@ -2589,14 +2820,18 @@ class UniHomeRuntime:
             if closed:
                 return
             closed = True
-            _cancel_log_handle()
-            if log_cancels is not None and _cancel_log_handle in log_cancels:
-                log_cancels.remove(_cancel_log_handle)
             if safe_cb in self._panel_subs:
                 self._panel_subs.remove(safe_cb)
-            if log_cb in self.logs.listeners:
-                self.logs.listeners.remove(log_cb)
             if not self._panel_subs:
+                if self._shared_log_handle is not None:
+                    self._shared_log_handle.cancel()
+                    self._shared_log_handle = None
+                if self._shared_log_pending is not None:
+                    self._shared_log_pending.clear()
+                    self._shared_log_pending = None
+                if self._shared_log_cb is not None and self._shared_log_cb in self.logs.listeners:
+                    self.logs.listeners.remove(self._shared_log_cb)
+                self._shared_log_cb = None
                 if self._sample_handle is not None:
                     self._sample_handle.cancel()
                     self._sample_handle = None
@@ -2614,6 +2849,8 @@ class UniHomeRuntime:
         return _unsub
 
     def panel_push(self, event: str, data: Any) -> None:
+        if not self._panel_subs:
+            return
         msg = {"event": event, "data": data}
         for cb in tuple(self._panel_subs):
             try:
@@ -3135,6 +3372,9 @@ class UniHomeRuntime:
     @callback
     def _on_ha_reg_updated(self, _ev: Any = None) -> None:
         self._did_to_dev_id = None
+        sig_cache = getattr(self, "_dev_reg_sig", None)
+        if sig_cache is not None:
+            sig_cache.clear()
 
     def _resolve_did_for_reg_entry(self, reg_entry: Any) -> str | None:
         uid = str(getattr(reg_entry, "unique_id", "") or "")
@@ -3257,7 +3497,9 @@ class UniHomeRuntime:
     def _lookup_ha_device(self, dev_reg: Any, did: str) -> Any:
         if dev_reg is None:
             return None
-        if callable(getattr(dev_reg, "async_get_device_by_identifier", None)):
+        if callable(getattr(dev_reg, "async_get_device_by_identifier", None)) or callable(
+            getattr(dev_reg, "async_get_devices", None)
+        ):
             return get_device_by_did(dev_reg, did, getattr(self.entry, "entry_id", None))
         devices_map = getattr(dev_reg, "devices", None)
         if (
@@ -3518,15 +3760,33 @@ class UniHomeRuntime:
             if promoted_ble
             else self._badge_explain(did, route)
         )
-        state_row["badge"] = bdg.route_badge({**state_row, "model": info.model}, explain, lang=self.language)
+        state_row["badge"] = bdg.route_badge(state_row, explain, lang=self.language)
         if getattr(getattr(self, "hass", None), "config_entries", None) is not None and (
-            did.startswith(("homeconnect:", "haier:"))
-            or getattr(info, "protocol", "") in ("homeconnect", "haier", "haier_lan", "daikin", "gree", "midea", "webostv", "apple_tv", "sonos")
+            did.startswith(_APPLIANCE_PREFIXES)
+            or getattr(info, "protocol", "") in _BRIDGED_PROTOCOLS
         ):
             from .ecosystems.appliances import merge_matched_ha_into_row
 
             merge_matched_ha_into_row(self.hass, state_row, include_entities=False, lang=self.language)
         return state_row, route
+
+    def _missing_device_payload(self, did: str) -> dict[str, Any]:
+        cached = self._bridged_ha_cache.get(did)
+        if cached is not None:
+            return dict(cached)
+        if did.startswith("ha_"):
+            from .ecosystems.appliances import collect_bridged_ha_devices
+
+            for row in collect_bridged_ha_devices(self.hass, (), excluded=self.excluded):
+                self._bridged_ha_cache[str(row["did"])] = row
+            if did in self._bridged_ha_cache:
+                return dict(self._bridged_ha_cache[did])
+        if did.startswith("video_") and getattr(self, "video", None) is not None:
+            for row in self.video.collect_panel_device_rows():
+                self._bridged_ha_cache[str(row["did"])] = row
+            if did in self._bridged_ha_cache:
+                return dict(self._bridged_ha_cache[did])
+        return {"did": did, "removed": True}
 
     def device_state_payload(
         self,
@@ -3539,22 +3799,7 @@ class UniHomeRuntime:
         """Lightweight incremental push payload for prop/availability/route updates."""
         info = self.hub.device(did)
         if info is None:
-            cached = self._bridged_ha_cache.get(did)
-            if cached is not None:
-                return dict(cached)
-            if did.startswith("ha_"):
-                from .ecosystems.appliances import collect_bridged_ha_devices
-
-                for row in collect_bridged_ha_devices(self.hass, (), excluded=self.excluded):
-                    self._bridged_ha_cache[str(row["did"])] = row
-                if did in self._bridged_ha_cache:
-                    return dict(self._bridged_ha_cache[did])
-            if did.startswith("video_") and getattr(self, "video", None) is not None:
-                for row in self.video.collect_panel_device_rows():
-                    self._bridged_ha_cache[str(row["did"])] = row
-                if did in self._bridged_ha_cache:
-                    return dict(self._bridged_ha_cache[did])
-            return {"did": did, "removed": True}
+            return self._missing_device_payload(did)
         row, _ = self._device_route_state(did, info, _route=_route, _transports=_transports)
         cur_vals_fn = getattr(self.manager, "entity_cur_vals", None)
         if callable(cur_vals_fn):
@@ -3578,22 +3823,7 @@ class UniHomeRuntime:
         """One ``unihome/devices`` row (docs/ui.md). Never carries tokens or keys."""
         info = self.hub.device(did)
         if info is None:
-            cached = self._bridged_ha_cache.get(did)
-            if cached is not None:
-                return dict(cached)
-            if did.startswith("ha_"):
-                from .ecosystems.appliances import collect_bridged_ha_devices
-
-                for row in collect_bridged_ha_devices(self.hass, (), excluded=self.excluded):
-                    self._bridged_ha_cache[str(row["did"])] = row
-                if did in self._bridged_ha_cache:
-                    return dict(self._bridged_ha_cache[did])
-            if did.startswith("video_") and getattr(self, "video", None) is not None:
-                for row in self.video.collect_panel_device_rows():
-                    self._bridged_ha_cache[str(row["did"])] = row
-                if did in self._bridged_ha_cache:
-                    return dict(self._bridged_ha_cache[did])
-            return {"did": did, "removed": True}
+            return self._missing_device_payload(did)
         state_row, _route_dict = self._device_route_state(did, info, _route=_route, _transports=_transports)
         ent_rows = self.manager.entity_rows(did, _ent_reg=_ent_reg)
         grp_counts = {"control": 0, "sensor": 0, "config": 0, "diagnostic": 0}
@@ -3664,8 +3894,8 @@ class UniHomeRuntime:
             not _from_batch
             and getattr(getattr(self, "hass", None), "config_entries", None) is not None
             and (
-                did.startswith(("homeconnect:", "haier:"))
-                or getattr(info, "protocol", "") in ("homeconnect", "haier", "haier_lan", "daikin", "gree", "midea", "webostv", "apple_tv", "sonos")
+                did.startswith(_APPLIANCE_PREFIXES)
+                or getattr(info, "protocol", "") in _BRIDGED_PROTOCOLS
             )
         ):
             from .ecosystems.appliances import merge_matched_ha_into_row
@@ -3836,23 +4066,33 @@ class UniHomeRuntime:
                     parent_entry = self.async_register_device(parent, _seen=seen)
         return getattr(parent_entry, "id", None)
 
-    def _device_info_kwargs(self, info: Any, _seen: set[str] | None = None) -> dict[str, Any]:
-        """Build kwargs for HA's ``DeviceInfo`` and ``async_get_or_create``."""
+    def _device_reg_fields(self, info: Any) -> tuple[str, str | None, str, str | None, str | None, str | None]:
         raw_mfg = (getattr(info, "extra", None) or {}).get("manufacturer")
         mfg = str(raw_mfg).strip() if raw_mfg and str(raw_mfg).strip() else manufacturer(info.model)
         pname = self.product_name(info.model)
         dev_model = f"{pname} ({info.model})" if pname and info.model and pname != info.model else (info.model or None)
+        eff_name = info.name or info.model or info.did
+        return eff_name, dev_model, mfg, sw_version(info), room_of(info), getattr(info, "parent_did", None)
+
+    def _device_info_kwargs(
+        self,
+        info: Any,
+        _seen: set[str] | None = None,
+        _fields: tuple[str, str | None, str, str | None, str | None, str | None] | None = None,
+    ) -> dict[str, Any]:
+        """Build kwargs for HA's ``DeviceInfo`` and ``async_get_or_create``."""
+        eff_name, dev_model, mfg, sw, room, _parent_did = (
+            _fields if _fields is not None else self._device_reg_fields(info)
+        )
         kw: dict[str, Any] = {
             "identifiers": {(DOMAIN, info.did)},
-            "name": info.name or info.model or info.did,
+            "name": eff_name,
             "model": dev_model,
             "manufacturer": mfg,
             "configuration_url": _CONFIGURATION_URL,
         }
-        sw = sw_version(info)
         if sw:
             kw["sw_version"] = sw
-        room = room_of(info)
         if room:
             kw["suggested_area"] = room
         via_id = self._parent_device_id(info, _seen=_seen)
@@ -3955,13 +4195,13 @@ class UniHomeRuntime:
             if raw_ha:
                 want_ha_id = raw_ha
                 want_ids.add(raw_ha)
-                want_ids.add(re.sub(r"[:\-]", "", raw_ha))
+                want_ids.add(raw_ha.replace(":", "").replace("-", ""))
         if ":" in info.did:
             suf = info.did.split(":", 1)[1].strip()
             suf_low = suf.lower()
             if suf_low:
                 want_ids.add(suf_low)
-                want_ids.add(re.sub(r"[:\-]", "", suf_low))
+                want_ids.add(suf_low.replace(":", "").replace("-", ""))
                 if not want_ha_id and not _util.norm_mac_colon(suf) and "." not in suf and ":" not in suf:
                     want_ha_id = suf_low
         want_mac = _util.norm_mac_colon(getattr(info, "mac", "") or "")
@@ -3970,6 +4210,26 @@ class UniHomeRuntime:
         want_vib = str(extra.get("vib") or "").strip().lower() if isinstance(extra, Mapping) else ""
         if want_vib in ("hc", "lan", ""):
             want_vib = ""
+        if not want_ids and not want_mac and len(want_vib) < 4:
+            return None
+        if not want_ids and len(want_vib) < 4 and want_mac:
+            get_devs = getattr(dev_reg, "async_get_devices", None)
+            if callable(get_devs):
+                try:
+                    cands = get_devs(connections={("mac", want_mac)})
+                except TypeError:
+                    cands = None
+                if cands is not None:
+                    for d in cands:
+                        if getattr(d, "disabled_by", None) is not None:
+                            continue
+                        if any(
+                            isinstance(item, (tuple, list)) and len(item) >= 2 and item[0] == DOMAIN
+                            for item in (getattr(d, "identifiers", ()) or ())
+                        ):
+                            continue
+                        return d
+                    return None
         want_mfg = str(extra.get("manufacturer") or "").strip().lower() if isinstance(extra, Mapping) else ""
 
         vib_matches: list[Any] = []
@@ -3987,7 +4247,7 @@ class UniHomeRuntime:
                 ident_low = str(ident or "").strip().lower()
                 if not ident_low:
                     continue
-                if ident_low in want_ids or re.sub(r"[:\-]", "", ident_low) in want_ids:
+                if ident_low in want_ids or ident_low.replace(":", "").replace("-", "") in want_ids:
                     return d
             if want_mac:
                 for conn in getattr(d, "connections", ()) or ():
@@ -4034,7 +4294,7 @@ class UniHomeRuntime:
                     and "." not in ident_s
                     and ":" not in ident_s
                     and ident_low not in want_ids
-                    and re.sub(r"[:\-]", "", ident_low) not in want_ids
+                    and ident_low.replace(":", "").replace("-", "") not in want_ids
                 ):
                     return None
         return cand
@@ -4076,20 +4336,32 @@ class UniHomeRuntime:
                     if "." in inner and " " not in inner:
                         ex_m = inner
                 info.model = ex_m
-        kw = self._device_info_kwargs(info, _seen=_seen)
-        kw.pop("suggested_area", None)
-        dev = dev_reg.async_get_or_create(config_entry_id=self.entry.entry_id, **kw)
-        if (
-            dev is not None
-            and getattr(dev, "id", None)
-            and self._did_to_dev_id is not None
-            and self._reg_idx_src is dev_reg
-        ):
-            devices_map = getattr(dev_reg, "devices", None)
-            if isinstance(devices_map, Mapping):
-                self._did_to_dev_id[info.did] = dev.id
-                self._reg_idx_fp = (len(devices_map), next(reversed(devices_map), None) if devices_map else None)
-        room = room_of(info)
+        fields = self._device_reg_fields(info)
+        eff_name, dev_model, mfg, sw, room, parent_did = fields
+        entry_id = self.entry.entry_id
+        sig = (entry_id, eff_name, dev_model, mfg, sw, room, parent_did)
+        sig_cache = getattr(self, "_dev_reg_sig", None)
+        if sig_cache is None:
+            sig_cache = self._dev_reg_sig = {}
+        cached_hit = existing is not None and sig_cache.get(info.did) == sig
+        if cached_hit and getattr(existing, "area_id", None):
+            return existing
+        if cached_hit:
+            dev = existing
+        else:
+            kw = self._device_info_kwargs(info, _seen=_seen, _fields=fields)
+            kw.pop("suggested_area", None)
+            dev = dev_reg.async_get_or_create(config_entry_id=entry_id, **kw)
+            if (
+                dev is not None
+                and getattr(dev, "id", None)
+                and self._did_to_dev_id is not None
+                and self._reg_idx_src is dev_reg
+            ):
+                devices_map = getattr(dev_reg, "devices", None)
+                if isinstance(devices_map, Mapping):
+                    self._did_to_dev_id[info.did] = dev.id
+                    self._reg_idx_fp = (len(devices_map), next(reversed(devices_map), None) if devices_map else None)
         if dev is not None and (not dev.area_id or not getattr(dev, "name_by_user", None)):
             ext_dev = self._find_matching_external_ha_device(dev_reg, info)
             if ext_dev is not None:
@@ -4142,6 +4414,8 @@ class UniHomeRuntime:
                         dinfo_cache.pop(child.did, None)
                     if isinstance(dev_info_cache, dict):
                         dev_info_cache.pop(child.did, None)
+        if dev is not None:
+            sig_cache[info.did] = sig
         return dev
 
 
@@ -4215,15 +4489,17 @@ def get_device_by_did(dev_reg: Any, did: str, config_entry_id: str | None = None
         return None
     by_ident = getattr(dev_reg, "async_get_device_by_identifier", None)
     if callable(by_ident):
-        if config_entry_id:
-            try:
-                return by_ident((DOMAIN, did), config_entry_id)
-            except TypeError:
-                pass
-        try:
-            return by_ident((DOMAIN, did))
-        except TypeError:
-            pass
+        return by_ident((DOMAIN, did), config_entry_id)
+    get_devs = getattr(dev_reg, "async_get_devices", None)
+    if callable(get_devs):
+        fallback = None
+        for d in get_devs(identifiers={(DOMAIN, did)}) or ():
+            ceids = _util.device_config_entry_ids(d)
+            if not config_entry_id or config_entry_id in ceids:
+                return d
+            if fallback is None:
+                fallback = d
+        return fallback
     if getattr(dev_reg, "devices", None) is not None and "async_get_device" not in getattr(dev_reg, "__dict__", {}):
         fallback = None
         for d in _util.iter_device_entries(dev_reg):
@@ -4249,7 +4525,7 @@ _FW_KEYS = ("fw_version", "cloud_fw_version", "fw_ver", "firmware_version", "fir
 
 def version_key(v: str) -> tuple[int, ...]:
     """``"1.4.1_0012"`` -> ``(1, 4, 1, 12)`` for ordering firmware versions."""
-    return tuple(int(x) for x in re.findall(r"\d+", v)[:8])
+    return tuple(int(x) for x in _DIGIT_RE.findall(v)[:8])
 
 
 def sw_version(info: Any) -> str | None:

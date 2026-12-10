@@ -2,11 +2,18 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+import contextlib
 from typing import Any
 
 from unihome.core.bus import EventBus
 from unihome.core.types import TransportKind
-from unihome.platforms._lan_common import extract_spec_loader, normalize_lan_platform_options
+from unihome.platforms._lan_common import (
+    coerce_port,
+    extract_spec_loader,
+    make_platform_getattr,
+    norm_mac_colon,
+    normalize_lan_platform_options,
+)
 from unihome.platforms.base import (
     DeviceCatalog,
     DeviceModel,
@@ -65,13 +72,45 @@ _PASSTHROUGH_KEYS = (
 class HueMdnsDiscovery:
     """Browse-only mDNS ``_hue._tcp.local.`` bridge discovery."""
 
+    __slots__ = ()
+
     name = "mdns"
     active = True
 
     async def discover(self, ctx: DiscoveryContext) -> list[DiscoveredHub]:
-        from .protocol import async_discover_hue
+        from .protocol import DEFAULT_HTTP_PORT, DEFAULT_PORT, SERVICE_TYPE, _mac_from_bridge_id, async_discover_hue
 
         ep_factory = ctx.extra.get("create_datagram_endpoint")
+        if ctx.browse is not None and ep_factory is None:
+            hubs: list[DiscoveredHub] = []
+            with contextlib.suppress(Exception):
+                for svc in await ctx.browse(SERVICE_TYPE, min(ctx.timeout, 2.0)):
+                    props = {str(k).lower(): str(v) for k, v in svc.properties.items()}
+                    bridge_id = props.get("bridgeid") or props.get("id") or ""
+                    model_id = props.get("modelid") or ""
+                    mac = norm_mac_colon(props.get("mac", "")) or _mac_from_bridge_id(bridge_id)
+                    port = coerce_port(svc.port, DEFAULT_PORT)
+                    hubs.append(
+                        DiscoveredHub(
+                            platform="hue",
+                            host=svc.host,
+                            model=model_id or "BSB002",
+                            port=port,
+                            did=f"hue:bridge:{bridge_id or mac or svc.host}",
+                            name=svc.name or props.get("name") or f"Philips Hue ({svc.host})",
+                            transports=("lan",),
+                            source=self.name,
+                            properties={
+                                "bridge_id": bridge_id,
+                                "model_id": model_id,
+                                "mac": mac,
+                                "use_ssl": port != DEFAULT_HTTP_PORT,
+                            },
+                        )
+                    )
+            if hubs or not ctx.allow_active:
+                return hubs
+
         found = await async_discover_hue(
             timeout=min(ctx.timeout, 2.0),
             create_datagram_endpoint=ep_factory,
@@ -105,9 +144,9 @@ class HuePlatform(Platform):
     version = "1"
 
     def __init__(self) -> None:
-        from .converter import BRIDGE_MODEL, MODEL, HueConverter
+        from .converter import BRIDGE_MODEL, CONVERTER, MODEL
 
-        self._converter = HueConverter()
+        self._converter = CONVERTER
         self._specs = (
             TransportSpec(
                 "lan",
@@ -169,12 +208,17 @@ class HuePlatform(Platform):
         use_ssl = bool(
             opts.get(
                 "use_ssl",
-                int(raw_port) != DEFAULT_HTTP_PORT if raw_port is not None else True,
+                coerce_port(raw_port, DEFAULT_PORT) != DEFAULT_HTTP_PORT
+                if raw_port is not None
+                else True,
             )
         )
-        port = int(raw_port or (DEFAULT_PORT if use_ssl else DEFAULT_HTTP_PORT))
-        if not 1 <= port <= 65535:
-            raise ValueError(f"hue port out of range: {port}")
+        default_port = DEFAULT_PORT if use_ssl else DEFAULT_HTTP_PORT
+        if raw_port not in (None, "") and not isinstance(raw_port, bool):
+            p_check = int(raw_port)
+            if not 1 <= p_check <= 65535:
+                raise ValueError(f"hue port out of range: {p_check}")
+        port = coerce_port(raw_port, default_port)
 
         key = str(opts.get("key") or opts.get("api_key") or opts.get("username") or "").strip()
         cfg = HueConfig(
@@ -206,10 +250,12 @@ def _normalize_bridge_entry(raw: Mapping[str, Any]) -> dict[str, Any] | None:
     use_ssl = bool(
         raw.get(
             "use_ssl",
-            int(raw_port) != DEFAULT_HTTP_PORT if raw_port is not None else True,
+            coerce_port(raw_port, DEFAULT_PORT) != DEFAULT_HTTP_PORT
+            if raw_port is not None
+            else True,
         )
     )
-    port = int(raw_port or (DEFAULT_PORT if use_ssl else DEFAULT_HTTP_PORT))
+    port = coerce_port(raw_port, DEFAULT_PORT if use_ssl else DEFAULT_HTTP_PORT)
     entry: dict[str, Any] = {
         "host": host,
         "port": port,
@@ -230,28 +276,7 @@ def entry_platform_options(options: Mapping[str, Any]) -> dict[str, Any] | None:
     return normalize_lan_platform_options(options, "hue", _normalize_bridge_entry)
 
 
-def __getattr__(name: str) -> Any:
-    if name == "platform":
-        val = HuePlatform()
-        globals()["platform"] = val
-        return val
-    target = _EXPORTS.get(name)
-    if target is None:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    sub = target[0]
-    if sub == ".client":
-        from . import client as mod
-    elif sub == ".converter":
-        from . import converter as mod
-    elif sub == ".protocol":
-        from . import protocol as mod
-    elif sub == ".transport":
-        from . import transport as mod
-    else:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    val = getattr(mod, target[1])
-    globals()[name] = val
-    return val
+__getattr__ = make_platform_getattr(__name__, globals(), _EXPORTS, lambda: HuePlatform)
 
 
 def __dir__() -> list[str]:

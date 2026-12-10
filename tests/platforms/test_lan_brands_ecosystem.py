@@ -10,11 +10,13 @@ import pytest
 from custom_components.unihome.core.device_notices import _ECOSYSTEM_PREFIXES, _is_ecosystem_transport
 from custom_components.unihome.ecosystems import aqara as aqara_mod
 from custom_components.unihome.ecosystems.lan_brands import (
+    _upsert_brand_device,
     async_discover_aqara_whois,
     async_handle_lan_brands_action,
     async_scan_lan_brands,
     extract_ha_brand_hints,
     redact_lan_brand_options,
+    sanitize_stored_lan_brands,
 )
 from custom_components.unihome.runtime import manufacturer
 
@@ -361,3 +363,81 @@ def test_build_lan_brands_summary_filters_configured_and_aqara_hubs():
     assert [d["host"] for d in summary["discovered"]] == ["192.0.2.22"]
     assert [h["host"] for h in summary["ha_hints"]] == ["192.0.2.22"]
     assert next(h for h in extract_ha_brand_hints(hass) if h["brand"] == "aqara")["mac"] == "54:ef:44:11:22:33"
+
+
+def test_homeconnect_oauth_merges_into_existing_ip_record_and_sanitizes_duplicates():
+    opts = {
+        "homeconnect": {
+            "enabled": True,
+            "devices": [
+                {
+                    "host": "192.0.2.244",
+                    "port": 443,
+                    "device_id": "294050535841001629",
+                    "mac": "c8:d7:78:ec:81:ef",
+                    "psk": "dGVzdHBzaw==",
+                    "key": "dGVzdHBzaw==",
+                    "tls": True,
+                }
+            ],
+        }
+    }
+    added, saved = _upsert_brand_device(
+        opts,
+        "homeconnect",
+        {
+            "host": "bosch-dishwasher-294050535841001629.local",
+            "port": 443,
+            "ha_id": "294050535841001629",
+            "device_id": "294050535841001629",
+            "mac": "c8:d7:78:ec:81:ef",
+            "psk": "bmV3cHNr",
+            "vib": "SJS4HMB99C",
+            "appliance_type": "Dishwasher",
+            "brand_name": "Bosch",
+            "tls": True,
+        },
+    )
+    assert added is False
+    assert len(opts["homeconnect"]["devices"]) == 1
+    assert saved["host"] == "192.0.2.244"
+    assert saved["vib"] == "SJS4HMB99C"
+    assert saved["psk"] == "bmV3cHNr"
+
+    entry = _fake_entry(
+        options={
+            "homeconnect": {
+                "enabled": True,
+                "devices": [
+                    {
+                        "host": "192.0.2.244",
+                        "port": 443,
+                        "device_id": "294050535841001629",
+                        "mac": "c8:d7:78:ec:81:ef",
+                        "psk": "dGVzdHBzaw==",
+                        "key": "dGVzdHBzaw==",
+                        "tls": True,
+                    },
+                    {
+                        "host": "bosch-dishwasher-294050535841001629.local",
+                        "port": 443,
+                        "ha_id": "294050535841001629",
+                        "device_id": "294050535841001629",
+                        "mac": "c8:d7:78:ec:81:ef",
+                        "psk": "bmV3cHNr",
+                        "vib": "SJS4HMB99C",
+                        "appliance_type": "Dishwasher",
+                        "brand_name": "Bosch",
+                        "tls": True,
+                    },
+                ],
+            }
+        }
+    )
+    hass = _fake_hass()
+    assert sanitize_stored_lan_brands(hass, entry) is True
+    deduped = entry.options["homeconnect"]["devices"]
+    assert len(deduped) == 1
+    assert deduped[0]["host"] == "192.0.2.244"
+    assert deduped[0]["vib"] == "SJS4HMB99C"
+    assert deduped[0]["psk"] == "bmV3cHNr"

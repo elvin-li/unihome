@@ -5,7 +5,7 @@ import struct
 from dataclasses import dataclass
 
 from .ad import ATC_PVVX_UUID16, MFR_SWITCHBOT, QINGPING_UUID16, SWITCHBOT_UUID16, Advertisement
-from .mibeacon import is_mac, normalize_mac
+from .mibeacon import mac_str_from_be, mac_str_from_le, try_normalize_mac
 from .objects import Reading
 
 _ST_TEMP_HUM = struct.Struct("<hH")
@@ -35,17 +35,6 @@ class PassiveBleFrame:
     frame_cnt: int | None
     readings: tuple[Reading, ...]
     encrypted: bool = False
-
-
-def _norm_mac_or_empty(mac: str) -> str:
-    if not mac or not is_mac(mac):
-        return ""
-    return normalize_mac(mac)
-
-
-def _mac_from_bytes(raw6: bytes, byteorder: str) -> str:
-    b = raw6 if byteorder == "big" else raw6[::-1]
-    return b.hex(":").upper()
 
 
 def _emit_temp(out: list[Reading], val: float, *, ndigits: int = 1) -> None:
@@ -86,11 +75,11 @@ def decode_qingping(raw: bytes, fallback_mac: str = "") -> PassiveBleFrame | Non
     pid = raw[1]
     mac_bytes = raw[2:8]
     if mac_bytes == _ZERO_MAC:
-        mac = _norm_mac_or_empty(fallback_mac)
+        mac = try_normalize_mac(fallback_mac) if fallback_mac else ""
         if not mac:
             return None
     else:
-        mac = _mac_from_bytes(mac_bytes, "little")
+        mac = mac_str_from_le(mac_bytes)
     model = f"qingping.cgpd_{pid:02x}"
     if fctrl & 0x01:
         return PassiveBleFrame(
@@ -107,47 +96,46 @@ def decode_qingping(raw: bytes, fallback_mac: str = "") -> PassiveBleFrame | Non
     pos, n = 8, len(raw)
     while pos + 2 <= n:
         xid, xlen = raw[pos], raw[pos + 1]
-        pos += 2
-        if pos + xlen > n:
+        vpos = pos + 2
+        pos = vpos + xlen
+        if pos > n:
             break
-        xdata = raw[pos : pos + xlen]
-        pos += xlen
         if xid == 0x01 and xlen >= 4:
-            ti, hu = _ST_TEMP_HUM.unpack_from(xdata, 0)
+            ti, hu = _ST_TEMP_HUM.unpack_from(raw, vpos)
             _emit_temp(out, ti / 10.0)
             _emit_hum(out, hu / 10.0)
         elif xid == 0x02 and xlen >= 1:
-            _emit_bat(out, xdata[0])
+            _emit_bat(out, raw[vpos])
         elif xid == 0x04 and xlen >= 1:
-            code = xdata[0]
+            code = raw[vpos]
             if code in (0, 1, 2):
                 out.append(Reading("door_open", code != 0))
             if code == 2:
                 out.append(Reading("door_left_open", True))
         elif xid == 0x07 and xlen >= 2:
-            hpa = _ST_U16_LE.unpack_from(xdata, 0)[0] / 10.0
+            hpa = _ST_U16_LE.unpack_from(raw, vpos)[0] / 10.0
             if 300.0 <= hpa <= 1200.0:
                 out.append(Reading("pressure", round(hpa, 1)))
         elif xid == 0x08 and xlen >= 4:
-            out.append(Reading("motion", xdata[0] != 0))
-            lux = xdata[1] | (xdata[2] << 8) | (xdata[3] << 16)
+            out.append(Reading("motion", raw[vpos] != 0))
+            lux = raw[vpos + 1] | (raw[vpos + 2] << 8) | (raw[vpos + 3] << 16)
             out.append(Reading("illuminance", lux))
         elif xid == 0x09 and xlen >= 4:
-            lux = _ST_U32_LE.unpack_from(xdata, 0)[0]
+            lux = _ST_U32_LE.unpack_from(raw, vpos)[0]
             out.append(Reading("illuminance", lux))
         elif xid == 0x0F and xlen >= 1:
-            frame_cnt = xdata[0]
+            frame_cnt = raw[vpos]
         elif xid == 0x11 and xlen >= 1:
-            out.append(Reading("bright", xdata[0] != 0))
+            out.append(Reading("bright", raw[vpos] != 0))
         elif xid == 0x12 and xlen >= 4:
-            pm25 = _ST_U16_LE.unpack_from(xdata, 0)[0]
-            pm10 = _ST_U16_LE.unpack_from(xdata, 2)[0]
+            pm25 = _ST_U16_LE.unpack_from(raw, vpos)[0]
+            pm10 = _ST_U16_LE.unpack_from(raw, vpos + 2)[0]
             if pm25 <= 2000:
                 out.append(Reading("pm25", pm25))
             if pm10 <= 2000:
                 out.append(Reading("pm10", pm10))
         elif xid == 0x13 and xlen >= 2:
-            co2 = _ST_U16_LE.unpack_from(xdata, 0)[0]
+            co2 = _ST_U16_LE.unpack_from(raw, vpos)[0]
             if 200 <= co2 <= 10000:
                 out.append(Reading("co2", co2))
     if not out:
@@ -169,7 +157,7 @@ def decode_atc_pvvx(raw: bytes, fallback_mac: str = "") -> PassiveBleFrame | Non
     n = len(raw)
     out: list[Reading] = []
     if n == 13:
-        mac = _mac_from_bytes(raw[0:6], "big")
+        mac = mac_str_from_be(raw[0:6])
         _emit_temp(out, _ST_I16_BE.unpack_from(raw, 6)[0] / 10.0)
         _emit_hum(out, float(raw[8]), ndigits=0)
         _emit_bat(out, raw[9])
@@ -185,7 +173,7 @@ def decode_atc_pvvx(raw: bytes, fallback_mac: str = "") -> PassiveBleFrame | Non
             readings=tuple(out),
         )
     if 15 <= n <= 19:
-        mac = _mac_from_bytes(raw[0:6], "little")
+        mac = mac_str_from_le(raw[0:6])
         _emit_temp(out, _ST_I16_LE.unpack_from(raw, 6)[0] / 100.0, ndigits=2)
         _emit_hum(out, _ST_U16_LE.unpack_from(raw, 8)[0] / 100.0, ndigits=2)
         _emit_voltage_mv(out, _ST_U16_LE.unpack_from(raw, 10)[0])
@@ -201,7 +189,7 @@ def decode_atc_pvvx(raw: bytes, fallback_mac: str = "") -> PassiveBleFrame | Non
             readings=tuple(out),
         )
     if fallback_mac and n in (8, 11, 12, 14):
-        mac = _norm_mac_or_empty(fallback_mac)
+        mac = try_normalize_mac(fallback_mac)
         if mac:
             return PassiveBleFrame(
                 mac=mac,
@@ -222,7 +210,7 @@ def decode_switchbot(
     mac: str = "",
 ) -> PassiveBleFrame | None:
     """Decode SwitchBot (``0xFD3D`` / manufacturer ``0x0969``) advertisements."""
-    norm_mac = _norm_mac_or_empty(mac)
+    norm_mac = try_normalize_mac(mac) if mac else ""
     if not norm_mac:
         return None
     svc = service_data or b""

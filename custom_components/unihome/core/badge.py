@@ -16,7 +16,8 @@ def locality(kind: str | None) -> str:
     """``local`` / ``cloud`` / ``none`` for a transport kind string."""
     if not kind:
         return "none"
-    return "cloud" if str(kind) in CLOUD_KINDS else "local"
+    k = kind if type(kind) is str else str(kind)
+    return "cloud" if k in CLOUD_KINDS else "local"
 
 
 def _name(item: Any) -> str | None:
@@ -30,7 +31,8 @@ def _name(item: Any) -> str | None:
 
 def _reason_text(why: Any, lang: str = "en") -> str | None:
     if isinstance(why, dict):
-        is_zh = str(lang or "").lower().startswith("zh")
+        lang_s = lang if type(lang) is str else str(lang or "")
+        is_zh = lang_s.lower().startswith("zh")
         text = (why.get("text_zh") or why.get("text_en")) if is_zh else (why.get("text_en") or why.get("text_zh"))
         if text is None:
             text = why.get("code")
@@ -83,8 +85,8 @@ def route_badge(row: dict[str, Any], explain: Any = None, *, lang: str = "en") -
     kinds = {p.get("name"): p.get("kind") for p in row.get("paths") or [] if isinstance(p, dict)}
     path, kind = row.get("path"), row.get("kind")
     ex = normalize_explain(explain, lang=lang)
-    order = list(ex["order"]) if ex and ex["order"] else (
-        [path] + [f for f in row.get("fallbacks") or [] if f != path] if path else [])
+    order = ex["order"] if ex and ex["order"] else (
+        [path] + [f for f in row.get("fallbacks") or () if f != path] if path else [])
     if ex and ex["order"] and ex["order"][0] != path and ex["order"][0] in kinds:
         path = ex["order"][0]
         kind = kinds.get(path) or kind

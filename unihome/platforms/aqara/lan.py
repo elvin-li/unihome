@@ -30,7 +30,7 @@ from unihome.core.types import ActionCall, DeviceInfo, PropKey, PropValue, Trans
 from unihome.net.jsonwire import dumps_bytes, dumps_compact, loads_object
 from unihome.transports.base import NotSupported, Transport, TransportError
 
-from .converters import LumiLanConverter, lan_attrs, lan_did, lan_sid
+from .converters import LAN_CONVERTER, LumiLanConverter, lan_attrs, lan_did, lan_sid
 
 _LOG = logging.getLogger(__name__)
 
@@ -47,6 +47,13 @@ LanHandler = Callable[[dict[str, Any], Addr], None]
 LAN_KIND = TransportKind.MIIO_LAN
 
 
+@functools.lru_cache(maxsize=8)
+def _lan_cipher(pw: bytes) -> Any:
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
+    return Cipher(algorithms.AES(pw), modes.CBC(_IV))
+
+
 @functools.lru_cache(maxsize=16)
 def lan_key(password: str, token: str) -> str:
     """Write key for the current heartbeat token. Both inputs are 16 ASCII chars."""
@@ -54,9 +61,7 @@ def lan_key(password: str, token: str) -> str:
     tk = token.encode("ascii")
     if len(pw) != 16 or len(tk) != 16:
         raise ValueError("LAN password and token must be 16 characters")
-    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-
-    enc = Cipher(algorithms.AES(pw), modes.CBC(_IV)).encryptor()
+    enc = _lan_cipher(pw).encryptor()
     return (enc.update(tk) + enc.finalize()).hex()
 
 
@@ -79,6 +84,8 @@ class LanSocket(Protocol):
 
 
 class _Proto(asyncio.DatagramProtocol):
+    __slots__ = ("_transport", "owner")
+
     def __init__(self, owner: UdpLanSocket) -> None:
         self.owner = owner
         self._transport: asyncio.DatagramTransport | None = None
@@ -107,6 +114,8 @@ class _Proto(asyncio.DatagramProtocol):
 
 class UdpLanSocket:
     """Real socket: bound to ``bind:9898`` and joined to the multicast group (receive only)."""
+
+    __slots__ = ("_transport", "bind_host", "handler", "join_multicast", "port")
 
     def __init__(self, bind_host: str = "0.0.0.0", port: int = LAN_PORT,
                  *, join_multicast: bool = True) -> None:
@@ -172,7 +181,7 @@ class AqaraLanTransport(Transport):
         if not config.host:
             raise ValueError("aqara lan transport needs a host")
         self.config = config
-        self.converter = converter or LumiLanConverter()
+        self.converter = converter or LAN_CONVERTER
         self.sock: LanSocket = sock or UdpLanSocket()
         self.devices: dict[str, DeviceInfo] = {}
         self.cache: dict[tuple[str, int, int], PropValue] = {}
@@ -382,18 +391,20 @@ class AqaraLanTransport(Transport):
         return dev
 
     def _on_message(self, msg: dict[str, Any], addr: Addr) -> None:
-        cmd = msg.get("cmd")
-        sid = msg.get("sid") if isinstance(msg.get("sid"), str) else None
         # Only trust frames from our hub (multicast is shared by every hub on the LAN).
         if addr[0] != self.config.host:
             return
+        cmd = msg.get("cmd")
+        sid = msg.get("sid") if isinstance(msg.get("sid"), str) else None
         # Only the hub's own heartbeat carries a token; sub-device heartbeats do not.
         if cmd == "heartbeat" and isinstance(msg.get("token"), str):
             if self.hub_sid is None and sid:
                 self.hub_sid = sid
             if sid is None or sid == self.hub_sid:
                 self.token = msg["token"]
-        for key in ((str(cmd), sid or "*"), (str(cmd), "*")):
+        cmd_s = str(cmd)
+        waiter_keys = ((cmd_s, sid), (cmd_s, "*")) if sid else ((cmd_s, "*"),)
+        for key in waiter_keys:
             for fut in self._waiters.get(key, ()):
                 if not fut.done():
                     fut.set_result(msg)
@@ -415,7 +426,10 @@ class AqaraLanTransport(Transport):
             dev.online = True
             self.bus.publish(AVAILABILITY, AvailEvent(dev.did, True, self.kind, origin=self))
         for pv in props:
-            self.cache[(pv.key.did, pv.key.siid, pv.key.piid)] = pv
-            self.bus.publish(PROP, pv)
+            ckey = (pv.key.did, pv.key.siid, pv.key.piid)
+            prev = self.cache.get(ckey)
+            self.cache[ckey] = pv
+            if prev is None or prev.value != pv.value or type(prev.value) is not type(pv.value):
+                self.bus.publish(PROP, pv)
         for ev in events:
             self.bus.publish(EVENT, ev)

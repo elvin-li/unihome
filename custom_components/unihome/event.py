@@ -13,7 +13,7 @@ One entity per core ``EntityDesc`` of platform ``event``. Two shapes reach it:
 """
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence, Set as AbstractSet
 from datetime import UTC, datetime
 from typing import Any
 
@@ -69,21 +69,27 @@ _ACTION_ALIASES: dict[str, tuple[str, ...]] = {
 }
 
 
-def resolve_event_type(desc: Any, ev: Any) -> str | None:
+def resolve_event_type(
+    desc: Any,
+    ev: Any,
+    *,
+    refs: AbstractSet[tuple[int, int]] | None = None,
+    types: Sequence[str] | None = None,
+) -> str | None:
     """The HA event type of bus event ``ev`` for entity ``desc``; ``None`` if not ours."""
     ref = (getattr(ev, "siid", None), getattr(ev, "eiid", None))
-    if ref not in event_refs(desc):
+    if ref not in (event_refs(desc) if refs is None else refs):
         return None
     opts: Mapping[str, Any] = getattr(desc, "options", None) or {}
-    types = event_types(desc)
+    ev_types = event_types(desc) if types is None else types
     args = getattr(ev, "args", None) or []
     for a in args:
         if isinstance(a, dict) and a.get("action") is not None:
             t = str(a["action"])
-            if t in types:
+            if t in ev_types:
                 return t
             for alias in _ACTION_ALIASES.get(t, ()):
-                if alias in types:
+                if alias in ev_types:
                     return alias
             return None
     type_arg = opts.get("type_arg")
@@ -91,11 +97,11 @@ def resolve_event_type(desc: Any, ev: Any) -> str | None:
         for a in args:
             if isinstance(a, dict) and a.get("piid") == type_arg and a.get("value") is not None:
                 t = str(a["value"])
-                return t if t in types else None
+                return t if t in ev_types else None
     mapped = (opts.get("event_map") or {}).get(f"{ref[0]}.{ref[1]}")
     if mapped:
         return str(mapped[0]) if len(mapped) == 1 else None
-    return types[0] if len(types) == 1 else None
+    return ev_types[0] if len(ev_types) == 1 else None
 
 
 _NAME_ARG_KEYS = ("source_name", "scene_name", "name")
@@ -177,14 +183,24 @@ def event_attributes(ev: Any, spec: Any = None) -> dict[str, Any]:
 
 
 class UniHomeEvent(UniHomeEntity, EventEntity):
-    __slots__ = ("_attr_event_types",)
+    __slots__ = ("_event_refs",)
+
+    _unrecorded_attributes = getattr(EventEntity, "_unrecorded_attributes", frozenset()) | frozenset(
+        {"received_at", "arguments", "source"}
+    )
 
     def __init__(self, rt, info, desc, use_device_name=False) -> None:
         super().__init__(rt, info, desc, use_device_name)
         self._attr_event_types = event_types(desc)
+        self._event_refs = frozenset(event_refs(desc))
 
     def _handle_event(self, ev: Any) -> bool:
-        etype = resolve_event_type(self.desc, ev)
+        etype = resolve_event_type(
+            self.desc,
+            ev,
+            refs=getattr(self, "_event_refs", None),
+            types=getattr(self, "_attr_event_types", None),
+        )
         if etype is None:
             return False
         self._trigger_event(etype, event_attributes(ev, self.rt.hub.spec_for(self.did)))

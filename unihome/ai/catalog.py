@@ -72,6 +72,11 @@ _CTRL = re.compile(r"[\x00-\x1f\x7f\u2028\u2029\u200b-\u200f\u202a-\u202e\u2066-
 _SLUG_RE = re.compile(r"[^a-z0-9-]+")
 
 
+def is_zh(lang: str | None) -> bool:
+    """Return True when *lang* is a Chinese locale tag."""
+    return str(lang or "").lower().startswith("zh")
+
+
 def clean_text(v: Any, limit: int = NAME_LEN) -> str:
     """One line of plain text: no control, bidi or zero-width characters, length capped."""
     raw = str(v if v is not None else "")
@@ -351,5 +356,6 @@ __all__ = [
     "clean_text",
     "device_from_spec",
     "device_prompt",
+    "is_zh",
     "risk_of",
 ]

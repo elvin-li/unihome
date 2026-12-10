@@ -15,7 +15,7 @@ and ``miio/command`` (outbound ``set_properties`` / ``get_properties``).
 """
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping, Set as AbstractSet
 from typing import Any
 
 from unihome.core.entities import EntityDesc, Platform, PropRef
@@ -178,7 +178,7 @@ def decode_miio_events(
         raw_did = str(data.get("did") or data.get("sid") or default_did or "").strip()
         if not raw_did:
             return []
-        known_set = set(known_dids)
+        known_set = known_dids if isinstance(known_dids, (AbstractSet, Mapping)) else set(known_dids)
         did = raw_did
         if known_set and did not in known_set and not did.startswith("lumi.") and f"lumi.{did}" in known_set:
             did = f"lumi.{did}"

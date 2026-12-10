@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import ipaddress
 import socket
 import ssl
@@ -14,7 +15,7 @@ from typing import Any, TypeVar
 
 from unihome.core.bus import AVAILABILITY, DEVICES, PROP, AvailEvent, DevicesEvent, EventBus
 from unihome.core.types import ActionCall, DeviceInfo, PropKey, PropValue, TransportKind
-from unihome.net.engine import record_connected
+from unihome.net.engine import make_lazy_getattr, record_connected
 from unihome.transports.base import NotSupported, Transport, TransportError
 
 RW: list[str] = ["read", "write", "notify"]
@@ -41,16 +42,184 @@ def cached_insecure_ssl_context() -> ssl.SSLContext:
     return _INSECURE_SSL_CTX
 
 
-def register_platform_spec(loader: Any, urn: str, spec_doc: Mapping[str, Any], model: str) -> None:
-    """Register *spec_doc* with *loader* once (no I/O)."""
+def register_platform_spec(
+    loader: Any,
+    urn: str,
+    spec_doc: Mapping[str, Any] | Callable[[], Mapping[str, Any]],
+    model: str,
+) -> None:
+    """Register *spec_doc* with *loader* once (no I/O) and prime empty translations."""
     if loader is None:
         return
+    trans = getattr(loader, "_trans", None)
+    if isinstance(trans, dict):
+        trans.setdefault(urn, {})
     cached = getattr(loader, "cached", None)
     if callable(cached) and cached(urn) is not None:
         return
+    doc = spec_doc() if callable(spec_doc) else spec_doc
     add = getattr(loader, "add", None)
     if callable(add):
-        add(dict(spec_doc), model=model)
+        add(dict(doc), model=model)
+
+
+def make_lan_http_session(*, timeout: float = 5.0) -> Any:
+    """Create an ``aiohttp.ClientSession`` with ``ThreadedResolver`` so ``.local`` mDNS works under ``aiodns``."""
+    import aiohttp
+
+    return aiohttp.ClientSession(
+        connector=aiohttp.TCPConnector(
+            resolver=aiohttp.ThreadedResolver(),
+            limit=16,
+        ),
+        connector_owner=True,
+        timeout=aiohttp.ClientTimeout(total=max(0.5, float(timeout))),
+    )
+
+
+def format_http_base_url(host: str, port: int, *, tls: bool = False) -> str:
+    """Format an IPv4/IPv6/hostname HTTP(S) base URL."""
+    clean = host.strip().strip("[]")
+    if ":" in clean:
+        clean = f"[{clean}]"
+    scheme = "https" if tls else "http"
+    return f"{scheme}://{clean}:{int(port)}"
+
+
+def props_map_to_values(
+    did: str,
+    mapping: Mapping[tuple[int, int], Any],
+    *,
+    source: TransportKind | None = None,
+) -> list[PropValue]:
+    """Convert a ``{(siid, piid): value}`` mapping to a ``list[PropValue]``."""
+    return [
+        PropValue(PropKey(did, siid, piid), val, source=source)
+        for (siid, piid), val in mapping.items()
+    ]
+
+
+def coerce_port(val: Any, default: int) -> int:
+    """Coerce *val* into ``1..65535`` (ignoring booleans), else return *default*."""
+    if isinstance(val, bool) or val in (None, ""):
+        return default
+    try:
+        p = int(val)
+    except (TypeError, ValueError):
+        return default
+    return p if 1 <= p <= 65535 else default
+
+
+def normalize_lan_device_entry(
+    raw: Mapping[str, Any],
+    *,
+    default_port: int,
+    passthrough_keys: Iterable[str] = (),
+    strip_str_keys: Iterable[str] = (),
+    host_keys: Iterable[str] = ("host", "ip"),
+    require_key: str | None = None,
+) -> dict[str, Any] | None:
+    """Shared config-entry device normalizer for ``entry_platform_options``."""
+    if raw.get("enabled") is False:
+        return None
+    host = ""
+    for hk in host_keys:
+        v = str(raw.get(hk) or "").strip()
+        if v:
+            host = v
+            break
+    if not host:
+        return None
+    if require_key is not None and not str(raw.get(require_key) or "").strip():
+        return None
+    entry: dict[str, Any] = {
+        "host": host,
+        "port": coerce_port(raw.get("port"), default_port),
+    }
+    for k in passthrough_keys:
+        if k in raw and raw[k] not in (None, ""):
+            entry[k] = raw[k]
+    for k in strip_str_keys:
+        if k in raw and raw[k] not in (None, ""):
+            sv = str(raw[k]).strip()
+            if sv:
+                entry[k] = sv
+    return entry
+
+
+def make_platform_getattr(
+    pkg_name: str,
+    pkg_globals: dict[str, Any],
+    exports: Mapping[str, tuple[str, str]],
+    platform_cls_getter: Callable[[], type[Any]],
+) -> Callable[[str], Any]:
+    """Build a module ``__getattr__`` supporting lazy ``platform`` singleton and submodule exports."""
+    lazy = make_lazy_getattr(pkg_name, pkg_globals, exports)
+
+    def _getattr(name: str) -> Any:
+        if name == "platform":
+            val = platform_cls_getter()()
+            pkg_globals["platform"] = val
+            return val
+        return lazy(name)
+
+    return _getattr
+
+
+def resolve_lazy_export(
+    pkg_name: str,
+    pkg_globals: dict[str, Any],
+    name: str,
+    exports: Mapping[str, tuple[str, str]],
+    platform_cls_getter: Callable[[], type[Any]],
+    import_sub: Callable[[str], Any],
+) -> Any:
+    """Resolve package lazy attribute via static relative import callback (no ``importlib``)."""
+    if name == "platform":
+        val = platform_cls_getter()()
+        pkg_globals["platform"] = val
+        return val
+    target = exports.get(name)
+    if target is None:
+        raise AttributeError(f"module {pkg_name!r} has no attribute {name!r}")
+    mod = import_sub(target[0])
+    val = getattr(mod, target[1])
+    pkg_globals[name] = val
+    return val
+
+
+_PKCS7_PADS = tuple(bytes([i]) * i for i in range(17))
+
+
+def pkcs7_pad(data: bytes, block_size: int = 16) -> bytes:
+    pad = block_size - (len(data) % block_size)
+    if block_size == 16:
+        return data + _PKCS7_PADS[pad]
+    return data + bytes([pad]) * pad
+
+
+def pkcs7_unpad(data: bytes, block_size: int = 16) -> bytes:
+    if not data or len(data) % block_size != 0:
+        raise ValueError("invalid padded block length")
+    pad = data[-1]
+    if pad < 1 or pad > block_size:
+        raise ValueError("invalid PKCS#7 padding")
+    if block_size == 16:
+        if not data.endswith(_PKCS7_PADS[pad]):
+            raise ValueError("invalid PKCS#7 padding bytes")
+    elif data[-pad:] != bytes([pad]) * pad:
+        raise ValueError("invalid PKCS#7 padding bytes")
+    return data[:-pad]
+
+
+def pack_rgb24(rgb: tuple[int, int, int]) -> int:
+    r, g, b = rgb
+    return ((int(r) & 0xFF) << 16) | ((int(g) & 0xFF) << 8) | (int(b) & 0xFF)
+
+
+def unpack_rgb24(val: int) -> tuple[int, int, int]:
+    iv = int(val)
+    return ((iv >> 16) & 0xFF, (iv >> 8) & 0xFF, iv & 0xFF)
 
 
 def spec_prop(
@@ -386,13 +555,15 @@ def climate_spec_doc(
     }
 
 
+_MAC_STRIP_TABLE = str.maketrans("", "", ":-.")
+
+
 def norm_mac_compact(raw: str | bytes | bytearray | None) -> str:
     """Return uppercase 12-hex ID without separators when hex, else cleaned uppercase."""
     if isinstance(raw, (bytes, bytearray)):
         return bytes(raw).hex().upper()
     s = str(raw or "").strip()
-    cleaned = s.replace(":", "").replace("-", "").replace(".", "").upper()
-    return cleaned
+    return s.translate(_MAC_STRIP_TABLE).upper()
 
 
 def norm_mac_colon(raw: str | bytes | bytearray | None) -> str:
@@ -484,12 +655,160 @@ def encode_dns_name(name: str) -> bytes:
     return b"".join(bytes([len(p)]) + p for p in parts) + b"\x00"
 
 
+_DNS_HDR = struct.Struct("!HHHHHH")
+_DNS_Q_TAIL = struct.Struct("!HH")
+_DNS_RR = struct.Struct("!HHIH")
+_DNS_SRV = struct.Struct("!HHH")
+
+
+class SingleWaiterDatagramProtocol(asyncio.DatagramProtocol):
+    """Slotted DatagramProtocol supporting single request/response waiter and push callback."""
+
+    __slots__ = ("_on_push", "_waiter", "transport")
+
+    def __init__(self, on_push: Callable[[bytes, tuple[Any, ...]], None] | None = None) -> None:
+        self._on_push = on_push
+        self._waiter: asyncio.Future[bytes] | None = None
+        self.transport: asyncio.DatagramTransport | None = None
+
+    def connection_made(self, transport: asyncio.BaseTransport) -> None:
+        self.transport = transport  # type: ignore[assignment]
+
+    def set_waiter(self, fut: asyncio.Future[bytes] | None) -> None:
+        self._waiter = fut
+
+    def datagram_received(self, data: bytes, addr: tuple[Any, ...]) -> None:
+        w = self._waiter
+        if w is not None and not w.done():
+            w.set_result(data)
+            self._waiter = None
+            return
+        if self._on_push is not None:
+            self._on_push(data, addr)
+
+    def error_received(self, exc: Exception) -> None:
+        w = self._waiter
+        if w is not None and not w.done():
+            w.set_exception(exc)
+            self._waiter = None
+
+    def connection_lost(self, exc: Exception | None) -> None:
+        w = self._waiter
+        if w is not None and not w.done():
+            w.set_exception(exc or ConnectionError("UDP socket closed"))
+            self._waiter = None
+
+
+async def udp_broadcast_collect(
+    packets: Iterable[bytes],
+    *,
+    port: int,
+    hosts: Iterable[str] = (),
+    timeout: float = 1.5,
+    bind_port: int = 0,
+    create_datagram_endpoint: Callable[..., Any] | None = None,
+) -> list[tuple[bytes, tuple[Any, ...]]]:
+    """Broadcast/unicast UDP *packets* to targets on *port* and collect ``(data, addr)`` replies."""
+    loop = asyncio.get_running_loop()
+    endpoint_factory = create_datagram_endpoint or loop.create_datagram_endpoint
+    proto = SimpleDatagramProtocol()
+    transport = None
+    try:
+        transport, _ = await endpoint_factory(
+            lambda: proto,
+            local_addr=("0.0.0.0", bind_port),
+            allow_broadcast=True,
+        )
+        targets = build_discovery_targets(hosts)
+        pkt_list = tuple(packets)
+        for tgt in targets:
+            for pkt in pkt_list:
+                with contextlib.suppress(OSError):
+                    transport.sendto(pkt, (tgt, port))
+        await asyncio.sleep(max(0.05, float(timeout)))
+    except OSError:
+        return []
+    finally:
+        if transport is not None:
+            transport.close()
+    return proto.replies
+
+
+def parse_mdns_service_packet(
+    pkt: bytes,
+    service_type: str,
+    *,
+    sender_ip: str = "",
+    default_port: int = 80,
+) -> tuple[str, int, dict[str, str], str]:
+    """Parse raw mDNS DNS-SD packet, returning ``(instance, port, txt_dict, host_ip)``."""
+    if len(pkt) < 12:
+        return ("", default_port, {}, sender_ip)
+    _tid, _flags, qdcount, ancount, nscount, arcount = _DNS_HDR.unpack_from(pkt, 0)
+    pos = 12
+    for _ in range(qdcount):
+        _, pos = decode_dns_name(pkt, pos)
+        if pos + 4 > len(pkt):
+            return ("", default_port, {}, sender_ip)
+        pos += 4
+
+    svc_low = service_type.strip().lower().rstrip(".") + "."
+    instance = ""
+    srv_target = ""
+    port = default_port
+    host_ip = sender_ip
+    txt: dict[str, str] = {}
+
+    for _ in range(ancount + nscount + arcount):
+        if pos >= len(pkt):
+            break
+        rr_name, pos = decode_dns_name(pkt, pos)
+        if pos + 10 > len(pkt):
+            break
+        rtype, _rclass, _ttl, rdlen = _DNS_RR.unpack_from(pkt, pos)
+        pos += 10
+        end = pos + rdlen
+        if end > len(pkt):
+            break
+        rr_low = rr_name.lower()
+        if rtype == 12 and rr_low == svc_low:
+            ptr_name, _ = decode_dns_name(pkt, pos)
+            if ptr_name:
+                instance = ptr_name
+        elif rtype == 33:
+            if rdlen >= 6 and (not instance or rr_low == instance.lower()):
+                _prio, _weight, p = _DNS_SRV.unpack_from(pkt, pos)
+                tgt, _ = decode_dns_name(pkt, pos + 6)
+                port = p or default_port
+                if tgt:
+                    srv_target = tgt
+                if not instance and rr_low.endswith(svc_low):
+                    instance = rr_name
+        elif rtype == 16 and (not instance or rr_low == instance.lower() or rr_low.endswith(svc_low)):
+            cur = pos
+            while cur < end:
+                sln = pkt[cur]
+                cur += 1
+                if cur + sln > end:
+                    break
+                entry = pkt[cur : cur + sln].decode("utf-8", errors="replace")
+                cur += sln
+                if "=" in entry:
+                    k, v = entry.split("=", 1)
+                    txt[k.strip()] = v.strip()
+        elif rtype == 1 and rdlen == 4:
+            if not srv_target or rr_low == srv_target.lower() or not host_ip:
+                host_ip = socket.inet_ntoa(pkt[pos:end])
+        pos = end
+    return (instance, port, txt, host_ip)
+
+
 def build_mdns_ptr_query(service_type: str) -> bytes:
     """Build a standard mDNS PTR query packet for *service_type*."""
     return (
-        struct.pack("!HHHHHH", 0, 0, 1, 0, 0, 0)
+        _DNS_HDR.pack(0, 0, 1, 0, 0, 0)
         + encode_dns_name(service_type)
-        + struct.pack("!HH", 12, 1)
+        + _DNS_Q_TAIL.pack(12, 1)
     )
 
 
@@ -630,7 +949,6 @@ class BaseLanPlatformTransport(Transport):
         self._poll_task: asyncio.Task[Any] | None = None
         self._wake_poll: asyncio.Event | None = None
         self._bg_tasks: set[asyncio.Task[Any]] = set()
-        self._registered_specs: set[str] = set()
         self._last_op_rtt_ms: dict[str, float] = {}
 
     def pop_op_rtt_ms(self, did: str) -> float | None:
@@ -651,10 +969,16 @@ class BaseLanPlatformTransport(Transport):
     async def list_devices(self) -> list[DeviceInfo]:
         return [d.info for d in self._devices.values()]
 
-    def _register_spec(self, urn: str, doc: Mapping[str, Any], model: str) -> None:
-        if urn not in self._registered_specs:
-            register_platform_spec(self._spec_loader, urn, doc, model)
-            self._registered_specs.add(urn)
+    def _register_spec(
+        self,
+        urn: str,
+        doc: Mapping[str, Any] | Callable[[], Mapping[str, Any]],
+        model: str,
+    ) -> None:
+        register_platform_spec(self._spec_loader, urn, doc, model)
+
+    async def _on_device_offline(self, dev: ManagedLanDevice) -> None:
+        return
 
     def _wake_poller(self) -> None:
         if self._wake_poll is not None:
@@ -794,10 +1118,14 @@ class BaseLanPlatformTransport(Transport):
         except Exception as exc:
             dev.fail_streak += 1
             base = max(0.5, self._poll_interval)
-            backoff = min(base * (2 ** min(dev.fail_streak - 1, 3)), base * 6.0)
+            cap = max(base * 6.0, self._max_idle_poll, min(120.0, base * 30.0))
+            backoff = min(base * (2 ** min(dev.fail_streak - 1, 5)), cap)
             dev.next_poll_at = self._clock() + backoff
             self._set_online(dev, False)
             self._record_error(exc, disconnect=False)
+            if dev.fail_streak == 3:
+                with contextlib.suppress(Exception):
+                    await self._on_device_offline(dev)
 
     async def _run_poll_cycle(self) -> None:
         devs = list(self._devices.values())
@@ -824,7 +1152,7 @@ class BaseLanPlatformTransport(Transport):
                 if (self._devices and len(due) == len(self._devices))
                 else self._poll_interval
             )
-            wait_s = max(0.2, min(sleep_s, self._max_idle_poll))
+            wait_s = max(0.2, sleep_s)
             ev = self._wake_poll
             if ev is not None:
                 with contextlib.suppress(TimeoutError):
@@ -888,7 +1216,12 @@ class BaseLanPlatformTransport(Transport):
         for k in key_list:
             dev = self._devices[k.did]
             prop = (k.siid, k.piid)
-            if dev.shown(prop) is None and k.did not in polled:
+            if (
+                not dev.values
+                and not dev.pending
+                and k.did not in polled
+                and (dev.online is not False or self._clock() >= dev.next_poll_at)
+            ):
                 polled.add(k.did)
                 with contextlib.suppress(Exception):
                     await self._poll_device(dev)
@@ -973,16 +1306,23 @@ class BaseLanPlatformTransport(Transport):
         return float(self.health.rtt_ms_ewma or 0.0)
 
 
-def crc16_ansi(data: bytes | Sequence[int], polynomial: int = 0xA001, init_val: int = 0xFFFF) -> int:
-    """Standard bit-by-bit CRC-16 used by Modbus/Broadlink/AUX frames."""
-    crc = init_val
-    for b in data:
-        crc ^= b & 0xFF
+@functools.lru_cache(maxsize=4)
+def _crc16_table(polynomial: int) -> tuple[int, ...]:
+    tbl: list[int] = []
+    for byte in range(256):
+        c = byte
         for _ in range(8):
-            if crc & 1:
-                crc = (crc >> 1) ^ polynomial
-            else:
-                crc >>= 1
+            c = ((c >> 1) ^ polynomial) if (c & 1) else (c >> 1)
+        tbl.append(c & 0xFFFF)
+    return tuple(tbl)
+
+
+def crc16_ansi(data: bytes | Sequence[int], polynomial: int = 0xA001, init_val: int = 0xFFFF) -> int:
+    """Standard table-driven CRC-16 used by Modbus/Broadlink/AUX frames."""
+    tbl = _crc16_table(polynomial)
+    crc = init_val & 0xFFFF
+    for b in data:
+        crc = (crc >> 8) ^ tbl[(crc ^ b) & 0xFF]
     return crc & 0xFFFF
 
 

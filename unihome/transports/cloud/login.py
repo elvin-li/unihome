@@ -60,6 +60,16 @@ class LoginManager:
     the auth objects (with their injected token stores); the manager never sees
     where tokens are saved."""
 
+    __slots__ = (
+        "_clock",
+        "_flows",
+        "_make_legacy",
+        "_make_oauth",
+        "_oauth",
+        "qr_poll_timeout",
+        "ttl",
+    )
+
     def __init__(
         self,
         *,

@@ -13,6 +13,7 @@ from functools import lru_cache
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, TypeVar
 
+from homeassistant.const import EntityCategory
 from homeassistant.core import callback
 from homeassistant.helpers.entity import Entity
 
@@ -20,6 +21,7 @@ from . import _util
 from .const import DOMAIN, PLATFORMS
 from .core.stack_adapter import kind_str
 from unihome.core.customizes.names import clean_spec_label
+from unihome.core.values import coerce_value, decode_value
 
 if TYPE_CHECKING:
     from .runtime import UniHomeRuntime
@@ -30,7 +32,12 @@ EntityFactory = Callable[["UniHomeRuntime", Any, Any, bool], Entity]
 _V = TypeVar("_V")
 
 SPEC_MISSING_KEY = "spec_missing"
-_NUMERIC_SENSOR_COALESCE_S = 0.5
+_NUMERIC_SENSOR_COALESCE_S = 2.0
+_PUSH_KINDS = frozenset({"prop", "avail", "device", "event", "display"})
+_ENTITY_CAT_MAP: dict[str, EntityCategory] = {
+    "config": EntityCategory.CONFIG,
+    "diagnostic": EntityCategory.DIAGNOSTIC,
+}
 _NONE_TYPE = type(None)
 _SNAP_AVAIL: tuple[bool] = (True,)
 _SNAP_UNAVAIL: tuple[bool] = (False,)
@@ -44,8 +51,6 @@ _SNAP_BOOL: dict[tuple[bool, bool], tuple[bool, type, bool]] = {
     (False, True): (False, bool, True),
     (False, False): (False, bool, False),
 }
-_ENTITY_CATS: dict[str, Any] | None = None
-_RAW_HELPERS: tuple[Any, ...] | None = None
 _EMPTY_MAP: Mapping[Any, Any] = MappingProxyType({})
 _BLE_DEDUP_DCS = frozenset({
     "battery",
@@ -71,44 +76,6 @@ def _freeze_desc(d: Any) -> Any:
         elif not isinstance(val, MappingProxyType):
             setattr(nd, attr, MappingProxyType(dict(val)))
     return nd
-
-
-def _entity_category(cat: str) -> Any:
-    global _ENTITY_CATS
-    cats = _ENTITY_CATS
-    if cats is None:
-        try:
-            from homeassistant.const import EntityCategory
-
-            cats = _ENTITY_CATS = {
-                "config": EntityCategory("config"),
-                "diagnostic": EntityCategory("diagnostic"),
-            }
-        except Exception:
-            cats = _ENTITY_CATS = {}
-    return cats.get(cat)
-
-
-def _raw_desc_helpers() -> tuple[Any, ...]:
-    global _RAW_HELPERS
-    helpers = _RAW_HELPERS
-    if helpers is None:
-        from unihome.core.entities import EntityDesc, Platform, PropRef, ir_remote_desc, is_ir_remote_model
-        from unihome.transports.gateway_root.converters.mgl03 import PROP_ALARM_TRIGGER, is_mgl03, mgl03_entities
-        from unihome.transports.gateway_root.converters.zigbee import entities_for as zigbee_entities_for
-
-        helpers = _RAW_HELPERS = (
-            EntityDesc,
-            Platform,
-            PropRef,
-            ir_remote_desc,
-            is_ir_remote_model,
-            PROP_ALARM_TRIGGER,
-            is_mgl03,
-            mgl03_entities,
-            zigbee_entities_for,
-        )
-    return helpers
 
 
 def spec_missing_desc() -> Any:
@@ -321,6 +288,11 @@ _ZH_REDUNDANT_PREFIX_RE = re.compile(
     r"自定义勿扰模式内容|自定义鱼缸内容|自定义服务|自定义功能|自定义设置|推送&自动化|"
     r"默认状态|功能\s*\d*)[\s·_:：-]*"
 )
+_ZH_DISHWASHER_PREFIX_RE = re.compile(r"^洗碗机\s+(?=[A-Za-z])")
+_ZH_SET_PREFIX_RE = re.compile(r"^设置[\s·_:：-]*(?=.{3,})")
+_ZH_CUSTOM_PREFIX_RE = re.compile(r"^自定义[\s·_:：-]*(?=.{2,})")
+_ZH_RECIPE_ID_RE = re.compile(r"食谱id\b", re.I)
+_ZH_REMOTE_CMD_RE = re.compile(r"遥控cmd\b", re.I)
 
 
 def _polish_zh_entity_name(name: str, platform: str) -> str:
@@ -328,7 +300,7 @@ def _polish_zh_entity_name(name: str, platform: str) -> str:
     if not isinstance(name, str) or not name.strip():
         return name
     s = name.strip()
-    s = re.sub(r"^洗碗机\s+(?=[A-Za-z])", "", s)
+    s = _ZH_DISHWASHER_PREFIX_RE.sub("", s)
     if s.lower().startswith("yeelight-scene "):
         tail = s[15:].strip()
         s = _ZH_YEELIGHT_SCENE_MAP.get(tail.lower(), tail)
@@ -336,14 +308,14 @@ def _polish_zh_entity_name(name: str, platform: str) -> str:
     if stripped != s and len(stripped) >= 2:
         s = stripped
     else:
-        for pat in (r"^设置[\s·_:：-]*(?=.{3,})", r"^自定义[\s·_:：-]*(?=.{2,})"):
-            cand = re.sub(pat, "", s).strip()
+        for pat in (_ZH_SET_PREFIX_RE, _ZH_CUSTOM_PREFIX_RE):
+            cand = pat.sub("", s).strip()
             if cand != s and len(cand) >= 2:
                 s = cand
                 break
     s = s.replace("TDS检测入水水质", "入水水质 TDS").replace("TDS检测出水水质", "出水水质 TDS")
-    s = re.sub(r"食谱id\b", "食谱 ID", s, flags=re.I)
-    s = re.sub(r"遥控cmd\b", "遥控指令", s, flags=re.I)
+    s = _ZH_RECIPE_ID_RE.sub("食谱 ID", s)
+    s = _ZH_REMOTE_CMD_RE.sub("遥控指令", s)
     low = s.lower()
     if low == "light":
         return "光照状态" if platform == "binary_sensor" else "照明开关"
@@ -407,11 +379,65 @@ def _promote_useful_vendor_descs(
     return out
 
 
-def _effective_platform(desc: Any) -> str | None:
+def effective_platform(desc: Any) -> str | None:
+    """Resolve the effective HA platform for *desc*, mapping ``binary_text`` to ``sensor``."""
     platform = kind_str(desc.platform)
     if (getattr(desc, "options", None) or {}).get("binary_text") and platform == "binary_sensor":
         platform = "sensor"
     return platform if platform in PLATFORMS else None
+
+
+def binary_invert_flag(desc: Any) -> bool:
+    """Return whether a binary-sensor description inverts raw device bools for HA."""
+    opts = getattr(desc, "options", None) or {}
+    dc = str(getattr(desc, "device_class", "") or "").lower()
+    base_inv = bool(opts.get("invert", dc == "door"))
+    return (not base_inv) if opts.get("reverse_state") else base_inv
+
+
+_EMPTY_LABEL_BUNDLE: tuple[list[tuple[Any, str]], list[str], dict[Any, str], dict[str, str], dict[str, Any]] = (
+    [],
+    [],
+    {},
+    {},
+    {},
+)
+
+
+def _build_label_bundle_uncached(
+    lst: Iterable[tuple[Any, Any]],
+    tr: Mapping[Any, Any] | None,
+) -> tuple[list[tuple[Any, str]], list[str], dict[Any, str], dict[str, str], dict[str, Any]]:
+    raw = (
+        [(v, str(_map_get(tr, v, d))) for v, d in lst]
+        if isinstance(tr, Mapping)
+        else [(v, str(d)) for v, d in lst]
+    )
+    if not raw:
+        return _EMPTY_LABEL_BUNDLE
+    pairs = _disambiguate_labels(raw)
+    opts = [d for _, d in pairs]
+    val_map: dict[Any, str] = {}
+    str_map: dict[str, str] = {}
+    rev_map: dict[str, Any] = {}
+    for v, lbl in pairs:
+        if isinstance(v, Hashable):
+            val_map.setdefault(v, lbl)
+        if not isinstance(v, bool) and isinstance(v, (int, str)):
+            str_map.setdefault(str(v), lbl)
+        rev_map.setdefault(lbl.strip().lower(), v)
+    return pairs, opts, val_map, str_map, rev_map
+
+
+@lru_cache(maxsize=512)
+def _cached_label_bundle(
+    lst_key: tuple[tuple[Any, Any], ...],
+    tr_key: tuple[tuple[Any, str], ...] | None,
+) -> tuple[list[tuple[Any, str]], list[str], dict[Any, str], dict[str, str], dict[str, Any]]:
+    if not lst_key:
+        return _EMPTY_LABEL_BUNDLE
+    tr_map = dict(tr_key) if tr_key is not None else None
+    return _build_label_bundle_uncached(lst_key, tr_map)
 
 
 def _apply_split_names(info: Any, descs: list[Any]) -> list[Any]:
@@ -439,13 +465,12 @@ def _apply_split_names(info: Any, descs: list[Any]) -> list[Any]:
 class UniHomeEntity(Entity):
     """One HA entity backed by one core ``EntityDesc``."""
 
-    __slots__ = ("_attr_device_info", "_attr_name", "_attr_unique_id", "desc", "did", "rt")
+    __slots__ = ("desc", "did", "rt")
 
     _attr_should_poll = False
     _attr_has_entity_name = True
     _attr_entity_registry_enabled_default = True
     _attr_entity_registry_visible_default = True
-    _unrecorded_attributes: frozenset[str] = frozenset()
     _refs: frozenset[tuple[int, int]] = frozenset()
     _sorted_refs: tuple[tuple[int, int], ...] = ()
     _last_snap: tuple[Any, ...] | None = None
@@ -466,11 +491,12 @@ class UniHomeEntity(Entity):
         if getattr(desc, "disabled", False):
             self._attr_entity_registry_enabled_default = False
         opts = getattr(desc, "options", None)
-        self._throttle_numeric = (
+        if (
             kind_str(getattr(desc, "platform", "")) == "sensor"
             and not (opts or {}).get("binary_text")
             and getattr(desc, "device_class", None) != "enum"
-        )
+        ):
+            self._throttle_numeric = True
         if opts:
             if opts.get("hidden_default"):
                 self._attr_entity_registry_visible_default = False
@@ -480,10 +506,9 @@ class UniHomeEntity(Entity):
             cat = opts.get("entity_category")
             if cat == "config" and kind_str(getattr(desc, "platform", "")) in ("sensor", "binary_sensor", "event"):
                 cat = "diagnostic"
-            if cat in ("config", "diagnostic"):
-                ec = _entity_category(cat)
-                if ec is not None:
-                    self._attr_entity_category = ec
+            ec = _ENTITY_CAT_MAP.get(cat) if isinstance(cat, str) else None
+            if ec is not None:
+                self._attr_entity_category = ec
         props = desc.props
         if props:
             if len(props) == 1:
@@ -601,6 +626,18 @@ class UniHomeEntity(Entity):
         self._cancel_coalesce()
         await super().async_will_remove_from_hass()
 
+    def add_to_platform_abort(self) -> None:
+        """Release disabled entity reference from EntityManager when HA aborts platform add."""
+        mgr = getattr(getattr(self, "rt", None), "manager", None)
+        objs = getattr(mgr, "objects", None)
+        if isinstance(objs, dict):
+            uid = getattr(self, "_attr_unique_id", None)
+            if uid is not None and objs.get(uid) is self:
+                objs.pop(uid, None)
+        sup = getattr(super(), "add_to_platform_abort", None)
+        if callable(sup):
+            sup()
+
     def _cancel_coalesce(self) -> None:
         h = self._coalesce_handle
         if h is not None:
@@ -622,29 +659,10 @@ class UniHomeEntity(Entity):
             return t is float or t is int
         return any(t is float or t is int for t in snap[1::2])
 
-    def _write_or_coalesce(self, kind: str, prev_snap: tuple[Any, ...] | None) -> None:
-        snap = self._last_snap
-        prev_avail = prev_snap[0] if prev_snap is not None else None
-        prev_is_none = (
-            prev_snap is None
-            or (len(prev_snap) == 3 and prev_snap[1] is _NONE_TYPE)
-        )
-        if (
-            kind != "prop"
-            or self._optimistic
-            or snap is None
-            or prev_avail is None
-            or snap[0] != prev_avail
-            or not self._is_numeric_snapshot(snap)
-        ):
-            self.async_write_ha_state()
-            return
-        if prev_is_none:
-            self.async_write_ha_state()
-            return
+    def _schedule_coalesced_write(self, window_s: float) -> None:
         now = time.monotonic()
         last_ts = self._last_write_ts
-        if last_ts is None or (now - last_ts) >= _NUMERIC_SENSOR_COALESCE_S:
+        if last_ts is None or (now - last_ts) >= window_s:
             self._cancel_coalesce()
             self._last_write_ts = now
             self.async_write_ha_state()
@@ -660,8 +678,28 @@ class UniHomeEntity(Entity):
                 self._last_write_ts = now
                 self.async_write_ha_state()
                 return
-        delay = max(0.0, _NUMERIC_SENSOR_COALESCE_S - (now - last_ts))
+        delay = max(0.0, window_s - (now - last_ts))
         self._coalesce_handle = call_later(delay, self._flush_coalesced_write)
+
+    def _write_or_coalesce(self, kind: str, prev_snap: tuple[Any, ...] | None) -> None:
+        snap = self._last_snap
+        prev_avail = prev_snap[0] if prev_snap is not None else None
+        prev_is_none = (
+            prev_snap is None
+            or (len(prev_snap) == 3 and prev_snap[1] is _NONE_TYPE)
+        )
+        if (
+            kind != "prop"
+            or self._optimistic
+            or snap is None
+            or prev_avail is None
+            or snap[0] != prev_avail
+            or not self._is_numeric_snapshot(snap)
+            or prev_is_none
+        ):
+            self.async_write_ha_state()
+            return
+        self._schedule_coalesced_write(_NUMERIC_SENSOR_COALESCE_S)
 
     def async_write_ha_state(self) -> None:
         if getattr(self, "hass", None) is None:
@@ -671,6 +709,8 @@ class UniHomeEntity(Entity):
 
     @callback
     def _on_push(self, kind: str, payload: Any = None) -> None:
+        if kind not in _PUSH_KINDS:
+            return
         if kind == "prop" and payload is not None:
             if payload not in self._refs:
                 return
@@ -747,10 +787,16 @@ class UniHomeEntity(Entity):
         """Configure HA temperature unit and optional min/max/step from *desc*."""
         from homeassistant.const import UnitOfTemperature
 
-        from ._platform_helpers import set_temperature_unit
-
         unit = UnitOfTemperature.FAHRENHEIT if desc.unit == "°F" else UnitOfTemperature.CELSIUS
-        set_temperature_unit(self, entity_cls, unit)
+        if entity_cls is not None and not (
+            hasattr(entity_cls, "_attr_native_temperature_unit")
+            or hasattr(entity_cls, "native_temperature_unit")
+        ):
+            from ._platform_helpers import set_temperature_unit
+
+            set_temperature_unit(self, entity_cls, unit)
+        else:
+            self._attr_native_temperature_unit = unit
         tr = self.desc_opts.get("temp_range")
         if tr:
             self._attr_min_temp, self._attr_max_temp = float(tr[0]), float(tr[1])
@@ -821,29 +867,22 @@ class UniHomeEntity(Entity):
             if cached is not None and cached[0] == cache_key and (cached[1] is tr or cached[1] == tr):
                 return cached[2], cached[3], cached[4], cached[5], cached[6]
         if not lst:
-            bundle: tuple[list[tuple[Any, str]], list[str], dict[Any, str], dict[str, str], dict[str, Any]] = (
-                [],
-                [],
-                {},
-                {},
-                {},
+            self._enum_cache = (cache_key, tr, *_EMPTY_LABEL_BUNDLE)
+            return _EMPTY_LABEL_BUNDLE
+        tr_key = (
+            tuple(
+                (k, str(v))
+                for k, v in sorted(tr.items(), key=lambda kv: (type(kv[0]).__name__, str(kv[0])))
             )
-            self._enum_cache = (cache_key, tr, *bundle)
-            return bundle
-        raw = [(v, str(_map_get(tr, v, d))) for v, d in lst] if isinstance(tr, Mapping) else [(v, str(d)) for v, d in lst]
-        pairs = _disambiguate_labels(raw)
-        opts = [d for _, d in pairs]
-        val_map: dict[Any, str] = {}
-        str_map: dict[str, str] = {}
-        rev_map: dict[str, Any] = {}
-        for v, lbl in pairs:
-            if isinstance(v, Hashable):
-                val_map.setdefault(v, lbl)
-            if not isinstance(v, bool) and isinstance(v, (int, str)):
-                str_map.setdefault(str(v), lbl)
-            rev_map.setdefault(lbl.strip().lower(), v)
-        self._enum_cache = (cache_key, tr, pairs, opts, val_map, str_map, rev_map)
-        return pairs, opts, val_map, str_map, rev_map
+            if isinstance(tr, Mapping)
+            else None
+        )
+        try:
+            bundle = _cached_label_bundle(tuple(lst), tr_key)
+        except TypeError:
+            bundle = _build_label_bundle_uncached(lst, tr if isinstance(tr, Mapping) else None)
+        self._enum_cache = (cache_key, tr, *bundle)
+        return bundle
 
     def _enum_label_of(self, value: Any) -> str | None:
         pairs, _opts, val_map, str_map, _rev = self._value_labels_bundle()
@@ -897,8 +936,6 @@ class UniHomeEntity(Entity):
         if p is None:
             return value
         try:
-            from unihome.core.values import coerce_value
-
             return coerce_value(p, value, clamp=True)
         except Exception:
             return value
@@ -926,8 +963,6 @@ class UniHomeEntity(Entity):
         if p is None or not getattr(p, "readable", True):
             return value
         try:
-            from unihome.core.values import decode_value
-
             val = value if coerced else self._coerce_for_role_write(ref, value)
             return decode_value(p, val)
         except Exception:
@@ -1150,7 +1185,7 @@ class EntityManager:
                 built_entries: list[Any] = []
                 for d in descs:
                     opts = getattr(d, "options", None) or {}
-                    platform = "sensor" if opts.get("binary_text") else kind_str(d.platform)
+                    platform = effective_platform(d) or kind_str(d.platform)
                     is_disabled_default = bool(getattr(d, "disabled", False))
                     static_tpl: dict[str, Any] = {
                         "key": d.key,
@@ -1572,7 +1607,7 @@ class EntityManager:
             with self._one_device():
                 ents = [e for p in pend if (e := self._make(factory, *p)) is not None]
             for e in ents:
-                self.objects[e.unique_id] = e
+                self.objects[getattr(e, "_attr_unique_id", None) or e.unique_id] = e
             if ents:
                 add(ents)
 
@@ -1587,22 +1622,32 @@ class EntityManager:
     def _build_inputs(self, did: str, info: Any) -> tuple[Any, ...] | None:
         """Everything that decides which entities a build of ``did`` yields (names and other
         text do not: an entity that is already known is never touched again). None while the
-        spec is not here yet, so a spec that arrives later still adds its entities."""
+        spec is not here yet (unless catalog descs were built without a spec), so a spec
+        that arrives later still adds its entities."""
         rt = self.rt
         spec = rt.hub.spec_for(did)
-        if spec is None:
+        if spec is None and not any(
+            d.key != SPEC_MISSING_KEY
+            and (getattr(d, "options", None) or {}).get("diagnostic") != "link"
+            for d in self.descs.get(did, ())
+        ):
             return None
         raw = (rt.entry.options or {}).get("display")
         shown = ()
         if isinstance(raw, Mapping) and raw:
             prefix = f"{did}_"
             shown = tuple(sorted((str(k), repr(v)) for k, v in raw.items() if str(k).startswith(prefix)))
+        link_stats = bool(rt.option("link_stats"))
         extra = getattr(info, "extra", None)
-        rssi = isinstance(extra.get("rssi"), (int, float)) if isinstance(extra, Mapping) else False
+        rssi = (
+            link_stats
+            and isinstance(extra, Mapping)
+            and isinstance(extra.get("rssi"), (int, float))
+        )
         raw_splits = extra.get("split_names") if isinstance(extra, Mapping) else None
         splits_sig = tuple(sorted(_normalize_split_names(info).items())) if isinstance(raw_splits, Mapping) and raw_splits else ()
         return (spec, getattr(rt.hub, "overrides", None), info.model, rssi, bool(rt.option("hide_non_standard", True)),
-                bool(rt.option("link_stats")), shown, splits_sig)
+                link_stats, shown, splits_sig)
 
     @staticmethod
     def _same_inputs(a: tuple[Any, ...], b: tuple[Any, ...]) -> bool:
@@ -1712,6 +1757,7 @@ class EntityManager:
             descs = [spec_missing_desc()]
         if self.rt.option("link_stats"):
             descs = [*descs, *link_descs(info)]
+        did_entries: list[Any] | None = None
         if descs and self.rt.hub.spec_for(did) is not None:
             model_l = (info.model or "").lower()
             is_router = ".router." in model_l or "minet" in model_l
@@ -1721,6 +1767,7 @@ class EntityManager:
 
                     ent_reg = er.async_get(self.rt.hass)
                     router_entries = self._did_registry_entries(ent_reg, did)
+                    did_entries = router_entries
                     if router_entries:
                         valid_uids = {f"{did}_{d.key}": d for d in descs}
                         removed_stale = False
@@ -1753,7 +1800,7 @@ class EntityManager:
                         valid_pairs = {
                             (f"{prefix}{d.key}", plat)
                             for d in descs
-                            if (plat := _effective_platform(d)) is not None
+                            if (plat := effective_platform(d)) is not None
                         }
                         claimed_props: set[tuple[int, int]] | None = None
                         claimed_actions: set[tuple[int, int]] | None = None
@@ -1794,38 +1841,54 @@ class EntityManager:
                 except Exception:
                     _LOG.debug("superseded entity cleanup skipped for %s", did, exc_info=True)
         if descs and not any(d.key == SPEC_MISSING_KEY for d in descs):
-            try:
-                from homeassistant.helpers import entity_registry as er
+            promoted = [
+                d
+                for d in descs
+                if not getattr(d, "disabled", False)
+                and (getattr(d, "options", None) or {}).get("hidden_default")
+            ]
+            if promoted and (did_entries is None or did_entries):
+                try:
+                    from homeassistant.helpers import entity_registry as er
 
-                ent_reg = er.async_get(self.rt.hass)
-                hider_int = getattr(getattr(er, "RegistryEntryHider", None), "INTEGRATION", "integration")
-                dis_int = getattr(getattr(er, "RegistryEntryDisabler", None), "INTEGRATION", "integration")
-                for d in descs:
-                    if getattr(d, "disabled", False):
-                        continue
-                    if not (getattr(d, "options", None) or {}).get("hidden_default"):
-                        continue
-                    plat = _effective_platform(d)
-                    if plat is None:
-                        continue
-                    reg_eid = ent_reg.async_get_entity_id(plat, DOMAIN, f"{did}_{d.key}")
-                    if not reg_eid:
-                        continue
-                    reg_e = ent_reg.async_get(reg_eid)
-                    if reg_e is None or getattr(reg_e, "disabled_by", None) != dis_int:
-                        continue
-                    upd_kw: dict[str, Any] = {"disabled_by": None}
-                    if getattr(reg_e, "hidden_by", None) is None:
-                        upd_kw["hidden_by"] = hider_int
-                    ent_reg.async_update_entity(reg_e.entity_id, **upd_kw)
-            except Exception:
-                _LOG.debug("promoted entity registry reconcile skipped for %s", did, exc_info=True)
+                    ent_reg = er.async_get(self.rt.hass)
+                    if did_entries is None:
+                        did_entries = self._did_registry_entries(ent_reg, did)
+                    if did_entries:
+                        hider_int = er.RegistryEntryHider.INTEGRATION
+                        dis_int = er.RegistryEntryDisabler.INTEGRATION
+                        by_dom_uid: dict[tuple[str, str], Any] = {}
+                        for reg_e in did_entries:
+                            ruid = str(getattr(reg_e, "unique_id", "") or "")
+                            reg_domain = str(
+                                getattr(reg_e, "domain", None)
+                                or str(getattr(reg_e, "entity_id", "")).split(".", 1)[0]
+                            )
+                            if ruid and reg_domain:
+                                by_dom_uid[(reg_domain, ruid)] = reg_e
+                        for d in promoted:
+                            plat = effective_platform(d)
+                            if plat is None:
+                                continue
+                            reg_e = by_dom_uid.get((plat, f"{did}_{d.key}"))
+                            if (
+                                reg_e is not None
+                                and getattr(reg_e, "disabled_by", None) == dis_int
+                                and getattr(reg_e, "hidden_by", None) is None
+                            ):
+                                ent_reg.async_update_entity(
+                                    reg_e.entity_id,
+                                    disabled_by=None,
+                                    hidden_by=hider_int,
+                                )
+                except Exception:
+                    _LOG.debug("promoted entity registry reconcile skipped for %s", did, exc_info=True)
         by_platform: dict[str, list[Entity]] = {}
         primary_done = False
         added = 0
         with self._one_device():
             for desc in descs:
-                platform = _effective_platform(desc)
+                platform = effective_platform(desc)
                 if platform is None:
                     continue  # a platform this HA build has no module for
                 uid = f"{did}_{desc.key}"

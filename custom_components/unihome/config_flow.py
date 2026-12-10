@@ -12,11 +12,11 @@ from ._bootstrap import ensure_core_importable
 from .const import CONF_MODE, DOMAIN, MODE_CLOUD, MODE_LOCAL, PANEL_URL_PATH
 from .core.login_flow import CloudLoginSteps
 from .core.reauth import ReauthSteps
+from .ecosystems.aqara import AQARA_SERVICES as _AQARA_SERVICES
 
 ensure_core_importable()
 
 _LOG = logging.getLogger(__name__)
-_AQARA_SERVICES = ("_aqara._tcp.local.", "_aqara-setup._tcp.local.")
 
 
 def _mode_schema(default: str = MODE_CLOUD) -> vol.Schema:
@@ -53,14 +53,27 @@ def _is_standby_central_discovery(info: Any) -> bool:
         return False
 
 
+def _zeroconf_host(info: Any) -> str:
+    """Return the first non-link-local IPv6 host/address from zeroconf discovery info."""
+    cands: list[Any] = [getattr(info, "host", None), getattr(info, "ip_address", None)]
+    addrs = getattr(info, "ip_addresses", None)
+    if addrs:
+        cands.extend(addrs)
+    for cand in cands:
+        s = str(cand or "").strip()
+        if s and not s.lstrip("[").lower().startswith("fe80:"):
+            return s
+    return ""
+
+
 def _central_from_discovery(info: Any) -> dict[str, Any] | None:
     if _is_standby_central_discovery(info):
         return None
-    host = getattr(info, "host", None) or str(getattr(info, "ip_address", "") or "")
+    host = _zeroconf_host(info)
     port = getattr(info, "port", None) or 8883
     if not host:
         return None
-    return {"host": str(host), "port": int(port)}
+    return {"host": host, "port": int(port)}
 
 
 def _aqara_from_discovery(info: Any) -> dict[str, Any] | None:
@@ -69,9 +82,9 @@ def _aqara_from_discovery(info: Any) -> dict[str, Any] | None:
         return None
     from .ecosystems.aqara import hub_from_zeroconf
 
-    host = getattr(info, "host", None) or str(getattr(info, "ip_address", "") or "")
+    host = _zeroconf_host(info)
     name = str(getattr(info, "name", "") or "").removesuffix("." + stype)
-    return hub_from_zeroconf(stype, name, str(host), getattr(info, "port", None),
+    return hub_from_zeroconf(stype, name, host, getattr(info, "port", None),
                              getattr(info, "properties", None))
 
 
@@ -153,7 +166,7 @@ class UniHomeConfigFlow(CloudLoginSteps, ReauthSteps, ConfigFlow, domain=DOMAIN)
         if str(getattr(discovery_info, "type", "") or "") in _AQARA_SERVICES:
             return await self._aqara_discovered(discovery_info)
         if _is_standby_central_discovery(discovery_info):
-            host = str(getattr(discovery_info, "host", None) or getattr(discovery_info, "ip_address", "") or "").strip()
+            host = _zeroconf_host(discovery_info)
             entries = self._async_current_entries()
             if host:
                 for entry in entries:

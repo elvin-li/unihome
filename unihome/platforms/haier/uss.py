@@ -25,6 +25,7 @@ import zlib
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 from unihome.net.engine import configure_tcp_socket
+from unihome.platforms._lan_common import norm_mac_compact
 from unihome.transports.base import NotSupported
 
 from .protocol import HaierProtocolError
@@ -96,8 +97,9 @@ _IPV6_RE = re.compile(
     r"|(?<![0-9a-fA-F:])(?:[0-9a-fA-F]{1,4}:)*::(?:[0-9a-fA-F]{1,4}:)*[0-9a-fA-F]{0,4}(?![0-9a-fA-F:])"
 )
 _ENDPOINT_LOCKS: weakref.WeakKeyDictionary[
-    asyncio.AbstractEventLoop, dict[tuple[str, int], asyncio.Lock]
+    asyncio.AbstractEventLoop, weakref.WeakValueDictionary[tuple[str, int], asyncio.Lock]
 ] = weakref.WeakKeyDictionary()
+_CHINA_GW_SSL_CTX: ssl.SSLContext | None = None
 
 CHINA_GW_HOST = "39.107.46.61"
 CHINA_GW_PORT = 56262
@@ -321,7 +323,7 @@ async def async_udiscovery_query(host: str, *, timeout: float = 2.0) -> UDiscove
 
 
 def _normalize_device_id(device_id: str) -> bytes:
-    clean = device_id.replace(":", "").replace("-", "").strip().upper()
+    clean = norm_mac_compact(device_id)
     if not clean:
         raise HaierProtocolError("haier uSS requires device_id/mac")
     raw = clean.encode("ascii")
@@ -529,7 +531,7 @@ def _endpoint_lock(host: str, port: int) -> asyncio.Lock:
     loop = asyncio.get_running_loop()
     locks = _ENDPOINT_LOCKS.get(loop)
     if locks is None:
-        locks = {}
+        locks = weakref.WeakValueDictionary()
         _ENDPOINT_LOCKS[loop] = locks
     key = (host.strip(), int(port))
     lock = locks.get(key)
@@ -835,6 +837,35 @@ async def _read_uss_until(
             raise HaierProtocolError("uSS receive buffer exceeded limit")
 
 
+async def _perform_uss_handshake(
+    reader: asyncio.StreamReader,
+    writer: asyncio.StreamWriter,
+    buf: bytearray,
+    device_id: str,
+    local_key: str,
+    timeout: float,
+    *,
+    expected_version: int | None = None,
+) -> tuple[int, int, int, int]:
+    """Run uSS v2 HELLO / HELLO_DONE handshake, returning ``(session, speak, biz_sn, kv)``."""
+    writer.write(hello_frame(device_id, sn=1))
+    await asyncio.wait_for(writer.drain(), timeout=timeout)
+
+    resp = await _read_uss_until(reader, buf, timeout, expect_type=INFO_HELLO_RESP)
+    session, kv = parse_hello_resp(resp, expected_version=expected_version)
+    speak = resp.type_byte or TYPE_BYTE_V2
+
+    writer.write(encode_uss(INFO_HELLO_DONE, 2, b"", type_byte=speak, session=session))
+    await asyncio.wait_for(writer.drain(), timeout=timeout)
+
+    done = await _read_uss_until(reader, buf, timeout, expect_type=INFO_HELLO_DONE_RESP)
+    _, done_body = biz_decrypt(done.payload, local_key)
+    if len(done_body) < 4:
+        raise HaierProtocolError("uSS HELLO_DONE_RESP missing session sequence base")
+    (biz_sn,) = _U32_BE.unpack_from(done_body, 0)
+    return session, speak, biz_sn, kv
+
+
 async def _uss_session(
     host: str,
     device_id: str,
@@ -849,11 +880,11 @@ async def _uss_session(
     model: str = "",
     category: str = "",
 ) -> tuple[dict[str, Any], int]:
-    resolved_did = device_id.replace(":", "").replace("-", "").strip().upper()
+    resolved_did = norm_mac_compact(device_id)
     if not resolved_did:
         uinfo = await async_udiscovery_query(host, timeout=min(float(timeout), 2.0))
         if uinfo is not None and uinfo.device_id:
-            resolved_did = uinfo.device_id.replace(":", "").strip().upper()
+            resolved_did = norm_mac_compact(uinfo.device_id)
     if not resolved_did:
         raise HaierProtocolError("haier uSS requires mac/device_id (UDISCOVERY returned none)")
     if not local_key or not local_key.strip():
@@ -867,21 +898,15 @@ async def _uss_session(
         configure_tcp_socket(writer)
         buf = bytearray()
         try:
-            writer.write(hello_frame(resolved_did, sn=1))
-            await asyncio.wait_for(writer.drain(), timeout=timeout)
-
-            resp = await _read_uss_until(reader, buf, timeout, expect_type=INFO_HELLO_RESP)
-            session, kv = parse_hello_resp(resp, expected_version=expected_version)
-            speak = resp.type_byte or TYPE_BYTE_V2
-
-            writer.write(encode_uss(INFO_HELLO_DONE, 2, b"", type_byte=speak, session=session))
-            await asyncio.wait_for(writer.drain(), timeout=timeout)
-
-            done = await _read_uss_until(reader, buf, timeout, expect_type=INFO_HELLO_DONE_RESP)
-            _, done_body = biz_decrypt(done.payload, local_key)
-            if len(done_body) < 4:
-                raise HaierProtocolError("uSS HELLO_DONE_RESP missing session sequence base")
-            (biz_sn,) = _U32_BE.unpack_from(done_body, 0)
+            session, speak, biz_sn, kv = await _perform_uss_handshake(
+                reader,
+                writer,
+                buf,
+                resolved_did,
+                local_key,
+                timeout,
+                expected_version=expected_version,
+            )
 
             if outbound_epp is not None:
                 cae = build_cae_op_request(outbound_epp, resolved_did, counter=op_counter)
@@ -1064,7 +1089,6 @@ class HaierUssSession:
         "_attrs",
         "_biz_sn",
         "_biz_waiters",
-        "_capabilities",
         "_clock",
         "_cmd_fut",
         "_cmd_lock",
@@ -1072,6 +1096,7 @@ class HaierUssSession:
         "_hb_fut",
         "_hb_sn",
         "_ka_task",
+        "_last_biz_at",
         "_last_error",
         "_last_key_refresh_at",
         "_last_rtt_ms",
@@ -1134,11 +1159,10 @@ class HaierUssSession:
         self._last_key_refresh_at = -1e9
         self._clock = clock
 
-        self._resolved_did = device_id.replace(":", "").replace("-", "").strip().upper()
+        self._resolved_did = norm_mac_compact(device_id)
         self._stopped = False
         self._connected = False
         self._attrs: dict[str, Any] = {}
-        self._capabilities: dict[str, Any] = {}
         self._localkey_version = 0
         self._last_rtt_ms: float | None = None
         self._last_error: Exception | None = None
@@ -1160,6 +1184,7 @@ class HaierUssSession:
         self._op_counter = 1
         self._hb_sn = 3
         self._last_rx_at = 0.0
+        self._last_biz_at = 0.0
 
     @property
     def connected(self) -> bool:
@@ -1366,6 +1391,10 @@ class HaierUssSession:
                 if self._stopped or self._writer is None:
                     break
                 cycle_t0 = self._clock()
+                since_biz = cycle_t0 - self._last_biz_at
+                if since_biz < self.keepalive_s:
+                    next_sleep = max(min(0.1, self.keepalive_s), self.keepalive_s - since_biz)
+                    continue
                 cycle += 1
                 # 4D01 refreshes all attributes and resets the module's 17s INFO_BIZ watchdog.
                 ok = await self._query_4d01()
@@ -1406,6 +1435,7 @@ class HaierUssSession:
                         if msg.info_type != INFO_BIZ or len(msg.payload) < 48:
                             continue
                         _, body = biz_decrypt(msg.payload, self.local_key)
+                        self._last_biz_at = self._last_rx_at
                         if self._biz_waiters:
                             self._notify_biz_waiters()
                         parts = _epp_frame_parts(body)
@@ -1425,13 +1455,15 @@ class HaierUssSession:
                             initial_ev.set()
                             if self._on_status is not None:
                                 with contextlib.suppress(Exception):
-                                    self._on_status(dict(decoded), ft)
+                                    self._on_status(decoded, ft)
                             if self._cmd_fut is not None and not self._cmd_fut.done() and (ft == 0x02 or ft != 0x06):
-                                self._cmd_fut.set_result(dict(decoded))
+                                self._cmd_fut.set_result(dict(decoded) if self._on_status is not None else decoded)
                 finally:
                     mv.release()
                     if pos:
                         del buf[:pos]
+                        if not buf and buf.__sizeof__() > 8192:
+                            buf = bytearray()
 
             chunk = await reader.read(4096)
             if not chunk:
@@ -1466,6 +1498,7 @@ class HaierUssSession:
 
     async def _supervisor(self) -> None:
         backoff = 1.0
+        fail_streak = 0
         transient_drops = 0
         had_silent_retry = False
         connected_at = 0.0
@@ -1477,7 +1510,7 @@ class HaierUssSession:
                     if not self._resolved_did:
                         uinfo = await async_udiscovery_query(self.host, timeout=min(self.timeout, 2.0))
                         if uinfo is not None and uinfo.device_id:
-                            self._resolved_did = uinfo.device_id.replace(":", "").strip().upper()
+                            self._resolved_did = norm_mac_compact(uinfo.device_id)
                     if not self._resolved_did:
                         raise HaierProtocolError("haier uSS requires mac/device_id (UDISCOVERY returned none)")
                     if not self.local_key or not self.local_key.strip():
@@ -1493,17 +1526,15 @@ class HaierUssSession:
                     self._writer = writer
                     self._reader = reader
 
-                    await self._send_raw(hello_frame(self._resolved_did, sn=1))
-                    resp = await _read_uss_until(reader, buf, self.timeout, expect_type=INFO_HELLO_RESP)
-                    session, kv = parse_hello_resp(resp, expected_version=self.expected_version)
-                    speak = resp.type_byte or TYPE_BYTE_V2
-
-                    await self._send_raw(encode_uss(INFO_HELLO_DONE, 2, b"", type_byte=speak, session=session))
-                    done = await _read_uss_until(reader, buf, self.timeout, expect_type=INFO_HELLO_DONE_RESP)
-                    _, done_body = biz_decrypt(done.payload, self.local_key)
-                    if len(done_body) < 4:
-                        raise HaierProtocolError("uSS HELLO_DONE_RESP missing session sequence base")
-                    (biz_sn,) = _U32_BE.unpack_from(done_body, 0)
+                    session, speak, biz_sn, kv = await _perform_uss_handshake(
+                        reader,
+                        writer,
+                        buf,
+                        self._resolved_did,
+                        self.local_key,
+                        self.timeout,
+                        expected_version=self.expected_version,
+                    )
 
                     self._session_id = session
                     self._speak = speak
@@ -1511,10 +1542,13 @@ class HaierUssSession:
                     self._op_counter = 1
                     self._hb_sn = 3
                     self._localkey_version = kv
-                    self._last_rx_at = self._clock()
+                    now = self._clock()
+                    self._last_rx_at = now
+                    self._last_biz_at = now
                     self._last_error = None
                     backoff = 1.0
-                    connected_at = self._clock()
+                    fail_streak = 0
+                    connected_at = now
                     self._connected = True
                     had_silent_retry = False
                     self._emit_state(True, None)
@@ -1537,13 +1571,12 @@ class HaierUssSession:
                     self._ka_task = None
                     self._fail_waiters(err_out or HaierProtocolError("haier uSS session disconnected"))
                     await self._close_writer()
-                    # Clear transient session and capability state so reconnects renegotiate cleanly.
+                    # Clear transient session state so reconnects renegotiate cleanly.
                     self._session_id = 0
                     self._speak = TYPE_BYTE_V2
                     self._biz_sn = 0
                     self._op_counter = 1
                     self._hb_sn = 3
-                    self._capabilities.clear()
                     was_up = self._connected
                     self._connected = False
                     if was_up and not self._stopped and _is_transient_peer_drop(err_out):
@@ -1575,10 +1608,14 @@ class HaierUssSession:
                 refreshed = False
                 if key_err and await self._try_refresh_key():
                     backoff = 1.0
+                    fail_streak = 0
                     refreshed = True
-                delay = 0.2 if refreshed else (30.0 if key_err else backoff)
+                else:
+                    fail_streak += 1
+                max_backoff = 60.0 if fail_streak >= 4 else 30.0
+                delay = 0.2 if refreshed else (max_backoff if key_err else backoff)
                 if not refreshed:
-                    backoff = min(30.0, max(1.0, backoff * 2.0))
+                    backoff = min(max_backoff, max(1.0, backoff * 2.0))
                 await asyncio.sleep(delay)
         except asyncio.CancelledError:
             raise
@@ -1616,7 +1653,7 @@ def derive_gateway_auth(username_body: str | None = None) -> tuple[str, str]:
 
 def localkey_request_payload(device_id: str, access_token: str, *, sn: str | int) -> str:
     """Build the ``devLocalkey`` JSON publish payload for the uSDK MQTT gateway."""
-    clean_did = device_id.replace(":", "").replace("-", "").strip().upper()
+    clean_did = norm_mac_compact(device_id)
     inner = json.dumps({"sn": str(sn), "dev": clean_did, "flag": 0}, separators=(",", ":"))
     data = base64.b64encode(inner.encode("utf-8")).decode("ascii")
     return json.dumps({"type": "devLocalkey", "data": data, "tokens": [access_token]}, separators=(",", ":"))
@@ -1646,6 +1683,9 @@ def parse_localkey_response(payload: bytes | str) -> tuple[str | None, int | Non
 
 
 def _china_gateway_ssl_context() -> ssl.SSLContext:
+    global _CHINA_GW_SSL_CTX
+    if _CHINA_GW_SSL_CTX is not None:
+        return _CHINA_GW_SSL_CTX
     ctx = ssl.create_default_context(cadata=_CHINA_GW_CA_PEM)
     # Keep pinned CA verification while handling CN-only legacy certs via _verify_gateway_peer_hostname.
     ctx.check_hostname = False
@@ -1653,6 +1693,7 @@ def _china_gateway_ssl_context() -> ssl.SSLContext:
     ctx.verify_flags &= ~getattr(ssl, "VERIFY_X509_STRICT", 0)
     with contextlib.suppress(ssl.SSLError):
         ctx.set_ciphers("DEFAULT@SECLEVEL=0")
+    _CHINA_GW_SSL_CTX = ctx
     return ctx
 
 
@@ -1695,7 +1736,11 @@ async def fetch_china_local_key(
         raise HaierProtocolError("access_token is required to fetch localKey")
     cid = hashlib.md5(f"{secrets.token_hex(16)}_{package}".encode("ascii")).hexdigest()
     username, password = derive_gateway_auth()
-    ssl_ctx = await asyncio.to_thread(_china_gateway_ssl_context)
+    ssl_ctx = (
+        _CHINA_GW_SSL_CTX
+        if _CHINA_GW_SSL_CTX is not None
+        else await asyncio.to_thread(_china_gateway_ssl_context)
+    )
 
     reader, writer = await asyncio.wait_for(
         asyncio.open_connection(host, port, ssl=ssl_ctx, server_hostname=sni),

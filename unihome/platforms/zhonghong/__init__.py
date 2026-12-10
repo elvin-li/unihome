@@ -19,7 +19,7 @@ from typing import Any
 
 from unihome.core.bus import EventBus
 from unihome.core.types import TransportKind
-from unihome.platforms._lan_common import extract_spec_loader
+from unihome.platforms._lan_common import extract_spec_loader, resolve_lazy_export
 from unihome.platforms.base import DeviceCatalog, DeviceModel, Platform, TransportSpec
 from unihome.transports.base import Transport
 
@@ -228,15 +228,7 @@ def entry_platform_options(options: Mapping[str, Any]) -> dict[str, Any] | None:
     return {"enabled": True, "transports": {mode: [t]}}
 
 
-def __getattr__(name: str) -> Any:
-    if name == "platform":
-        val = ZhongHongPlatform()
-        globals()["platform"] = val
-        return val
-    target = _EXPORTS.get(name)
-    if target is None:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    sub = target[0]
+def _import_sub(sub: str) -> Any:
     if sub == ".client":
         from . import client as mod
     elif sub == ".converter":
@@ -246,10 +238,19 @@ def __getattr__(name: str) -> Any:
     elif sub == ".transport":
         from . import transport as mod
     else:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    val = getattr(mod, target[1])
-    globals()[name] = val
-    return val
+        raise AttributeError(f"module {__name__!r} has no attribute {sub!r}")
+    return mod
+
+
+def __getattr__(name: str) -> Any:
+    if name == "protocol":
+        import unihome.platforms.zhonghong.protocol as mod
+
+        globals()["protocol"] = mod
+        return mod
+    return resolve_lazy_export(
+        __name__, globals(), name, _EXPORTS, lambda: ZhongHongPlatform, _import_sub
+    )
 
 
 def __dir__() -> list[str]:

@@ -17,6 +17,7 @@ from homeassistant.helpers.storage import Store
 from unihome.platforms.matter_bridge import (
     DEFAULT_HAMH_URL,
     DEFAULT_MATTERBRIDGE_URL,
+    DOMAIN_TO_MATTER,
     BridgeFilter,
     EntitySnapshot,
     MatterBridgeClient,
@@ -29,7 +30,13 @@ from unihome.platforms.matter_bridge import (
     normalize_bridge_url,
 )
 
-from .._util import device_config_entry_ids, iter_device_entries, iter_entity_entries
+from .._util import (
+    device_config_entry_ids,
+    enum_str,
+    get_entity_entry,
+    iter_area_entries,
+    iter_device_entries,
+)
 from ..const import DOMAIN
 
 _LOG = logging.getLogger(__name__)
@@ -101,11 +108,7 @@ def _normalize_config(raw: Any) -> dict[str, Any]:
     }
 
 
-def _entity_category_str(raw: Any) -> str:
-    if raw is None:
-        return ""
-    val = getattr(raw, "value", raw)
-    return str(val or "").strip().lower()
+_entity_category_str = enum_str
 
 
 def _area_name_map(hass: Any) -> dict[str, str]:
@@ -116,65 +119,93 @@ def _area_name_map(hass: Any) -> dict[str, str]:
     except Exception:
         return {}
     out: dict[str, str] = {}
-    areas = getattr(area_reg, "areas", None)
-    if isinstance(areas, Mapping):
-        for aid, area in areas.items():
-            key = str(getattr(area, "id", aid) or aid or "").strip()
-            name = str(getattr(area, "name", "") or "").strip()
-            if key and name:
-                out[key] = name
+    for area in iter_area_entries(area_reg):
+        key = str(getattr(area, "id", "") or "").strip()
+        name = str(getattr(area, "name", "") or "").strip()
+        if key and name:
+            out[key] = name
     return out
 
 
-def _collect_ha_entities(hass: Any) -> list[EntitySnapshot]:
+def _collect_ha_entities(hass: Any, flt: BridgeFilter | None = None) -> list[EntitySnapshot]:
     if hass is None or not hasattr(hass, "states"):
         return []
-    ent_meta: dict[str, tuple[str, str, str, tuple[str, ...]]] = {}
-    skipped_eids: set[str] = set()
-    dev_area: dict[str, str] = {}
+    try:
+        all_states = hass.states.async_all()
+    except Exception:
+        return []
+    if not all_states:
+        return []
+
+    cand_states: list[tuple[str, Any]] = []
+    include_eids = set(flt.include_entities) if flt is not None else set()
+    exclude_eids = set(flt.exclude_entities) if flt is not None else set()
+    scope_domains = set(flt.domains) if flt is not None else set()
+    simple_include = bool(
+        flt is not None and flt.mode == "include" and not flt.areas and not flt.labels and scope_domains
+    )
+
+    for st in all_states:
+        eid = str(getattr(st, "entity_id", "") or "").strip()
+        if not eid or "." not in eid:
+            continue
+        if flt is not None:
+            eid_low = eid.lower()
+            dom = eid_low.partition(".")[0]
+            if dom not in DOMAIN_TO_MATTER:
+                continue
+            if not flt.expose_unavailable and str(getattr(st, "state", "") or "").lower() == "unavailable":
+                continue
+            if eid_low in exclude_eids:
+                continue
+            if simple_include and eid_low not in include_eids and dom not in scope_domains:
+                continue
+        cand_states.append((eid, st))
+
+    if not cand_states:
+        return []
+
+    ent_reg: Any = None
+    dev_reg: Any = None
     area_names = _area_name_map(hass)
     try:
         from homeassistant.helpers import device_registry as dr, entity_registry as er
 
         dev_reg = dr.async_get(hass)
-        for dev in iter_device_entries(dev_reg):
-            did = str(getattr(dev, "id", "") or "").strip()
-            aid = str(getattr(dev, "area_id", "") or "").strip()
-            if did and aid:
-                dev_area[did] = aid
         ent_reg = er.async_get(hass)
-        for entry in iter_entity_entries(ent_reg):
-            eid = str(getattr(entry, "entity_id", "") or "").strip()
-            if not eid:
-                continue
-            if (
-                getattr(entry, "disabled_by", None) is not None
-                or getattr(entry, "hidden_by", None) is not None
-                or _entity_category_str(getattr(entry, "entity_category", None)) in ("config", "diagnostic")
-            ):
-                skipped_eids.add(eid)
-                continue
-            did = str(getattr(entry, "device_id", "") or "").strip()
-            aid = str(getattr(entry, "area_id", "") or "").strip() or dev_area.get(did, "")
-            aname = area_names.get(aid, "") if aid else ""
-            lbls = tuple(str(x) for x in (getattr(entry, "labels", None) or ()) if str(x))
-            ent_meta[eid] = (did, aid, aname, lbls)
     except Exception:
         pass
 
+    dev_area_cache: dict[str, str] = {}
     snaps: list[EntitySnapshot] = []
-    try:
-        all_states = hass.states.async_all()
-    except Exception:
-        return snaps
+    for eid, st in cand_states:
+        did = ""
+        aid = ""
+        aname = ""
+        lbls: tuple[str, ...] = ()
+        if ent_reg is not None:
+            entry = get_entity_entry(ent_reg, eid)
+            if entry is not None:
+                if (
+                    getattr(entry, "disabled_by", None) is not None
+                    or getattr(entry, "hidden_by", None) is not None
+                    or _entity_category_str(getattr(entry, "entity_category", None)) in ("config", "diagnostic")
+                ):
+                    continue
+                did = str(getattr(entry, "device_id", "") or "").strip()
+                aid = str(getattr(entry, "area_id", "") or "").strip()
+                if not aid and did and dev_reg is not None:
+                    if did in dev_area_cache:
+                        aid = dev_area_cache[did]
+                    else:
+                        dev = dev_reg.async_get(did) if hasattr(dev_reg, "async_get") else None
+                        aid = str(getattr(dev, "area_id", "") or "").strip() if dev is not None else ""
+                        dev_area_cache[did] = aid
+                aname = area_names.get(aid, "") if aid else ""
+                lbls = tuple(str(x) for x in (getattr(entry, "labels", None) or ()) if str(x))
 
-    for st in all_states:
-        eid = str(getattr(st, "entity_id", "") or "").strip()
-        if not eid or "." not in eid or eid in skipped_eids:
-            continue
         attrs = getattr(st, "attributes", None)
         attrs_map = dict(attrs) if isinstance(attrs, Mapping) else {}
-        did, aid, aname, lbls = ent_meta.get(eid, ("", "", "", ()))
         if aname and not attrs_map.get("area_name"):
             attrs_map["area_name"] = aname
         snaps.append(
@@ -226,11 +257,20 @@ def _ha_native_status(hass: Any) -> dict[str, Any]:
                     from homeassistant.helpers import device_registry as dr
 
                     dev_reg = dr.async_get(hass)
-                    out["matter"]["device_count"] = sum(
-                        1
-                        for dev in iter_device_entries(dev_reg)
-                        if any(eid in matter_ids for eid in device_config_entry_ids(dev))
-                    )
+                    for_ce = getattr(dr, "async_entries_for_config_entry", None)
+                    if callable(for_ce):
+                        seen_devs: set[str] = set()
+                        for eid in matter_ids:
+                            for dev in for_ce(dev_reg, eid):
+                                did = str(getattr(dev, "id", "") or "")
+                                seen_devs.add(did or str(id(dev)))
+                        out["matter"]["device_count"] = len(seen_devs)
+                    else:
+                        out["matter"]["device_count"] = sum(
+                            1
+                            for dev in iter_device_entries(dev_reg)
+                            if any(eid in matter_ids for eid in device_config_entry_ids(dev))
+                        )
                 except Exception:
                     pass
     except Exception:
@@ -300,6 +340,8 @@ class MatterBridgeManager:
         self._config = norm
         raw = await self._store.async_load()
         data = dict(raw) if isinstance(raw, Mapping) and "base_url" not in raw else {}
+        if data.get(self.entry_id) == norm:
+            return norm
         data[self.entry_id] = norm
         await self._store.async_save(data)
         return norm
@@ -496,14 +538,14 @@ class MatterBridgeManager:
         """Compute Matter cluster mapping preview against live HA entities."""
         cfg = await self.async_load()
         flt = BridgeFilter.from_mapping(filter_patch if filter_patch is not None else cfg.get("filter"))
-        snaps = _collect_ha_entities(self.hass)
+        snaps = _collect_ha_entities(self.hass, flt)
         return build_filter_preview(snaps, flt)
 
     async def async_export(self, target: str = "hamh") -> dict[str, Any]:
         """Export HAMH JSON, Matterbridge JSON, or HA google_assistant YAML config."""
         cfg = await self.async_load()
         flt = BridgeFilter.from_mapping(cfg.get("filter"))
-        snaps = _collect_ha_entities(self.hass)
+        snaps = _collect_ha_entities(self.hass, flt)
         preview = build_filter_preview(snaps, flt)
         res = build_export_config(
             target,
@@ -720,9 +762,17 @@ class MatterBridgeManager:
 
 
 def matter_bridge_manager(hass: HomeAssistant, entry: Any = None) -> MatterBridgeManager:
-    """Return a :class:`MatterBridgeManager` bound to *hass* (and optional *entry*)."""
+    """Return a cached :class:`MatterBridgeManager` bound to *hass* (and optional *entry*)."""
     eid = str(getattr(entry, "entry_id", DOMAIN) or DOMAIN)
-    return MatterBridgeManager(hass, eid)
+    data = getattr(hass, "data", None)
+    if not isinstance(data, dict):
+        return MatterBridgeManager(hass, eid)
+    managers = data.setdefault(DOMAIN, {}).setdefault("_matter_bridge_managers", {})
+    mgr = managers.get(eid)
+    if mgr is None or mgr.hass is not hass:
+        mgr = MatterBridgeManager(hass, eid)
+        managers[eid] = mgr
+    return mgr
 
 
 async def async_quick_setup(

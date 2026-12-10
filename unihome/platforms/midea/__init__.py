@@ -6,7 +6,12 @@ from typing import Any
 
 from unihome.core.bus import EventBus
 from unihome.core.types import TransportKind
-from unihome.platforms._lan_common import extract_spec_loader, normalize_lan_platform_options
+from unihome.platforms._lan_common import (
+    extract_spec_loader,
+    make_platform_getattr,
+    normalize_lan_device_entry,
+    normalize_lan_platform_options,
+)
 from unihome.platforms.base import (
     DeviceCatalog,
     DeviceModel,
@@ -63,6 +68,8 @@ __all__ = [
     "probe_midea_lan",
 ]
 
+_DEFAULT_PORT = 6444
+
 _PASSTHROUGH_KEYS = (
     "device_id",
     "device_type",
@@ -96,6 +103,8 @@ def _parse_device_type(raw: Any) -> int:
 class MideaUdpDiscovery:
     """Active UDP port 6445 / 20086 discovery for Midea appliances."""
 
+    __slots__ = ()
+
     name = "udp"
     active = True
 
@@ -103,6 +112,8 @@ class MideaUdpDiscovery:
         from .client import async_discover_midea
         from .converter import make_did, model_for_device_type
 
+        if not ctx.allow_active:
+            return []
         hosts = [str(h.get("host") or "").strip() for h in ctx.hosts if h.get("host")]
         found = await async_discover_midea(hosts=hosts, timeout=ctx.timeout)
         return [
@@ -124,15 +135,17 @@ class MideaUdpDiscovery:
 class MideaPlatform(Platform):
     """UniHome platform plugin for Midea LAN-direct appliances."""
 
+    __slots__ = ("_ac_converter", "_catalog", "_cc_converter", "_discovery", "_specs")
+
     name = "midea"
     title = "Midea"
     version = "1"
 
     def __init__(self) -> None:
-        from .converter import MODEL_AC, MODEL_CC, MideaAcConverter, MideaCcConverter
+        from .converter import CONVERTER_AC, CONVERTER_CC, MODEL_AC, MODEL_CC
 
-        self._ac_converter = MideaAcConverter()
-        self._cc_converter = MideaCcConverter()
+        self._ac_converter = CONVERTER_AC
+        self._cc_converter = CONVERTER_CC
         self._specs = (
             TransportSpec(
                 "lan",
@@ -226,21 +239,11 @@ class MideaPlatform(Platform):
 
 
 def _normalize_device_entry(raw: Mapping[str, Any]) -> dict[str, Any] | None:
-    from . import security as S
-
-    if raw.get("enabled") is False:
-        return None
-    host = str(raw.get("host") or "").strip()
-    if not host:
-        return None
-    entry: dict[str, Any] = {
-        "host": host,
-        "port": int(raw.get("port") or S.DEFAULT_PORT),
-    }
-    for k in _PASSTHROUGH_KEYS:
-        if k in raw and raw[k] not in (None, ""):
-            entry[k] = raw[k]
-    return entry
+    return normalize_lan_device_entry(
+        raw,
+        default_port=_DEFAULT_PORT,
+        passthrough_keys=_PASSTHROUGH_KEYS,
+    )
 
 
 def entry_platform_options(options: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -248,30 +251,11 @@ def entry_platform_options(options: Mapping[str, Any]) -> dict[str, Any] | None:
     return normalize_lan_platform_options(options, "midea", _normalize_device_entry)
 
 
-def __getattr__(name: str) -> Any:
-    if name == "platform":
-        val = MideaPlatform()
-        globals()["platform"] = val
-        return val
-    target = _EXPORTS.get(name)
-    if target is None:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    sub = target[0]
-    if sub == ".client":
-        from . import client as mod
-    elif sub == ".converter":
-        from . import converter as mod
-    elif sub == ".protocol":
-        from . import protocol as mod
-    elif sub == ".security":
-        from . import security as mod
-    elif sub == ".transport":
-        from . import transport as mod
-    else:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    val = getattr(mod, target[1])
-    globals()[name] = val
-    return val
+def _platform_cls() -> type[Platform]:
+    return MideaPlatform
+
+
+__getattr__ = make_platform_getattr(__name__, globals(), _EXPORTS, _platform_cls)
 
 
 def __dir__() -> list[str]:

@@ -139,7 +139,7 @@ class AsyncMqttClient:
             raise ConnectionError(f"MQTT CONNECT refused (rc={exc.rc})") from None
         except _n.MqttError as exc:
             raise MqttProtocolError(str(exc)) from exc
-        _LOG.info("MQTT connected to %s:%s", self.host, self.port)
+        _LOG.debug("MQTT connected to %s:%s", self.host, self.port)
 
     async def subscribe(self, topics: list[str]) -> None:
         await self._s.subscribe([(t, 0) for t in topics])
@@ -167,7 +167,7 @@ class AsyncMqttClient:
                 _LOG.exception("MQTT on_ping callback failed")
 
     def _lost(self, exc: BaseException | None) -> None:
-        _LOG.warning("MQTT reader loop ended: %s", type(exc).__name__ if exc else "connection closed")
+        _LOG.debug("MQTT reader loop ended: %s", type(exc).__name__ if exc else "connection closed")
         cb = self._close_cb
         if cb is not None:
             try:

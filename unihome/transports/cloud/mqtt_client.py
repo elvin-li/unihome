@@ -104,6 +104,7 @@ class MqttClient(_n.MqttClient):
             **kwargs,
         )
         self._tasks: set[asyncio.Task] = set()
+        self._cb_async_cache: tuple[Any, bool] | None = None
 
     # Expose backoff configuration properties on the client.
     @property
@@ -154,8 +155,14 @@ class MqttClient(_n.MqttClient):
         cb = self.on_message
         if cb is None:
             return
+        cache = self._cb_async_cache
+        if cache is None or cache[0] is not cb:
+            is_async = inspect.iscoroutinefunction(cb)
+            self._cb_async_cache = (cb, is_async)
+        else:
+            is_async = cache[1]
         try:
-            if inspect.iscoroutinefunction(cb):
+            if is_async:
                 t = asyncio.create_task(cb(msg.topic, msg.payload, msg.qos, msg.retain))
                 self._tasks.add(t)
                 t.add_done_callback(self._on_deliver_done)

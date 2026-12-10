@@ -9,6 +9,7 @@ from unihome.platforms._lan_common import (
     light_spec_doc,
     norm_mac_colon,
     norm_mac_compact,
+    props_map_to_values,
 )
 
 from . import protocol as P
@@ -23,14 +24,20 @@ BRIGHTNESS = (2, 2)
 COLOR_TEMP = (2, 3)
 COLOR = (2, 4)
 
-SPEC_DOC: dict[str, Any] = light_spec_doc(
-    urn=URN,
-    vendor_tag=VENDOR_TAG,
-    description="Yeelight Wi-Fi Light",
-    has_brightness=True,
-    ct_range=(1700, 6500, 1),
-    has_rgb=True,
-)
+def get_spec_doc() -> dict[str, Any]:
+    """Lazily build and cache the Yeelight Wi-Fi Light ``SPEC_DOC``."""
+    doc = globals().get("SPEC_DOC")
+    if doc is None:
+        doc = light_spec_doc(
+            urn=URN,
+            vendor_tag=VENDOR_TAG,
+            description="Yeelight Wi-Fi Light",
+            has_brightness=True,
+            ct_range=(1700, 6500, 1),
+            has_rgb=True,
+        )
+        globals()["SPEC_DOC"] = doc
+    return doc
 
 
 def make_did(identifier: str) -> str:
@@ -154,21 +161,28 @@ class YeelightConverter:
 
     name = "yeelight_lan"
 
+    def decode_map(
+        self,
+        payload: Any,
+        *,
+        device: DeviceInfo | None = None,
+    ) -> dict[tuple[int, int], Any]:
+        del device
+        if not isinstance(payload, Mapping):
+            return {}
+        return decode_payload(payload)
+
     def decode(
         self,
         payload: Any,
         *,
         device: DeviceInfo | None = None,
     ) -> tuple[list[PropValue], list[Event]]:
-        if not isinstance(payload, Mapping):
+        props = self.decode_map(payload, device=device)
+        if not props:
             return [], []
         did = device.did if device is not None else make_did(str(payload.get("id") or "unknown"))
-        props = decode_payload(payload)
-        out = [
-            PropValue(PropKey(did, siid, piid), val, source=TransportKind.MIIO_LAN)
-            for (siid, piid), val in props.items()
-        ]
-        return out, []
+        return props_map_to_values(did, props, source=TransportKind.MIIO_LAN), []
 
     def encode_set(
         self,
@@ -190,3 +204,16 @@ class YeelightConverter:
         device: DeviceInfo | None = None,
     ) -> tuple[str, ...]:
         return P.DEFAULT_PROPS
+
+
+CONVERTER = YeelightConverter()
+
+
+def __getattr__(name: str) -> Any:
+    if name == "SPEC_DOC":
+        return get_spec_doc()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | {"SPEC_DOC"})

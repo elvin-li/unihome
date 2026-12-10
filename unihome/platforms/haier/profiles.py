@@ -4,10 +4,16 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+import functools
 import re
 from typing import Any
 
 from unihome.core.values import safe_bool, safe_float
+
+
+_SLUG_RE = re.compile(r"[^a-z0-9]+")
+_CAMEL_SPLIT_RE = re.compile(r"([a-z0-9])([A-Z])")
+_NON_ALNUM_US_RE = re.compile(r"[^a-zA-Z0-9]+")
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,6 +52,11 @@ _CATEGORY_MIOT: dict[str, tuple[str, str, str, str]] = {
 }
 
 
+_SLUG_RE = re.compile(r"[^a-z0-9]+")
+_CAMEL_SPLIT_RE = re.compile(r"([a-z0-9])([A-Z])")
+_NON_ALNUM_US_RE = re.compile(r"[^a-zA-Z0-9]+")
+
+
 @dataclass(frozen=True, slots=True)
 class HaierProfile:
     """Attribute and action map for a Haier LAN + cloud appliance model."""
@@ -58,7 +69,7 @@ class HaierProfile:
 
     @property
     def slug(self) -> str:
-        return re.sub(r"[^a-z0-9]+", "-", self.model.lower()).strip("-") or "generic"
+        return _SLUG_RE.sub("-", self.model.lower()).strip("-") or "generic"
 
     @property
     def urn(self) -> str:
@@ -307,6 +318,7 @@ LHPA200_PROFILE = HaierProfile(
 HAIER_PROFILES: dict[str, HaierProfile] = {
     LHPA200_PROFILE.model: LHPA200_PROFILE,
 }
+_MAX_PROFILE_CACHE = 64
 _FALLBACK_PROFILES: dict[str, HaierProfile] = {}
 _BY_CLOUD_CACHE: dict[int, tuple[HaierProfile, dict[str, tuple[HaierAttrSpec, ...]]]] = {}
 
@@ -322,10 +334,26 @@ def cloud_attr_index(profile: HaierProfile) -> dict[str, tuple[HaierAttrSpec, ..
         if attr.cloud_key:
             grouped.setdefault(attr.cloud_key, []).append(attr)
     index = {k: tuple(v) for k, v in grouped.items()}
-    if len(_BY_CLOUD_CACHE) > 256:
-        _BY_CLOUD_CACHE.clear()
+    if len(_BY_CLOUD_CACHE) >= _MAX_PROFILE_CACHE:
+        _BY_CLOUD_CACHE.pop(next(iter(_BY_CLOUD_CACHE)))
     _BY_CLOUD_CACHE[pid] = (profile, index)
     return index
+
+
+@functools.lru_cache(maxsize=64)
+def profile_key_index(profile: HaierProfile) -> dict[str, tuple[int, HaierAttrSpec]]:
+    """Return cached ``attr_key -> (1-based piid, HaierAttrSpec)`` index for *profile*."""
+    return {attr.key: (idx, attr) for idx, attr in enumerate(profile.attrs, 1)}
+
+
+@functools.lru_cache(maxsize=256)
+def _value_map_tables(
+    value_map: tuple[tuple[str, str], ...],
+) -> tuple[dict[str, str], dict[str, str], bool, bool]:
+    vmap = dict(value_map)
+    rev = {lbl: code for code, lbl in value_map}
+    lower_keys = {k.lower() for k in vmap}
+    return vmap, rev, {"true", "false"} <= lower_keys, {"true", "false"} == lower_keys
 
 _MODEL_WASHER_RE = re.compile(
     r"(?:^|[\s_-])(?:xqg|xqb|eg\d|eb\d|hd\d|hb\d|hbd|g100|b100|c1\s*hd|c1\s*hb|c8\b|c9\b|mate)"
@@ -484,7 +512,12 @@ def is_lhpa200_digital_model(
 def register_profile(profile: HaierProfile) -> HaierProfile:
     """Register *profile* in :data:`HAIER_PROFILES` for model lookup."""
     if profile.model and profile.model != LHPA200_PROFILE.model:
-        _FALLBACK_PROFILES.pop(profile.model, None)
+        old_fb = _FALLBACK_PROFILES.pop(profile.model, None)
+        if old_fb is not None:
+            _BY_CLOUD_CACHE.pop(id(old_fb), None)
+        old_reg = HAIER_PROFILES.get(profile.model)
+        if old_reg is not None and old_reg is not profile:
+            _BY_CLOUD_CACHE.pop(id(old_reg), None)
         HAIER_PROFILES[profile.model] = profile
     return profile
 
@@ -500,10 +533,10 @@ def decode_cloud_value(spec: HaierAttrSpec, raw: Any) -> Any:
         sraw = str(raw).strip()
         if spec.cloud_key == "heatingMode" and sraw == "0" and spec.options:
             return "整胆加热" if "整胆加热" in spec.options else spec.options[0]
-        vmap = dict(spec.value_map)
+        vmap, _rev, has_bool, _exact_bool = _value_map_tables(spec.value_map)
         if sraw in vmap:
             return vmap[sraw]
-        if {"true", "false"} <= {k.lower() for k in vmap}:
+        if has_bool:
             b = safe_bool(raw)
             if b is not None:
                 return vmap.get("true" if b else "false", sraw)
@@ -527,9 +560,9 @@ def encode_cloud_value(spec: HaierAttrSpec, value: Any) -> Any:
                 return True
             if low in ("heat_pump", "normal", "eco", "smart", "0", "false"):
                 return False
-        rev = {lbl: code for code, lbl in spec.value_map}
+        _vmap, rev, _has_bool, exact_bool = _value_map_tables(spec.value_map)
         mapped = rev.get(sval, sval)
-        if {"true", "false"} == {k.lower() for k, _ in spec.value_map}:
+        if exact_bool:
             b = safe_bool(mapped)
             if b is not None:
                 return b
@@ -546,8 +579,8 @@ def encode_cloud_value(spec: HaierAttrSpec, value: Any) -> Any:
 
 
 def _camel_to_snake(name: str) -> str:
-    s1 = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", str(name or "").strip())
-    return re.sub(r"[^a-zA-Z0-9]+", "_", s1).strip("_").lower()
+    s1 = _CAMEL_SPLIT_RE.sub(r"\1_\2", str(name or "").strip())
+    return _NON_ALNUM_US_RE.sub("_", s1).strip("_").lower()
 
 
 def _detect_category(names: set[str], model: str, title: str) -> str:
@@ -784,7 +817,6 @@ def profile_from_digital_model(
                     not writable
                     and readable
                     and len(pairs) > 1
-                    and (category in ("washer", "dryer", "dishwasher") or ckey in _PROGRAM_SELECT_CLOUD_KEYS)
                     and ckey in _PROGRAM_SELECT_CLOUD_KEYS
                 ):
                     sel_key = f"{key}_sel"
@@ -862,6 +894,8 @@ def profile_for(model: str) -> HaierProfile:
     fb = _FALLBACK_PROFILES.get(m)
     if fb is None:
         fb = fallback_profile_for_model(m)
+        if len(_FALLBACK_PROFILES) >= _MAX_PROFILE_CACHE:
+            _FALLBACK_PROFILES.pop(next(iter(_FALLBACK_PROFILES)))
         _FALLBACK_PROFILES[m] = fb
     return fb
 

@@ -78,13 +78,7 @@ class CircuitBreaker:
     def acquire(self) -> bool:
         """True if a request may use this path now. Must be paired with
         record_success / record_failure / release."""
-        st = self.state
-        if st is BreakerState.CLOSED:
-            return True
-        if st is BreakerState.HALF_OPEN and not self._probe_in_flight:
-            self._probe_in_flight = True
-            return True
-        return False
+        return self.acquire_slot()[0]
 
     def acquire_slot(self) -> tuple[bool, bool]:
         """Acquire a request slot, returning ``(acquired, is_probe)``."""

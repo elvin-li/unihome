@@ -38,6 +38,8 @@ class AqaraCloudApi(Protocol):
 class UnconfiguredAqaraCloud:
     """Placeholder until a real Aqara cloud client exists."""
 
+    __slots__ = ()
+
     async def list_devices(self) -> list[dict[str, Any]]:
         raise NotSupported("aqara cloud not configured")
 

@@ -20,6 +20,7 @@ Protocol summary:
 from __future__ import annotations
 
 import random
+import secrets
 import struct
 from dataclasses import dataclass
 from typing import Any
@@ -51,7 +52,7 @@ _ZERO4 = b"\x00" * 4
 
 
 def new_subscriber_id() -> int:
-    return random.SystemRandom().getrandbits(64)
+    return secrets.randbits(64)
 
 
 def subscriber_id(client_id: object = None) -> int:
@@ -138,7 +139,7 @@ def parse_uplink(did: str, msg: dict, kind: TransportKind) -> tuple[list[PropVal
     props: list[PropValue] = []
     events: list[Event] = []
     if method == M_PROPS and isinstance(params, (list, dict)):
-        items = [params] if isinstance(params, dict) else params
+        items = (params,) if isinstance(params, dict) else params
         for p in items:
             if not isinstance(p, dict) or "siid" not in p or "piid" not in p or "value" not in p:
                 continue

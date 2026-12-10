@@ -8,9 +8,13 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from unihome.platforms._lan_common import build_discovery_targets, norm_mac_compact
+from unihome.platforms._lan_common import (
+    SingleWaiterDatagramProtocol,
+    norm_mac_compact,
+    udp_broadcast_collect,
+)
 
-from .cipher import GreeCipher, create_cipher
+from .cipher import _DEFAULT_V1, _DEFAULT_V2, GreeCipher, create_cipher
 from .converter import decode_status_with_state
 from .protocol import (
     ALL_PROBE_COLS,
@@ -52,37 +56,6 @@ class GreeConfig:
     confirm_delay: float = 0.4
 
 
-class _DiscoveryProtocol(asyncio.DatagramProtocol):
-    def __init__(self) -> None:
-        self.replies: list[tuple[bytes, tuple[str, int]]] = []
-
-    def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
-        self.replies.append((data, addr))
-
-
-class _ClientUdpProtocol(asyncio.DatagramProtocol):
-    __slots__ = ("waiter",)
-
-    def __init__(self) -> None:
-        self.waiter: asyncio.Future[bytes] | None = None
-
-    def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
-        del addr
-        waiter = self.waiter
-        if waiter is not None and not waiter.done():
-            waiter.set_result(data)
-
-    def error_received(self, exc: Exception) -> None:
-        waiter = self.waiter
-        if waiter is not None and not waiter.done():
-            waiter.set_exception(exc)
-
-    def connection_lost(self, exc: Exception | None) -> None:
-        waiter = self.waiter
-        if waiter is not None and not waiter.done():
-            waiter.set_exception(exc or ConnectionError("Gree UDP socket closed"))
-
-
 async def async_discover_gree(
     hosts: Iterable[str] = (),
     timeout: float = 1.6,
@@ -90,25 +63,15 @@ async def async_discover_gree(
     port: int = DEFAULT_PORT,
 ) -> list[GreeDeviceDiscovery]:
     """Send plaintext ``{"t":"scan"}`` datagrams and return discovered Gree devices."""
-    loop = asyncio.get_running_loop()
-    targets = build_discovery_targets(hosts)
-    proto = _DiscoveryProtocol()
-    transport, _ = await loop.create_datagram_endpoint(
-        lambda: proto,
-        local_addr=("0.0.0.0", 0),
-        allow_broadcast=True,
+    replies = await udp_broadcast_collect(
+        (build_scan_packet(),),
+        port=int(port),
+        hosts=hosts,
+        timeout=timeout,
     )
-    try:
-        scan_pkt = build_scan_packet()
-        for target in targets:
-            with contextlib.suppress(OSError):
-                transport.sendto(scan_pkt, (target, int(port)))
-        await asyncio.sleep(max(0.05, float(timeout)))
-    finally:
-        transport.close()
 
     by_mac: dict[str, GreeDeviceDiscovery] = {}
-    for raw, addr in proto.replies:
+    for raw, addr in replies:
         try:
             dev = parse_scan_response(raw, host=addr[0], port=addr[1])
         except (ValueError, KeyError, TypeError):
@@ -155,7 +118,7 @@ async def probe_gree_lan(
     if not host_clean:
         return _probe_error("", port_i, "missing host")
     loop = asyncio.get_running_loop()
-    proto = _ClientUdpProtocol()
+    proto = SingleWaiterDatagramProtocol()
     transport: asyncio.DatagramTransport | None = None
     t0 = time.monotonic()
     try:
@@ -164,7 +127,7 @@ async def probe_gree_lan(
             timeout=max(0.1, float(timeout)),
         )
         waiter = loop.create_future()
-        proto.waiter = waiter
+        proto.set_waiter(waiter)
         transport.sendto(build_scan_packet())
         raw = await asyncio.wait_for(waiter, timeout=max(0.1, float(timeout)))
         rtt_ms = round((time.monotonic() - t0) * 1000.0, 2)
@@ -238,13 +201,13 @@ class GreeLanClient:
 
         self._lock = asyncio.Lock()
         self._transport: asyncio.DatagramTransport | None = None
-        self._proto: _ClientUdpProtocol | None = None
+        self._proto: SingleWaiterDatagramProtocol | None = None
 
-    async def _ensure_endpoint(self) -> tuple[asyncio.DatagramTransport, _ClientUdpProtocol]:
+    async def _ensure_endpoint(self) -> tuple[asyncio.DatagramTransport, SingleWaiterDatagramProtocol]:
         if self._transport is not None and not self._transport.is_closing() and self._proto is not None:
             return self._transport, self._proto
         loop = asyncio.get_running_loop()
-        proto = _ClientUdpProtocol()
+        proto = SingleWaiterDatagramProtocol()
         transport, _ = await asyncio.wait_for(
             loop.create_datagram_endpoint(
                 lambda: proto,
@@ -260,8 +223,8 @@ class GreeLanClient:
         transport, self._transport = self._transport, None
         proto, self._proto = self._proto, None
         self.bound = False
-        if proto is not None and proto.waiter is not None and not proto.waiter.done():
-            proto.waiter.cancel()
+        if proto is not None and proto._waiter is not None and not proto._waiter.done():
+            proto._waiter.cancel()
         if transport is not None:
             transport.close()
 
@@ -279,7 +242,7 @@ class GreeLanClient:
             loop = asyncio.get_running_loop()
             deadline = time.monotonic() + eff_timeout
             waiter = loop.create_future()
-            proto.waiter = waiter
+            proto.set_waiter(waiter)
             transport.sendto(packet)
             try:
                 while True:
@@ -293,18 +256,18 @@ class GreeLanClient:
                         if time.monotonic() >= deadline:
                             raise
                         waiter = loop.create_future()
-                        proto.waiter = waiter
+                        proto.set_waiter(waiter)
                         continue
                     if expect_types is not None and inner.get("t") not in expect_types:
                         if time.monotonic() >= deadline:
                             raise TimeoutError(f"Gree reply {expect_types} timed out")
                         waiter = loop.create_future()
-                        proto.waiter = waiter
+                        proto.set_waiter(waiter)
                         continue
                     return outer, inner, detected_ver
             finally:
-                if proto.waiter is waiter:
-                    proto.waiter = None
+                if proto._waiter is waiter:
+                    proto.set_waiter(None)
 
     async def scan(self) -> GreeDeviceDiscovery:
         """Send unicast ``scan`` to ``cfg.host`` and update device identity & cipher version."""
@@ -345,7 +308,7 @@ class GreeLanClient:
         if not self.mac or self.cipher_ver is None:
             await self.scan()
         ver = self.cipher_ver if self.cipher_ver in (1, 2) else 1
-        generic = create_cipher(ver)
+        generic = _DEFAULT_V2 if ver == 2 else _DEFAULT_V1
         pkt = build_bind_packet(self.mac, generic)
         _outer, inner, _ = await self._exchange(pkt, cipher=generic, expect_types={"bindok"})
         bound_mac, session_key = parse_bind_response(inner)

@@ -50,8 +50,8 @@ class WizTransport(BaseLanPlatformTransport):
             poll_interval=first.poll_interval if first is not None else 4.0,
             clock=clock,
         )
-        self._converter = C.WizConverter()
-        self._register_spec(C.URN, C.SPEC_DOC, C.MODEL)
+        self._converter = C.CONVERTER
+        self._register_spec(C.URN, C.get_spec_doc, C.MODEL)
         for cfg in cfg_list:
             client = WizLanClient(cfg, create_datagram_endpoint=create_datagram_endpoint)
             did = C.make_did(cfg.device_id or cfg.mac or cfg.host)
@@ -63,10 +63,6 @@ class WizTransport(BaseLanPlatformTransport):
                 name=cfg.name,
             )
             self._register_device(info, meta={"client": client, "config": cfg})
-
-    async def start(self) -> None:
-        self._register_spec(C.URN, C.SPEC_DOC, C.MODEL)
-        await super().start()
 
     async def stop(self) -> None:
         await super().stop()
@@ -94,8 +90,7 @@ class WizTransport(BaseLanPlatformTransport):
         if client.fw_version:
             dev.info.extra["fw_version"] = client.fw_version
 
-        prop_values, _events = self._converter.decode(pilot, device=dev.info)
-        reported = {(pv.key.siid, pv.key.piid): pv.value for pv in prop_values}
+        reported = self._converter.decode_map(pilot, device=dev.info)
         self._apply_reported(dev, reported)
 
     async def _write_props(

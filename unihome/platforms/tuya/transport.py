@@ -28,7 +28,7 @@ class TuyaTransport(BaseLanPlatformTransport):
         *,
         spec_loader: Any = None,
         confirm_window: float = 6.0,
-        poll_interval: float = 15.0,
+        poll_interval: float = 60.0,
         clock: Callable[[], float] = time.monotonic,
         open_connection: Callable[..., Any] | None = None,
     ) -> None:
@@ -49,8 +49,8 @@ class TuyaTransport(BaseLanPlatformTransport):
         self._clients: dict[str, TuyaLanClient] = {}
         for cfg in cfg_list:
             model = C.normalize_model(cfg.model)
-            urn, spec_doc = C.spec_for_model(model)
-            self._register_spec(urn, spec_doc, model)
+            urn, spec_factory = C.spec_factory_for_model(model)
+            self._register_spec(urn, spec_factory, model)
             info = C.device_info(
                 cfg.device_id,
                 model=model,
@@ -99,14 +99,32 @@ class TuyaTransport(BaseLanPlatformTransport):
                 return_exceptions=True,
             )
 
+    async def _poll_one(
+        self,
+        dev: ManagedLanDevice,
+        sem: asyncio.Semaphore | None = None,
+        *,
+        force: bool = False,
+    ) -> None:
+        if not self._started:
+            return
+        if not force and dev.next_poll_at > self._clock():
+            return
+        client = self._clients.get(dev.info.did)
+        if client is not None and not client.connected and dev.online is False:
+            dev.fail_streak += 1
+            base = max(0.5, self._poll_interval)
+            cap = max(base * 6.0, self._max_idle_poll, min(120.0, base * 30.0))
+            dev.next_poll_at = self._clock() + min(base * (2 ** min(dev.fail_streak - 1, 5)), cap)
+            return
+        await super()._poll_one(dev, sem, force=force)
+
     async def _poll_device(self, dev: ManagedLanDevice) -> None:
         client = self._clients.get(dev.info.did)
         if client is None:
             raise TransportError(f"tuya: missing client for {dev.info.did}")
         if not client.connected:
-            ready = await client.wait_ready(min(1.0, client.cfg.connect_timeout))
-            if not ready:
-                raise ConnectionError(f"tuya: {dev.info.did} not connected")
+            raise ConnectionError(f"tuya: {dev.info.did} not connected")
         dps = await client.dp_query()
         self._apply_dps(dev, dps)
 
@@ -140,8 +158,7 @@ class TuyaTransport(BaseLanPlatformTransport):
             record_connected(self.health, clock=self._clock)
             return
         conv = C.converter_for_model(dev.info.model)
-        pvs, _events = conv.decode(dps, device=dev.info)
-        props = {(pv.key.siid, pv.key.piid): pv.value for pv in pvs}
+        props = conv.decode_map(dps, device=dev.info)
         if props:
             self._apply_reported(dev, props)
         else:
@@ -158,8 +175,9 @@ class TuyaTransport(BaseLanPlatformTransport):
             return
         if not self._started:
             return
+        was_offline = dev.online is False
         self._set_online(dev, False)
-        if error:
+        if error and not was_offline:
             any_up = any(c.connected for c in self._clients.values())
             self._record_error(error, disconnect=not any_up)
 

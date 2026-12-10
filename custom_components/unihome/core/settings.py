@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 from ..const import (
@@ -51,11 +52,31 @@ def _all(base: dict[str, str], ident: str, other_langs: dict[str, dict[str, str]
 
 
 _SCHEMA_CACHE: list[dict[str, Any]] | None = None
-_SCHEMA_KEYS_CACHE: frozenset[str] | None = None
-_ACCEPTED_KEYS_CACHE: frozenset[str] | None = None
 
 ZH_PORT, ZH_GW = 0, 0             # 0 = protocol default (UDP 43708 / TCP 9999), gw 0 on B17
 ZH_TRANSPORTS = ("udp", "tcp")
+
+SECRET_KEYS = ("ble_bindkeys",)
+MAX_AI_KEY = 256
+# flat key -> options["ai"] field
+AI_FIELDS = {"ai_enabled": "enabled", "ai_base_url": "base_url", "ai_api_key": "api_key",
+             "ai_model": "model", "ai_actions_enabled": "actions_enabled",
+             "ai_steward": "steward", "ai_steward_interval": "steward_interval_s",
+             "ai_protocol": "protocol", "ai_temperature": "temperature",
+             "ai_max_tokens": "max_tokens", "ai_history_turns": "history_turns",
+             "ai_strip_emoji": "strip_emoji"}
+MAX_AQARA_HOSTS = 16
+# flat key -> options["zhonghong"] field
+ZH_FIELDS = {"zhonghong_enabled": "enabled", "zhonghong_host": "host",
+             "zhonghong_transport": "transport", "zhonghong_port": "port",
+             "zhonghong_gateway_addr": "gateway_addr"}
+PANEL_TAB_FIELDS: dict[str, str] = {
+    "hide_energy_tab": "energy",
+    "hide_ecosystems_tab": "ecosystems",
+    "hide_migrate_tab": "migrate",
+    "hide_ai_tab": "ai",
+}
+MAX_AQARA_PASSWORD = 64
 
 # flat key -> transport kind for the auto/on/off switches
 TRANSPORT_FIELDS: dict[str, str] = {
@@ -104,8 +125,33 @@ _ROUTER_LABELS: dict[str, tuple[dict[str, str], dict[str, str]]] = {
 }
 
 
+_SCHEMA_KEYS_CACHE: frozenset[str] = frozenset({
+    *TRANSPORT_FIELDS,
+    "xiaomihub_host",
+    "xiaomihub_port",
+    "aqara_enabled",
+    "aqara_hosts",
+    "aqara_lan_password",
+    "poll_interval",
+    "poll_only_if_no_local",
+    "cloud_region",
+    "ble_local_radio",
+    "ble_auto_discover_join",
+    "auto_assign_ble_mesh_room",
+    "ble_mesh_reset_self_heal",
+    *ROUTER_FIELDS,
+    "hide_non_standard",
+    "auto_enable_switch_flex_mode",
+    "log_level",
+    *PANEL_TAB_FIELDS,
+    *AI_FIELDS,
+    *ZH_FIELDS,
+})
+_ACCEPTED_KEYS_CACHE: frozenset[str] = _SCHEMA_KEYS_CACHE | frozenset(SECRET_KEYS)
+
+
 def _build_schema() -> list[dict[str, Any]]:
-    global _SCHEMA_CACHE, _SCHEMA_KEYS_CACHE, _ACCEPTED_KEYS_CACHE
+    global _SCHEMA_CACHE
     if _SCHEMA_CACHE is not None:
         return _SCHEMA_CACHE
     from unihome.ai.presets import AI_PROTOCOLS
@@ -258,52 +304,25 @@ def _build_schema() -> list[dict[str, Any]]:
                min=0, max=255),
     ]
     _SCHEMA_CACHE = built
-    _SCHEMA_KEYS_CACHE = frozenset(f["key"] for f in built)
-    _ACCEPTED_KEYS_CACHE = _SCHEMA_KEYS_CACHE | frozenset(SECRET_KEYS)
     return built
 
 
 def _accepted_keys() -> frozenset[str]:
-    if _ACCEPTED_KEYS_CACHE is None:
-        _build_schema()
-    assert _ACCEPTED_KEYS_CACHE is not None
     return _ACCEPTED_KEYS_CACHE
 
 
 def __getattr__(name: str) -> Any:
-    if name in ("SCHEMA", "SCHEMA_KEYS", "ACCEPTED_KEYS"):
-        _build_schema()
-        if name == "SCHEMA":
-            return _SCHEMA_CACHE
-        if name == "SCHEMA_KEYS":
-            return _SCHEMA_KEYS_CACHE
+    if name == "SCHEMA":
+        return _build_schema()
+    if name == "SCHEMA_KEYS":
+        return _SCHEMA_KEYS_CACHE
+    if name == "ACCEPTED_KEYS":
         return _ACCEPTED_KEYS_CACHE
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def __dir__() -> list[str]:
     return sorted(set(globals()) | {"SCHEMA", "SCHEMA_KEYS", "ACCEPTED_KEYS"})
-SECRET_KEYS = ("ble_bindkeys",)
-MAX_AI_KEY = 256
-# flat key -> options["ai"] field
-AI_FIELDS = {"ai_enabled": "enabled", "ai_base_url": "base_url", "ai_api_key": "api_key",
-             "ai_model": "model", "ai_actions_enabled": "actions_enabled",
-             "ai_steward": "steward", "ai_steward_interval": "steward_interval_s",
-             "ai_protocol": "protocol", "ai_temperature": "temperature",
-             "ai_max_tokens": "max_tokens", "ai_history_turns": "history_turns",
-             "ai_strip_emoji": "strip_emoji"}
-MAX_AQARA_HOSTS = 16
-# flat key -> options["zhonghong"] field
-ZH_FIELDS = {"zhonghong_enabled": "enabled", "zhonghong_host": "host",
-             "zhonghong_transport": "transport", "zhonghong_port": "port",
-             "zhonghong_gateway_addr": "gateway_addr"}
-PANEL_TAB_FIELDS: dict[str, str] = {
-    "hide_energy_tab": "energy",
-    "hide_ecosystems_tab": "ecosystems",
-    "hide_migrate_tab": "migrate",
-    "hide_ai_tab": "ai",
-}
-MAX_AQARA_PASSWORD = 64
 
 
 def _ai_protocols() -> tuple[str, ...]:
@@ -312,8 +331,27 @@ def _ai_protocols() -> tuple[str, ...]:
     return AI_PROTOCOLS
 
 
-def schema() -> list[dict[str, Any]]:
-    return fast_copy(_build_schema())
+def schema(*, keys: Iterable[str] | None = None, copy: bool = True) -> list[dict[str, Any]]:
+    built = _build_schema()
+    if keys is None:
+        return fast_copy(built) if copy else list(built)
+    wanted = keys if isinstance(keys, (set, frozenset)) else frozenset(keys)
+    rows = [f for f in built if f["key"] in wanted]
+    return fast_copy(rows) if copy else rows
+
+
+def ai_schema() -> list[dict[str, Any]]:
+    """Return deep-copied schema entries for AI settings."""
+    return schema(keys=AI_FIELDS)
+
+
+def clear_schema_cache() -> None:
+    """Drop cached settings schema and materialized label translations."""
+    global _SCHEMA_CACHE
+    _SCHEMA_CACHE = None
+    from .settings_labels import clear_texts_cache
+
+    clear_texts_cache()
 
 
 def flat_options(stored: dict[str, Any] | None) -> dict[str, Any]:
@@ -462,10 +500,10 @@ def _typed(v: Any, typ: str, lo: float | None, hi: float | None, what: str) -> A
     return _float(v, float(lo or 0), float(hi or 0), what)
 
 
-def router_overrides(stored: dict[str, Any] | None) -> dict[str, Any]:
+def router_overrides(stored: Mapping[str, Any] | None) -> dict[str, Any]:
     """Valid ``RouterConfig`` overrides from the stored options (what the stack gets)."""
     raw = (stored or {}).get("router")
-    if not isinstance(raw, dict):
+    if not isinstance(raw, Mapping):
         return {}
     out: dict[str, Any] = {}
     for key, (name, typ, _d, lo, hi) in ROUTER_FIELDS.items():
@@ -513,21 +551,31 @@ def _hosts(v: Any, what: str) -> list[str]:
     return out
 
 
+def _format_mac(mac: str) -> str:
+    m = mac.replace("-", "").replace(":", "").upper()
+    return ":".join(m[i:i + 2] for i in range(0, 12, 2))
+
+
 def norm_mac(mac: Any) -> str:
     if not isinstance(mac, str) or not _MAC.match(mac):
         raise SettingsError("invalid MAC address")
-    m = mac.replace("-", "").replace(":", "").upper()
-    return ":".join(m[i:i + 2] for i in range(0, 12, 2))
+    return _format_mac(mac)
 
 
 def _bindkeys(v: Any, old: dict[str, str]) -> dict[str, str]:
     if not isinstance(v, dict) or len(v) > MAX_BINDKEYS:
         raise SettingsError("ble_bindkeys must be an object of MAC -> key")
-    old_n = {norm_mac(k): val for k, val in (old or {}).items() if isinstance(k, str) and _MAC.match(k)}
+    old_n: dict[str, str] | None = None
     keys: dict[str, str] = {}
     for mac, key in v.items():
         m = norm_mac(mac)
         if key == MASK:
+            if old_n is None:
+                old_n = {
+                    _format_mac(k): val
+                    for k, val in (old or {}).items()
+                    if isinstance(k, str) and _MAC.match(k)
+                }
             if m not in old_n:
                 raise SettingsError("unknown BLE key")
             keys[m] = old_n[m]
@@ -633,3 +681,29 @@ def apply_flat(new: Any, stored: dict[str, Any] | None) -> dict[str, Any]:
     out["transports"] = {kind: {"enabled": (out["transports"].get(kind) or {}).get("enabled")}
                          for kind in TRANSPORT_KINDS}
     return out
+
+
+__all__ = [
+    "AI_FIELDS",
+    "MAX_AI_KEY",
+    "MAX_AQARA_HOSTS",
+    "MAX_AQARA_PASSWORD",
+    "MAX_BINDKEYS",
+    "PANEL_TAB_FIELDS",
+    "ROUTER_FIELDS",
+    "SECRET_KEYS",
+    "SettingsError",
+    "TRANSPORT_FIELDS",
+    "ZH_FIELDS",
+    "ZH_GW",
+    "ZH_PORT",
+    "ZH_TRANSPORTS",
+    "ai_schema",
+    "apply_flat",
+    "clear_schema_cache",
+    "flat_options",
+    "host_ok",
+    "norm_mac",
+    "router_overrides",
+    "schema",
+]

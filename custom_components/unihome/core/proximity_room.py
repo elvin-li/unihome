@@ -72,7 +72,11 @@ def _iter_adapters(rt: Any) -> list[Any]:
     seen: set[int] = set()
 
     def _add(adp: Any) -> None:
-        if adp is not None and id(adp) not in seen and callable(getattr(adp, "proxy_observations", None)):
+        if (
+            adp is not None
+            and id(adp) not in seen
+            and (callable(getattr(adp, "_obs_map_for", None)) or callable(getattr(adp, "proxy_observations", None)))
+        ):
             seen.add(id(adp))
             out.append(adp)
 
@@ -101,31 +105,50 @@ def _router_transports(rt: Any) -> list[tuple[Any, Any]]:
     return []
 
 
-def _collect_proxy_rssi(rt: Any, mac: str, did: str, *, max_age_s: float = 600.0) -> dict[str, float]:
-    """Return ``{proxy_key: rssi}`` combining BleAdapter EWMA observations and 0x1828 Mesh candidates."""
-    scores: dict[str, float] = {}
-    cutoff = time.monotonic() - max_age_s
-    keys = [k for k in (mac, did) if k]
-    for adp in _iter_adapters(rt):
-        for k in keys:
-            obs_map = adp.proxy_observations(k) or {}
+def _get_obs_map(adp: Any, key: str) -> Mapping[str, Any] | None:
+    obs_fn = getattr(adp, "_obs_map_for", None)
+    if callable(obs_fn):
+        return obs_fn(key)
+    pub_fn = getattr(adp, "proxy_observations", None)
+    return pub_fn(key) if callable(pub_fn) else None
+
+
+def _accumulate_adapter_scores(
+    adapters: list[Any],
+    mac: str,
+    did: str,
+    cutoff: float,
+    scores: dict[str, float],
+) -> None:
+    for adp in adapters:
+        for k in (mac, did):
+            if not k:
+                continue
+            obs_map = _get_obs_map(adp, k)
+            if not obs_map:
+                continue
             for node_id, obs in obs_map.items():
-                if not node_id:
-                    continue
-                if getattr(obs, "last_seen", 0.0) < cutoff:
+                if not node_id or getattr(obs, "last_seen", 0.0) < cutoff:
                     continue
                 rssi = float(getattr(obs, "rssi_ewma", getattr(obs, "last_rssi", -75.0)))
                 if node_id not in scores or rssi > scores[node_id]:
                     scores[node_id] = rssi
+
+
+def _collect_proxy_rssi(rt: Any, mac: str, did: str, *, max_age_s: float = 600.0) -> dict[str, float]:
+    """Return ``{proxy_key: rssi}`` combining BleAdapter EWMA observations and 0x1828 Mesh candidates."""
+    scores: dict[str, float] = {}
+    cutoff = time.monotonic() - max_age_s
+    _accumulate_adapter_scores(_iter_adapters(rt), mac, did, cutoff, scores)
 
     norm_mac = _util.norm_mac_colon(mac)
     pool = getattr(rt, "mesh_pool", None)
     cands = getattr(pool, "_candidates", None) if pool is not None else None
     if norm_mac and isinstance(cands, Mapping):
         for (pkey, bmac), cand in cands.items():
-            if not pkey or _util.norm_mac_colon(str(bmac)) != norm_mac:
+            if not pkey or getattr(cand, "last_seen", 0.0) < cutoff:
                 continue
-            if getattr(cand, "last_seen", 0.0) < cutoff:
+            if _util.norm_mac_colon(str(bmac)) != norm_mac:
                 continue
             rssi = float(getattr(cand, "ema_rssi", None) or getattr(cand, "rssi", -75.0))
             if pkey not in scores or rssi > scores[pkey]:
@@ -189,16 +212,40 @@ def _esphome_proxy_room(rt: Any, proxy_key: str, dev_reg: Any, area_reg: Any) ->
                 want_hosts.add(s)
                 want_names.add(s)
 
+    flat_mac = want_mac.replace(":", "").lower() if want_mac else ""
     if want_mac:
-        flat = want_mac.replace(":", "").lower()
-        for ident in ((DOMAIN, f"esphome_{flat}"), (DOMAIN, f"esphome_{want_mac.lower()}")):
-            fn = getattr(dev_reg, "async_get_device", None)
-            if callable(fn):
-                d = fn(identifiers={ident})
+        idents = {
+            (DOMAIN, f"esphome:{want_mac.upper()}"),
+            (DOMAIN, f"esphome_{flat_mac}"),
+            (DOMAIN, f"esphome_{want_mac.lower()}"),
+            ("esphome", flat_mac),
+        }
+        conns = {("mac", want_mac.lower())}
+        get_devs = getattr(dev_reg, "async_get_devices", None)
+        if callable(get_devs):
+            for d in get_devs(identifiers=idents):
                 if r := _ha_device_room(dev_reg, area_reg, d):
                     return r
+            for d in get_devs(connections=conns):
+                if r := _ha_device_room(dev_reg, area_reg, d):
+                    return r
+        else:
+            fn = getattr(dev_reg, "async_get_device", None)
+            if callable(fn):
+                for ident in (
+                    (DOMAIN, f"esphome:{want_mac.upper()}"),
+                    (DOMAIN, f"esphome_{flat_mac}"),
+                    (DOMAIN, f"esphome_{want_mac.lower()}"),
+                    ("esphome", flat_mac),
+                ):
+                    d = fn(identifiers={ident})
+                    if r := _ha_device_room(dev_reg, area_reg, d):
+                        return r
 
+    want_names_norm = {n.replace("-", "_") for n in want_names}
     for d in _util.iter_device_entries(dev_reg):
+        if not getattr(d, "area_id", None):
+            continue
         if want_mac:
             for c_kind, c_val in getattr(d, "connections", ()) or ():
                 if str(c_kind) == "mac" and _util.norm_mac_colon(str(c_val)) == want_mac:
@@ -206,11 +253,11 @@ def _esphome_proxy_room(rt: Any, proxy_key: str, dev_reg: Any, area_reg: Any) ->
                         return r
         for _i_dom, i_val in getattr(d, "identifiers", ()) or ():
             iv = str(i_val or "").strip().lower()
-            if iv in want_hosts or (want_mac and iv.endswith(want_mac.replace(":", "").lower())):
+            if iv in want_hosts or (flat_mac and iv.endswith(flat_mac)):
                 if r := _ha_device_room(dev_reg, area_reg, d):
                     return r
         dname = str(getattr(d, "name_by_user", None) or getattr(d, "name", "") or "").strip().lower()
-        if dname and (dname in want_names or dname.replace("-", "_") in {n.replace("-", "_") for n in want_names}):
+        if dname and (dname in want_names or dname.replace("-", "_") in want_names_norm):
             if r := _ha_device_room(dev_reg, area_reg, d):
                 return r
     return ""
@@ -230,31 +277,64 @@ def _nearby_device_vote(
     votes: dict[str, float] = {}
     hub = getattr(rt, "hub", None)
     devices = (getattr(hub, "devices", None) or {}).values()
-    for peer in devices:
-        pdid = getattr(peer, "did", "")
-        if not pdid or pdid == target_did:
-            continue
-        proom = _device_room_by_did(rt, dev_reg, area_reg, pdid, peer)
-        if not proom:
-            continue
-        weight = 0.0
-        if is_gateway:
-            if str(getattr(peer, "parent_did", "") or "") == receiver_key:
-                p_extra = getattr(peer, "extra", None) or {}
-                prssi = p_extra.get("rssi")
-                if isinstance(prssi, (int, float)) and not isinstance(prssi, bool):
-                    weight = 1.0 / (1.0 + abs(float(prssi) - target_rssi) / 8.0)
-                else:
-                    weight = 0.6
-        else:
-            if not is_ble_or_mesh_device(peer):
+    if is_gateway:
+        for peer in devices:
+            pdid = getattr(peer, "did", "")
+            if not pdid or pdid == target_did:
                 continue
-            pscores = _collect_proxy_rssi(rt, str(getattr(peer, "mac", "") or ""), pdid)
-            if pscores:
-                best_node, best_val = max(pscores.items(), key=lambda kv: kv[1])
-                if best_node == receiver_key:
-                    weight = 1.0 / (1.0 + abs(best_val - target_rssi) / 8.0)
-        if weight > 0.0:
+            if str(getattr(peer, "parent_did", "") or "") != receiver_key:
+                continue
+            proom = _device_room_by_did(rt, dev_reg, area_reg, pdid, peer)
+            if not proom:
+                continue
+            p_extra = getattr(peer, "extra", None) or {}
+            prssi = p_extra.get("rssi")
+            if isinstance(prssi, (int, float)) and not isinstance(prssi, bool):
+                weight = 1.0 / (1.0 + abs(float(prssi) - target_rssi) / 8.0)
+            else:
+                weight = 0.6
+            votes[proom] = votes.get(proom, 0.0) + weight
+    else:
+        adapters = _iter_adapters(rt)
+        cutoff = time.monotonic() - 600.0
+        cands_by_mac: dict[str, dict[str, float]] = {}
+        pool = getattr(rt, "mesh_pool", None)
+        cands = getattr(pool, "_candidates", None) if pool is not None else None
+        if isinstance(cands, Mapping):
+            for (pkey, bmac), cand in cands.items():
+                if not pkey or getattr(cand, "last_seen", 0.0) < cutoff:
+                    continue
+                nmac = _util.norm_mac_colon(str(bmac))
+                if not nmac:
+                    continue
+                rssi = float(getattr(cand, "ema_rssi", None) or getattr(cand, "rssi", -75.0))
+                by_p = cands_by_mac.setdefault(nmac, {})
+                if pkey not in by_p or rssi > by_p[pkey]:
+                    by_p[pkey] = rssi
+        if not adapters and not cands_by_mac:
+            return ""
+        for peer in devices:
+            pdid = getattr(peer, "did", "")
+            if not pdid or pdid == target_did or not is_ble_or_mesh_device(peer):
+                continue
+            pmac = str(getattr(peer, "mac", "") or "")
+            pscores: dict[str, float] = {}
+            if adapters:
+                _accumulate_adapter_scores(adapters, pmac, pdid, cutoff, pscores)
+            if pmac and cands_by_mac:
+                if by_p := cands_by_mac.get(_util.norm_mac_colon(pmac)):
+                    for pkey, rssi in by_p.items():
+                        if pkey not in pscores or rssi > pscores[pkey]:
+                            pscores[pkey] = rssi
+            if not pscores:
+                continue
+            best_node, best_val = max(pscores.items(), key=lambda kv: kv[1])
+            if best_node != receiver_key:
+                continue
+            proom = _device_room_by_did(rt, dev_reg, area_reg, pdid, peer)
+            if not proom:
+                continue
+            weight = 1.0 / (1.0 + abs(best_val - target_rssi) / 8.0)
             votes[proom] = votes.get(proom, 0.0) + weight
     if not votes:
         return ""
@@ -306,13 +386,17 @@ def resolve_nearest_ble_mesh_room(rt: Any, info: Any) -> tuple[str, str, str] | 
             area_reg = ar.async_get(hass)
 
     proxy_scores = _collect_proxy_rssi(rt, mac, did)
-    remote_proxies = {k: v for k, v in proxy_scores.items() if k != "local"}
+    best_remote = max(
+        ((k, v) for k, v in proxy_scores.items() if k != "local"),
+        key=lambda kv: kv[1],
+        default=None,
+    )
 
     proxy_room = ""
     proxy_rssi = -999.0
     proxy_why = ""
-    if remote_proxies:
-        best_p, proxy_rssi = max(remote_proxies.items(), key=lambda kv: kv[1])
+    if best_remote is not None:
+        best_p, proxy_rssi = best_remote
         proxy_room = _esphome_proxy_room(rt, best_p, dev_reg, area_reg)
         if proxy_room:
             proxy_why = f"proxy:{best_p} ({proxy_rssi:.0f} dBm)"

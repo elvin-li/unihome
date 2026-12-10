@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import logging
+import stat
 from pathlib import Path
 from typing import Any
 
@@ -32,9 +33,16 @@ def _read_attachments(attachments: Any) -> list[tuple[str, str]]:
         if not mime.startswith("image/") or path is None:
             continue
         p = Path(path)
-        if not p.is_file():
+        try:
+            st = p.stat()
+        except OSError:
             continue
-        raw = p.read_bytes()
+        if not stat.S_ISREG(st.st_mode) or not 0 < st.st_size <= MAX_TASK_IMAGE_BYTES:
+            continue
+        try:
+            raw = p.read_bytes()
+        except OSError:
+            continue
         if not raw or len(raw) > MAX_TASK_IMAGE_BYTES:
             continue
         out.append((mime, base64.b64encode(raw).decode("ascii")))

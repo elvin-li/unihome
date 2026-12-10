@@ -29,10 +29,16 @@ from __future__ import annotations
 import json
 import logging
 import math
+import os
 import re
+import stat
+import threading
+from collections import OrderedDict
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
+
+from unihome.core.customizes.store import _clone
 
 _LOG = logging.getLogger(__name__)
 
@@ -44,6 +50,7 @@ ICON_KEY = "x-unihome-icon"
 
 _SELECTOR = re.compile(r"^(s):(\d+|\*)$|^([pea]):(\d+)\.(\d+|\*)$")
 _MODIFY_KEY = re.compile(r"^p:(\d+)\.(\d+)$")
+_SPEC_NAME_RE = re.compile(r"^[a-z0-9-]+$")
 _FORMATS = {"bool", "uint8", "uint16", "uint32", "uint64", "int8", "int16", "int32", "int64",
             "float", "string", "hex"}
 _ACCESS = {"read", "write", "notify"}
@@ -51,23 +58,26 @@ _MODIFY_FIELDS = {"name", "format", "access", "unit", "value_range", "value_list
 _ARITH = ("mul", "div", "add", "round")
 MAX_PATCH_BYTES = 4 * 1024 * 1024
 MAX_ROUND_DIGITS = 15
+_PATCH_CACHE_MAX = 8
+_PATCH_CACHE: OrderedDict[tuple[str, int, int], dict[str, Any]] = OrderedDict()
+_CACHE_LOCK = threading.RLock()
 
 
 class SpecPatchError(ValueError):
     """The patch document does not follow the schema."""
 
 
-def _fast_copy(v: Any) -> Any:
-    """Clone nested dict/list containers without ``copy.deepcopy`` overhead."""
-    if isinstance(v, Mapping):
-        return {k: _fast_copy(val) for k, val in v.items()}
-    if isinstance(v, list):
-        return [_fast_copy(x) for x in v]
-    return v
-
-
-def _num(v: Any) -> bool:
+def is_finite_number(v: Any) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+_num = is_finite_number
+
+
+def clear_cache() -> None:
+    """Release cached parsed spec patch files."""
+    with _CACHE_LOCK:
+        _PATCH_CACHE.clear()
 
 
 def _check_transform(t: Any, where: str, errs: list[str]) -> None:
@@ -164,7 +174,7 @@ def validate(doc: Any) -> list[str]:
             bad = set(fields) - _MODIFY_FIELDS
             if bad:
                 errs.append(f"{where}: unknown fields {sorted(bad)}")
-            if "name" in fields and not (isinstance(fields["name"], str) and re.fullmatch(r"[a-z0-9-]+", fields["name"])):
+            if "name" in fields and not (isinstance(fields["name"], str) and _SPEC_NAME_RE.fullmatch(fields["name"])):
                 errs.append(f"{where}: name must be a lower-case spec name")
             if "format" in fields and not (isinstance(fields["format"], str) and fields["format"] in _FORMATS):
                 errs.append(f"{where}: unknown format {str(fields['format'])[:40]!r}")
@@ -249,7 +259,7 @@ class SpecPatches:
         entries = [e for e in self.entries_for(str(doc.get("type") or "")) if isinstance(e, Mapping)]
         if not entries:
             return doc  # type: ignore[return-value]
-        out = _fast_copy(doc)
+        out = dict(doc)
         raw = out.get("services")
         services = _clean_services(raw if isinstance(raw, list) else [])
         for e in entries:
@@ -258,7 +268,7 @@ class SpecPatches:
             services = _add(services, _listed(e.get("add")))
         for e in entries:
             mod = e.get("modify")
-            _modify(services, mod if isinstance(mod, Mapping) else {})
+            _modify(services, mod if isinstance(mod, Mapping) else {}, copy_on_write=True)
         out["services"] = services
         return out
 
@@ -278,13 +288,17 @@ def _clean_services(services: list[Any]) -> list[dict[str, Any]]:
     for sd in services:
         if not isinstance(sd, dict) or not _ident(sd.get("iid")):
             continue
+        sd_copy = dict(sd)
         for kind in _KIND.values():
-            items = sd.get(kind)
+            items = sd_copy.get(kind)
             if items is None:
                 continue
-            sd[kind] = ([d for d in items if isinstance(d, dict) and _ident(d.get("iid"))]
-                        if isinstance(items, list) else [])
-        out.append(sd)
+            if isinstance(items, list):
+                if not all(isinstance(d, dict) and _ident(d.get("iid")) for d in items):
+                    sd_copy[kind] = [d for d in items if isinstance(d, dict) and _ident(d.get("iid"))]
+            else:
+                sd_copy[kind] = []
+        out.append(sd_copy)
     return out
 
 
@@ -335,7 +349,7 @@ def _add(services: list[dict[str, Any]], add: Iterable[Mapping[str, Any]]) -> li
     for new in add:
         if not isinstance(new, Mapping) or not _ident(new.get("iid")):
             continue
-        new = _clean_services([_fast_copy(new)])[0]
+        new = _clean_services([_clone(new)])[0]
         cur = by_iid.get(new.get("iid"))
         if cur is None:
             services.append(new)
@@ -359,18 +373,43 @@ def _rename(type_urn: str, name: str) -> str:
     return f"urn:miot-spec-v2:property:{name}:00000000"
 
 
-def _modify(services: list[dict[str, Any]], mod: Mapping[str, Mapping[str, Any]]) -> None:
+def _modify(
+    services: list[dict[str, Any]],
+    mod: Mapping[str, Mapping[str, Any]],
+    *,
+    copy_on_write: bool = False,
+) -> None:
     if not mod:
         return
-    index: dict[tuple[int, int], dict[str, Any]] = {}
+    index: dict[tuple[Any, Any], tuple[dict[str, Any], int, dict[str, Any]]] = {}
     for sd in services:
-        for pd in sd.get("properties") or ():
-            index[(sd.get("iid"), pd.get("iid"))] = pd
+        props = sd.get("properties")
+        if not props:
+            continue
+        siid = sd.get("iid")
+        for idx, pd in enumerate(props):
+            index[(siid, pd.get("iid"))] = (sd, idx, pd)
+    copied_lists: set[int] = set()
+    copied_pds: set[tuple[Any, Any]] = set()
     for key, fields in mod.items():
         m = _MODIFY_KEY.match(key) if isinstance(key, str) else None
-        pd = index.get((int(m.group(1)), int(m.group(2)))) if m else None
-        if pd is None or not isinstance(fields, Mapping):
+        if not m:
             continue
+        ref = (int(m.group(1)), int(m.group(2)))
+        hit = index.get(ref)
+        if hit is None or not isinstance(fields, Mapping):
+            continue
+        sd, idx, pd = hit
+        if copy_on_write:
+            sd_id = id(sd)
+            if sd_id not in copied_lists:
+                sd["properties"] = list(sd["properties"])
+                copied_lists.add(sd_id)
+            if ref not in copied_pds:
+                pd = dict(pd)
+                sd["properties"][idx] = pd
+                index[ref] = (sd, idx, pd)
+                copied_pds.add(ref)
         for f, v in fields.items():
             try:
                 _set_field(pd, f, v)
@@ -397,7 +436,7 @@ def _set_field(pd: dict[str, Any], f: str, v: Any) -> None:
     elif f == "icon":
         pd[ICON_KEY] = v
     else:
-        pd[f] = _fast_copy(v)
+        pd[f] = _clone(v)
 
 
 # ------------------------------------------------------------------ values
@@ -474,13 +513,13 @@ def normalize_document(
             norm_entry["drop"] = list(dict.fromkeys(entry["drop"]))
         if entry.get("add"):
             norm_entry["add"] = sorted(
-                (_fast_copy(s) for s in entry["add"]),
+                (_clone(s) for s in entry["add"]),
                 key=_iid_key,
             )
         if entry.get("modify"):
             mod_in = entry["modify"]
             norm_entry["modify"] = {
-                k: _fast_copy(mod_in[k])
+                k: _clone(mod_in[k])
                 for k in sorted(mod_in, key=_modify_sort_key)
             }
         normalized_patches[urn] = norm_entry
@@ -498,18 +537,27 @@ def normalize_document(
 # ------------------------------------------------------------------ loading
 
 
-def _read(path: Path) -> Any:
+def _stat_regular(path: Path) -> os.stat_result | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return st if stat.S_ISREG(st.st_mode) else None
+
+
+def _read(path: Path, *, st_size: int | None = None) -> Any:
     if path.suffix == ".gz":
         import gzip
 
-        with gzip.open(path, "rt", encoding="utf-8") as fh:
-            text = fh.read(MAX_PATCH_BYTES + 1)
-        if len(text.encode("utf-8")) > MAX_PATCH_BYTES:
+        with gzip.open(path, "rb") as fh:
+            raw = fh.read(MAX_PATCH_BYTES + 1)
+        if len(raw) > MAX_PATCH_BYTES:
             raise ValueError("patch file too large")
-        return json.loads(text)
-    if path.stat().st_size > MAX_PATCH_BYTES:
+        return json.loads(raw)
+    size = path.stat().st_size if st_size is None else st_size
+    if size > MAX_PATCH_BYTES:
         raise ValueError("patch file too large")
-    return json.loads(path.read_text(encoding="utf-8"))
+    return json.loads(path.read_bytes())
 
 
 def load_patches(*paths: str | Path | None, shipped: bool = True) -> SpecPatches:
@@ -517,16 +565,33 @@ def load_patches(*paths: str | Path | None, shipped: bool = True) -> SpecPatches
     whole (its errors are kept on the result and logged); missing files are ignored."""
     merged: dict[str, Any] = {}
     errors: list[str] = []
-    shipped_files: list[Path] = []
+    candidates: list[tuple[Path, os.stat_result]] = []
     if shipped:
-        shipped_gz = SHIPPED.with_suffix(".json.gz")
-        shipped_files.append(SHIPPED if SHIPPED.is_file() else shipped_gz)
-    files: list[Path] = shipped_files + [Path(p) for p in paths if p]
-    for path in files:
-        if not path.is_file():
+        st = _stat_regular(SHIPPED)
+        if st is not None:
+            candidates.append((SHIPPED, st))
+        else:
+            shipped_gz = SHIPPED.with_suffix(".json.gz")
+            st = _stat_regular(shipped_gz)
+            if st is not None:
+                candidates.append((shipped_gz, st))
+    for p in paths:
+        if not p:
             continue
+        path = Path(p)
+        st = _stat_regular(path)
+        if st is not None:
+            candidates.append((path, st))
+    for path, st in candidates:
+        cache_key = (str(path), st.st_mtime_ns, st.st_size)
+        with _CACHE_LOCK:
+            cached = _PATCH_CACHE.get(cache_key)
+            if cached is not None:
+                _PATCH_CACHE.move_to_end(cache_key)
+                merged.update(cached)
+                continue
         try:
-            doc = _read(path)
+            doc = _read(path, st_size=st.st_size)
         except (OSError, ValueError, RecursionError) as e:
             errors.append(f"{path.name}: unreadable ({type(e).__name__})")
             continue
@@ -535,5 +600,11 @@ def load_patches(*paths: str | Path | None, shipped: bool = True) -> SpecPatches
             errors.extend(f"{path.name}: {e}" for e in errs[:20])
             _LOG.warning("spec patch file %s ignored: %d schema error(s), first: %s", path.name, len(errs), errs[0])
             continue
-        merged.update(doc["patches"])
+        patches = doc["patches"]
+        with _CACHE_LOCK:
+            _PATCH_CACHE[cache_key] = patches
+            _PATCH_CACHE.move_to_end(cache_key)
+            while len(_PATCH_CACHE) > _PATCH_CACHE_MAX:
+                _PATCH_CACHE.popitem(last=False)
+        merged.update(patches)
     return SpecPatches(merged, errors=errors)

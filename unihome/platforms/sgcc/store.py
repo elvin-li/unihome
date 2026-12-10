@@ -10,17 +10,26 @@ from typing import Any
 from unihome.core._io import atomic_write_json as _atomic_write_json
 
 
-def atomic_write_json(path: Path, data: Any, *, indent: int | None = 2) -> None:
+def atomic_write_json(
+    path: Path,
+    data: Any,
+    *,
+    indent: int | None = 2,
+    separators: tuple[str, str] | None = None,
+) -> None:
     """Atomically write *data* as JSON with 0o600 permissions, cleaning temp files on error."""
-    _atomic_write_json(path, data, mode=0o600, indent=indent, trailing_newline=False)
+    _atomic_write_json(path, data, mode=0o600, indent=indent, trailing_newline=False, separators=separators)
 
 
 class SgccStore:
     """Persist per-account 95598 history atomically so restarts keep statistics."""
 
+    __slots__ = ("_data", "_last_raw", "_lock", "_path")
+
     def __init__(self, path: Path) -> None:
         self._path = Path(path)
         self._data: dict[str, Any] | None = None
+        self._last_raw: bytes | None = None
         self._lock = threading.RLock()
 
     def load(self) -> dict[str, Any]:
@@ -28,11 +37,13 @@ class SgccStore:
             if self._data is not None:
                 return self._data
             try:
-                raw = json.loads(self._path.read_text(encoding="utf-8"))
+                text = self._path.read_text(encoding="utf-8")
+                raw = json.loads(text)
                 if isinstance(raw, dict):
                     raw.setdefault("accounts", {})
                     raw.setdefault("meta", {})
                     self._data = raw
+                    self._last_raw = text.encode("utf-8")
                     return raw
             except (OSError, ValueError):
                 pass
@@ -41,7 +52,12 @@ class SgccStore:
 
     def save(self) -> None:
         with self._lock:
-            atomic_write_json(self._path, self.load(), indent=2)
+            data = self.load()
+            raw = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            if raw == self._last_raw:
+                return
+            atomic_write_json(self._path, data, indent=None, separators=(",", ":"))
+            self._last_raw = raw
 
     def upsert_account(
         self,
@@ -52,29 +68,48 @@ class SgccStore:
         months: list[dict[str, Any]],
         daily: list[dict[str, Any]],
         synced_at: float,
+        save: bool = True,
     ) -> dict[str, Any]:
         """Merge incoming daily and monthly rows by date/month and save."""
         with self._lock:
             root = self.load()
             accts = root.setdefault("accounts", {})
+            is_new = user_id not in accts
             cur = accts.setdefault(user_id, {"meta": {}, "balance": {}, "months": {}, "daily": {}})
-            cur["meta"] = dict(meta)
-            cur["balance"] = dict(balance)
-            cur["synced_at"] = synced_at
+            changed = is_new or "synced_at" not in cur
+
+            new_meta = dict(meta)
+            if cur.get("meta") != new_meta:
+                cur["meta"] = new_meta
+                changed = True
+
+            new_balance = dict(balance)
+            if cur.get("balance") != new_balance:
+                cur["balance"] = new_balance
+                changed = True
 
             m_map: dict[str, dict[str, Any]] = cur.setdefault("months", {})
             for row in months:
                 key = str(row.get("month") or "")
                 if key:
-                    m_map[key] = dict(row)
+                    val = dict(row)
+                    if m_map.get(key) != val:
+                        m_map[key] = val
+                        changed = True
 
             d_map: dict[str, dict[str, Any]] = cur.setdefault("daily", {})
             for row in daily:
                 key = str(row.get("date") or "")
                 if key:
-                    d_map[key] = dict(row)
+                    val = dict(row)
+                    if d_map.get(key) != val:
+                        d_map[key] = val
+                        changed = True
 
-            self.save()
+            if changed:
+                cur["synced_at"] = synced_at
+            if save:
+                self.save()
             return self.account_snapshot(user_id)
 
     def account_snapshot(self, user_id: str) -> dict[str, Any]:
@@ -100,7 +135,10 @@ class SgccStore:
         with self._lock:
             return (self.load().get("meta") or {}).get(key, default)
 
-    def put_meta(self, key: str, value: Any) -> None:
+    def put_meta(self, key: str, value: Any, *, save: bool = True) -> None:
         with self._lock:
-            self.load().setdefault("meta", {})[key] = value
-            self.save()
+            meta = self.load().setdefault("meta", {})
+            if key not in meta or meta[key] != value:
+                meta[key] = value
+            if save:
+                self.save()

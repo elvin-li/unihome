@@ -35,7 +35,16 @@ from unihome.core.bus import EventBus
 from unihome.core.types import DeviceInfo, Event, PropKey, PropValue, TransportKind
 
 from . import mesh as meshmod
-from .ad import Advertisement, parse_ad_structures, parse_esphome_message
+from .ad import (
+    ATC_PVVX_UUID16,
+    MFR_SWITCHBOT,
+    QINGPING_UUID16,
+    SWITCHBOT_UUID16,
+    Advertisement,
+    has_relevant_ble_ad,
+    parse_ad_structures,
+    parse_esphome_message,
+)
 from .bthome import (
     BTHOME_V1_ENC_UUID16,
     BTHOME_V1_UUID16,
@@ -44,15 +53,17 @@ from .bthome import (
     bthome_to_updates,
     parse_bthome,
 )
-from .catalog import decode_for_model
+from .catalog import decode_convs, resolve_ble_convs
 from .mibeacon import (
     MiBeaconError,
     MiBeaconObject,
     decrypt_payload,
     frame_counter,
+    mac_str_from_le,
     normalize_mac,
     parse_frame,
     parse_objects,
+    try_normalize_mac,
 )
 from .objects import PROPS, decode_object, event_args
 from .passive import PassiveBleFrame, decode_passive_adv
@@ -148,6 +159,37 @@ class MeshNode:
 
 
 @dataclass(slots=True)
+class _UnknownRec:
+    mac: str
+    pdid: int
+    is_mesh: bool
+    unprovisioned: bool
+    encrypted: bool
+    rssi: int
+    source_node: str
+    reason: str
+    first_seen: float
+    last_seen: float
+    pkt_count: int = 1
+    notified_at: float = -999.0
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "mac": self.mac,
+            "pdid": self.pdid,
+            "is_mesh": self.is_mesh,
+            "unprovisioned": self.unprovisioned,
+            "encrypted": self.encrypted,
+            "rssi": self.rssi,
+            "source_node": self.source_node,
+            "reason": self.reason,
+            "first_seen": self.first_seen,
+            "last_seen": self.last_seen,
+            "pkt_count": self.pkt_count,
+        }
+
+
+@dataclass(slots=True)
 class _Dev:
     mac: str
     did: str
@@ -155,14 +197,15 @@ class _Dev:
     name: str
     key: bytes | None = field(repr=False)
     hub_did: str
-    recent: deque[int]
-    auth_payloads: deque[bytes] = field(default_factory=lambda: deque(maxlen=16))
+    recent: deque[Any]
+    auth_payloads: deque[bytes] | None = None
     max_cnt: int | None = None
     cnt_mask: int = 0
     last_seen: float = 0.0
     reboot_cnt: int | None = None
     reboot_hits: int = 0
     proxy_obs: dict[str, ProxyObs] = field(default_factory=dict)
+    _eid_convs: dict[tuple[int, int | None], tuple[Any, ...]] | None = None
 
 
 class BleAdapter:
@@ -171,6 +214,7 @@ class BleAdapter:
         "_by_did",
         "_by_hub_node",
         "_devs",
+        "_last_mesh_err_ts",
         "_mesh",
         "_mesh_listeners",
         "_mesh_nodes",
@@ -194,11 +238,12 @@ class BleAdapter:
         self._by_did: set[str] = set()
         self._by_hub_node: dict[str, str] = {}
         self._proxy_obs: dict[str, dict[str, ProxyObs]] = {}
-        self._unknown_seen: dict[str, dict[str, Any]] = {}
+        self._unknown_seen: dict[str, _UnknownRec] = {}
         self._mesh: meshmod.MeshDecoder | None = None
         self._mesh_nodes: dict[int, MeshNode] = {}
         self._mesh_listeners: list[Callable[[meshmod.MeshMessage, str], None]] = []
-        self._adv_listeners: list[Callable[[Advertisement], None]] = []
+        self._adv_listeners: list[tuple[Callable[[Advertisement], None], bool]] = []
+        self._last_mesh_err_ts = -60.0
         self.on_unknown_device: Callable[[dict[str, Any]], None] | None = None
         self.stats: dict[str, int] = {
             "frames": 0, "published": 0, "duplicate": 0, "unknown_device": 0,
@@ -245,7 +290,6 @@ class BleAdapter:
             mac=mac, did=info.did or f"ble_{mac.replace(':', '').lower()}", model=info.model,
             name=info.name, key=info.bindkey, hub_did=info.hub_did,
             recent=deque(maxlen=win),
-            auth_payloads=deque(maxlen=win),
             proxy_obs=dict(self._proxy_obs.pop(mac, {})),
         )
         self._devs[mac] = dev
@@ -271,10 +315,24 @@ class BleAdapter:
         self._mesh_listeners.append(cb)
         return lambda: self._mesh_listeners.remove(cb) if cb in self._mesh_listeners else None
 
-    def add_adv_listener(self, cb: Callable[[Advertisement], None]) -> Callable[[], None]:
+    def add_adv_listener(
+        self,
+        cb: Callable[[Advertisement], None],
+        *,
+        relevant_only: bool = False,
+    ) -> Callable[[], None]:
         """Register callback invoked for each ingested :class:`Advertisement`."""
-        self._adv_listeners.append(cb)
-        return lambda: self._adv_listeners.remove(cb) if cb in self._adv_listeners else None
+        entry = (cb, bool(relevant_only))
+        self._adv_listeners.append(entry)
+        return lambda: self._adv_listeners.remove(entry) if entry in self._adv_listeners else None
+
+    def _can_prefilter_adv(self) -> bool:
+        if not self._adv_listeners:
+            return True
+        for _, rel in self._adv_listeners:
+            if not rel:
+                return False
+        return True
 
     def _record_proxy_obs(
         self,
@@ -325,10 +383,7 @@ class BleAdapter:
         key = str(mac_or_did or "").strip()
         if not key:
             return None
-        try:
-            norm = normalize_mac(key)
-        except ValueError:
-            norm = ""
+        norm = try_normalize_mac(key)
         for cand in (norm, key):
             if not cand:
                 continue
@@ -374,50 +429,46 @@ class BleAdapter:
     ) -> None:
         if not mac:
             return
-        try:
-            mac = normalize_mac(mac)
-        except ValueError:
-            mac = mac.strip().upper()
-            if not mac:
-                return
+        norm = try_normalize_mac(mac)
+        mac = norm if norm else mac.strip().upper()
+        if not mac:
+            return
         if source_node:
             self._record_proxy_obs(mac, source_node, rssi, now=now)
         rec = self._unknown_seen.get(mac)
         if rec is None:
             if len(self._unknown_seen) >= _MAX_UNKNOWN_SEEN:
-                oldest = min(self._unknown_seen.items(), key=lambda kv: float(kv[1].get("last_seen", 0.0)))[0]
+                oldest = min(self._unknown_seen.items(), key=lambda kv: kv[1].last_seen)[0]
                 self._unknown_seen.pop(oldest, None)
-            rec = {
-                "mac": mac,
-                "pdid": int(pdid or 0),
-                "is_mesh": bool(is_mesh),
-                "unprovisioned": bool(unprovisioned),
-                "encrypted": bool(encrypted),
-                "rssi": int(rssi),
-                "source_node": str(source_node or ""),
-                "reason": reason,
-                "first_seen": now,
-                "last_seen": now,
-                "pkt_count": 1,
-                "notified_at": -999.0,
-            }
+            rec = _UnknownRec(
+                mac=mac,
+                pdid=int(pdid or 0),
+                is_mesh=bool(is_mesh),
+                unprovisioned=bool(unprovisioned),
+                encrypted=bool(encrypted),
+                rssi=int(rssi),
+                source_node=str(source_node or ""),
+                reason=reason,
+                first_seen=now,
+                last_seen=now,
+            )
             self._unknown_seen[mac] = rec
         else:
-            rec["pdid"] = int(pdid or rec.get("pdid") or 0)
-            rec["is_mesh"] = bool(is_mesh) or bool(rec.get("is_mesh"))
-            rec["unprovisioned"] = bool(unprovisioned)
-            rec["encrypted"] = bool(encrypted)
-            rec["rssi"] = int(rssi)
+            rec.pdid = int(pdid or rec.pdid or 0)
+            rec.is_mesh = bool(is_mesh) or rec.is_mesh
+            rec.unprovisioned = bool(unprovisioned)
+            rec.encrypted = bool(encrypted)
+            rec.rssi = int(rssi)
             if source_node:
-                rec["source_node"] = str(source_node)
-            rec["reason"] = reason
-            rec["last_seen"] = now
-            rec["pkt_count"] = int(rec.get("pkt_count") or 0) + 1
+                rec.source_node = str(source_node)
+            rec.reason = reason
+            rec.last_seen = now
+            rec.pkt_count += 1
         cb = self.on_unknown_device
-        if cb is not None and (now - float(rec.get("notified_at", -999.0))) >= 30.0:
-            rec["notified_at"] = now
+        if cb is not None and (now - rec.notified_at) >= 30.0:
+            rec.notified_at = now
             with contextlib.suppress(Exception):
-                cb({k: v for k, v in rec.items() if k != "notified_at"})
+                cb(rec.to_dict())
 
     def _record_unknown_frame(
         self,
@@ -466,11 +517,11 @@ class BleAdapter:
         cutoff = now - max(0.0, float(max_age_s))
         out: list[dict[str, Any]] = []
         for rec in self._unknown_seen.values():
-            if float(rec.get("last_seen", 0.0)) < cutoff:
+            if rec.last_seen < cutoff:
                 continue
-            mac = str(rec.get("mac") or "")
-            enc = bool(rec.get("encrypted"))
-            unprov = bool(rec.get("unprovisioned"))
+            mac = rec.mac
+            enc = rec.encrypted
+            unprov = rec.unprovisioned
             dev = self._devs.get(mac)
             ki = self.keys.lookup(mac)
             was_known = bool(dev is not None or ki is not None)
@@ -479,16 +530,16 @@ class BleAdapter:
                     continue
                 if ki is not None and (ki.bindkey or not enc):
                     continue
-            row = {k: v for k, v in rec.items() if k != "notified_at"}
+            row = rec.to_dict()
             row["was_known"] = was_known
-            row["age_s"] = round(max(0.0, now - float(rec.get("last_seen", now))), 1)
+            row["age_s"] = round(max(0.0, now - rec.last_seen), 1)
             bp = self.best_proxy(mac, max_age_s=max_age_s)
             if bp is not None:
                 row["best_proxy"] = bp[0]
                 row["rssi_ewma"] = round(bp[1].rssi_ewma, 1)
             else:
-                row["best_proxy"] = str(rec.get("source_node") or "")
-                row["rssi_ewma"] = float(rec.get("rssi", -75))
+                row["best_proxy"] = rec.source_node
+                row["rssi_ewma"] = float(rec.rssi)
             out.append(row)
         out.sort(key=lambda r: float(r.get("last_seen", 0.0)), reverse=True)
         return out
@@ -547,7 +598,8 @@ class BleAdapter:
         if not reset_ok:
             return False
         dev.recent.clear()
-        dev.auth_payloads.clear()
+        if dev.auth_payloads is not None:
+            dev.auth_payloads.clear()
         dev.reboot_cnt = None
         dev.reboot_hits = 0
         dev.max_cnt = cnt
@@ -583,7 +635,7 @@ class BleAdapter:
             self._record_unknown_frame(frame, rssi, source_node, time.monotonic(), reason="mesh_unprovisioned")
             return 0
         if not frame.has_object:
-            if self.keys.lookup(frame.mac) is None and frame.mac not in self._devs:
+            if frame.mac not in self._devs and self.keys.lookup(frame.mac) is None:
                 self._record_unknown_frame(frame, rssi, source_node, time.monotonic(), reason="beacon")
             return 0
         dev = self._resolve(frame.mac, plain=not frame.encrypted)
@@ -599,7 +651,12 @@ class BleAdapter:
         if frame.encrypted:
             # Skip AES-CCM decrypt when an identical already-authenticated payload arrives from another proxy
             # (unless the device is currently inside a battery-swap reboot recovery window).
-            if pre_cnt is not None and dev.reboot_cnt is None and frame.payload in dev.auth_payloads:
+            if (
+                pre_cnt is not None
+                and dev.reboot_cnt is None
+                and dev.auth_payloads is not None
+                and frame.payload in dev.auth_payloads
+            ):
                 return self._record_duplicate(dev, source_node, rssi, now)
         elif pre_cnt is not None and pre_cnt in dev.recent:
             return self._record_duplicate(dev, source_node, rssi, now)
@@ -614,7 +671,8 @@ class BleAdapter:
             if source_node:
                 self._record_proxy_obs(dev.mac, source_node, rssi, now=now, won_dedup=True, table=dev.proxy_obs)
             self._unknown_seen.pop(dev.mac, None)
-            dev.recent.append(cnt)
+            if dev.auth_payloads is None:
+                dev.auth_payloads = deque(maxlen=max(2, self.settings.dedup_window))
             dev.auth_payloads.append(frame.payload)
             return self._publish_objects(dev, parse_objects(plain), rssi, source, pdid=frame.product_id)
         if cnt in dev.recent:
@@ -626,17 +684,25 @@ class BleAdapter:
         if n > 0:
             dev.recent.append(cnt)
             if frame.encrypted:
+                if dev.auth_payloads is None:
+                    dev.auth_payloads = deque(maxlen=max(2, self.settings.dedup_window))
                 dev.auth_payloads.append(frame.payload)
         return n
 
     def _decode(self, dev: _Dev, eid: int, data: bytes, pdid: int | None) -> list[Any]:
         """Per-model catalog first (by model, then product id), the generic decoder otherwise."""
         if self.settings.catalog:
-            for model in (dev.model, pdid):
-                if model:
-                    got = decode_for_model(model, eid, data)
-                    if got is not None:
-                        return got
+            cache = dev._eid_convs
+            ckey = (eid, pdid)
+            convs = cache.get(ckey) if cache is not None else None
+            if convs is None:
+                convs = resolve_ble_convs(dev.model, pdid, eid)
+                if cache is None:
+                    dev._eid_convs = cache = {}
+                if len(cache) < 64:
+                    cache[ckey] = convs
+            if convs:
+                return decode_convs(convs, data)
         return decode_object(eid, data)
 
     def _publish_objects(self, dev: _Dev, objs: Iterable[Any], rssi: int | None,
@@ -700,12 +766,9 @@ class BleAdapter:
             return 0
         self.stats["frames"] += 1
         if uuid16 == BTHOME_V2_UUID16 and len(raw) >= 7 and (raw[0] & 0x02):
-            norm_mac = raw[1:7][::-1].hex(":").upper()
+            norm_mac = mac_str_from_le(raw[1:7])
         elif mac:
-            try:
-                norm_mac = normalize_mac(mac)
-            except ValueError:
-                norm_mac = ""
+            norm_mac = try_normalize_mac(mac)
         else:
             norm_mac = ""
         info = self.keys.lookup(norm_mac) if norm_mac else None
@@ -816,35 +879,41 @@ class BleAdapter:
         n = 0
         snode = source_node or adv.source_node
         raw = adv.mibeacon
+        sdata = adv.service_data
+        has_prov_svc = bool(sdata and 0x1827 in sdata)
+        check_unprov = bool(adv.mac and self.settings.enabled and (has_prov_svc or adv.mesh_beacons))
         unprov_recorded = False
         if raw is not None:
-            before_ts = None
-            if adv.mac:
-                with contextlib.suppress(ValueError):
-                    nmac = normalize_mac(adv.mac)
-                    before_ts = (self._unknown_seen.get(nmac) or {}).get("last_seen")
+            before_ts: float | None = None
+            nmac = ""
+            if check_unprov:
+                nmac = try_normalize_mac(adv.mac)
+                if nmac:
+                    prev_rec = self._unknown_seen.get(nmac)
+                    if prev_rec is not None:
+                        before_ts = prev_rec.last_seen
             n += self.ingest_mibeacon(
                 raw, adv.rssi, fallback_mac=adv.mac, source=source, source_node=snode
             )
-            if adv.mac:
-                with contextlib.suppress(ValueError):
-                    rec = self._unknown_seen.get(normalize_mac(adv.mac))
-                    if rec is not None and rec.get("unprovisioned") and rec.get("last_seen") != before_ts:
-                        unprov_recorded = True
-        if not unprov_recorded and adv.mac and self.settings.enabled:
-            has_prov_svc = bool(adv.service_data and 0x1827 in adv.service_data)
-            unprov_beacon = next(
-                (b for b in (adv.mesh_beacons or ()) if len(b) >= 17 and b[0] == 0x00),
-                None,
-            )
+            if check_unprov and nmac:
+                rec = self._unknown_seen.get(nmac)
+                if rec is not None and rec.unprovisioned and rec.last_seen != before_ts:
+                    unprov_recorded = True
+        if check_unprov and not unprov_recorded:
+            unprov_beacon: bytes | None = None
+            if adv.mesh_beacons:
+                for b in adv.mesh_beacons:
+                    if len(b) >= 17 and b[0] == 0x00:
+                        unprov_beacon = b
+                        break
             if has_prov_svc or unprov_beacon is not None:
                 pdid = 0
                 if unprov_beacon is not None and len(unprov_beacon) >= 5 and unprov_beacon[1:3] == b"\x03\x8f":
                     pdid = int.from_bytes(unprov_beacon[3:5], "big")
                 self._record_unprovisioned_adv(adv.mac, pdid, adv.rssi, snode, time.monotonic())
-        if adv.service_data and not (raw is not None and len(adv.service_data) == 1):
+        if sdata and not (raw is not None and len(sdata) == 1):
             for uuid16 in (BTHOME_V2_UUID16, BTHOME_V1_UUID16, BTHOME_V1_ENC_UUID16):
-                bth_raw = adv.service_data.get(uuid16)
+                bth_raw = sdata.get(uuid16)
                 if bth_raw is not None:
                     n += self.ingest_bthome(
                         uuid16,
@@ -855,7 +924,12 @@ class BleAdapter:
                         source=source,
                         source_node=snode,
                     )
-        if adv.service_data or adv.manufacturer_data:
+        mdata = adv.manufacturer_data
+        if (mdata and MFR_SWITCHBOT in mdata) or (
+            sdata
+            and not (len(sdata) == 1 and (raw is not None or BTHOME_V2_UUID16 in sdata))
+            and (QINGPING_UUID16 in sdata or ATC_PVVX_UUID16 in sdata or SWITCHBOT_UUID16 in sdata)
+        ):
             for pframe in decode_passive_adv(adv):
                 n += self.ingest_passive_ble(
                     pframe,
@@ -877,7 +951,7 @@ class BleAdapter:
                     p, source=source, source_node=snode, rssi=adv.rssi, adv_mac=adv.mac
                 )
         if self._adv_listeners:
-            for cb in list(self._adv_listeners):
+            for cb, _rel in list(self._adv_listeners):
                 with contextlib.suppress(Exception):
                     cb(adv)
         return n
@@ -891,6 +965,10 @@ class BleAdapter:
         *,
         source_node: str = "",
     ) -> int:
+        if not self.settings.enabled:
+            return 0
+        if self._can_prefilter_adv() and not has_relevant_ble_ad(raw):
+            return 0
         return self.ingest_advertisement(
             parse_ad_structures(mac, rssi, raw, source_node=source_node),
             source,
@@ -905,10 +983,17 @@ class BleAdapter:
         source_node: str = "",
     ) -> int:
         """Feed an ESPHome Bluetooth proxy advertisement message (ids 67 and 93)."""
-        return sum(
-            self.ingest_advertisement(a, source_node=source_node)
-            for a in parse_esphome_message(msg_type, payload, source_node=source_node)
-        )
+        if not self.settings.enabled:
+            return 0
+        total = 0
+        for a in parse_esphome_message(
+            msg_type,
+            payload,
+            source_node=source_node,
+            relevant_only=self._can_prefilter_adv(),
+        ):
+            total += self.ingest_advertisement(a, source_node=source_node)
+        return total
 
     def ingest_xiaomihub_state(self, topic: str, payload: bytes | str) -> int:
         """Feed a ``<prefix>/<node>/state`` MQTT message from xiaomihub."""
@@ -958,46 +1043,56 @@ class BleAdapter:
                 try:
                     cb(m, source_node)
                 except Exception:
-                    _LOG.exception("mesh listener failed")
+                    now_err = time.monotonic()
+                    if (now_err - self._last_mesh_err_ts) >= 60.0:
+                        self._last_mesh_err_ts = now_err
+                        _LOG.exception("mesh listener failed")
             node = self._mesh_nodes.get(m.src)
             if node is None:
                 self.stats["unknown_device"] += 1
                 continue
             obs_key = adv_mac or node.did
             if adv_mac:
-                with contextlib.suppress(ValueError):
-                    self._unknown_seen.pop(normalize_mac(adv_mac), None)
+                nmac = try_normalize_mac(adv_mac)
+                if nmac:
+                    self._unknown_seen.pop(nmac, None)
             elif getattr(node, "mac", ""):
-                with contextlib.suppress(ValueError):
-                    self._unknown_seen.pop(normalize_mac(node.mac), None)
+                nmac = try_normalize_mac(node.mac)
+                if nmac:
+                    self._unknown_seen.pop(nmac, None)
             self._record_proxy_obs(obs_key, source_node, rssi, ttl=m.ttl, won_dedup=True)
             n += self._publish_mesh(node, m, source)
         return n
 
+    def _publish_prop(self, did: str, siid: int, piid: int, value: Any, source: TransportKind) -> int:
+        self.bus.publish(busmod.PROP, PropValue(PropKey(did, siid, piid), value, source=source))
+        return 1
+
     def _publish_mesh(self, node: MeshNode, m: meshmod.MeshMessage, source: TransportKind | None) -> int:
-        source = source if source is not None else TransportKind.BLE
-
-        def prop(siid: int, piid: int, value: Any) -> int:
-            self.bus.publish(busmod.PROP, PropValue(PropKey(node.did, siid, piid), value, source=source))
-            return 1
-
+        src = source if source is not None else TransportKind.BLE
         d = m.data
         if m.kind == "miot_status":
             fmt = node.formats.get((d["siid"], d["piid"]), "")
             v = meshmod.decode_miot_value(fmt, d["raw"])
-            return prop(d["siid"], d["piid"], v) if v is not None else 0
+            return self._publish_prop(node.did, d["siid"], d["piid"], v, src) if v is not None else 0
         if m.kind == "miot_event":
             self.bus.publish(busmod.EVENT, Event(node.did, d["siid"], d["eiid"],
-                                                 [{"raw": d["raw"].hex()}], source=source))
+                                                 [{"raw": d["raw"].hex()}], source=src))
             return 1
         if m.kind == "onoff":
-            return prop(2, 1, d["on"])
+            return self._publish_prop(node.did, 2, 1, d["on"], src)
         if m.kind == "lightness":
-            return prop(2, 2, round(d["lightness"] * 100 / 65535))
+            return self._publish_prop(node.did, 2, 2, round(d["lightness"] * 100 / 65535), src)
         if m.kind == "ctl":
-            return prop(2, 2, round(d["lightness"] * 100 / 65535)) + prop(2, 3, d["temperature"])
+            return (
+                self._publish_prop(node.did, 2, 2, round(d["lightness"] * 100 / 65535), src)
+                + self._publish_prop(node.did, 2, 3, d["temperature"], src)
+            )
         if m.kind == "ctl_temp":
-            return prop(2, 3, d["temperature"])
+            return self._publish_prop(node.did, 2, 3, d["temperature"], src)
         if m.kind == "light_hsl":
-            return prop(2, 2, round(d["lightness"] * 100 / 65535)) + prop(2, 4, d["rgb"])
+            return (
+                self._publish_prop(node.did, 2, 2, round(d["lightness"] * 100 / 65535), src)
+                + self._publish_prop(node.did, 2, 4, d["rgb"], src)
+            )
         return 0

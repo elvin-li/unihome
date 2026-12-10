@@ -250,39 +250,135 @@ def device_info(
     )
 
 
-def build_feature_index(raw_features: Any) -> dict[str, Any]:
-    """Build fast forward (uid->meta) and reverse (name->uid, program maps) lookup tables."""
+_ROLE_POWER = 1
+_ROLE_OP_STATE = 2
+_ROLE_DOOR_STATE = 3
+_ROLE_PROGRESS = 4
+_ROLE_REMAINING = 5
+_ROLE_CHILD_LOCK = 6
+_ROLE_SILENCE = 7
+_ROLE_ACTIVE_PROG = 8
+_ROLE_SELECTED_PROG = 9
+
+
+def _compile_enum_lookup(
+    values: Any, *, lower: bool = False, bool_on: bool = False
+) -> dict[Any, Any] | None:
+    if not isinstance(values, Mapping) or not values:
+        return None
+    out: dict[Any, Any] = {}
+    for k, v in values.items():
+        mapped: Any
+        if bool_on:
+            mapped = str(v).strip().lower() in ("on", "true", "2")
+        elif lower:
+            mapped = str(v).lower()
+        else:
+            mapped = v
+        sk = str(k)
+        out[sk] = mapped
+        try:
+            out[int(sk)] = mapped
+        except (TypeError, ValueError):
+            pass
+    return out
+
+
+def _build_feature_index_raw(raw_features: Any) -> dict[str, Any]:
+    """Build precompiled UID role, command UID, and program lookup tables."""
     by_uid = normalize_features_map(raw_features)
     by_name: dict[str, int] = {}
+    uid_roles: dict[int, tuple[int, dict[Any, Any] | None]] = {}
     programs_by_uid: dict[int, str] = {}
     programs_by_name: dict[str, int] = {}
+
     for uid, meta in by_uid.items():
         nm = str(meta.get("name") or "")
-        if nm:
-            by_name[nm] = uid
-            by_name[nm.lower()] = uid
-        if meta.get("kind") == "program" and nm:
+        if not nm:
+            continue
+        by_name[nm] = uid
+        low = nm.lower()
+        if meta.get("kind") == "program":
             programs_by_uid[uid] = nm
             programs_by_name[nm] = uid
-            programs_by_name[nm.lower()] = uid
+            programs_by_name[low] = uid
             programs_by_name[nm.rsplit(".", 1)[-1].lower()] = uid
+        if nm == "BSH.Common.Setting.PowerState" or low.endswith(".powerstate"):
+            uid_roles[uid] = (_ROLE_POWER, _compile_enum_lookup(meta.get("values"), bool_on=True))
+        elif nm == "BSH.Common.Status.OperationState" or low.endswith(".operationstate"):
+            uid_roles[uid] = (_ROLE_OP_STATE, _compile_enum_lookup(meta.get("values"), lower=True))
+        elif nm == "BSH.Common.Status.DoorState" or low.endswith(".doorstate"):
+            uid_roles[uid] = (_ROLE_DOOR_STATE, _compile_enum_lookup(meta.get("values"), lower=True))
+        elif nm == "BSH.Common.Option.ProgramProgress" or low.endswith(".programprogress"):
+            uid_roles[uid] = (_ROLE_PROGRESS, None)
+        elif nm == "BSH.Common.Option.RemainingProgramTime" or low.endswith(".remainingprogramtime"):
+            uid_roles[uid] = (_ROLE_REMAINING, None)
+        elif nm == "BSH.Common.Setting.ChildLock" or low.endswith(".childlock"):
+            uid_roles[uid] = (_ROLE_CHILD_LOCK, None)
+        elif low.endswith(".silenceondemand"):
+            uid_roles[uid] = (_ROLE_SILENCE, None)
+        elif nm == "BSH.Common.Root.ActiveProgram" or low.endswith(".activeprogram"):
+            uid_roles[uid] = (_ROLE_ACTIVE_PROG, None)
+        elif nm == "BSH.Common.Root.SelectedProgram" or low.endswith(".selectedprogram"):
+            uid_roles[uid] = (_ROLE_SELECTED_PROG, None)
+
+    def _rev_power(uid: int, want: str) -> int:
+        vals = (by_uid.get(uid) or {}).get("values") or {}
+        wl = want.lower()
+        for k, v in vals.items():
+            if str(v).lower() == wl:
+                return int(k)
+        return 2 if wl == "on" else 1
+
+    power_uid = by_name.get("BSH.Common.Setting.PowerState", 539)
+    cmd_uids: dict[str, Any] = {
+        "power": (power_uid, _rev_power(power_uid, "On"), _rev_power(power_uid, "Off")),
+        "child_lock": by_name.get("BSH.Common.Setting.ChildLock", 524),
+        "silence": by_name.get("Dishcare.Dishwasher.Option.SilenceOnDemand", 5136),
+        "stop": (
+            by_name.get("BSH.Common.Command.AbortProgram")
+            or by_name.get("BSH.Common.Command.StopProgram")
+            or 512
+        ),
+        "pause": by_name.get("BSH.Common.Command.PauseProgram"),
+        "resume": by_name.get("BSH.Common.Command.ResumeProgram", 525),
+        "default_program": (
+            programs_by_name.get("Dishcare.Dishwasher.Program.Eco50")
+            or next(iter(programs_by_name.values()), None)
+            or 8196
+        ),
+    }
     return {
-        "by_uid": by_uid,
-        "by_name": by_name,
+        "uid_roles": uid_roles,
+        "cmd_uids": cmd_uids,
         "programs_by_uid": programs_by_uid,
         "programs_by_name": programs_by_name,
     }
 
 
-def _resolve_enum(meta: Mapping[str, Any], raw_val: Any) -> Any:
-    values = meta.get("values")
-    if isinstance(values, Mapping):
-        s_key = str(raw_val)
-        if s_key in values:
-            return values[s_key]
-        if isinstance(raw_val, (int, float)) and str(int(raw_val)) in values:
-            return values[str(int(raw_val))]
-    return raw_val
+_DEFAULT_FEATURE_INDEX: dict[str, Any] = _build_feature_index_raw(None)
+
+
+def build_feature_index(raw_features: Any) -> dict[str, Any]:
+    """Build fast precompiled UID role, command UID, and program lookup tables."""
+    if not raw_features:
+        return _DEFAULT_FEATURE_INDEX
+    return _build_feature_index_raw(raw_features)
+
+
+def _fast_enum_lower(enum_map: dict[Any, Any] | None, raw_val: Any) -> str:
+    if enum_map is not None:
+        hit = enum_map.get(raw_val)
+        if hit is not None:
+            return hit
+        if isinstance(raw_val, float):
+            hit = enum_map.get(int(raw_val))
+            if hit is not None:
+                return hit
+        hit = enum_map.get(str(raw_val))
+        if hit is not None:
+            return hit
+    return str(raw_val).lower()
 
 
 def _parse_bool(val: Any) -> bool:
@@ -296,6 +392,8 @@ def _parse_bool(val: Any) -> bool:
 class HomeConnectConverter:
     """Converter mapping BSH UID updates <-> UniHome PropValue / ActionCall."""
 
+    __slots__ = ("_idx",)
+
     name = "homeconnect"
 
     def __init__(self, features: Any = None) -> None:
@@ -307,8 +405,9 @@ class HomeConnectConverter:
     def decode(self, payload: Any, *, device: DeviceInfo) -> tuple[list[PropValue], list[Event]]:
         if not isinstance(payload, list):
             return [], []
-        by_uid: dict[int, dict[str, Any]] = self._idx["by_uid"]
+        uid_roles: dict[int, tuple[int, dict[Any, Any] | None]] = self._idx["uid_roles"]
         progs_by_uid: dict[int, str] = self._idx["programs_by_uid"]
+        did = device.did
         props: list[PropValue] = []
         active_prog_val: str | None = None
         selected_prog_val: str | None = None
@@ -320,52 +419,70 @@ class HomeConnectConverter:
                 uid = int(row["uid"])
             except (TypeError, ValueError):
                 continue
+            entry = uid_roles.get(uid)
+            if entry is None:
+                continue
+            role, enum_map = entry
             val = row.get("value")
-            meta = by_uid.get(uid, {})
-            fname = str(meta.get("name") or "")
-            low = fname.lower()
 
-            if fname == "BSH.Common.Setting.PowerState" or low.endswith(".powerstate"):
-                resolved = _resolve_enum(meta, val)
-                if isinstance(resolved, bool):
-                    on_b = resolved
-                elif isinstance(resolved, str):
-                    on_b = resolved.strip().lower() in ("on", "true", "2")
-                else:
-                    try:
-                        on_b = int(resolved or 0) == 2
-                    except (TypeError, ValueError):
-                        on_b = False
-                props.append(PropValue(PropKey(device.did, *POWER), on_b, source=TransportKind.MIIO_LAN))
-            elif fname == "BSH.Common.Status.OperationState" or low.endswith(".operationstate"):
-                resolved = str(_resolve_enum(meta, val)).lower()
-                props.append(PropValue(PropKey(device.did, *OPERATION_STATE), resolved, source=TransportKind.MIIO_LAN))
-            elif fname == "BSH.Common.Status.DoorState" or low.endswith(".doorstate"):
-                resolved = str(_resolve_enum(meta, val)).lower()
-                props.append(PropValue(PropKey(device.did, *DOOR_OPEN), resolved != "closed", source=TransportKind.MIIO_LAN))
-            elif fname == "BSH.Common.Option.ProgramProgress" or low.endswith(".programprogress"):
+            if role == _ROLE_POWER:
+                on_b: bool | None = None
+                if enum_map is not None:
+                    on_b = enum_map.get(val)
+                    if on_b is None and isinstance(val, float):
+                        on_b = enum_map.get(int(val))
+                    if on_b is None:
+                        on_b = enum_map.get(str(val))
+                if on_b is None:
+                    if isinstance(val, bool):
+                        on_b = val
+                    elif isinstance(val, str):
+                        on_b = val.strip().lower() in ("on", "true", "2")
+                    else:
+                        try:
+                            on_b = int(val or 0) == 2
+                        except (TypeError, ValueError):
+                            on_b = False
+                props.append(PropValue(PropKey(did, *POWER), on_b, source=TransportKind.MIIO_LAN))
+            elif role == _ROLE_OP_STATE:
+                props.append(
+                    PropValue(
+                        PropKey(did, *OPERATION_STATE),
+                        _fast_enum_lower(enum_map, val),
+                        source=TransportKind.MIIO_LAN,
+                    )
+                )
+            elif role == _ROLE_DOOR_STATE:
+                props.append(
+                    PropValue(
+                        PropKey(did, *DOOR_OPEN),
+                        _fast_enum_lower(enum_map, val) != "closed",
+                        source=TransportKind.MIIO_LAN,
+                    )
+                )
+            elif role == _ROLE_PROGRESS:
                 try:
                     pct = max(0, min(100, round(float(val)))) if val not in (None, "") else 0
                 except (TypeError, ValueError):
                     pct = 0
-                props.append(PropValue(PropKey(device.did, *PROGRESS), pct, source=TransportKind.MIIO_LAN))
-            elif fname == "BSH.Common.Option.RemainingProgramTime" or low.endswith(".remainingprogramtime"):
+                props.append(PropValue(PropKey(did, *PROGRESS), pct, source=TransportKind.MIIO_LAN))
+            elif role == _ROLE_REMAINING:
                 try:
                     secs = float(val) if val not in (None, "") else 0.0
                     mins = max(0, round(secs / 60))
                 except (TypeError, ValueError):
                     mins = 0
-                props.append(PropValue(PropKey(device.did, *REMAINING_TIME), mins, source=TransportKind.MIIO_LAN))
-            elif fname == "BSH.Common.Setting.ChildLock" or low.endswith(".childlock"):
-                props.append(PropValue(PropKey(device.did, *CHILD_LOCK), _parse_bool(val), source=TransportKind.MIIO_LAN))
-            elif low.endswith(".silenceondemand"):
-                props.append(PropValue(PropKey(device.did, *SILENCE_ON_DEMAND), _parse_bool(val), source=TransportKind.MIIO_LAN))
-            elif fname == "BSH.Common.Root.ActiveProgram" or low.endswith(".activeprogram"):
+                props.append(PropValue(PropKey(did, *REMAINING_TIME), mins, source=TransportKind.MIIO_LAN))
+            elif role == _ROLE_CHILD_LOCK:
+                props.append(PropValue(PropKey(did, *CHILD_LOCK), _parse_bool(val), source=TransportKind.MIIO_LAN))
+            elif role == _ROLE_SILENCE:
+                props.append(PropValue(PropKey(did, *SILENCE_ON_DEMAND), _parse_bool(val), source=TransportKind.MIIO_LAN))
+            elif role == _ROLE_ACTIVE_PROG:
                 if isinstance(val, int) and val in progs_by_uid:
                     active_prog_val = progs_by_uid[val]
                 elif isinstance(val, str) and val:
                     active_prog_val = val
-            elif fname == "BSH.Common.Root.SelectedProgram" or low.endswith(".selectedprogram"):
+            elif role == _ROLE_SELECTED_PROG:
                 if isinstance(val, int) and val in progs_by_uid:
                     selected_prog_val = progs_by_uid[val]
                 elif isinstance(val, str) and val:
@@ -373,7 +490,7 @@ class HomeConnectConverter:
 
         prog = active_prog_val or selected_prog_val
         if prog:
-            props.append(PropValue(PropKey(device.did, *PROGRAM), prog, source=TransportKind.MIIO_LAN))
+            props.append(PropValue(PropKey(did, *PROGRAM), prog, source=TransportKind.MIIO_LAN))
         return props, []
 
     def encode_set(
@@ -384,30 +501,19 @@ class HomeConnectConverter:
         device: DeviceInfo,
     ) -> list[tuple[str, int, Any]]:
         """Encode ``PropValue`` writes into ``(kind, uid_or_prog, wire_val)`` steps."""
-        by_name: dict[str, int] = self._idx["by_name"]
-        by_uid: dict[int, dict[str, Any]] = self._idx["by_uid"]
+        cmd_uids: dict[str, Any] = self._idx["cmd_uids"]
         progs_by_name: dict[str, int] = self._idx["programs_by_name"]
-
-        def _enum_rev(uid: int, want: str) -> Any:
-            vals = by_uid.get(uid, {}).get("values") or {}
-            wl = want.lower()
-            for k, v in vals.items():
-                if str(v).lower() == wl:
-                    return int(k)
-            return 2 if wl == "on" else 1
 
         out: list[tuple[str, int, Any]] = []
         for pv in values:
             prop = (pv.key.siid, pv.key.piid)
             if prop == POWER:
-                uid = by_name.get("BSH.Common.Setting.PowerState", 539)
-                out.append(("value", uid, _enum_rev(uid, "On" if bool(pv.value) else "Off")))
+                p_uid, p_on, p_off = cmd_uids["power"]
+                out.append(("value", p_uid, p_on if bool(pv.value) else p_off))
             elif prop == CHILD_LOCK:
-                uid = by_name.get("BSH.Common.Setting.ChildLock", 524)
-                out.append(("value", uid, bool(pv.value)))
+                out.append(("value", cmd_uids["child_lock"], bool(pv.value)))
             elif prop == SILENCE_ON_DEMAND:
-                uid = by_name.get("Dishcare.Dishwasher.Option.SilenceOnDemand", 5136)
-                out.append(("value", uid, bool(pv.value)))
+                out.append(("value", cmd_uids["silence"], bool(pv.value)))
             elif prop == PROGRAM:
                 sval = str(pv.value or "").strip()
                 puid = progs_by_name.get(sval) or progs_by_name.get(sval.lower())
@@ -416,7 +522,7 @@ class HomeConnectConverter:
         return out
 
     def encode_action(self, call: ActionCall, *, device: DeviceInfo) -> tuple[str, int, Any] | None:
-        by_name: dict[str, int] = self._idx["by_name"]
+        cmd_uids: dict[str, Any] = self._idx["cmd_uids"]
         act = (call.siid, call.aiid)
         if act == ACT_START_PROGRAM:
             progs_by_name: dict[str, int] = self._idx["programs_by_name"]
@@ -424,22 +530,16 @@ class HomeConnectConverter:
             if call.params:
                 raw = str(call.params[0])
                 puid = progs_by_name.get(raw) or progs_by_name.get(raw.lower())
-            if puid is None and progs_by_name:
-                puid = progs_by_name.get("Dishcare.Dishwasher.Program.Eco50") or next(iter(progs_by_name.values()))
-            return ("start_program", int(puid or 8196), [])
+            if puid is None:
+                puid = cmd_uids["default_program"]
+            return ("start_program", int(puid), [])
         if act == ACT_STOP_PROGRAM:
-            return (
-                "command",
-                by_name.get("BSH.Common.Command.AbortProgram")
-                or by_name.get("BSH.Common.Command.StopProgram")
-                or 512,
-                True,
-            )
+            return ("command", cmd_uids["stop"], True)
         if act == ACT_PAUSE_PROGRAM:
-            uid = by_name.get("BSH.Common.Command.PauseProgram")
+            uid = cmd_uids["pause"]
             if uid is None:
                 return None
             return ("command", uid, True)
         if act == ACT_RESUME_PROGRAM:
-            return ("command", by_name.get("BSH.Common.Command.ResumeProgram", 525), True)
+            return ("command", cmd_uids["resume"], True)
         return None

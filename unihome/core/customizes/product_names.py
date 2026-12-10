@@ -5,11 +5,13 @@ import asyncio
 import gzip
 import json
 import logging
+import sys
 import threading
 import urllib.parse
 from collections.abc import Iterable, Mapping
 from functools import lru_cache
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 _LOG = logging.getLogger(__name__)
@@ -54,13 +56,20 @@ _SKIP_PREFIXES = (
     "xiaomi.pdid.",
 )
 
+_BUILTIN_ZH: Mapping[str, str] = MappingProxyType(
+    {sys.intern(m): pair[0] for m, pair in BUILTIN_NAMES.items() if pair[0]}
+)
+_BUILTIN_EN: Mapping[str, str] = MappingProxyType(
+    {sys.intern(m): pair[1] for m, pair in BUILTIN_NAMES.items() if pair[1]}
+)
+
 
 @lru_cache(maxsize=1)
 def _load_product_names_cached() -> tuple[dict[str, str], dict[str, str]]:
-    zh: dict[str, str] = {m: pair[0] for m, pair in BUILTIN_NAMES.items() if pair[0]}
-    en: dict[str, str] = {m: pair[1] for m, pair in BUILTIN_NAMES.items() if pair[1]}
+    zh: dict[str, str] = dict(_BUILTIN_ZH)
+    en: dict[str, str] = dict(_BUILTIN_EN)
     try:
-        with gzip.open(PRODUCT_NAMES_FILE, "rt", encoding="utf-8") as f:
+        with gzip.open(PRODUCT_NAMES_FILE, "rb") as f:
             doc = json.load(f)
     except FileNotFoundError:
         return zh, en
@@ -82,28 +91,25 @@ def _load_product_names_cached() -> tuple[dict[str, str], dict[str, str]]:
                     if isinstance(sub, str) and isinstance(val, str):
                         sval = val.strip()
                         if sval:
-                            model = f"{prefix}.{sub}" if prefix else sub
+                            model = sys.intern(f"{prefix}.{sub}" if prefix else sub)
                             dst[model] = sval
         else:
             for k, v in src.items():
                 if isinstance(k, str) and isinstance(v, str):
                     sval = v.strip()
                     if sval:
-                        dst[k] = sval
+                        dst[sys.intern(k)] = sval
 
     _fill(doc.get("zh"), zh)
     _fill(doc.get("en"), en)
     return zh, en
 
 
-def load_product_names(*, allow_io: bool = True) -> tuple[dict[str, str], dict[str, str]]:
+def load_product_names(*, allow_io: bool = True) -> tuple[Mapping[str, str], Mapping[str, str]]:
     """Thread-safe cached loader returning ``(zh_map, en_map)``."""
     with _LOCK:
         if not allow_io and _load_product_names_cached.cache_info().currsize == 0:
-            return (
-                {m: pair[0] for m, pair in BUILTIN_NAMES.items() if pair[0]},
-                {m: pair[1] for m, pair in BUILTIN_NAMES.items() if pair[1]},
-            )
+            return _BUILTIN_ZH, _BUILTIN_EN
         return _load_product_names_cached()
 
 
@@ -154,10 +160,25 @@ def disambiguate_model_names(
 ) -> dict[str, str]:
     """Return ``{model: display_name}`` with short suffixes when 2+ models share a name."""
     distinct = sorted({str(m).strip() for m in models if isinstance(m, str) and m.strip()})
+    if not distinct:
+        return {}
+    zh_map, en_map = load_product_names(allow_io=allow_io)
+    if str(lang or "zh").strip().lower().startswith("zh"):
+        primary_map, fallback_map = zh_map, en_map
+    else:
+        primary_map, fallback_map = en_map, zh_map
     resolved: dict[str, str] = {}
     counts: dict[str, int] = {}
     for m in distinct:
-        nm = product_name(m, lang=lang, extra=extra, allow_io=allow_io)
+        nm = ""
+        if extra is not None:
+            ev = extra.get(m)
+            if isinstance(ev, str):
+                ev_s = ev.strip()
+                if ev_s:
+                    nm = ev_s
+        if not nm:
+            nm = primary_map.get(m) or fallback_map.get(m) or ""
         if not nm:
             continue
         resolved[m] = nm

@@ -9,6 +9,7 @@ import http.cookiejar
 import json
 from pathlib import Path
 import random
+import sys
 import threading
 import time
 from typing import Any, NamedTuple
@@ -16,7 +17,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from . import smcrypto
+from unihome.core.values import safe_float
+
 from .store import atomic_write_json
 
 BASE_API = "https://www.95598.cn/api"
@@ -65,6 +67,8 @@ class _Session(NamedTuple):
 class ApiError(RuntimeError):
     """95598 API failure without sensitive fields."""
 
+    __slots__ = ("code",)
+
     def __init__(self, message: str, code: str = "") -> None:
         super().__init__(message)
         self.code = code
@@ -73,24 +77,39 @@ class ApiError(RuntimeError):
 class ApiRateLimited(ApiError):
     """RK001 / 11401 rate limit."""
 
+    __slots__ = ()
+
 
 class ApiAuthError(ApiError):
     """Invalid credentials."""
+
+    __slots__ = ()
 
 
 class ApiNeedsHuman(ApiError):
     """Interactive verification requested by server."""
 
+    __slots__ = ()
+
 
 class ApiSessionDead(ApiError):
     """Session expired."""
 
+    __slots__ = ()
 
-def safe_float(value: Any, default: float | None = None) -> float | None:
-    try:
-        return float(str(value).strip())
-    except (TypeError, ValueError):
-        return default
+
+def _smcrypto() -> Any:
+    mod = globals().get("smcrypto")
+    if mod is None:
+        from . import smcrypto as mod
+        globals()["smcrypto"] = mod
+    return mod
+
+
+def __getattr__(name: str) -> Any:
+    if name == "smcrypto":
+        return _smcrypto()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def normalize_ym(value: Any) -> str:
@@ -228,7 +247,7 @@ def decrypt_response(plain: dict[str, Any], key: str) -> dict[str, Any]:
         blob = plain["data"]
     if blob and key:
         try:
-            inner = json.loads(smcrypto.sm4_decrypt_b64(str(blob), key))
+            inner = json.loads(_smcrypto().sm4_decrypt_b64(str(blob), key))
             if isinstance(inner, dict):
                 return inner
         except Exception:
@@ -320,6 +339,35 @@ def urllib_transport_factory() -> Transport:
 class SGCCApi:
     """State Grid web session client supporting SM2/SM3/SM4 handshake and queries."""
 
+    __slots__ = (
+        "_auth_lock",
+        "_clock",
+        "_digest",
+        "_fatal_login",
+        "_gap_range",
+        "_log",
+        "_login_gate",
+        "_next_send",
+        "_pace_clock",
+        "_saved_state",
+        "_send_lock",
+        "_sleep",
+        "_state_path",
+        "_transport",
+        "access_token",
+        "account",
+        "bad_digest_mark",
+        "bearer_deadline",
+        "cooldown_until",
+        "key_code",
+        "logins",
+        "public_key",
+        "requests_sent",
+        "token",
+        "token_at",
+        "user_info",
+    )
+
     def __init__(
         self,
         account: str,
@@ -361,6 +409,21 @@ class SGCCApi:
         self._gap_range = (max(0.0, lo), max(0.0, lo, hi))
         self._fatal_login: ApiError | None = None
         self.token_at = 0.0
+        self._saved_state: tuple[Any, ...] | None = None
+
+    def _state_tuple(self) -> tuple[Any, ...]:
+        return (
+            self.account,
+            self.key_code,
+            self.public_key,
+            self.token,
+            dict(self.user_info),
+            self.access_token,
+            self.bearer_deadline,
+            self.cooldown_until,
+            self.bad_digest_mark,
+            self.token_at,
+        )
 
     def _digest_mark(self) -> str:
         return hashlib.sha256(self._digest.encode("utf-8")).hexdigest() if self._digest else ""
@@ -385,8 +448,12 @@ class SGCCApi:
             self.token_at = float(data.get("tokenAt") or 0)
         except (TypeError, ValueError):
             self.token_at = 0.0
+        self._saved_state = self._state_tuple()
 
     def save_state(self) -> None:
+        state = self._state_tuple()
+        if state == self._saved_state:
+            return
         data = {
             "account": self.account,
             "keyCode": self.key_code,
@@ -400,13 +467,17 @@ class SGCCApi:
             "tokenAt": self.token_at,
             "savedAt": int(self._clock()),
         }
-        atomic_write_json(self._state_path, data, indent=None)
+        atomic_write_json(self._state_path, data, indent=None, separators=(",", ":"))
+        self._saved_state = state
 
     def close(self) -> None:
         """Release any underlying HTTP transport resources (cookies/opener)."""
         close_fn = getattr(self._transport, "close", None)
         if callable(close_fn):
             close_fn()
+        sm = globals().get("smcrypto") or sys.modules.get(f"{__package__}.smcrypto")
+        if sm is not None:
+            sm.clear_g_table()
 
     def __enter__(self) -> SGCCApi:
         return self
@@ -464,12 +535,13 @@ class SGCCApi:
             "_data": payload,
             "_s": ts,
         }
+        sm = _smcrypto()
         try:
-            cipher = smcrypto.sm4_encrypt_b64(_dump(inner), snap.key_code)
-            skey = smcrypto.sm2_encrypt_site(snap.key_code, snap.public_key)
+            cipher = sm.sm4_encrypt_b64(_dump(inner), snap.key_code)
+            skey = sm.sm2_encrypt_site(snap.key_code, snap.public_key)
         except ValueError as err:
             raise ApiError(f"envelope build failed: {err}", "bad_protocol") from err
-        return {"data": cipher + smcrypto.sm3_hex(cipher + str(ts)), "skey": skey, "timestamp": str(ts)}
+        return {"data": cipher + sm.sm3_hex(cipher + str(ts)), "skey": skey, "timestamp": str(ts)}
 
     def _post(self, api: str, payload: Any, ts: int = 0, wrap: bool = True, snap: _Session | None = None) -> dict[str, Any]:
         ts = ts or int(self._clock() * 1000)
@@ -479,12 +551,13 @@ class SGCCApi:
         return decrypt_response(plain, snap.key_code)
 
     def handshake(self) -> None:
-        local_key = smcrypto.random_key(32)
+        sm = _smcrypto()
+        local_key = sm.random_key(32)
         ts = int(self._clock() * 1000)
-        cipher = smcrypto.sm4_encrypt_b64(_dump({"client_id": APP_KEY, "client_secret": APP_SECRET}), local_key)
+        cipher = sm.sm4_encrypt_b64(_dump({"client_id": APP_KEY, "client_secret": APP_SECRET}), local_key)
         body = {
-            "data": cipher + smcrypto.sm3_hex(cipher + str(ts)),
-            "skey": smcrypto.sm2_encrypt_site(local_key, SERVER_PUBLIC_KEY),
+            "data": cipher + sm.sm3_hex(cipher + str(ts)),
+            "skey": sm.sm2_encrypt_site(local_key, SERVER_PUBLIC_KEY),
             "client_id": APP_KEY,
             "timestamp": str(ts),
         }
@@ -588,7 +661,7 @@ class SGCCApi:
             WEB_TOKEN_API,
             {
                 "grant_type": "authorization_code",
-                "sign": smcrypto.sm3_hex(APP_KEY + str(ts)),
+                "sign": _smcrypto().sm3_hex(APP_KEY + str(ts)),
                 "client_secret": APP_SECRET,
                 "state": TOKEN_STATE,
                 "key_code": snap.key_code,

@@ -65,15 +65,20 @@ def active_periods(daily: list[dict[str, Any]]) -> list[str]:
     return [p for p in PERIODS if any(period_usage(r, p) > 0 for r in daily)]
 
 
-def _with_month_first_points(costs: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
-    rows = sorted((dict(c) for c in costs if c.get("date")), key=lambda c: str(c["date"]))
+def _with_month_first_points(costs: Iterable[dict[str, Any]], *, is_sorted: bool = False) -> list[dict[str, Any]]:
+    rows = [dict(c) for c in costs if c.get("date")]
+    if not is_sorted:
+        rows.sort(key=lambda c: str(c["date"]))
     have = {str(c["date"]) for c in rows}
     months = {str(c["date"])[:7] for c in rows}
+    added = False
     for m in months:
         first = f"{m}-01"
         if first not in have:
             rows.append({"date": first, "cost": 0.0, "estimated": True, "periods": {}})
-    rows.sort(key=lambda c: str(c["date"]))
+            added = True
+    if added:
+        rows.sort(key=lambda c: str(c["date"]))
     return rows
 
 
@@ -97,18 +102,38 @@ def _series(rows: list[dict[str, Any]], states: list[float], *, statistic_id: st
     }
 
 
-def build_usage_statistics(user_id: str, daily: list[dict[str, Any]], tz_suffix: str = "+08:00") -> dict[str, Any]:
-    rows = sorted((r for r in daily if r.get("date")), key=lambda r: str(r["date"]))
+def _usage_stats(user_id: str, rows: list[dict[str, Any]], tz_suffix: str) -> dict[str, Any]:
     states = [max(0.0, float(r.get("total_usage") or 0.0)) for r in rows]
     return _series(rows, states, statistic_id=usage_statistic_id(user_id), name=f"国网用电量 {slug_user(user_id)}",
                    unit=ENERGY_UNIT, unit_class=UNIT_CLASS_ENERGY, tz_suffix=tz_suffix)
 
 
-def build_daily_cost_statistics(user_id: str, costs: list[dict[str, Any]], tz_suffix: str = "+08:00") -> dict[str, Any]:
-    rows = _with_month_first_points(c for c in costs if c.get("date"))
+def _daily_cost_stats(user_id: str, rows: list[dict[str, Any]], tz_suffix: str) -> dict[str, Any]:
     states = [max(0.0, round(float(c.get("cost") or 0.0), 4)) for c in rows]
     return _series(rows, states, statistic_id=cost_statistic_id(user_id), name=f"国网电费 {slug_user(user_id)}",
                    unit=COST_UNIT, unit_class=UNIT_CLASS_NONE, tz_suffix=tz_suffix)
+
+
+def _period_usage_stats(user_id: str, rows: list[dict[str, Any]], period: str, tz_suffix: str) -> dict[str, Any]:
+    states = [period_usage(r, period) for r in rows]
+    return _series(rows, states, statistic_id=period_usage_statistic_id(user_id, period), name=f"国网{PERIOD_NAMES[period]}电量 {slug_user(user_id)}",
+                   unit=ENERGY_UNIT, unit_class=UNIT_CLASS_ENERGY, tz_suffix=tz_suffix)
+
+
+def _period_cost_stats(user_id: str, rows: list[dict[str, Any]], period: str, tz_suffix: str) -> dict[str, Any]:
+    states = [max(0.0, round(float(c["periods"].get(period) or 0.0), 4)) for c in rows]
+    return _series(rows, states, statistic_id=period_cost_statistic_id(user_id, period), name=f"国网{PERIOD_NAMES[period]}电费 {slug_user(user_id)}",
+                   unit=COST_UNIT, unit_class=UNIT_CLASS_NONE, tz_suffix=tz_suffix)
+
+
+def build_usage_statistics(user_id: str, daily: list[dict[str, Any]], tz_suffix: str = "+08:00") -> dict[str, Any]:
+    rows = sorted((r for r in daily if r.get("date")), key=lambda r: str(r["date"]))
+    return _usage_stats(user_id, rows, tz_suffix)
+
+
+def build_daily_cost_statistics(user_id: str, costs: list[dict[str, Any]], tz_suffix: str = "+08:00") -> dict[str, Any]:
+    rows = _with_month_first_points(c for c in costs if c.get("date"))
+    return _daily_cost_stats(user_id, rows, tz_suffix)
 
 
 def build_period_usage_statistics(
@@ -118,9 +143,7 @@ def build_period_usage_statistics(
     tz_suffix: str = "+08:00",
 ) -> dict[str, Any]:
     rows = sorted((r for r in daily if r.get("date")), key=lambda r: str(r["date"]))
-    states = [period_usage(r, period) for r in rows]
-    return _series(rows, states, statistic_id=period_usage_statistic_id(user_id, period), name=f"国网{PERIOD_NAMES[period]}电量 {slug_user(user_id)}",
-                   unit=ENERGY_UNIT, unit_class=UNIT_CLASS_ENERGY, tz_suffix=tz_suffix)
+    return _period_usage_stats(user_id, rows, period, tz_suffix)
 
 
 def build_period_cost_statistics(
@@ -133,9 +156,7 @@ def build_period_cost_statistics(
         (c for c in costs if c.get("date") and isinstance(c.get("periods"), dict) and period in c["periods"]),
         key=lambda c: str(c["date"]),
     )
-    states = [max(0.0, round(float(c["periods"].get(period) or 0.0), 4)) for c in rows]
-    return _series(rows, states, statistic_id=period_cost_statistic_id(user_id, period), name=f"国网{PERIOD_NAMES[period]}电费 {slug_user(user_id)}",
-                   unit=COST_UNIT, unit_class=UNIT_CLASS_NONE, tz_suffix=tz_suffix)
+    return _period_cost_stats(user_id, rows, period, tz_suffix)
 
 
 def build_all_account_statistics(
@@ -146,13 +167,16 @@ def build_all_account_statistics(
 ) -> list[dict[str, Any]]:
     """Build all Energy statistics series (usage, cost, and active TOU sub-series)."""
     series: list[dict[str, Any]] = []
+    sorted_daily = sorted((r for r in daily if r.get("date")), key=lambda r: str(r["date"])) if daily else []
+    sorted_costs = sorted((c for c in costs if c.get("date")), key=lambda c: str(c["date"])) if costs else []
     if daily:
-        series.append(build_usage_statistics(user_id, daily, tz_suffix))
+        series.append(_usage_stats(user_id, sorted_daily, tz_suffix))
     if costs:
-        series.append(build_daily_cost_statistics(user_id, costs, tz_suffix))
+        series.append(_daily_cost_stats(user_id, _with_month_first_points(sorted_costs, is_sorted=True), tz_suffix))
     for period in active_periods(daily):
-        series.append(build_period_usage_statistics(user_id, daily, period, tz_suffix))
-        pc = build_period_cost_statistics(user_id, costs, period, tz_suffix)
+        series.append(_period_usage_stats(user_id, sorted_daily, period, tz_suffix))
+        p_rows = [c for c in sorted_costs if isinstance(c.get("periods"), dict) and period in c["periods"]]
+        pc = _period_cost_stats(user_id, p_rows, period, tz_suffix)
         if pc["stats"]:
             series.append(pc)
     return series

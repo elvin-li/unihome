@@ -19,6 +19,7 @@ from typing import Any
 
 from unihome.core.customizes.importer import _split as _as_list
 from unihome.core.customizes.names import (
+    _ref,
     first_prop,
     match_actions,
     match_props,
@@ -114,10 +115,7 @@ class _Plan:
     binary_reverse: bool | None = None
     descs: set[tuple[int, int]] = field(default_factory=set)
     curated: set[tuple[int, int]] = field(default_factory=set)
-
-
-def _ref(p: SpecProperty) -> tuple[int, int]:
-    return (p.siid, p.piid)
+    button_actions: list[tuple[int, int, str]] = field(default_factory=list)
 
 
 def _forceable(p: SpecProperty, platform: Platform) -> bool:
@@ -284,6 +282,13 @@ def _plan_model(spec: DeviceSpec, model: str, cz: Customizes, plan: _Plan, rep: 
             if hit2:
                 plan.entity_opts.append(({_ref(p) for p in hits}, {"with_properties": [list(_ref(p)) for p in hit2]}))
 
+    ba_names = _as_list(opts.get("button_actions"))
+    if ba_names:
+        for act in match_actions(spec, ba_names):
+            svc = spec.services.get(act.siid)
+            label = (svc.description or svc.name) if svc else ""
+            plan.button_actions.append((act.siid, act.aiid, f"{label} {act.description or act.name}".strip()))
+
 
 def _spec_fingerprint(spec: DeviceSpec) -> tuple[Any, ...]:
     """Everything :func:`_plan_globals` and :func:`_plan_model` read from a spec, as one hashable value.
@@ -322,6 +327,7 @@ def _clone_plan(p: _Plan) -> _Plan:
         binary_reverse=p.binary_reverse,
         descs=set(p.descs),
         curated=set(p.curated),
+        button_actions=list(p.button_actions),
     )
 
 
@@ -372,11 +378,19 @@ def _entity_refs(ent: EntityDesc) -> set[tuple[int, int]]:
 
 
 def _apply_entity_options(
-    ent: EntityDesc, opts: Mapping[str, Any], spec: DeviceSpec | None = None
+    ent: EntityDesc,
+    opts: Mapping[str, Any],
+    spec: DeviceSpec | None = None,
+    *,
+    ent_refs: set[tuple[int, int]] | None = None,
 ) -> None:
     has_transform = bool(
         spec is not None
-        and any(getattr(spec.prop(*ref), "transform", None) for ref in _entity_refs(ent))
+        and "value_ratio" in opts
+        and any(
+            getattr(spec.prop(*ref), "transform", None)
+            for ref in (ent_refs if ent_refs is not None else _entity_refs(ent))
+        )
     )
     for k, v in opts.items():
         if k == "value_ratio" and has_transform:
@@ -391,9 +405,7 @@ def _apply_entity_options(
             ent.options.setdefault("upstream", {})[k] = v
 
 
-def _post(spec: DeviceSpec, model: str, cz: Customizes, plan: _Plan, ents: list[EntityDesc]) -> list[EntityDesc]:
-    opts = cz.model_options(model)
-
+def _post(spec: DeviceSpec, plan: _Plan, ents: list[EntityDesc]) -> list[EntityDesc]:
     # re-point roles; drop generic entities that now duplicate the new property
     for platform, role, ref in plan.repoints:
         for ent in ents:
@@ -432,9 +444,11 @@ def _post(spec: DeviceSpec, model: str, cz: Customizes, plan: _Plan, ents: list[
 
     # categories, descriptions, and enabling curated/forced vendor properties
     disabled_keys = set(plan.core.get("disabled") or ())
-    for ent in ents:
-        refs = _entity_refs(ent)
-        if not ent.primary or ent.props.get("value") is not None or set(ent.props) <= {"on", "value"}:
+    refs_list = [_entity_refs(ent) for ent in ents]
+    for ent, refs in zip(ents, refs_list, strict=True):
+        if plan.categories and (
+            not ent.primary or ent.props.get("value") is not None or set(ent.props) <= {"on", "value"}
+        ):
             for ref in refs:
                 cat = plan.categories.get(ref)
                 if cat is not None:
@@ -442,40 +456,39 @@ def _post(spec: DeviceSpec, model: str, cz: Customizes, plan: _Plan, ents: list[
         cat = plan.service_categories.get(ent.siid)
         if cat and (ent.primary or ent.platform not in (Platform.SENSOR, Platform.BINARY_SENSOR)):
             ent.options.setdefault("entity_category", cat)
-        if refs & plan.descs and ent.platform is Platform.SENSOR:
+        if plan.descs and ent.platform is Platform.SENSOR and (refs & plan.descs):
             ent.options["desc"] = True
-        if not ent.primary and ent.disabled and ent.key not in disabled_keys and (refs & plan.curated):
+        if not ent.primary and ent.disabled and ent.key not in disabled_keys and plan.curated and (refs & plan.curated):
             ent.disabled = False
 
     # per entity options (unit, device_class, ratio, ...)
-    for refs, eopts in plan.entity_opts:
-        for ent in ents:
-            if _entity_refs(ent) & refs and not ent.primary:
-                _apply_entity_options(ent, eopts, spec)
+    if plan.entity_opts:
+        for ent, er in zip(ents, refs_list, strict=True):
+            if ent.primary:
+                continue
+            for refs, eopts in plan.entity_opts:
+                if er & refs:
+                    _apply_entity_options(ent, eopts, spec, ent_refs=er)
 
-    ents = _add_button_actions(spec, opts, ents)
-    return ents
+    return _add_button_actions(plan, ents)
 
 
-def _add_button_actions(spec: DeviceSpec, opts: Mapping[str, Any], ents: list[EntityDesc]) -> list[EntityDesc]:
-    names = _as_list(opts.get("button_actions"))
-    if not names:
+def _add_button_actions(plan: _Plan, ents: list[EntityDesc]) -> list[EntityDesc]:
+    if not plan.button_actions:
         return ents
     have = {(a.siid, a.aiid) for e in ents for a in e.actions.values()}
-    for act in match_actions(spec, names):
-        if (act.siid, act.aiid) in have:
+    for siid, aiid, name in plan.button_actions:
+        if (siid, aiid) in have:
             continue
-        svc = spec.services.get(act.siid)
-        label = (svc.description or svc.name) if svc else ""
         ents.append(EntityDesc(
             platform=Platform.BUTTON,
-            key=f"button_{act.siid}_{act.aiid}",
-            name=f"{label} {act.description or act.name}".strip(),
-            siid=act.siid,
-            actions={"press": ActionRef(act.siid, act.aiid)},
+            key=f"button_{siid}_{aiid}",
+            name=name,
+            siid=siid,
+            actions={"press": ActionRef(siid, aiid)},
             options={"params": [], "customized": True},
         ))
-        have.add((act.siid, act.aiid))
+        have.add((siid, aiid))
     return ents
 
 
@@ -534,7 +547,7 @@ def build_entities_for_model(
             return [_clone_desc(d) for d in hit[1]]
     plan, rep = _make_plan(spec, model, cz)
     ents = build_entities(spec, model, overrides=_core_overrides(plan, model))
-    ents = _post(spec, model, cz, plan, ents)
+    ents = _post(spec, plan, ents)
     from ..entities import _finalize_entities
 
     ents = _finalize_entities(spec, model, ents)

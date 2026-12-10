@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import copy
 import json
 import os
+import stat
 import threading
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
@@ -43,27 +45,63 @@ class MemoryTokenStore:
 class JsonFileTokenStore:
     """One JSON file, mode 0600, atomic replace. Blocking I/O runs in a thread."""
 
-    __slots__ = ("_io_lock", "path")
+    __slots__ = ("_io_lock", "_last_doc", "_last_sig", "path")
 
     def __init__(self, path: str | os.PathLike[str]) -> None:
         self.path = Path(path)
         self._io_lock = threading.Lock()
+        self._last_doc: dict[str, Any] | None = None
+        self._last_sig: tuple[int, int] | None = None
 
     def _load(self) -> dict[str, Any] | None:
-        try:
-            doc = json.loads(self.path.read_text("utf-8"))
-        except (FileNotFoundError, ValueError, UnicodeDecodeError):
-            return None
-        return doc if isinstance(doc, dict) else None
+        with self._io_lock:
+            try:
+                doc = json.loads(self.path.read_text("utf-8"))
+            except (FileNotFoundError, ValueError, UnicodeDecodeError):
+                return None
+            if not isinstance(doc, dict):
+                return None
+            try:
+                st = os.lstat(self.path)
+            except OSError:
+                st = None
+            if st is not None and stat.S_ISREG(st.st_mode) and stat.S_IMODE(st.st_mode) == 0o600:
+                self._last_doc = copy.deepcopy(doc)
+                self._last_sig = (st.st_mtime_ns, st.st_size)
+            else:
+                self._last_doc = None
+                self._last_sig = None
+            return doc
 
     def _save(self, data: dict[str, Any]) -> None:
         payload = dict(data)
         with self._io_lock:
+            if self._last_doc is not None and self._last_sig is not None and payload == self._last_doc:
+                try:
+                    st = os.lstat(self.path)
+                except OSError:
+                    st = None
+                if (
+                    st is not None
+                    and stat.S_ISREG(st.st_mode)
+                    and stat.S_IMODE(st.st_mode) == 0o600
+                    and (st.st_mtime_ns, st.st_size) == self._last_sig
+                ):
+                    return
             atomic_write_json(self.path, payload, mode=0o600)
+            self._last_doc = copy.deepcopy(payload)
+            try:
+                st = os.lstat(self.path)
+                self._last_sig = (st.st_mtime_ns, st.st_size) if stat.S_ISREG(st.st_mode) else None
+            except OSError:
+                self._last_sig = None
 
     def _clear(self) -> None:
-        with self._io_lock, contextlib.suppress(FileNotFoundError):
-            self.path.unlink()
+        with self._io_lock:
+            self._last_doc = None
+            self._last_sig = None
+            with contextlib.suppress(FileNotFoundError):
+                self.path.unlink()
 
     async def load(self) -> dict[str, Any] | None:
         return await asyncio.to_thread(self._load)

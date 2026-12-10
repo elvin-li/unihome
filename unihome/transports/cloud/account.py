@@ -11,7 +11,9 @@ from typing import Any
 
 from unihome.ble.mibeacon import is_placeholder_bindkey
 from unihome.core.types import DeviceInfo
+from unihome.transports._common import is_strict_int
 from unihome.transports.base import TransportError
+from unihome.transports.central_mips.renew import cert_not_after
 from unihome.transports.cloud.api import AuthError, CloudApi, _SPLIT_DID_RE, _rows, _str_list, fold_split_devices
 
 
@@ -19,7 +21,7 @@ def _extract_device_pdid(dev: DeviceInfo) -> int:
     extra = dev.extra if isinstance(dev.extra, dict) else {}
     inner = extra.get("extra") if isinstance(extra.get("extra"), dict) else {}
     for cand in (extra.get("pdid"), inner.get("pdid")):
-        if isinstance(cand, int) and not isinstance(cand, bool) and cand > 0:
+        if is_strict_int(cand) and cand > 0:
             return cand
         if isinstance(cand, str) and cand.strip().isdigit():
             val = int(cand.strip())
@@ -79,21 +81,34 @@ class AccountSnapshot:
     central_cert: CentralCert | None = None
     warnings: list[str] = field(default_factory=list)
     fetched_at: float = field(default_factory=time.time)
+    _room_cache: tuple[tuple[tuple[int, int], ...], dict[str, Room]] | None = field(
+        default=None, init=False, repr=False, compare=False
+    )
 
     @property
     def rooms(self) -> list[Room]:
         return [r for h in self.homes for r in h.rooms]
 
     def room_of(self, did: str) -> Room | None:
-        for h in self.homes:
-            for r in h.rooms:
-                if did in r.dids:
-                    return r
-        return None
+        if not self.homes:
+            return None
+        sig = tuple((id(r), len(r.dids)) for h in self.homes for r in h.rooms)
+        cache = self._room_cache
+        if cache is None or cache[0] != sig:
+            room_map: dict[str, Room] = {}
+            for h in self.homes:
+                for r in h.rooms:
+                    for d in r.dids:
+                        room_map.setdefault(d, r)
+            self._room_cache = (sig, room_map)
+        else:
+            room_map = cache[1]
+        return room_map.get(did)
 
     def __repr__(self) -> str:
+        room_count = sum(len(h.rooms) for h in self.homes)
         return (f"AccountSnapshot(region={self.region!r}, devices={len(self.devices)}, "
-                f"rooms={len(self.rooms)}, scenes={len(self.scenes)}, "
+                f"rooms={room_count}, scenes={len(self.scenes)}, "
                 f"tokens={len(self.miio_tokens)}, "
                 f"bindkeys={len(self.ble_bindkeys)}, central_cert={self.central_cert is not None})")
 
@@ -176,21 +191,19 @@ def make_csr(cn: str) -> tuple[bytes, bytes]:
 
 def cert_seconds_left(cert_pem: str | bytes, now: float | None = None) -> float:
     """Seconds until ``not_valid_after``; negative when expired."""
-    from cryptography import x509
-
-    data = cert_pem.encode() if isinstance(cert_pem, str) else cert_pem
-    cert = x509.load_pem_x509_certificate(data)
-    end = cert.not_valid_after_utc.timestamp()
+    end = cert_not_after(cert_pem)
+    if end is None:
+        raise ValueError("invalid certificate")
     return end - (time.time() if now is None else now)
 
 
 def cert_needs_renewal(cert_pem: str | bytes | None, now: float | None = None) -> bool:
     if not cert_pem:
         return True
-    try:
-        return cert_seconds_left(cert_pem, now) <= CENTRAL_CERT_RENEW_MARGIN
-    except ValueError:
+    end = cert_not_after(cert_pem)
+    if end is None:
         return True
+    return (end - (time.time() if now is None else now)) <= CENTRAL_CERT_RENEW_MARGIN
 
 
 async def issue_central_cert(api: Any, uid: str, client_id: str, *,
@@ -210,6 +223,17 @@ class CloudAccount:
     """Wraps a logged-in :class:`CloudApi` (from :class:`LoginManager.take_api`
     or a restored token) and pulls the whole account in one call."""
 
+    __slots__ = (
+        "_central_cn",
+        "_existing_central_cert",
+        "_sem",
+        "api",
+        "device_id",
+        "region",
+        "user_id",
+        "want_central_cert",
+    )
+
     def __init__(
         self,
         api: CloudApi,
@@ -218,6 +242,7 @@ class CloudAccount:
         user_id: str = "",
         device_id: str = "unihome",
         want_central_cert: bool = True,
+        existing_central_cert: CentralCert | None = None,
         central_cn: Callable[[str, str], str] = default_central_cn,
         bindkey_concurrency: int = 4,
     ) -> None:
@@ -226,6 +251,7 @@ class CloudAccount:
         self.user_id = user_id
         self.device_id = device_id
         self.want_central_cert = want_central_cert
+        self._existing_central_cert = existing_central_cert
         self._central_cn = central_cn
         self._sem = asyncio.Semaphore(max(1, bindkey_concurrency))
 
@@ -358,11 +384,36 @@ class CloudAccount:
             elif not snap.user_id:
                 snap.warnings.append("central cert: account uid unknown")
             else:
-                try:
-                    snap.central_cert = await issue_central_cert(
-                        self.api, snap.user_id, self.device_id, central_cn=self._central_cn)
-                except TransportError as e:
-                    snap.warnings.append(f"central cert: {e}")
+                existing = self._existing_central_cert
+                reusable = False
+                if (
+                    existing is not None
+                    and existing.key_pem
+                    and existing.cert_pem
+                    and (not existing.client_id or existing.client_id == self.device_id)
+                    and not cert_needs_renewal(existing.cert_pem)
+                ):
+                    cn_parts = (existing.cn or "").split(".")
+                    reusable = not (
+                        len(cn_parts) >= 2 and cn_parts[0] == "mips" and cn_parts[1] != snap.user_id
+                    )
+                if reusable and existing is not None:
+                    snap.central_cert = (
+                        existing
+                        if existing.client_id
+                        else CentralCert(
+                            cn=existing.cn,
+                            key_pem=existing.key_pem,
+                            cert_pem=existing.cert_pem,
+                            client_id=self.device_id,
+                        )
+                    )
+                else:
+                    try:
+                        snap.central_cert = await issue_central_cert(
+                            self.api, snap.user_id, self.device_id, central_cn=self._central_cn)
+                    except TransportError as e:
+                        snap.warnings.append(f"central cert: {e}")
         return snap
 
 

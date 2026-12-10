@@ -11,7 +11,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from unihome.core.types import ActionCall, DeviceInfo, Event, PropKey, PropValue, TransportKind
-from unihome.platforms._lan_common import RO, RW, parse_prefixed_did, spec_prop
+from unihome.platforms._lan_common import RO, climate_spec_doc, parse_prefixed_did, spec_prop
 
 from . import protocol as P
 
@@ -54,42 +54,28 @@ _FAN_TEXT = {
 }
 
 
-SPEC_DOC: dict[str, Any] = {
-    "type": URN,
-    "description": "ZhongHong VRF indoor unit",
-    "services": [
-        {"iid": 1, "type": "urn:miot-spec-v2:service:device-information:00007801:zhonghong-vrf:1",
-         "description": "Device Information", "properties": []},
-        {"iid": 2, "type": "urn:miot-spec-v2:service:air-conditioner:0000780F:zhonghong-vrf:1",
-         "description": "Air Conditioner",
-         "properties": [
-             spec_prop(1, "on", "00000006", "bool", RW, "zhonghong-vrf", description="Switch Status"),
-             spec_prop(2, "mode", "00000008", "uint8", RW, "zhonghong-vrf", description="Mode",
-                       **{"value-list": [{"value": v, "description": t}
-                                         for v, t in _MODE_TEXT.items()]}),
-             spec_prop(3, "target-temperature", "00000021", "uint8", RW, "zhonghong-vrf",
-                       description="Target Temperature", unit="celsius",
-                       **{"value-range": [P.TEMP_MIN, P.TEMP_MAX, 1]}),
-             spec_prop(4, "fault", "00000009", "uint8", RO, "zhonghong-vrf",
-                       description="Device Fault", **{"value-range": [0, 255, 1]}),
-         ]},
-        {"iid": 3, "type": "urn:miot-spec-v2:service:fan-control:00007808:zhonghong-vrf:1",
-         "description": "Fan Control",
-         "properties": [
-             spec_prop(1, "fan-level", "00000016", "uint8", RW, "zhonghong-vrf",
-                       description="Fan Level",
-                       **{"value-list": [{"value": v, "description": t}
-                                         for v, t in _FAN_TEXT.items()]}),
-         ]},
-        {"iid": 4, "type": "urn:miot-spec-v2:service:environment:0000780A:zhonghong-vrf:1",
-         "description": "Environment",
-         "properties": [
-             spec_prop(1, "temperature", "00000020", "float", RO, "zhonghong-vrf",
-                       description="Indoor Temperature", unit="celsius",
-                       **{"value-range": [-40, 100, 1]}),
-         ]},
-    ],
-}
+SPEC_DOC: dict[str, Any] = climate_spec_doc(
+    urn=URN,
+    vendor_tag="zhonghong-vrf",
+    description="ZhongHong VRF indoor unit",
+    modes=tuple(_MODE_TEXT.items()),
+    fans=tuple(_FAN_TEXT.items()),
+    temp_min=P.TEMP_MIN,
+    temp_max=P.TEMP_MAX,
+    temp_step=1,
+    extra_ac_props=(
+        spec_prop(
+            4,
+            "fault",
+            "00000009",
+            "uint8",
+            RO,
+            "zhonghong-vrf",
+            description="Device Fault",
+            **{"value-range": [0, 255, 1]},
+        ),
+    ),
+)
 
 
 # ------------------------------------------------------------------ ids

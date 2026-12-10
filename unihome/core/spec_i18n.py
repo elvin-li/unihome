@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import copy
 import re
+import sys
 from collections.abc import Iterable, Mapping
+from functools import lru_cache
 from typing import Any
 
 from unihome.core.spec import DeviceSpec
@@ -214,8 +216,10 @@ def _build_zh_hant_tables() -> tuple[dict[str, str], dict[str, str]]:
 _ZH_TRAILING_NOTE_RE = re.compile(r"[，,]\s*(?:单位|單位|即|上报|上報|格式|范围|範圍|注[:：]|例如).*$")
 _ZH_PAREN_RE = re.compile(r"\s*[（(]([^（）()]+)[）)]")
 _ZH_NOTE_DELIMS = (":", "：", ";", "；", ",", "，")
+_UNSET = object()
 
 
+@lru_cache(maxsize=32)
 def site_keys(lang: str) -> tuple[str, ...]:
     low = lang.strip().lower()
     if low in _SPECIAL:
@@ -225,22 +229,25 @@ def site_keys(lang: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(out))
 
 
+@lru_cache(maxsize=1024)
 def _short(tag: str) -> str | None:
+    if not tag.startswith("service:"):
+        return None
     parts = tag.split(":")
     try:
         nums = [int(x) for x in parts[1::2]]
     except ValueError:
         return None
     kinds = parts[0::2]
-    if kinds[:1] != ["service"] or not nums:
+    if not nums:
         return None
     if len(parts) == 2:
-        return f"s:{nums[0]}"
+        return sys.intern(f"s:{nums[0]}")
     if len(parts) == 4:
         letter = {"property": "p", "action": "a", "event": "e"}.get(kinds[1])
-        return f"{letter}:{nums[0]}:{nums[1]}" if letter else None
+        return sys.intern(f"{letter}:{nums[0]}:{nums[1]}") if letter else None
     if len(parts) == 6 and kinds[1] == "property" and kinds[2] == "valuelist":
-        return f"v:{nums[0]}:{nums[1]}:{nums[2]}"
+        return sys.intern(f"v:{nums[0]}:{nums[1]}:{nums[2]}")
     return None
 
 
@@ -248,22 +255,32 @@ def pick_language(raw: Mapping[str, Mapping[str, str]] | None, lang: str) -> dic
     """``{lang: {tag: text}}`` -> ``{short key: text}`` for ``lang`` (empty when absent)."""
     if not raw or not isinstance(raw, Mapping):
         return {}
-    lower = {str(k).lower(): v for k, v in raw.items()}
+    keys = site_keys(str(lang))
     body: Mapping[str, str] | None = None
-    for k in site_keys(str(lang)):
-        cand = lower.get(k)
+    for k in keys:
+        cand = raw.get(k)
         if cand and isinstance(cand, Mapping):
             body = cand
             break
+    if body is None:
+        lower = {str(k).lower(): v for k, v in raw.items()}
+        for k in keys:
+            cand = lower.get(k)
+            if cand and isinstance(cand, Mapping):
+                body = cand
+                break
     if not body:
         return {}
     out: dict[str, str] = {}
     for tag, text in body.items():
-        if not isinstance(text, str) or not text.strip():
+        if not isinstance(text, str):
             continue
-        key = _short(str(tag))
+        stripped = text.strip()
+        if not stripped:
+            continue
+        key = _short(tag if type(tag) is str else str(tag))
         if key:
-            out[key] = text.strip()
+            out[key] = stripped
     return out
 
 
@@ -271,6 +288,7 @@ def _cjk(text: str) -> bool:
     return any("\u3000" <= ch <= "\u9fff" or "\uac00" <= ch <= "\ud7af" for ch in text)
 
 
+@lru_cache(maxsize=512)
 def _elements(key: str) -> tuple[int | None, str | None]:
     """(siid, short key of the element) from an entity key built by the core rules."""
     parts = key.split("_")
@@ -292,24 +310,28 @@ def _elements(key: str) -> tuple[int | None, str | None]:
     return None, None
 
 
+def _drop_noisy_paren(m: re.Match[str]) -> str:
+    inner = m.group(1).strip()
+    if len(inner) >= 10 or any(d in inner for d in _ZH_NOTE_DELIMS):
+        return ""
+    return m.group(0)
+
+
 def _clean_label(text: str | None) -> str | None:
     if not text:
         return text
     s = text.strip()
-    if not _cjk(s):
+    if not s or s.isascii() or not _cjk(s):
         return s
-    cleaned = _ZH_TRAILING_NOTE_RE.sub("", s).strip()
-    if cleaned:
-        s = cleaned
-
-    def _drop_noisy_paren(m: re.Match[str]) -> str:
-        inner = m.group(1).strip()
-        if len(inner) >= 10 or any(d in inner for d in _ZH_NOTE_DELIMS):
-            return ""
-        return m.group(0)
-
-    cleaned = _ZH_PAREN_RE.sub(_drop_noisy_paren, s).strip()
-    return cleaned or s
+    if "," in s or "，" in s:
+        cleaned = _ZH_TRAILING_NOTE_RE.sub("", s).strip()
+        if cleaned:
+            s = cleaned
+    if "(" in s or "（" in s:
+        cleaned = _ZH_PAREN_RE.sub(_drop_noisy_paren, s).strip()
+        if cleaned:
+            return cleaned
+    return s
 
 
 def _fallback_tables(lang: str) -> tuple[dict[str, str], dict[str, str]] | None:
@@ -362,6 +384,10 @@ def localize(spec: DeviceSpec, descs: Iterable[Any], tr: Mapping[str, str],
         return list(descs)
     locked_set = set(locked)
     out = []
+    last_siid: Any = _UNSET
+    svc: Any = None
+    en_svc = ""
+    tr_svc: str | None = None
     for d in descs:
         if d.key in locked_set:
             out.append(d)
@@ -369,15 +395,20 @@ def localize(spec: DeviceSpec, descs: Iterable[Any], tr: Mapping[str, str],
         siid, short = _elements(d.key)
         orig_name = d.name or ""
         name = orig_name
-        svc = spec.service(siid) if siid is not None else None
+        if siid != last_siid:
+            last_siid = siid
+            svc = spec.service(siid) if siid is not None else None
+            if svc is not None:
+                en_svc = svc.description or svc.name
+                raw_tr_svc = tr.get(f"s:{siid}")
+                if not raw_tr_svc and fb is not None:
+                    raw_tr_svc = fb[0].get(svc.name)
+                tr_svc = _clean_label(raw_tr_svc)
+            else:
+                en_svc = ""
+                tr_svc = None
         el = _element_obj(spec, short) if short else None
-        en_svc = (svc.description or svc.name) if svc is not None else ""
         en_el = (getattr(el, "description", "") or getattr(el, "name", "")) if el is not None else ""
-
-        tr_svc = tr.get(f"s:{siid}") if svc is not None else None
-        if not tr_svc and fb is not None and svc is not None:
-            tr_svc = fb[0].get(svc.name)
-        tr_svc = _clean_label(tr_svc)
 
         el_tr = tr.get(short) if short else None
         if not el_tr and fb is not None and el is not None:

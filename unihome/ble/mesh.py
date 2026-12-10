@@ -20,7 +20,7 @@ import hmac
 import math
 import struct
 import time
-from collections import OrderedDict, deque
+from collections import deque
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -29,7 +29,6 @@ from typing import TYPE_CHECKING, Any
 from .mibeacon import _get_aes_alg
 
 if TYPE_CHECKING:
-    from cryptography.hazmat.primitives.ciphers import Cipher
     from cryptography.hazmat.primitives.ciphers.aead import AESCCM
 
 XIAOMI_COMPANY_ID = 0x038F
@@ -104,8 +103,9 @@ _SEG_PARTIAL_ACK_AFTER_S = 1.2
 _TX_SEG_CACHE_MAX = 16
 _TX_SEG_TTL_S = 5.0
 PROXY_SAR_TIMEOUT_S = 20.0
-_MAX_DEV_CCM_CACHE = 256
-_MAX_CIPHER_CACHE = 64
+_MAX_CIPHER_CACHE = 256
+_IND_ACK_DEDUP_S = 0.8
+_IND_ACK_CACHE_MAX = 32
 
 _U16_BE = struct.Struct(">H")
 _U32_BE = struct.Struct(">I")
@@ -120,6 +120,9 @@ _3HB_LE = struct.Struct("<HHHB")
 _ST_PRIV_BLK = struct.Struct(">5xI7s")
 _ST_NET_NONCE = struct.Struct(">BIH2xI")
 _ST_ACC_NONCE = struct.Struct(">BIHHI")
+_ST_NODE_ID = struct.Struct(">6x8sH")
+_ST_BEACON_BODY = struct.Struct(">B8sI")
+_ST_SEG_ACK = struct.Struct(">xHI")
 
 _CCM_CACHE: dict[tuple[bytes, int], Any] = {}
 
@@ -140,14 +143,18 @@ def _get_ccm(key: bytes, tag_length: int) -> Any:
 # ---- crypto primitives ------------------------------------------------------
 
 @lru_cache(maxsize=64)
-def _ecb_cipher(key: bytes) -> Any:
+def _ecb_encryptor(key: bytes) -> Any:
     from cryptography.hazmat.primitives.ciphers import Cipher, modes
 
-    return Cipher(_get_aes_alg(key), modes.ECB())
+    return Cipher(_get_aes_alg(key), modes.ECB()).encryptor()
 
 
 def aes_ecb(key: bytes, block: bytes) -> bytes:
-    e = _ecb_cipher(key).encryptor()
+    if len(block) == 16:
+        return _ecb_encryptor(key).update(block)
+    from cryptography.hazmat.primitives.ciphers import Cipher, modes
+
+    e = Cipher(_get_aes_alg(key), modes.ECB()).encryptor()
     return e.update(block) + e.finalize()
 
 
@@ -211,7 +218,7 @@ def match_proxy_adv_addr(
         adv_hash = service_data[1:9]
         adv_rand = service_data[9:17]
         for addr in known_addresses:
-            plain = b"\x00\x00\x00\x00\x00\x00" + adv_rand + _U16_BE.pack(addr & 0xFFFF)
+            plain = _ST_NODE_ID.pack(adv_rand, addr & 0xFFFF)
             calc = aes_ecb(identity_key, plain)[8:16]
             if hmac.compare_digest(calc, adv_hash):
                 return True, addr
@@ -237,7 +244,6 @@ def match_proxy_adv(
 @lru_cache(maxsize=64)
 def _verify_secure_beacon_cached(
     beacon: bytes,
-    network_id: bytes,
     bkey: bytes,
 ) -> tuple[bool, bool, int] | None:
     calc = aes_cmac(bkey, beacon[1:14])[:8]
@@ -254,15 +260,13 @@ def verify_secure_beacon(
     beacon: bytes,
     network_id: bytes,
     bkey: bytes,
-    *,
-    _aes_alg: Any = None,
 ) -> dict[str, Any] | None:
     """Check a Secure Network Beacon (type 1) and return flags and IV index."""
     if len(beacon) < 22 or beacon[0] != 0x01 or len(bkey) != 16:
         return None
-    if not hmac.compare_digest(beacon[2:10], network_id):
+    if beacon[2:10] != network_id:
         return None
-    res = _verify_secure_beacon_cached(bytes(beacon[:22]), bytes(network_id), bytes(bkey))
+    res = _verify_secure_beacon_cached(bytes(beacon[:22]), bytes(bkey))
     if res is None:
         return None
     return {
@@ -273,14 +277,11 @@ def verify_secure_beacon(
 
 
 def build_secure_beacon(net_key: bytes, iv_index: int, flags: int = 0) -> bytes:
-    body = bytes([flags]) + k3(net_key) + _U32_BE.pack(iv_index)
+    body = _ST_BEACON_BODY.pack(flags, k3(net_key), iv_index & 0xFFFFFFFF)
     return b"\x01" + body + aes_cmac(beacon_key(net_key), body)[:8]
 
 
 # ---- network layer ----------------------------------------------------------
-
-def _u24(v: int) -> bytes:
-    return (v & 0xFFFFFF).to_bytes(3, "big")
 
 
 def encrypt_network_pdu(
@@ -337,7 +338,6 @@ def decrypt_network_pdu(
     *,
     is_proxy_config: bool = False,
     _k2: tuple[int, bytes, bytes] | None = None,
-    _priv_cipher: Cipher | None = None,
     _priv_enc: Any = None,
     _ccm: dict[int, AESCCM] | None = None,
 ) -> NetworkPdu | None:
@@ -355,13 +355,7 @@ def decrypt_network_pdu(
         return None
     iv32 = eff & 0xFFFFFFFF
     priv_in = _ST_PRIV_BLK.pack(iv32, pdu[7:14])
-    if _priv_enc is not None:
-        pecb = _priv_enc.update(priv_in)
-    elif _priv_cipher is not None:
-        encryptor = _priv_cipher.encryptor()
-        pecb = encryptor.update(priv_in) + encryptor.finalize()
-    else:
-        pecb = aes_ecb(priv, priv_in)
+    pecb = _priv_enc.update(priv_in) if _priv_enc is not None else aes_ecb(priv, priv_in)
     obf_hi, obf_src = _IH_BE.unpack_from(pdu, 1)
     p_hi, p_lo = _IH_BE.unpack_from(pecb, 0)
     hdr_hi = obf_hi ^ p_hi
@@ -551,7 +545,7 @@ def build_access_pdus(
     for seg_o, body in enumerate(segs):
         seg_seq = (seq + seg_o) & 0xFFFFFF
         hdr24 = ((aszmic & 1) << 23) | (seq_zero << 10) | ((seg_o & 0x1F) << 5) | (seg_n & 0x1F)
-        lt = bytes([0x80 | akf_aid]) + _u24(hdr24) + body
+        lt = _U32_BE.pack(((0x80 | akf_aid) << 24) | hdr24) + body
         pdus.append(
             encrypt_network_pdu(
                 net_key=net_key,
@@ -653,25 +647,6 @@ def _build_proxy_set_filter_net_pdu(
     )
 
 
-def build_proxy_set_filter_type_pdu(
-    *,
-    net_key: bytes,
-    iv_index: int,
-    seq: int,
-    src: int,
-    filter_type: int = PROXY_FILTER_BLACKLIST,
-) -> bytes:
-    """Build a single-chunk GATT Proxy SAR Type ``0x02`` Set Filter Type PDU."""
-    net_pdu = _build_proxy_set_filter_net_pdu(
-        net_key=net_key,
-        iv_index=iv_index,
-        seq=seq,
-        src=src,
-        filter_type=filter_type,
-    )
-    return bytes([PROXY_MSG_CONFIG]) + net_pdu
-
-
 def build_proxy_config_blacklist(
     *,
     net_key: bytes,
@@ -710,7 +685,7 @@ def build_segment_ack_pdu(
     if not (1 <= src <= 0x7FFF) or not (1 <= dst <= 0x7FFF):
         return b""
     obo_seq_zero = ((1 if obo else 0) << 15) | ((seq_zero & 0x1FFF) << 2)
-    lt_pdu = b"\x00" + _U16_BE.pack(obo_seq_zero) + _U32_BE.pack(block_ack & 0xFFFFFFFF)
+    lt_pdu = _ST_SEG_ACK.pack(obo_seq_zero, block_ack & 0xFFFFFFFF)
     return encrypt_network_pdu(
         net_key=net_key,
         iv_index=iv_index,
@@ -1113,17 +1088,15 @@ class MeshDecoder:
     __slots__ = (
         "_ack_indications",
         "_app_ccm",
-        "_beacon_aes",
         "_beacon_key",
-        "_dev_ccm",
         "_net_ccm",
         "_net_dedup",
         "_net_k2",
         "_next_seq_cb",
         "_pending_seg_acks",
-        "_priv_cipher",
         "_priv_enc",
         "_raw_pdu_dedup",
+        "_recent_ind_acks",
         "_replay",
         "_segs",
         "_tx_segs",
@@ -1167,10 +1140,8 @@ class MeshDecoder:
         self.identity_key = identity_key(net_key)
         self.aid = k4(app_key)
         self._beacon_key = beacon_key(net_key)
-        self._beacon_aes = _get_aes_alg(self._beacon_key)
         self._net_k2 = k2(net_key)
-        self._priv_cipher = Cipher(_get_aes_alg(self._net_k2[2]), modes.ECB())
-        self._priv_enc = self._priv_cipher.encryptor()
+        self._priv_enc = Cipher(_get_aes_alg(self._net_k2[2]), modes.ECB()).encryptor()
         self._net_ccm = {
             4: AESCCM(self._net_k2[1], tag_length=4),
             8: AESCCM(self._net_k2[1], tag_length=8),
@@ -1179,19 +1150,27 @@ class MeshDecoder:
             4: AESCCM(app_key, tag_length=4),
             8: AESCCM(app_key, tag_length=8),
         }
-        self._dev_ccm: dict[tuple[bytes, int], AESCCM] = {}
-        self._replay: OrderedDict[int, tuple[int, int, int]] = OrderedDict()
-        self._net_dedup: OrderedDict[tuple[int, int, int, bytes], None] = OrderedDict()
-        self._raw_pdu_dedup: OrderedDict[bytes, None] = OrderedDict()
+        self._replay: dict[int, tuple[int, int, int]] = {}
+        self._net_dedup: dict[tuple[int, int, int, bytes], None] = {}
+        self._raw_pdu_dedup: dict[bytes, None] = {}
         self._segs: dict[tuple[int, int], _Seg] = {}
-        self._tx_segs: OrderedDict[tuple[int, int], _TxSegSession] = OrderedDict()
+        self._tx_segs: dict[tuple[int, int], _TxSegSession] = {}
+        self._recent_ind_acks: dict[tuple[int, int, int], tuple[bytes, float]] = {}
         self._pending_seg_acks: deque[bytes] = deque(maxlen=64)
         self.stats = {"pdus": 0, "undecryptable": 0, "replayed": 0}
 
     def pop_pending_segment_acks(self) -> list[bytes]:
         """Drain queued inbound Segment Acks and selective TX segment retransmits."""
+        now: float | None = None
         if self._segs:
-            self._prune_stale_segments(time.monotonic())
+            now = time.monotonic()
+            self._prune_stale_segments(now)
+        if self._recent_ind_acks:
+            if now is None:
+                now = time.monotonic()
+            cutoff = now - _IND_ACK_DEDUP_S
+            for k in [k for k, (_, ts) in self._recent_ind_acks.items() if ts <= cutoff]:
+                del self._recent_ind_acks[k]
         if not self._pending_seg_acks:
             return []
         out = list(self._pending_seg_acks)
@@ -1209,9 +1188,7 @@ class MeshDecoder:
 
     def ingest_beacon(self, beacon: bytes) -> dict[str, Any] | None:
         """Track the IV index from a verified Secure Network Beacon."""
-        info = verify_secure_beacon(
-            beacon, self.network_id, self._beacon_key, _aes_alg=self._beacon_aes
-        )
+        info = verify_secure_beacon(beacon, self.network_id, self._beacon_key)
         if info is not None and info["iv_index"] >= self.iv_index:
             if info["iv_index"] > self.iv_index:
                 self._raw_pdu_dedup.clear()
@@ -1235,21 +1212,21 @@ class MeshDecoder:
         prev = self._replay.get(src)
         if prev is None:
             if len(self._replay) >= MAX_REPLAY:
-                self._replay.popitem(last=False)
+                self._replay.pop(next(iter(self._replay)))
             self._replay[src] = (iv, seq, 1)
             return True
         prev_iv, max_seq, mask = prev
         if iv < prev_iv:
             return False
         if iv > prev_iv:
+            del self._replay[src]
             self._replay[src] = (iv, seq, 1)
-            self._replay.move_to_end(src)
             return True
         if seq > max_seq:
             shift = seq - max_seq
             new_mask = ((mask << shift) | 1) & 0xFFFFFFFFFFFFFFFF if shift < 64 else 1
+            del self._replay[src]
             self._replay[src] = (iv, seq, new_mask)
-            self._replay.move_to_end(src)
             return True
         delta = max_seq - seq
         if delta >= 64:
@@ -1257,17 +1234,19 @@ class MeshDecoder:
         bit = 1 << delta
         if mask & bit:
             return False
+        del self._replay[src]
         self._replay[src] = (iv, max_seq, mask | bit)
-        self._replay.move_to_end(src)
         return True
 
     def _record_net_dedup(self, key: tuple[int, int, int, bytes]) -> None:
+        self._net_dedup.pop(key, None)
+        if len(self._net_dedup) >= MAX_REPLAY:
+            self._net_dedup.pop(next(iter(self._net_dedup)))
         self._net_dedup[key] = None
-        self._net_dedup.move_to_end(key)
-        if len(self._net_dedup) > MAX_REPLAY:
-            self._net_dedup.popitem(last=False)
 
     def _prune_stale_segments(self, now: float) -> None:
+        if not self._segs:
+            return
         # SIG Mesh 3.5.3.3 Incomplete Timer >= 10s; emit one partial ack after 1.2s for incomplete unicast RX
         expired: list[tuple[int, int]] = []
         for k, seg in self._segs.items():
@@ -1303,10 +1282,14 @@ class MeshDecoder:
             del self._segs[k]
 
     def _prune_expired_tx_segs(self, now: float) -> None:
+        if not self._tx_segs:
+            return
         for tk in [k for k, sess in self._tx_segs.items() if (now - sess.created_at) > _TX_SEG_TTL_S]:
             self._tx_segs.pop(tk, None)
 
     def _handle_inbound_segment_ack(self, src: int, seq_zero: int, block_ack: int) -> None:
+        if not self._tx_segs:
+            return
         self._prune_expired_tx_segs(time.monotonic())
         tx_key = (src, seq_zero)
         tx_sess = self._tx_segs.get(tx_key)
@@ -1321,18 +1304,6 @@ class MeshDecoder:
             for i, seg_pdu in enumerate(tx_sess.segments):
                 if not (block_ack & (1 << i)):
                     self._pending_seg_acks.append(seg_pdu)
-
-    def _get_dev_ccm(self, key: bytes, tag: int) -> AESCCM:
-        ckey = (key, tag)
-        ccm = self._dev_ccm.get(ckey)
-        if ccm is None:
-            from cryptography.hazmat.primitives.ciphers.aead import AESCCM
-
-            if len(self._dev_ccm) >= _MAX_DEV_CCM_CACHE:
-                self._dev_ccm.pop(next(iter(self._dev_ccm)))
-            ccm = AESCCM(key, tag_length=tag)
-            self._dev_ccm[ckey] = ccm
-        return ccm
 
     def build_access_pdus(
         self,
@@ -1371,12 +1342,13 @@ class MeshDecoder:
         )
         if len(pdus) > 1 and 1 <= dst <= 0x7FFF:
             now = time.monotonic()
-            self._prune_expired_tx_segs(now)
+            if self._tx_segs:
+                self._prune_expired_tx_segs(now)
             tx_key = (dst, seq & 0x1FFF)
+            self._tx_segs.pop(tx_key, None)
+            while len(self._tx_segs) >= _TX_SEG_CACHE_MAX:
+                self._tx_segs.pop(next(iter(self._tx_segs)))
             self._tx_segs[tx_key] = _TxSegSession(segments=tuple(pdus), created_at=now)
-            self._tx_segs.move_to_end(tx_key)
-            while len(self._tx_segs) > _TX_SEG_CACHE_MAX:
-                self._tx_segs.popitem(last=False)
         return pdus, used
 
     def ingest_network_pdu(self, pdu: bytes) -> list[MeshMessage]:
@@ -1386,12 +1358,13 @@ class MeshDecoder:
             return []
         raw_key = bytes(pdu)
         if raw_key in self._raw_pdu_dedup:
-            self._raw_pdu_dedup.move_to_end(raw_key)
+            del self._raw_pdu_dedup[raw_key]
+            self._raw_pdu_dedup[raw_key] = None
             self.stats["replayed"] += 1
             return []
+        if len(self._raw_pdu_dedup) >= 512:
+            self._raw_pdu_dedup.pop(next(iter(self._raw_pdu_dedup)))
         self._raw_pdu_dedup[raw_key] = None
-        if len(self._raw_pdu_dedup) > 512:
-            self._raw_pdu_dedup.popitem(last=False)
         n = decrypt_network_pdu(
             raw_key,
             self.net_key,
@@ -1443,7 +1416,8 @@ class MeshDecoder:
         if seg_o > seg_n:
             return []
         now = time.monotonic()
-        self._prune_stale_segments(now)
+        if self._segs:
+            self._prune_stale_segments(now)
         key = (n.src, seq_zero)
         s = self._segs.get(key)
         if s is None:
@@ -1521,7 +1495,7 @@ class MeshDecoder:
         if key is None:
             return []
         tag = 8 if aszmic else 4
-        ccm = self._app_ccm[tag] if akf else self._get_dev_ccm(key, tag)
+        ccm = self._app_ccm[tag] if akf else _get_ccm(key, tag)
         access = decrypt_access(
             key, dev=not akf, iv_index=iv, seq=seq, src=src, dst=dst, enc=enc, aszmic=aszmic, _ccm=ccm
         )
@@ -1546,7 +1520,17 @@ class MeshDecoder:
             and isinstance(m.data.get("_raw_params"), bytes)
             and self._should_ack_indications()
         ):
-            ack_access = OP_MIOT_INDICATION_ACK + m.data["_raw_params"]
+            raw_params = m.data["_raw_params"]
+            ind_key = (src, m.data["siid"], m.data["piid"])
+            now = time.monotonic()
+            prev = self._recent_ind_acks.get(ind_key)
+            if prev is not None and prev[0] == raw_params and (now - prev[1]) < _IND_ACK_DEDUP_S:
+                return [m]
+            self._recent_ind_acks.pop(ind_key, None)
+            if len(self._recent_ind_acks) >= _IND_ACK_CACHE_MAX:
+                self._recent_ind_acks.pop(next(iter(self._recent_ind_acks)))
+            self._recent_ind_acks[ind_key] = (raw_params, now)
+            ack_access = OP_MIOT_INDICATION_ACK + raw_params
             ack_pdus, _ = self.build_access_pdus(
                 src, ack_access, seq=self._next_seq_cb(), iv_index=iv
             )
@@ -1574,22 +1558,25 @@ class ProxyAssembler:
         """Return ``(message_type, payload)`` once a message is complete."""
         if not chunk:
             return None
-        now = time.monotonic()
-        if self._type != -1 and self._started_at > 0.0 and (now - self._started_at) > PROXY_SAR_TIMEOUT_S:
+        if self._type != -1 and self._started_at > 0.0 and (time.monotonic() - self._started_at) > PROXY_SAR_TIMEOUT_S:
             self.reset()
-        sar, mtype, body = chunk[0] >> 6, chunk[0] & 0x3F, chunk[1:]
+        b0 = chunk[0]
+        sar, mtype = b0 >> 6, b0 & 0x3F
         if sar == 0:
-            self.reset()
-            return mtype, bytes(body)
+            if self._type != -1:
+                self.reset()
+            return mtype, chunk[1:] if type(chunk) is bytes else bytes(chunk[1:])
         if sar == 1:
             self._type = mtype
-            self._buf = bytearray(body)
-            self._started_at = now
+            self._buf.clear()
+            self._buf.extend(memoryview(chunk)[1:])
+            self._started_at = time.monotonic()
             return None
         if self._type != mtype or not self._buf:
-            self.reset()
+            if self._type != -1:
+                self.reset()
             return None
-        self._buf.extend(body)
+        self._buf.extend(memoryview(chunk)[1:])
         if len(self._buf) > self.MAX:
             self.reset()
             return None

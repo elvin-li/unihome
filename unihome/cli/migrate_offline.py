@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import functools
-import json
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Container, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from ._common import atomic_write_json, merge_unique_sorted, read_json_file
+from ._common import atomic_write_json, clone_json, read_json_file
 from .migrate_backup import MigrationError, build_backup_payload, load_backup_file, save_backup_file
 from .migrate_model import (
     ConfigEntrySnapshot,
@@ -24,7 +23,9 @@ from .migrate_plan import (
     assemble_migration_plan,
     assert_plan_entries_current,
     build_apply_result,
+    build_device_metadata_patch,
     build_dry_run_result,
+    build_entity_metadata_patch,
     build_restore_result,
     build_snapshot_identities,
     classify_matches,
@@ -142,13 +143,15 @@ def _write_offline_registries(
     ent_doc: Mapping[str, Any],
     dev_doc: Mapping[str, Any],
     cfg_doc: Mapping[str, Any],
+    dirty: Container[str] | None = None,
 ) -> None:
     for name, doc in (
         ("core.entity_registry", ent_doc),
         ("core.device_registry", dev_doc),
         ("core.config_entries", cfg_doc),
     ):
-        atomic_write_json(storage_dir / name, doc)
+        if dirty is None or name in dirty:
+            atomic_write_json(storage_dir / name, doc)
 
 
 def offline_scan(config_dir: str | Path, sources: Sequence[str] | None = None) -> dict[str, Any]:
@@ -180,8 +183,24 @@ def offline_create_backup(
     return payload
 
 
+def _index_entity_rows(
+    rows: Sequence[dict[str, Any]],
+) -> tuple[dict[tuple[Any, Any], list[dict[str, Any]]], dict[str, dict[str, Any]]]:
+    """Pre-index entity registry rows by ``(platform, unique_id)`` and ``entity_id``."""
+    by_plat_uid: dict[tuple[Any, Any], list[dict[str, Any]]] = {}
+    by_eid: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        plat, uid = row.get("platform"), row.get("unique_id")
+        if plat and uid:
+            by_plat_uid.setdefault((plat, uid), []).append(row)
+        eid = row.get("entity_id")
+        if eid:
+            by_eid.setdefault(eid, row)
+    return by_plat_uid, by_eid
+
+
 def _find_offline_entity_row(
-    rows: list[dict[str, Any]],
+    rows: Sequence[dict[str, Any]],
     entity_id: str,
     platform: str | None = None,
     unique_id: str | None = None,
@@ -213,10 +232,15 @@ def _reassign_entity_id(
     old_eid: str,
     new_eid: str,
     existing_eids: set[str],
+    by_eid: dict[str, dict[str, Any]] | None = None,
 ) -> None:
     existing_eids.discard(old_eid)
     existing_eids.add(new_eid)
     row["entity_id"] = new_eid
+    if by_eid is not None:
+        if by_eid.get(old_eid) is row:
+            by_eid.pop(old_eid, None)
+        by_eid.setdefault(new_eid, row)
 
 
 def _park_entity_row(
@@ -225,9 +249,10 @@ def _park_entity_row(
     existing_eids: set[str],
     *,
     disable: bool = False,
+    by_eid: dict[str, dict[str, Any]] | None = None,
 ) -> str:
     parked = next_parked_entity_id(orig_eid, existing_eids)
-    _reassign_entity_id(row, orig_eid, parked, existing_eids)
+    _reassign_entity_id(row, orig_eid, parked, existing_eids, by_eid=by_eid)
     if disable:
         row["disabled_by"] = "user"
     return parked
@@ -263,12 +288,13 @@ def offline_apply_migration(
         plan, lambda cid: ((row := cfg_by_id.get(cid)) is not None, (row or {}).get("domain"))
     )
 
+    by_plat_uid, by_eid = _index_entity_rows(ent_rows)
     _locate = functools.partial(
         locate_match,
         find=lambda eid, platform, uid, reg_id: _find_offline_entity_row(
-            ent_rows, eid, platform, uid, registry_id=reg_id
+            by_plat_uid.get((platform, uid), ()), eid, platform, uid, registry_id=reg_id
         ),
-        occupant=lambda eid: _get_offline_occupant(ent_rows, eid),
+        occupant=by_eid.get,
         found=lambda row: (str(row["entity_id"]), row.get("disabled_by")),
         occupant_ident=lambda row: (str(row.get("platform") or ""), str(row.get("unique_id") or "")),
     )
@@ -315,6 +341,7 @@ def offline_apply_migration(
     handed_over: list[dict[str, str]] = []
     disabled_entities: list[str] = []
     metadata_copied: list[str] = []
+    dirty: set[str] = set()
 
     for _m, src_row, tgt_row in classified:
         orig_src_eid = str(src_row["entity_id"])
@@ -323,16 +350,10 @@ def offline_apply_migration(
             continue
 
         if copy_metadata:
-            for k in ("name", "icon", "area_id"):
-                if src_row.get(k) is not None:
-                    tgt_row[k] = src_row[k]
-            for list_key in ("aliases", "labels"):
-                tgt_row[list_key] = merge_unique_sorted(tgt_row.get(list_key), src_row.get(list_key))
-            src_opts = src_row.get("options") or {}
-            if src_opts:
-                merged_opts = dict(tgt_row.get("options") or {})
-                merged_opts.update({k: dict(v) for k, v in src_opts.items() if isinstance(v, dict)})
-                tgt_row["options"] = merged_opts
+            patch = build_entity_metadata_patch(src_row, tgt_row)
+            if any(tgt_row.get(k) != v for k, v in patch.items()):
+                tgt_row.update(patch)
+                dirty.add("core.entity_registry")
             metadata_copied.append(orig_tgt_eid)
 
         if rename_entity_ids and orig_src_eid != orig_tgt_eid:
@@ -341,19 +362,21 @@ def offline_apply_migration(
                 disabled_entities.append(parked)
             _reassign_entity_id(tgt_row, orig_tgt_eid, orig_src_eid, existing_eids)
             handed_over.append({"from": orig_tgt_eid, "to": orig_src_eid, "parked_source": parked})
+            dirty.add("core.entity_registry")
         elif disable_source_entities:
             src_row["disabled_by"] = "user"
             disabled_entities.append(orig_src_eid)
+            dirty.add("core.entity_registry")
 
     if copy_metadata and classified:
         dev_map = _rows_by(dev_rows, "id")
         for dm in plan.get("device_matches") or []:
             sd, td = dev_map.get(dm["source_device_id"]), dev_map.get(dm["target_device_id"])
             if sd and td:
-                for k in ("area_id", "name_by_user"):
-                    if sd.get(k) and not td.get(k):
-                        td[k] = sd[k]
-                td["labels"] = merge_unique_sorted(td.get("labels"), sd.get("labels"))
+                patch = build_device_metadata_patch(sd, td)
+                if any(td.get(k) != v for k, v in patch.items()):
+                    td.update(patch)
+                    dirty.add("core.device_registry")
 
     disabled_entries: list[str] = []
     if src_entry_ids_to_disable:
@@ -362,8 +385,9 @@ def offline_apply_migration(
             if cfg.get("entry_id") in target_set:
                 cfg["disabled_by"] = "user"
                 disabled_entries.append(str(cfg["entry_id"]))
+                dirty.add("core.config_entries")
 
-    _write_offline_registries(storage_dir, ent_doc, dev_doc, cfg_doc)
+    _write_offline_registries(storage_dir, ent_doc, dev_doc, cfg_doc, dirty)
 
     return build_apply_result(
         plan,
@@ -414,6 +438,7 @@ def offline_restore_backup(config_dir: str | Path, backup_id_or_path: str | Path
     dev_rows: list[dict[str, Any]] = dev_doc["data"]["devices"]
     cfg_rows: list[dict[str, Any]] = cfg_doc["data"]["entries"]
     existing_eids = {str(r.get("entity_id") or "") for r in ent_rows}
+    by_plat_uid, by_eid = _index_entity_rows(ent_rows)
     snapshot_identities = build_snapshot_identities(ent_snaps)
 
     restored_entities: list[str] = []
@@ -421,28 +446,33 @@ def offline_restore_backup(config_dir: str | Path, backup_id_or_path: str | Path
 
     for s in restore_order(ent_snaps):
         orig_eid = str(s["entity_id"])
+        plat, uid = s.get("platform"), s.get("unique_id")
         row = _find_offline_entity_row(
-            ent_rows, orig_eid, s.get("platform"), s.get("unique_id"), registry_id=s.get("registry_id")
+            by_plat_uid.get((plat, uid), ()), orig_eid, plat, uid, registry_id=s.get("registry_id")
         )
         if row is None:
             continue
         cur_eid = str(row["entity_id"])
         if cur_eid != orig_eid:
-            occupant = _get_offline_occupant(ent_rows, orig_eid)
+            occupant = by_eid.get(orig_eid)
             if occupant is not None and occupant is not row:
                 occ_ident = (str(occupant.get("platform") or ""), str(occupant.get("unique_id") or ""))
                 if occ_ident not in snapshot_identities:
                     conflicts.append(occupied_conflict(s, orig_eid, occ_ident))
                     continue
                 _park_entity_row(
-                    occupant, orig_eid, existing_eids, disable=(occupant.get("platform") == TARGET_DOMAIN)
+                    occupant,
+                    orig_eid,
+                    existing_eids,
+                    disable=(occupant.get("platform") == TARGET_DOMAIN),
+                    by_eid=by_eid,
                 )
-            _reassign_entity_id(row, cur_eid, orig_eid, existing_eids)
+            _reassign_entity_id(row, cur_eid, orig_eid, existing_eids, by_eid=by_eid)
         for k in _RESTORE_ENT_SCALARS:
             row[k] = s.get(k)
         row["labels"] = list(s.get("labels") or [])
         row["aliases"] = list(s.get("aliases") or [])
-        row["options"] = json.loads(json.dumps(s.get("options") or {}))
+        row["options"] = clone_json(s.get("options") or {})
         restored_entities.append(orig_eid)
 
     restored_devices = _restore_indexed_rows(
@@ -450,7 +480,14 @@ def offline_restore_backup(config_dir: str | Path, backup_id_or_path: str | Path
     )
     restored_entries = _restore_indexed_rows(cfg_rows, cfg_snaps, "entry_id", ("disabled_by",))
 
-    _write_offline_registries(storage_dir, ent_doc, dev_doc, cfg_doc)
+    dirty: set[str] = set()
+    if restored_entities:
+        dirty.add("core.entity_registry")
+    if restored_devices:
+        dirty.add("core.device_registry")
+    if restored_entries:
+        dirty.add("core.config_entries")
+    _write_offline_registries(storage_dir, ent_doc, dev_doc, cfg_doc, dirty)
 
     return build_restore_result(
         backup_id=payload["backup_id"],

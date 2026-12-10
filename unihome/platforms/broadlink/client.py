@@ -9,9 +9,9 @@ from dataclasses import dataclass
 from typing import Any
 
 from unihome.platforms._lan_common import (
-    SimpleDatagramProtocol,
-    build_discovery_targets,
+    SingleWaiterDatagramProtocol,
     norm_mac_compact,
+    udp_broadcast_collect,
 )
 
 from . import converter as C
@@ -47,37 +47,6 @@ class BroadlinkDiscoveryInfo:
     kind: str
 
 
-_DiscoveryProtocol = SimpleDatagramProtocol
-
-
-class _RpcDatagramProtocol(asyncio.DatagramProtocol):
-    __slots__ = ("_loop", "error", "transport", "waiter")
-
-    def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
-        self._loop = loop
-        self.transport: asyncio.DatagramTransport | None = None
-        self.waiter: asyncio.Future[bytes] | None = None
-        self.error: Exception | None = None
-
-    def connection_made(self, transport: asyncio.BaseTransport) -> None:
-        self.transport = transport  # type: ignore[assignment]
-
-    def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
-        if self.waiter is not None and not self.waiter.done():
-            self.waiter.set_result(bytes(data))
-
-    def error_received(self, exc: Exception) -> None:
-        self.error = exc
-        if self.waiter is not None and not self.waiter.done():
-            self.waiter.set_exception(exc)
-
-
-def _model_for_devtype(devtype: int, explicit_model: str = "") -> str:
-    if explicit_model:
-        return explicit_model
-    return C.MODEL_AC if P.is_hvac_devtype(devtype) else C.MODEL_PLUG
-
-
 async def async_discover_broadlink(
     hosts: Iterable[str] = (),
     timeout: float = 1.6,
@@ -86,37 +55,16 @@ async def async_discover_broadlink(
     include_broadcast: bool | None = None,
 ) -> list[BroadlinkDiscoveryInfo]:
     """Discover Broadlink / AUX LAN devices by sending the ``0x30``-byte hello to UDP 80."""
-    explicit: list[str] = []
-    seen_hosts: set[str] = set()
-    for raw_host in hosts:
-        hs = str(raw_host or "").strip()
-        if hs and hs not in seen_hosts:
-            seen_hosts.add(hs)
-            explicit.append(hs)
-
-    if explicit and include_broadcast is not True:
-        targets = explicit
-    else:
-        targets = build_discovery_targets(explicit)
-
-    loop = asyncio.get_running_loop()
-    transport, proto = await loop.create_datagram_endpoint(
-        _DiscoveryProtocol,
-        local_addr=("0.0.0.0", 0),
-        allow_broadcast=True,
+    del include_broadcast
+    replies = await udp_broadcast_collect(
+        (P.build_hello_packet(),),
+        port=int(port),
+        hosts=hosts,
+        timeout=timeout,
     )
-    try:
-        sockname = transport.get_extra_info("sockname") or ("0.0.0.0", 0)
-        hello = P.build_hello_packet(local_ip=str(sockname[0]), local_port=int(sockname[1]))
-        for target in targets:
-            with contextlib.suppress(OSError):
-                transport.sendto(hello, (target, int(port)))
-        await asyncio.sleep(max(0.05, float(timeout)))
-    finally:
-        transport.close()
 
     found: dict[tuple[str, str, int], BroadlinkDiscoveryInfo] = {}
-    for data, addr in proto.replies:
+    for data, addr in replies:
         try:
             parsed = P.parse_hello_response(data, host=addr[0], port=addr[1])
         except P.BroadlinkProtocolError:
@@ -136,6 +84,12 @@ async def async_discover_broadlink(
     return list(found.values())
 
 
+def _model_for_devtype(devtype: int, explicit_model: str = "") -> str:
+    if explicit_model:
+        return explicit_model
+    return C.MODEL_AC if P.is_hvac_devtype(devtype) else C.MODEL_PLUG
+
+
 class BroadlinkLanClient:
     """Async UDP client for Broadlink / AUX HVAC and Broadlink Smart Plug devices."""
 
@@ -144,7 +98,10 @@ class BroadlinkLanClient:
         "_count",
         "_create_endpoint",
         "_lock",
+        "_mac_bytes",
+        "_proto",
         "_session_key",
+        "_transport",
         "cfg",
         "devtype",
         "is_locked",
@@ -163,6 +120,10 @@ class BroadlinkLanClient:
         self._create_endpoint = create_endpoint
         self.devtype: int = int(cfg.devtype)
         self.mac: str = norm_mac_compact(cfg.mac) if cfg.mac else ""
+        try:
+            self._mac_bytes: bytes | None = P.parse_mac_bytes(self.mac) if self.mac else None
+        except P.BroadlinkProtocolError:
+            self._mac_bytes = None
         self.name: str = cfg.name
         self.is_locked: bool = False
         self.session_id: int = 0
@@ -170,6 +131,8 @@ class BroadlinkLanClient:
         self._authenticated: bool = False
         self._count: int = random.randint(0x8000, 0xFFFF)
         self._lock = asyncio.Lock()
+        self._transport: asyncio.DatagramTransport | None = None
+        self._proto: SingleWaiterDatagramProtocol | None = None
 
     @property
     def authenticated(self) -> bool:
@@ -183,30 +146,55 @@ class BroadlinkLanClient:
         self._count = ((self._count + 1) | 0x8000) & 0xFFFF
         return self._count
 
+    async def _ensure_endpoint(
+        self,
+    ) -> tuple[asyncio.DatagramTransport, SingleWaiterDatagramProtocol]:
+        if (
+            self._transport is not None
+            and not getattr(self._transport, "is_closing", lambda: False)()
+            and self._proto is not None
+        ):
+            return self._transport, self._proto
+        loop = asyncio.get_running_loop()
+        proto = SingleWaiterDatagramProtocol()
+        factory = self._create_endpoint or loop.create_datagram_endpoint
+        transport, _ = await asyncio.wait_for(
+            factory(lambda: proto, remote_addr=(self.cfg.host, int(self.cfg.port))),
+            timeout=max(0.1, float(self.cfg.timeout)),
+        )
+        self._transport = transport
+        self._proto = proto
+        return transport, proto
+
+    async def close(self) -> None:
+        """Close persistent UDP socket and reset session state."""
+        transport, self._transport = self._transport, None
+        proto, self._proto = self._proto, None
+        self._authenticated = False
+        if proto is not None and proto._waiter is not None and not proto._waiter.done():
+            proto._waiter.cancel()
+        if transport is not None:
+            transport.close()
+
     async def _udp_exchange(
         self,
         packet_fn: Callable[[str, int], bytes],
     ) -> bytes:
         loop = asyncio.get_running_loop()
-        if self._create_endpoint is not None:
-            transport, proto = await self._create_endpoint(
-                lambda: _RpcDatagramProtocol(loop),
-                remote_addr=(self.cfg.host, int(self.cfg.port)),
-            )
-        else:
-            transport, proto = await loop.create_datagram_endpoint(
-                lambda: _RpcDatagramProtocol(loop),
-                remote_addr=(self.cfg.host, int(self.cfg.port)),
-            )
+        transport, proto = await self._ensure_endpoint()
+        sockname = transport.get_extra_info("sockname") or ("0.0.0.0", 0)
+        payload = packet_fn(str(sockname[0]), int(sockname[1]))
+        fut: asyncio.Future[bytes] = loop.create_future()
+        proto.set_waiter(fut)
         try:
-            sockname = transport.get_extra_info("sockname") or ("0.0.0.0", 0)
-            payload = packet_fn(str(sockname[0]), int(sockname[1]))
-            fut: asyncio.Future[bytes] = loop.create_future()
-            proto.waiter = fut
             transport.sendto(payload)
             return await asyncio.wait_for(fut, timeout=max(0.1, float(self.cfg.timeout)))
+        except OSError:
+            await self.close()
+            raise
         finally:
-            transport.close()
+            if proto._waiter is fut:
+                proto.set_waiter(None)
 
     async def hello(self) -> P.HelloResponse:
         """Send a ``0x30``-byte UDP hello packet to the configured host and update metadata."""
@@ -217,6 +205,7 @@ class BroadlinkLanClient:
         parsed = P.parse_hello_response(resp, host=self.cfg.host, port=int(self.cfg.port))
         self.devtype = parsed.devtype
         self.mac = parsed.mac_hex
+        self._mac_bytes = parsed.mac
         if parsed.name:
             self.name = parsed.name
         self.is_locked = parsed.is_locked
@@ -234,7 +223,7 @@ class BroadlinkLanClient:
                 self.devtype,
                 P.PACKET_AUTH,
                 self._next_count(),
-                self.mac,
+                self._mac_bytes or self.mac,
                 0,
                 P.build_auth_payload(),
                 key=P.INIT_KEY,
@@ -257,7 +246,7 @@ class BroadlinkLanClient:
                     self.devtype,
                     P.PACKET_CMD,
                     self._next_count(),
-                    self.mac,
+                    self._mac_bytes or self.mac,
                     self.session_id,
                     payload,
                     key=self._session_key,
@@ -371,6 +360,8 @@ async def probe_broadlink_lan(
             "port": cfg.port,
             "error": str(exc),
         }
+    finally:
+        await client.close()
 
     return {
         "reachable": True,

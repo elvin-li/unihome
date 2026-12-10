@@ -28,6 +28,7 @@ except ImportError:  # pragma: no cover - optional C acceleration
 
 _DROP = 1024
 _DROP_ZEROS = b"\x00" * _DROP
+_DROP_SINK = bytearray(_DROP)
 
 
 class RC4:
@@ -36,7 +37,7 @@ class RC4:
     def __init__(self, key: bytes) -> None:
         if not key:
             raise ValueError("empty RC4 key")
-        s = list(range(256))
+        s = bytearray(range(256))
         j = 0
         klen = len(key)
         for i in range(256):
@@ -68,11 +69,11 @@ class RC4:
 def _crypt_raw(key: bytes, data: bytes, *, arc4_alg: Any = None) -> bytes:
     if arc4_alg is not None:
         enc = _Cipher(arc4_alg, mode=None).encryptor()
-        enc.update(_DROP_ZEROS)
+        enc.update_into(_DROP_ZEROS, _DROP_SINK)
         return enc.update(data) + enc.finalize()
     if _ARC4 is not None and _Cipher is not None and (len(key) * 8) in _ARC4.key_sizes:
         enc = _Cipher(_ARC4(key), mode=None).encryptor()
-        enc.update(_DROP_ZEROS)
+        enc.update_into(_DROP_ZEROS, _DROP_SINK)
         return enc.update(data) + enc.finalize()
     r = RC4(key)
     r.drop(_DROP)
@@ -85,7 +86,10 @@ def make_nonce(now: float | None = None, rand: Callable[[int], bytes] = os.urand
 
 
 def _sign_nonce_bytes(ssecurity: str, nonce: str) -> bytes:
-    return hashlib.sha256(base64.b64decode(ssecurity) + base64.b64decode(nonce)).digest()
+    h = hashlib.sha256()
+    h.update(base64.b64decode(ssecurity))
+    h.update(base64.b64decode(nonce))
+    return h.digest()
 
 
 def sign_nonce(ssecurity: str, nonce: str) -> str:
@@ -102,10 +106,18 @@ def decrypt(signed_nonce: str, b64: str | bytes) -> bytes:
 
 def signature(method: str, path: str, signed_nonce: str, params: Mapping[str, str]) -> str:
     """``path`` is the API path below ``/app``, e.g. ``/miotspec/prop/get``."""
-    parts = [method.upper(), path]
-    parts.extend(f"{k}={v}" for k, v in params.items())
-    parts.append(signed_nonce)
-    return base64.b64encode(hashlib.sha1("&".join(parts).encode()).digest()).decode()
+    h = hashlib.sha1()
+    h.update(method.upper().encode("utf-8"))
+    h.update(b"&")
+    h.update(path.encode("utf-8"))
+    for k, v in params.items():
+        h.update(b"&")
+        h.update(k.encode("utf-8"))
+        h.update(b"=")
+        h.update(v.encode("utf-8"))
+    h.update(b"&")
+    h.update(signed_nonce.encode("utf-8"))
+    return base64.b64encode(h.digest()).decode("ascii")
 
 
 def encrypt_params(

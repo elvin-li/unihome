@@ -197,6 +197,9 @@ class CloudLoginSteps:
     async def _login_finish(self) -> None:
         acc, self._login_account = self._login_account, None
         self._login_flow = None
+        self._login_qr = None
+        self._xh_accounts = None
+        self._discovered_homes = None
         close = getattr(acc, "async_close", None)
         if callable(close):
             with contextlib.suppress(Exception):
@@ -224,6 +227,7 @@ class CloudLoginSteps:
             )
         choice = str(user_input.get(FIELD_XH_ACCOUNT) or "").strip()
         self._xh_pick_done = True
+        self._xh_accounts = None
         if choice == XH_OPT_SKIP:
             await self._login_finish()
             return self._cloud_entry(False)
@@ -279,6 +283,7 @@ class CloudLoginSteps:
                 self._login_account = _flow_account(self.hass, self._login_client_id)
             except ImportError as exc:
                 _LOG.error("UniHome core library is missing: %s", exc)
+                await self._login_finish()
                 return self.async_abort(reason="core_missing")
         if user_input is None and self._login_flow is None and not self._xh_pick_done:
             imp = getattr(self._login_account, "async_import_xiaomi_home", None)

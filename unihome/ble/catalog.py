@@ -115,7 +115,10 @@ def mesh_models(*, groups: bool = True) -> Iterator[_cat.ModelInfo]:
 
 # ------------------------------------------------------------------ decoding
 
-_EID_INDEX_CACHE: dict[int, tuple[_cat.Profile, dict[int, tuple[_cat.Conv, ...]]]] = {}
+# Standalone BLE-only EID index built lazily once from ``_cat.load()``.
+# Holds zero ``Profile`` / ``ModelInfo`` references so ``_cat.clear_cache()``
+# reclaims non-BLE profiles without triggering catalog reloads on BLE packets.
+_BLE_EID_TABLE: dict[str | int, dict[int, tuple[_cat.Conv, ...]]] | None = None
 _BYTES_SAFE_CONVS = frozenset({
     "BLEMathConv",
     "BLEFloatConv",
@@ -131,31 +134,64 @@ _BYTES_SAFE_CONVS = frozenset({
 })
 
 
-def _convs_for(prof: _cat.Profile, eid: int) -> tuple[_cat.Conv, ...]:
-    pid = id(prof)
-    cached = _EID_INDEX_CACHE.get(pid)
-    if cached is None or cached[0] is not prof:
-        idx: dict[int, list[_cat.Conv]] = {}
-        for c in prof.spec:
-            if isinstance(c.mi, int) and not isinstance(c.mi, bool):
-                idx.setdefault(c.mi, []).append(c)
-        by_eid = {k: tuple(v) for k, v in idx.items()}
-        if len(_EID_INDEX_CACHE) >= 1024:
-            _EID_INDEX_CACHE.pop(next(iter(_EID_INDEX_CACHE)))
-        _EID_INDEX_CACHE[pid] = (prof, by_eid)
-    else:
-        by_eid = cached[1]
-    return by_eid.get(eid, ())
+def _ble_eid_table() -> dict[str | int, dict[int, tuple[_cat.Conv, ...]]]:
+    global _BLE_EID_TABLE
+    if _BLE_EID_TABLE is not None:
+        return _BLE_EID_TABLE
+    cat = _cat.load()
+    by_prof: dict[int, dict[int, tuple[_cat.Conv, ...]]] = {}
+    table: dict[str | int, dict[int, tuple[_cat.Conv, ...]]] = {}
+    for mapping in (cat._by_lower, cat._by_alias, cat._by_model):
+        for k, (prof, mi) in mapping.items():
+            if mi.kind != "ble":
+                table.pop(k, None)
+                continue
+            pid = id(prof)
+            by_eid = by_prof.get(pid)
+            if by_eid is None:
+                idx: dict[int, list[_cat.Conv]] = {}
+                for c in prof.spec:
+                    if isinstance(c.mi, int) and not isinstance(c.mi, bool):
+                        idx.setdefault(c.mi, []).append(c)
+                by_eid = {eid_k: tuple(v) for eid_k, v in idx.items()}
+                by_prof[pid] = by_eid
+            table[k] = by_eid
+    _BLE_EID_TABLE = table
+    return table
 
 
-def decode_for_model(model: str | int | None, eid: int, data: bytes) -> list[Reading] | None:
-    """Decode one object with the model's catalog entry; ``None`` when the catalog has none."""
-    prof = ble_profile(model)
-    if prof is None:
+def _ble_convs_map(model: str | int | None) -> dict[int, tuple[_cat.Conv, ...]] | None:
+    if model is None or model == "":
         return None
-    convs = _convs_for(prof, eid)
-    if not convs:
-        return None
+    table = _ble_eid_table()
+    hit = table.get(model)
+    if hit is None and isinstance(model, str):
+        if model.isdigit():
+            hit = table.get(int(model))
+        if hit is None:
+            hit = table.get(model.lower())
+    return hit
+
+
+def resolve_ble_convs(model: str | int | None, pdid: int | None, eid: int) -> tuple[_cat.Conv, ...]:
+    """Resolve BLE catalog converters for ``(model, pdid, eid)`` without retaining Profile refs."""
+    if model:
+        m_map = _ble_convs_map(model)
+        if m_map is not None:
+            convs = m_map.get(eid)
+            if convs:
+                return convs
+    if pdid:
+        p_map = _ble_convs_map(pdid)
+        if p_map is not None:
+            convs = p_map.get(eid)
+            if convs:
+                return convs
+    return ()
+
+
+def decode_convs(convs: tuple[_cat.Conv, ...], data: bytes) -> list[Reading]:
+    """Decode one MiBeacon object payload using resolved catalog converters."""
     out: list[Reading] = []
     seen: set[str] = set()
     hexdata: str | None = None
@@ -199,6 +235,17 @@ def decode_for_model(model: str | int | None, eid: int, data: bytes) -> list[Rea
                 seen.add("motion")
                 out.append(Reading("motion", False, "prop"))
     return out
+
+
+def decode_for_model(model: str | int | None, eid: int, data: bytes) -> list[Reading] | None:
+    """Decode one object with the model's catalog entry; ``None`` when the catalog has none."""
+    by_eid = _ble_convs_map(model)
+    if by_eid is None:
+        return None
+    convs = by_eid.get(eid)
+    if not convs:
+        return None
+    return decode_convs(convs, data)
 
 
 # ------------------------------------------------------------------ entities

@@ -6,7 +6,10 @@ import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field, fields
-from typing import Any
+from typing import Any, NamedTuple
+
+
+_LOG = logging.getLogger(__name__)
 
 
 class TransportKind(str, enum.Enum):
@@ -39,8 +42,7 @@ def is_write_ok(code: int | None) -> bool:
     return code in MIOT_WRITE_OK
 
 
-@dataclass(frozen=True, slots=True)
-class PropKey:
+class PropKey(NamedTuple):
     did: str
     siid: int
     piid: int
@@ -56,8 +58,7 @@ class PropValue:
     origin: str | None = field(default=None, repr=False, compare=False)
 
 
-@dataclass(frozen=True, slots=True)
-class ActionCall:
+class ActionCall(NamedTuple):
     did: str
     siid: int
     aiid: int
@@ -136,7 +137,7 @@ class _HealthNotifier:
             try:
                 cb(self, name)  # type: ignore[arg-type]
             except Exception:  # a listener must never break the transport that wrote the field
-                logging.getLogger(__name__).debug("health listener failed", exc_info=True)
+                _LOG.debug("health listener failed", exc_info=True)
 
     def add_listener(self, cb: HealthListener) -> Callable[[], None]:
         """Call ``cb(health, field)`` on every change of a watched field; returns the remover."""

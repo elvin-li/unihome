@@ -3,17 +3,20 @@ from __future__ import annotations
 
 import datetime as dt
 import math
+import time
 from typing import Any, ClassVar
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
+from homeassistant.const import EntityCategory
 from homeassistant.core import callback
 from homeassistant.helpers.restore_state import RestoreEntity
 
+from unihome.core.customizes.converters import apply_value_ratio
 from unihome.core.values import safe_bool
 
 from ._platform_helpers import make_platform_setup
 from .ecosystems.sgcc_sensor import async_setup_sgcc_sensors
-from .entity import UniHomeEntity, coerce_device_class
+from .entity import _PUSH_KINDS, UniHomeEntity, binary_invert_flag, coerce_device_class
 
 try:
     from homeassistant.components.sensor.const import DEVICE_CLASS_UNITS as _HA_DC_UNITS
@@ -21,6 +24,7 @@ except Exception:
     _HA_DC_UNITS = {}
 
 _MISSING = object()
+_LINK_STAT_COALESCE_S = 5.0
 _HA_UNIT_REWRITES: dict[str, str] = {
     "ug/m3": "μg/m³",
     "ug/m³": "μg/m³",
@@ -78,13 +82,32 @@ def _clean_sensor_float(v: Any, prec: int | None, dc: str | None) -> Any:
     return v
 
 
+def _parse_restored_number(
+    val: Any,
+    *,
+    as_float: bool = False,
+    prec: int | None = None,
+    dc: str | None = None,
+) -> float | int | None:
+    """Parse a restored numeric state string and clean precision noise."""
+    try:
+        if as_float:
+            parsed: float | int = float(val)
+        else:
+            s = val if isinstance(val, str) else str(val)
+            parsed = float(s) if "." in s or "e" in s.lower() else int(s)
+        if isinstance(parsed, float) and not math.isfinite(parsed):
+            return None
+        return parsed if as_float else _clean_sensor_float(parsed, prec, dc)
+    except (ValueError, TypeError, OverflowError):
+        return None
+
+
 class UniHomeSensor(UniHomeEntity, RestoreEntity, SensorEntity):
     __slots__ = (
-        "_attr_device_class",
-        "_attr_native_unit_of_measurement",
-        "_attr_state_class",
         "_dc_name",
         "_enum",
+        "_last_emitted",
         "_prec",
         "_ratio",
         "_restored",
@@ -95,6 +118,7 @@ class UniHomeSensor(UniHomeEntity, RestoreEntity, SensorEntity):
     def __init__(self, rt, info, desc, use_device_name=False) -> None:
         super().__init__(rt, info, desc, use_device_name)
         self._restored: Any = None
+        self._last_emitted: Any = _MISSING
         self._prec: int | None = None
         self._dc_name: str | None = None
         dc = desc.device_class
@@ -135,21 +159,47 @@ class UniHomeSensor(UniHomeEntity, RestoreEntity, SensorEntity):
         val: Any = await self.async_restore_last_value()
         if val is not None:
             if getattr(self, "_attr_state_class", None) is not None:
-                try:
-                    s = val if isinstance(val, str) else str(val)
-                    parsed: float | int | None = (
-                        float(s) if "." in s or "e" in s.lower() else int(s)
-                    )
-                    if isinstance(parsed, float) and not math.isfinite(parsed):
-                        parsed = None
-                    val = (
-                        _clean_sensor_float(parsed, self._prec, self._dc_name)
-                        if parsed is not None
-                        else None
-                    )
-                except (ValueError, TypeError, OverflowError):
-                    val = None
+                val = _parse_restored_number(val, prec=self._prec, dc=self._dc_name)
             self._restored = val
+        self._last_emitted = (self.available, self.native_value)
+
+    def _is_same_emitted(self) -> bool:
+        prev = getattr(self, "_last_emitted", _MISSING)
+        if prev is _MISSING:
+            return False
+        avail = self.available
+        nv = self.native_value
+        return (
+            prev[0] == avail
+            and type(prev[1]) is type(nv)
+            and (prev[1] is nv or prev[1] == nv)
+            and not (isinstance(nv, str) and len(nv) == 255 and nv.endswith("..."))
+        )
+
+    def _write_or_coalesce(self, kind: str, prev_snap: tuple[Any, ...] | None) -> None:
+        if (
+            not self._optimistic
+            and kind in ("prop", "avail", "device")
+            and self._coalesce_handle is None
+            and self._is_same_emitted()
+        ):
+            return
+        super()._write_or_coalesce(kind, prev_snap)
+
+    def _flush_coalesced_write(self) -> None:
+        self._coalesce_handle = None
+        if getattr(self, "hass", None) is None:
+            return
+        self._last_write_ts = time.monotonic()
+        if self._is_same_emitted():
+            return
+        self.async_write_ha_state()
+
+    def async_write_ha_state(self) -> None:
+        if getattr(self, "hass", None) is None:
+            return
+        self._last_emitted = (self.available, self.native_value)
+        super().async_write_ha_state()
 
     @property
     def options(self) -> Any:  # HA enum options (ENUM device class only)
@@ -176,8 +226,6 @@ class UniHomeSensor(UniHomeEntity, RestoreEntity, SensorEntity):
                     return None
                 v = s
         elif (ratio := getattr(self, "_ratio", None)) is not None:
-            from unihome.core.customizes.converters import apply_value_ratio
-
             v = apply_value_ratio(v, ratio)
         if isinstance(v, float) and not math.isfinite(v):
             return None
@@ -197,15 +245,14 @@ class UniHomeSensor(UniHomeEntity, RestoreEntity, SensorEntity):
 class UniHomeBinaryText(UniHomeEntity, SensorEntity):
     """A binary sensor shown as a word ("Open" / "Closed"), panel option ``binary: text``."""
 
-    __slots__ = ("_attr_device_class", "_attr_options", "_invert", "_off", "_on")
+    __slots__ = ("_invert", "_off", "_on")
 
     def __init__(self, rt, info, desc, use_device_name=False) -> None:
         super().__init__(rt, info, desc, use_device_name)
         from .core.display import words
 
         dc = desc.device_class
-        base_inv = bool(self.desc_opts.get("invert", dc == "door"))
-        self._invert = (not base_inv) if self.desc_opts.get("reverse_state") else base_inv
+        self._invert = binary_invert_flag(desc)
         self._on, self._off = words(dc, getattr(rt, "language", "en"))
         self._attr_device_class = SensorDeviceClass.ENUM
         self._attr_options = [self._on, self._off]
@@ -222,13 +269,11 @@ class UniHomeBinaryText(UniHomeEntity, SensorEntity):
 class UniHomeSpecMissing(UniHomeEntity, SensorEntity):
     """Diagnostic: why this device has no spec, with what a bug report needs."""
 
-    __slots__ = ("_attr_entity_category", "_attr_icon")
+    __slots__ = ()
     _unrecorded_attributes = frozenset({"model", "urn", "reason", "hint"})
 
     def __init__(self, rt, info, desc, use_device_name=False) -> None:
         super().__init__(rt, info, desc, False)
-        from homeassistant.const import EntityCategory
-
         self._attr_entity_category = EntityCategory.DIAGNOSTIC
         self._attr_icon = "mdi:file-question-outline"
 
@@ -251,9 +296,6 @@ class UniHomeLinkStat(UniHomeEntity, SensorEntity):
     """Diagnostic link statistics showing how this device is reached by the router and bus."""
 
     __slots__ = (
-        "_attr_device_class",
-        "_attr_entity_category",
-        "_attr_native_unit_of_measurement",
         "_last_avail",
         "_last_dt",
         "_last_ts",
@@ -269,8 +311,6 @@ class UniHomeLinkStat(UniHomeEntity, SensorEntity):
 
     def __init__(self, rt, info, desc, use_device_name=False) -> None:
         super().__init__(rt, info, desc, False)
-        from homeassistant.const import EntityCategory
-
         self.stat = self.desc_opts["stat"]
         self._last_val: Any = _MISSING
         self._last_avail: Any = _MISSING
@@ -282,17 +322,34 @@ class UniHomeLinkStat(UniHomeEntity, SensorEntity):
         if self.stat in ("latency", "failed", "rssi"):
             self._attr_state_class = SensorStateClass.MEASUREMENT
 
+    def _flush_coalesced_write(self) -> None:
+        self._coalesce_handle = None
+        if getattr(self, "hass", None) is None:
+            return
+        self._last_write_ts = time.monotonic()
+        self._last_avail = self.available
+        self._last_val = self.native_value
+        self.async_write_ha_state()
+
     @callback
     def _on_push(self, kind: str, payload: Any = None) -> None:
-        if getattr(self, "hass", None) is None:
+        if getattr(self, "hass", None) is None or kind not in _PUSH_KINDS:
+            return
+        if kind == "event" and self.stat != "last_seen":
             return
         avail = self.available
         val = self.native_value
-        if avail == getattr(self, "_last_avail", _MISSING) and val == getattr(self, "_last_val", _MISSING):
+        prev_avail = getattr(self, "_last_avail", _MISSING)
+        prev_val = getattr(self, "_last_val", _MISSING)
+        if avail == prev_avail and val == prev_val:
             return
         self._last_avail = avail
         self._last_val = val
-        self.async_write_ha_state()
+        if kind == "display" or prev_avail is _MISSING or avail != prev_avail or prev_val is None or val is None:
+            self._last_write_ts = time.monotonic()
+            self.async_write_ha_state()
+            return
+        self._schedule_coalesced_write(_LINK_STAT_COALESCE_S)
 
     @property
     def native_value(self) -> Any:
@@ -349,9 +406,6 @@ class UniHomeCloudStatSensor(UniHomeEntity, RestoreEntity, SensorEntity):
     """Cloud daily/monthly energy consumption sensor backed by Mi Cloud ``/v2/user/statistics``."""
 
     __slots__ = (
-        "_attr_device_class",
-        "_attr_native_unit_of_measurement",
-        "_attr_state_class",
         "_restored",
         "_stat_attr",
     )
@@ -377,11 +431,7 @@ class UniHomeCloudStatSensor(UniHomeEntity, RestoreEntity, SensorEntity):
         await super().async_added_to_hass()
         val = await self.async_restore_last_value()
         if val is not None:
-            try:
-                f = float(val)
-                self._restored = f if math.isfinite(f) else None
-            except (ValueError, TypeError, OverflowError):
-                self._restored = None
+            self._restored = _parse_restored_number(val, as_float=True)
 
     @callback
     def _on_push(self, kind: str, payload: Any = None) -> None:

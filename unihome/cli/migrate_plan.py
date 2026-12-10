@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from ._common import dedup_lookup
+from ._common import clone_json, dedup_lookup, merge_unique_sorted
 from .migrate_backup import BACKUP_SCHEMA_VERSION, MigrationStalePlanError
 from .migrate_model import (
     ConfigEntrySnapshot,
@@ -485,6 +485,36 @@ def build_apply_result(
         "skipped_cross_domain": list(plan.get("cross_domain") or []),
         "warnings": list(plan.get("warnings") or []),
     }
+
+
+def build_entity_metadata_patch(
+    src_row: Mapping[str, Any], tgt_row: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Build a registry update dict copying entity metadata from *src_row* to *tgt_row*."""
+    patch: dict[str, Any] = {}
+    for k in ("name", "icon", "area_id"):
+        if src_row.get(k) is not None:
+            patch[k] = src_row[k]
+    for list_key in ("aliases", "labels"):
+        patch[list_key] = merge_unique_sorted(tgt_row.get(list_key), src_row.get(list_key))
+    src_opts = src_row.get("options") or {}
+    if src_opts:
+        merged_opts = dict(tgt_row.get("options") or {})
+        merged_opts.update({k: clone_json(v) for k, v in src_opts.items() if isinstance(v, Mapping)})
+        patch["options"] = merged_opts
+    return patch
+
+
+def build_device_metadata_patch(
+    src_row: Mapping[str, Any], tgt_row: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Build a registry update dict copying non-empty device metadata from *src_row* to *tgt_row*."""
+    patch: dict[str, Any] = {}
+    for k in ("area_id", "name_by_user"):
+        if src_row.get(k) and not tgt_row.get(k):
+            patch[k] = src_row[k]
+    patch["labels"] = merge_unique_sorted(tgt_row.get("labels"), src_row.get("labels"))
+    return patch
 
 
 def restore_order(ent_snaps: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:

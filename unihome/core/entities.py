@@ -377,17 +377,26 @@ def classify_settings_group(
     unit: str | None = None,
     disabled: bool = False,
     entity_category: str | None = None,
+    _check_button_re: bool = True,
 ) -> str | None:
     """Classify an actionable entity into ``'device'``, ``'feature'``, or ``'noise'``."""
+    if platform in (Platform.EVENT, Platform.DEVICE_TRACKER):
+        return None
+    if platform in (Platform.SENSOR, Platform.BINARY_SENSOR):
+        if not disabled:
+            return None
+        d_strip = (desc or "").strip()
+        if d_strip == "自定义功能":
+            return "noise"
+        s_norm = (svc_name or "").replace("_", "-").lower()
+        p_norm = (prop_name or "").replace("_", "-").lower()
+        if _NOISE_TEXT_RE.search(f"{s_norm} {p_norm} {d_strip}"):
+            return "noise"
+        return None
+
     s_norm = (svc_name or "").replace("_", "-").lower()
     p_norm = (prop_name or "").replace("_", "-").lower()
     txt = f"{s_norm} {p_norm} {desc or ''}"
-    if platform in (Platform.SENSOR, Platform.BINARY_SENSOR):
-        if disabled and (_NOISE_TEXT_RE.search(txt) or _NOISE_TEXT_RE.search((desc or "").strip())):
-            return "noise"
-        return None
-    if platform in (Platform.EVENT, Platform.DEVICE_TRACKER):
-        return None
 
     if disabled:
         if (
@@ -408,7 +417,7 @@ def classify_settings_group(
 
     if getattr(platform, "value", str(platform)) == "update":
         return "device"
-    if platform is Platform.BUTTON and _DEVICE_SETTING_BUTTON_RE.search(txt):
+    if _check_button_re and platform is Platform.BUTTON and _DEVICE_SETTING_BUTTON_RE.search(txt):
         return "device"
     if (
         s_norm == "indicator-light"
@@ -569,8 +578,11 @@ def step_precision(step: float | None) -> int | None:
     """Decimal places of a value-range step: 0.1 -> 1, 0.01 -> 2, 1 -> 0."""
     if not step:
         return None
+    if type(step) is int or (isinstance(step, float) and step.is_integer()):
+        return 0
     text = f"{float(step):.6f}".rstrip("0").rstrip(".")
-    return len(text.split(".")[1]) if "." in text else 0
+    dot = text.find(".")
+    return len(text) - dot - 1 if dot >= 0 else 0
 
 
 def sensor_class(name: str, unit: str | None) -> str | None:
@@ -612,6 +624,8 @@ MODEL_OVERRIDES: dict[str, dict[str, Any]] = {}
 
 
 def _matching_overrides(model: str, overrides: Overrides) -> list[Mapping[str, Any]]:
+    if not overrides or not model:
+        return []
     from unihome.core.customizes.names import pattern_specificity
 
     hits: list[tuple[int, Mapping[str, Any]]] = []
@@ -1432,17 +1446,19 @@ class _Builder:
                 self.used_actions.add((a.siid, a.aiid))
                 opts = {"params": self._default_action_params(svc, a)} if (is_pet_feed and a.in_) else {}
                 b_disabled = False if is_pet_feed else hidden
-                if _DEVICE_SETTING_BUTTON_RE.search(f"{svc.name} {a.name} {a.description or ''}"):
+                a_desc = a.description or ""
+                if _DEVICE_SETTING_BUTTON_RE.search(f"{svc.name} {a.name} {a_desc}"):
                     opts["entity_category"] = "config"
                     opts["settings_group"] = "device"
                 else:
                     b_sg = classify_settings_group(
                         svc.name,
                         a.name,
-                        a.description or "",
+                        a_desc,
                         Platform.BUTTON,
                         disabled=b_disabled,
                         entity_category=opts.get("entity_category"),
+                        _check_button_re=("_" in svc.name or "_" in a.name),
                     )
                     if b_sg is not None:
                         opts["settings_group"] = b_sg
@@ -1514,10 +1530,14 @@ def ir_remote_desc(name: str = "IR Remote") -> EntityDesc:
     )
 
 
+def _is_router_device(spec: DeviceSpec, model: str) -> bool:
+    ml = (model or "").lower()
+    return getattr(spec.urn, "name", "") == "router" or ".router." in ml or "minet" in ml
+
+
 def _apply_router_defaults(spec: DeviceSpec, model: str, ents: list[EntityDesc]) -> list[EntityDesc]:
     """Demote router indicator lights, noisy events, and diagnostic stats consistently after customizes."""
-    ml = (model or "").lower()
-    if getattr(spec.urn, "name", "") != "router" and ".router." not in ml and "minet" not in ml:
+    if not _is_router_device(spec, model):
         return ents
     for ent in ents:
         svc = spec.services.get(ent.siid)
@@ -1542,6 +1562,10 @@ def _finalize_entities(spec: DeviceSpec, model: str, ents: list[EntityDesc]) -> 
             ent.options.pop("settings_group", None)
             cur_sg = None
         if cur_sg is not None or ent.primary:
+            continue
+        if ent.platform in (Platform.EVENT, Platform.DEVICE_TRACKER):
+            continue
+        if ent.platform in (Platform.SENSOR, Platform.BINARY_SENSOR) and not ent.disabled:
             continue
         svc = spec.services.get(ent.siid)
         svc_name = svc.name if svc is not None else ""
@@ -1586,7 +1610,7 @@ def build_entities(
     service comes from a vendor namespace instead of ``miot-spec-v2``.
     """
     if overrides is None:
-        hand = _matching_overrides(model, MODEL_OVERRIDES) if model else []
+        hand = _matching_overrides(model, MODEL_OVERRIDES) if (model and MODEL_OVERRIDES) else []
         if model and customizes and not hand:
             ents = _with_customizes(spec, model)
             if ents is not None:
@@ -1596,10 +1620,10 @@ def build_entities(
                     return _finalize_entities(spec, model, ents)
                 return ents
         ents = _Builder(spec, _merge(hand), hide_non_standard).build()
-        return _finalize_entities(spec, model, ents)
-    ovs = _matching_overrides(model, overrides) if model else []
+        return _finalize_entities(spec, model, ents) if _is_router_device(spec, model) else ents
+    ovs = _matching_overrides(model, overrides) if (model and overrides) else []
     ents = _Builder(spec, _merge(ovs), hide_non_standard).build()
-    return _finalize_entities(spec, model, ents)
+    return _finalize_entities(spec, model, ents) if _is_router_device(spec, model) else ents
 
 
 def _with_customizes(spec: DeviceSpec, model: str) -> list[EntityDesc] | None:

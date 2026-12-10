@@ -51,30 +51,48 @@ class GreeTransport(BaseLanPlatformTransport):
             clock=clock,
         )
         self._clients: list[GreeLanClient] = [GreeLanClient(cfg) for cfg in cfg_list]
-        self._register_spec(C.URN, C.SPEC_DOC, C.MODEL)
+        self._placeholder_dids: dict[int, str] = {}
+        self._register_spec(C.URN, C._build_spec_doc, C.MODEL)
 
         for client in self._clients:
-            if client.mac and client.mid not in SUB_GATEWAY_MIDS:
-                info = C.make_device_info(
-                    client.mac,
-                    host=client.cfg.host,
-                    name=client.name,
-                    model_name=client.model,
-                    mid=client.mid,
-                    ver=client.ver,
-                )
-                self._register_device(
-                    info,
-                    meta={"client": client, "target_mac": client.mac, "is_sub": False},
-                )
+            target = client.mac or norm_mac_compact(client.cfg.host).lower()
+            info = C.make_device_info(
+                target,
+                host=client.cfg.host,
+                name=client.name,
+                model_name=client.model,
+                mid=client.mid,
+                ver=client.ver,
+            )
+            self._register_device(
+                info,
+                meta={"client": client, "target_mac": target, "is_sub": False},
+            )
+            if not client.mac or client.mid in SUB_GATEWAY_MIDS:
+                self._placeholder_dids[id(client)] = info.did
+
+    def _pop_device(self, did: str | None) -> None:
+        if not did:
+            return
+        popped = self._devices.pop(did, None)
+        if popped is not None:
+            if popped.timer is not None:
+                popped.timer.cancel()
+                popped.timer = None
+            if popped.readback_timer is not None:
+                popped.readback_timer.cancel()
+                popped.readback_timer = None
 
     def _register_client_devices(self, client: GreeLanClient) -> list[ManagedLanDevice]:
         registered: list[ManagedLanDevice] = []
+        placeholder_did = self._placeholder_dids.pop(id(client), None)
         if client.sub_devices:
-            placeholder_did = C.make_did(client.mac)
+            mac_did = C.make_did(client.mac) if client.mac else None
             sub_dids = {C.make_did(sub.mac) for sub in client.sub_devices}
-            if placeholder_did in self._devices and placeholder_did not in sub_dids:
-                self._devices.pop(placeholder_did, None)
+            if placeholder_did and placeholder_did not in sub_dids:
+                self._pop_device(placeholder_did)
+            if mac_did and mac_did != placeholder_did and mac_did not in sub_dids:
+                self._pop_device(mac_did)
             for sub in client.sub_devices:
                 info = C.make_device_info(
                     sub.mac,
@@ -103,6 +121,8 @@ class GreeTransport(BaseLanPlatformTransport):
                 mid=client.mid,
                 ver=client.ver,
             )
+            if placeholder_did and placeholder_did != info.did:
+                self._pop_device(placeholder_did)
             cols = list(client.active_cols.get(target, ()))
             if cols:
                 info.extra["active_cols"] = cols
@@ -150,7 +170,7 @@ class GreeTransport(BaseLanPlatformTransport):
     async def start(self) -> None:
         if self._started:
             return
-        self._register_spec(C.URN, C.SPEC_DOC, C.MODEL)
+        self._register_spec(C.URN, C._build_spec_doc, C.MODEL)
         connected_pairs: list[tuple[GreeLanClient, list[ManagedLanDevice]]] = []
         for client in self._clients:
             try:
@@ -168,23 +188,24 @@ class GreeTransport(BaseLanPlatformTransport):
             with contextlib.suppress(Exception):
                 await client.close()
 
-    async def _run_poll_cycle(self) -> None:
-        for client in self._clients:
-            if not self._started:
-                break
-            if not client.bound:
-                try:
-                    devs = await self._connect_client(client)
-                    self._apply_initial_statuses(client, devs)
-                except Exception as exc:
-                    self._record_error(exc, disconnect=False)
-        await super()._run_poll_cycle()
+    async def _on_device_offline(self, dev: ManagedLanDevice) -> None:
+        client: GreeLanClient | None = dev.meta.get("client")
+        if client is not None:
+            await client.close()
 
     async def _poll_device(self, dev: ManagedLanDevice) -> None:
         client: GreeLanClient = dev.meta["client"]
         target_mac: str = dev.meta["target_mac"]
         if not client.bound:
-            await self._connect_client(client)
+            t0 = self._clock()
+            devs = await self._connect_client(client)
+            rtt_ms = max(0.0, (self._clock() - t0) * 1000.0)
+            self._record_rtt(rtt_ms, alpha=0.3, clock=self._clock)
+            self._apply_initial_statuses(client, devs)
+            for real_dev in devs:
+                if real_dev.online is not True:
+                    self._apply_reported(real_dev, {})
+            return
         t0 = self._clock()
         raw = await client.get_status(target_mac)
         rtt_ms = max(0.0, (self._clock() - t0) * 1000.0)

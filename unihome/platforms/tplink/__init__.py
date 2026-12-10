@@ -7,9 +7,10 @@ from typing import Any
 
 from unihome.core.bus import EventBus
 from unihome.core.types import TransportKind
-from unihome.net.engine import make_lazy_getattr
 from unihome.platforms._lan_common import (
+    coerce_port,
     extract_spec_loader,
+    make_platform_getattr,
     normalize_lan_platform_options,
 )
 from unihome.platforms.base import (
@@ -93,6 +94,8 @@ _PASSTHROUGH_KEYS = (
 class TpLinkMdnsDiscovery:
     """Active UDP 9999 + mDNS discovery for TP-Link Kasa and Tapo LAN devices."""
 
+    __slots__ = ()
+
     name = "mdns"
     active = True
 
@@ -161,9 +164,9 @@ class TpLinkPlatform(Platform):
     version = "1"
 
     def __init__(self) -> None:
-        from .converter import MODEL_BULB, MODEL_PLUG, TpLinkConverter
+        from .converter import CONVERTER, MODEL_BULB, MODEL_PLUG
 
-        self._converter = TpLinkConverter()
+        self._converter = CONVERTER
         self._specs = (
             TransportSpec(
                 "lan",
@@ -222,9 +225,12 @@ class TpLinkPlatform(Platform):
 
         protocol = str(opts.get("protocol") or "").strip().lower()
         default_port = P.KLAP_PORT if protocol in ("klap", "tapo") else P.DEFAULT_PORT
-        port = int(opts.get("port") or default_port)
-        if not 1 <= port <= 65535:
-            raise ValueError(f"tplink port out of range: {port}")
+        raw_port = opts.get("port")
+        if raw_port not in (None, "") and not isinstance(raw_port, bool):
+            p_check = int(raw_port)
+            if not 1 <= p_check <= 65535:
+                raise ValueError(f"tplink port out of range: {p_check}")
+        port = coerce_port(raw_port, default_port)
 
         cfg = TpLinkConfig(
             host=str(opts["host"]).strip(),
@@ -256,7 +262,7 @@ def _normalize_device_entry(raw: Mapping[str, Any]) -> dict[str, Any] | None:
     default_port = P.KLAP_PORT if protocol in ("klap", "tapo") else P.DEFAULT_PORT
     entry: dict[str, Any] = {
         "host": host,
-        "port": int(raw.get("port") or default_port),
+        "port": coerce_port(raw.get("port"), default_port),
     }
     for key in _PASSTHROUGH_KEYS:
         if key in raw and raw[key] not in (None, ""):
@@ -269,15 +275,7 @@ def entry_platform_options(options: Mapping[str, Any]) -> dict[str, Any] | None:
     return normalize_lan_platform_options(options, "tplink", _normalize_device_entry)
 
 
-_lazy_getattr = make_lazy_getattr(__name__, globals(), _EXPORTS)
-
-
-def __getattr__(name: str) -> Any:
-    if name == "platform":
-        val = TpLinkPlatform()
-        globals()["platform"] = val
-        return val
-    return _lazy_getattr(name)
+__getattr__ = make_platform_getattr(__name__, globals(), _EXPORTS, lambda: TpLinkPlatform)
 
 
 def __dir__() -> list[str]:

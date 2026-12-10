@@ -14,7 +14,7 @@ import aiohttp
 from .protocol import (
     HomeConnectAuthError,
     HomeConnectProtocolError,
-    parse_profile_upload,
+    _profile_record_from_json,
 )
 
 CLIENT_ID = "9B75AC9EC512F36C84256AC47D813E2C1DD0D6520DF774B020E1E6E2EB29B1F3"
@@ -116,14 +116,14 @@ async def _fetch_appliance_xml_features(
         import zipfile
         from .protocol import parse_feature_and_description_xml
 
-        zf = zipfile.ZipFile(io.BytesIO(zip_bytes))
-        fxml = ""
-        dxml = ""
-        for name in zf.namelist():
-            if name.endswith("_FeatureMapping.xml"):
-                fxml = zf.read(name).decode("utf-8", errors="replace")
-            elif name.endswith("_DeviceDescription.xml"):
-                dxml = zf.read(name).decode("utf-8", errors="replace")
+        with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
+            fxml = ""
+            dxml = ""
+            for name in zf.namelist():
+                if name.endswith("_FeatureMapping.xml"):
+                    fxml = zf.read(name).decode("utf-8", errors="replace")
+                elif name.endswith("_DeviceDescription.xml"):
+                    dxml = zf.read(name).decode("utf-8", errors="replace")
         if fxml and dxml:
             return parse_feature_and_description_xml(fxml, dxml).get("features", {})
     except Exception:
@@ -207,19 +207,21 @@ async def async_fetch_cloud_profiles(
             if not key:
                 continue
             feats = await _fetch_appliance_xml_features(session, asset_base, ha_id, headers)
-            profile_json = {
-                "haId": ha_id,
-                "mac": app.get("mac") or "",
-                "brand": app.get("brand") or "Bosch",
-                "type": app.get("haType") or "Appliance",
-                "vib": app.get("vib") or "",
-                "connectionType": "TLS" if not iv else "AES",
-                "key": key,
-                **({"iv": iv} if iv else {}),
-                **({"features": feats} if feats else {}),
-            }
-            parsed = parse_profile_upload(json.dumps(profile_json).encode("utf-8"), filename=f"{ha_id}.json")
-            out.extend(parsed)
+            rec = _profile_record_from_json(
+                {
+                    "haId": ha_id,
+                    "mac": app.get("mac") or "",
+                    "brand": app.get("brand") or "Bosch",
+                    "type": app.get("haType") or "Appliance",
+                    "vib": app.get("vib") or "",
+                    "connectionType": "TLS" if not iv else "AES",
+                    "key": key,
+                    **({"iv": iv} if iv else {}),
+                },
+                feats or None,
+            )
+            if rec is not None:
+                out.append(rec)
         if not out:
             raise HomeConnectProtocolError("appliances found, but none returned TLS/AES local keys")
         return out

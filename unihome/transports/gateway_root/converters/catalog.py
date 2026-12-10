@@ -20,7 +20,6 @@ from __future__ import annotations
 import gzip
 import json
 import re
-import sys
 import threading
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
@@ -33,15 +32,17 @@ DATA = Path(__file__).resolve().parent / "data" / "xg3_devices.json.gz"
 _EMPTY_MAP: Mapping[str, Any] = MappingProxyType({})
 
 
-def _intern(v: Any) -> Any:
-    return sys.intern(v) if type(v) is str and len(v) <= 64 else v
-
-
-def _freeze_conv_map(v: Any) -> Mapping[str, Any]:
-    if not v:
-        return _EMPTY_MAP
-    plain = _plain(v)
-    return MappingProxyType(plain) if plain else _EMPTY_MAP
+def _freeze_key(v: Any) -> Any:
+    if isinstance(v, dict):
+        return tuple(
+            (type(k), k, _freeze_key(x))
+            for k, x in sorted(v.items(), key=lambda kv: (type(kv[0]).__name__, str(kv[0])))
+        )
+    if isinstance(v, list):
+        return (list, tuple(_freeze_key(x) for x in v))
+    if isinstance(v, tuple):
+        return (tuple, tuple(_freeze_key(x) for x in v))
+    return (type(v), v)
 
 LUMI_SIID_BASE = 0x10000
 
@@ -158,20 +159,23 @@ class Profile:
     ttl: str | None = None
     support: int | None = None
     default: str | None = None   # fallback profile for a whole kind ("zigbee", "mesh")
-    _by_mi: dict[Any, tuple[Conv, ...]] = field(init=False, repr=False, hash=False, compare=False)
+    _by_mi: dict[Any, tuple[Conv, ...]] | None = field(
+        default=None, init=False, repr=False, hash=False, compare=False
+    )
 
-    def __post_init__(self) -> None:
-        idx: dict[Any, list[Conv]] = {}
-        for c in self.spec:
-            mi = effective_mi(c)
-            if isinstance(mi, (str, int, bytes, tuple)):
-                idx.setdefault(mi, []).append(c)
-        object.__setattr__(self, "_by_mi", {k: tuple(v) for k, v in idx.items()})
-
-    def by_mi(self, mi: Any) -> list[Conv]:
-        if isinstance(mi, (str, int, bytes, tuple)):
-            return list(self._by_mi.get(mi, ()))
-        return []
+    def by_mi(self, mi: Any) -> tuple[Conv, ...]:
+        if not isinstance(mi, (str, int, bytes, tuple)):
+            return ()
+        by_mi = self._by_mi
+        if by_mi is None:
+            idx: dict[Any, list[Conv]] = {}
+            for c in self.spec:
+                eff = effective_mi(c)
+                if isinstance(eff, (str, int, bytes, tuple)):
+                    idx.setdefault(eff, []).append(c)
+            by_mi = {k: tuple(v) for k, v in idx.items()}
+            object.__setattr__(self, "_by_mi", by_mi)
+        return by_mi.get(mi, ())
 
 
 def _plain(v: Any) -> Any:
@@ -363,82 +367,130 @@ _EXTRA_ALIASES: dict[str | int, tuple[str, ...]] = {
 
 
 class Catalog:
+    __slots__ = ("_by_lower", "_by_model", "_defaults", "meta", "profiles")
+
     def __init__(self, doc: dict[str, Any]) -> None:
         self.meta: dict[str, Any] = dict(doc.get("meta") or {})
         self.profiles: list[Profile] = []
         self._by_model: dict[str | int, tuple[Profile, ModelInfo]] = {}
-        self._by_alias: dict[str, tuple[Profile, ModelInfo]] = {}
         self._by_lower: dict[str, tuple[Profile, ModelInfo]] = {}
         self._defaults: dict[str, Profile] = {}
+
+        str_pool: dict[str, str] = {}
+        dict_pool: dict[Any, dict[Any, Any]] = {}
+        map_pool: dict[Any, Mapping[str, Any]] = {}
+
+        def intern(v: Any) -> Any:
+            if type(v) is str and len(v) <= 64:
+                return str_pool.setdefault(v, v)
+            return v
+
+        def plain(v: Any) -> Any:
+            if isinstance(v, dict):
+                if not v:
+                    return {}
+                if "$map" in v and len(v) == 1:
+                    d = {plain(k): plain(x) for k, x in v["$map"]}
+                else:
+                    d = {intern(k): plain(x) for k, x in v.items()}
+                try:
+                    fk = _freeze_key(d)
+                except TypeError:
+                    return d
+                cached = dict_pool.get(fk)
+                if cached is None:
+                    dict_pool[fk] = d
+                    return d
+                return cached
+            if isinstance(v, list):
+                return [plain(x) for x in v] if v else []
+            return intern(v)
+
+        def freeze_map(v: Any) -> Mapping[str, Any]:
+            if not v:
+                return _EMPTY_MAP
+            p_map = plain(v)
+            if not p_map:
+                return _EMPTY_MAP
+            try:
+                fk = _freeze_key(p_map)
+            except TypeError:
+                return MappingProxyType(p_map)
+            proxy = map_pool.get(fk)
+            if proxy is None:
+                proxy = MappingProxyType(p_map)
+                map_pool[fk] = proxy
+            return proxy
+
         is_v2 = doc.get("v") == 2 and isinstance(doc.get("convs"), list)
         conv_pool: tuple[Conv, ...] = ()
         if is_v2:
             conv_pool = tuple(
                 Conv(
-                    _intern(row[0]),
-                    _intern(row[1] if len(row) > 1 and row[1] is not None else ""),
-                    _intern(row[2]) if len(row) > 2 else None,
-                    _plain(row[3]) if len(row) > 3 else None,
-                    _freeze_conv_map(row[4]) if len(row) > 4 else _EMPTY_MAP,
-                    _freeze_conv_map(row[5]) if len(row) > 5 else _EMPTY_MAP,
+                    intern(row[0]),
+                    intern(row[1] if len(row) > 1 and row[1] is not None else ""),
+                    intern(row[2]) if len(row) > 2 else None,
+                    plain(row[3]) if len(row) > 3 else None,
+                    freeze_map(row[4]) if len(row) > 4 else _EMPTY_MAP,
+                    freeze_map(row[5]) if len(row) > 5 else _EMPTY_MAP,
                 )
                 for row in doc.get("convs") or ()
             )
         entries: list[Any] = [*(doc.get("devices") or []), *_supplemental_entries()]
         for raw in entries:
             if isinstance(raw, list):
-                section = _intern(raw[0] if len(raw) > 0 and raw[0] is not None else "")
+                section = intern(raw[0] if len(raw) > 0 and raw[0] is not None else "")
                 raw_models = raw[1] if len(raw) > 1 else ()
                 raw_cids = raw[2] if len(raw) > 2 else ()
                 ext = raw[3] if len(raw) > 3 and isinstance(raw[3], dict) else {}
                 models = tuple(
                     ModelInfo(
-                        m[0],
-                        _intern(m[1] if len(m) > 1 and m[1] is not None else ""),
-                        _intern(m[2]) if len(m) > 2 else None,
-                        m[3] if len(m) > 3 else None,
-                        m[4] if len(m) > 4 else None,
-                        tuple(m[5]) if len(m) > 5 and m[5] else (),
+                        intern(m[0]),
+                        intern(m[1] if len(m) > 1 and m[1] is not None else ""),
+                        intern(m[2]) if len(m) > 2 else None,
+                        intern(m[3]) if len(m) > 3 else None,
+                        intern(m[4]) if len(m) > 4 else None,
+                        tuple(intern(a) for a in m[5]) if len(m) > 5 and m[5] else (),
                     )
                     for m in raw_models
                 )
                 spec_items = [conv_pool[idx] for idx in raw_cids]
                 ttl = ext.get("ttl")
                 support = ext.get("support")
-                default = _intern(ext.get("default"))
+                default = intern(ext.get("default"))
             else:
-                section = _intern(raw.get("section", ""))
+                section = intern(raw.get("section", ""))
                 models = tuple(
                     ModelInfo(
-                        m["model"],
-                        _intern(m.get("kind", "")),
-                        _intern(m.get("brand")),
-                        m.get("name"),
-                        m.get("market"),
-                        tuple(m.get("alias") or ()),
+                        intern(m["model"]),
+                        intern(m.get("kind", "")),
+                        intern(m.get("brand")),
+                        intern(m.get("name")),
+                        intern(m.get("market")),
+                        tuple(intern(a) for a in (m.get("alias") or ())),
                     )
                     for m in raw.get("models") or []
                 )
                 spec_items = [
                     Conv(
-                        _intern(c["conv"]),
-                        _intern(c.get("attr") or ""),
-                        _intern(c.get("domain")),
-                        _plain(c.get("mi")),
-                        _freeze_conv_map(c.get("params")),
-                        _freeze_conv_map(c.get("entity")),
+                        intern(c["conv"]),
+                        intern(c.get("attr") or ""),
+                        intern(c.get("domain")),
+                        plain(c.get("mi")),
+                        freeze_map(c.get("params")),
+                        freeze_map(c.get("entity")),
                     )
                     for c in raw.get("spec") or []
                 ]
                 ttl = raw.get("ttl")
                 support = raw.get("support")
-                default = _intern(raw.get("default"))
+                default = intern(raw.get("default"))
             # Backfill missing MIoT addresses on Aqara Door/Window Sensor P1 when ZCL entries lack them.
             if any(m.model == "lumi.magnet.ac01" for m in models):
                 patched: list[Conv] = []
                 for c in spec_items:
                     if c.mi is None and c.conv == "ZIASZoneConv" and c.attr == "contact":
-                        patched.append(Conv("MapConv", "contact", "binary_sensor", "2.p.1", MappingProxyType({"map": {0: True, 1: False}}), c.entity))
+                        patched.append(Conv("MapConv", "contact", "binary_sensor", "2.p.1", freeze_map({"map": {0: True, 1: False}}), c.entity))
                     elif c.mi is None and c.conv == "ZLumiMagnetBatteryConv" and c.attr == "battery":
                         patched.append(Conv("BatVoltConv", "battery", "sensor", "3.p.2", c.params, c.entity))
                     else:
@@ -450,22 +502,24 @@ class Catalog:
             if p.default:
                 self._defaults.setdefault(p.default, p)
             for mi in models:
-                self._by_model.setdefault(mi.model, (p, mi))
+                pair = (p, mi)
+                self._by_model.setdefault(mi.model, pair)
                 if isinstance(mi.model, str):
-                    self._by_lower.setdefault(mi.model.lower(), (p, mi))
+                    self._by_lower.setdefault(intern(mi.model.lower()), pair)
                 for a in mi.alias:
-                    self._by_alias.setdefault(a, (p, mi))
-                    self._by_lower.setdefault(a.lower(), (p, mi))
+                    self._by_lower.setdefault(intern(a.lower()), pair)
                 if _is_model_token(mi.market):
                     assert isinstance(mi.market, str)
-                    self._by_alias.setdefault(mi.market, (p, mi))
-                    self._by_lower.setdefault(mi.market.lower(), (p, mi))
+                    self._by_lower.setdefault(intern(mi.market.lower()), pair)
                 for extra_a in _EXTRA_ALIASES.get(mi.model, ()):
-                    self._by_alias.setdefault(extra_a, (p, mi))
-                    self._by_lower.setdefault(extra_a.lower(), (p, mi))
+                    self._by_lower.setdefault(intern(extra_a.lower()), pair)
 
     def __len__(self) -> int:
         return len(self._by_model)
+
+    @property
+    def _by_alias(self) -> Mapping[str, tuple[Profile, ModelInfo]]:
+        return _EMPTY_MAP
 
     def lookup(self, model: str | int | None) -> tuple[Profile, ModelInfo] | None:
         """Find a model by its upstream key (``"lumi.plug"`` or BLE/Mesh pdid ``1371``),
@@ -473,26 +527,22 @@ class Catalog:
         if model is None or model == "":
             return None
         hit = self._by_model.get(model)
-        if hit is None and isinstance(model, str):
-            if model.isdigit():
-                hit = self._by_model.get(int(model))
-            if hit is None:
-                hit = self._by_alias.get(model)
-            if hit is None:
-                hit = self._by_lower.get(model.lower())
-            if hit is None and model.startswith(("lumi.", "aqara.")):
-                base = _V_SUFFIX_RE.sub("", model)
-                if base != model:
-                    hit = self._by_model.get(base) or self._by_alias.get(base)
-                if hit is None and model.endswith(".v1"):
-                    alt = model[:-3] + ".aq1"
-                    hit = self._by_model.get(alt) or self._by_alias.get(alt)
-                elif hit is None and model.endswith(".aq1"):
-                    for suffix in (".v1", ""):
-                        alt = model[:-4] + suffix
-                        hit = self._by_model.get(alt) or self._by_alias.get(alt)
-                        if hit is not None:
-                            break
+        if hit is not None or not isinstance(model, str):
+            return hit
+        if model.isdigit():
+            hit = self._by_model.get(int(model))
+            if hit is not None:
+                return hit
+        low = model.lower()
+        hit = self._by_lower.get(low)
+        if hit is None and low.startswith(("lumi.", "aqara.")):
+            base = _V_SUFFIX_RE.sub("", low)
+            if base != low:
+                hit = self._by_lower.get(base)
+            if hit is None and low.endswith(".v1"):
+                hit = self._by_lower.get(low[:-3] + ".aq1")
+            elif hit is None and low.endswith(".aq1"):
+                hit = self._by_lower.get(low[:-4] + ".v1") or self._by_lower.get(low[:-4])
         return hit
 
     def profile(self, model: str | int | None) -> Profile | None:
@@ -556,8 +606,7 @@ def model_kind(model: str | int | None) -> str:
     if not key:
         return ""
     try:
-        cat = load()
-        hit = cat.lookup(key) or cat.lookup(key.lower())
+        hit = load().lookup(key)
         return hit[1].kind if hit is not None else ""
     except Exception:
         return ""

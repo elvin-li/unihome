@@ -89,6 +89,7 @@ class SgccHub:
         self._meta_loaded = False
         self.cooldown_until = 0.0
         self._published_stat_points: dict[str, dict[str, tuple[float, float]]] = {}
+        self._stats_seeded = False
 
     @property
     def _store(self) -> Any:
@@ -115,14 +116,37 @@ class SgccHub:
             except Exception:
                 _LOG.debug("sgcc listener callback failed", exc_info=True)
 
-    async def _run_blocking(self, fn: Callable[..., Any], *args: Any) -> Any:
-        return await _util.run_blocking(self.hass, fn, *args)
+    async def _run_blocking(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        return await _util.run_blocking(self.hass, fn, *args, **kwargs)
+
+    def _load_published_stats_sync(self) -> None:
+        if self._stats_importer is not None or self._stats_seeded:
+            return
+        self._stats_seeded = True
+        get_meta = getattr(self._store, "get_meta", None)
+        raw = get_meta("published_stats") if callable(get_meta) else None
+        if not isinstance(raw, dict):
+            return
+        for sid, pts in raw.items():
+            if not isinstance(pts, dict):
+                continue
+            seen = self._published_stat_points.setdefault(str(sid), {})
+            for start_key, pair in pts.items():
+                if isinstance(pair, (list, tuple)) and len(pair) == 2:
+                    try:
+                        seen.setdefault(str(start_key), (float(pair[0]), float(pair[1])))
+                    except (TypeError, ValueError):
+                        continue
+            if len(seen) > 450:
+                for old_k in list(seen)[: len(seen) - 450]:
+                    del seen[old_k]
 
     def _load_last_sync_at_sync(self) -> float:
         if not self._meta_loaded:
             val = float(self._store.get_meta("last_sync_at") or 0.0)
             self.last_sync_at = max(self.last_sync_at, val)
             self._meta_loaded = True
+        self._load_published_stats_sync()
         return self.last_sync_at
 
     def _cfg(self) -> dict[str, Any]:
@@ -258,7 +282,12 @@ class SgccHub:
             lambda: self._make_csg_auth_api().login_with_sms(phone, code, password)
         )
 
-    def _sync_blocking(self, cfg: dict[str, Any]) -> list[str]:
+    def _flush_store_sync(self) -> None:
+        save_fn = getattr(self._store, "save", None)
+        if callable(save_fn):
+            save_fn()
+
+    def _sync_blocking(self, cfg: dict[str, Any], *, save: bool = True) -> list[str]:
         from unihome.platforms.sgcc.client import (
             parse_account_meta,
             parse_balance,
@@ -273,6 +302,8 @@ class SgccHub:
             yesterday = today - dt.timedelta(days=1)
             raw_accounts = api.accounts()
             updated_ids: list[str] = []
+            upsert_fn = self._store.upsert_account
+            supports_save = _util.accepts_kw(upsert_fn, "save")
             for acct in raw_accounts:
                 meta = parse_account_meta(acct)
                 uid = meta["user_id"]
@@ -300,15 +331,19 @@ class SgccHub:
                 for s, e in _year_spans(since, yesterday):
                     raw_daily.extend(api.daily(acct, s, e))
 
-                self._store.upsert_account(
-                    uid,
-                    meta=meta,
-                    balance=bal,
-                    months=months,
-                    daily=parse_daily_rows(raw_daily),
-                    synced_at=time.time(),
-                )
+                upsert_kw: dict[str, Any] = {
+                    "meta": meta,
+                    "balance": bal,
+                    "months": months,
+                    "daily": parse_daily_rows(raw_daily),
+                    "synced_at": time.time(),
+                }
+                if supports_save:
+                    upsert_kw["save"] = False
+                upsert_fn(uid, **upsert_kw)
                 updated_ids.append(uid)
+            if save and supports_save and updated_ids:
+                self._flush_store_sync()
             return updated_ids
         finally:
             self.cooldown_until = max(self.cooldown_until, float(api.cooldown_until or 0.0))
@@ -409,15 +444,58 @@ class SgccHub:
                     del seen[old_k]
         return len(deltas)
 
+    def _compact_published_stats(self) -> dict[str, dict[str, list[float]]] | None:
+        if self._stats_importer is not None or not self._published_stat_points:
+            return None
+        return {
+            sid: {k: [v[0], v[1]] for k, v in pts.items()}
+            for sid, pts in self._published_stat_points.items()
+            if pts
+        }
+
+    def _persist_sync_meta_sync(self, synced_at: float) -> None:
+        compact_stats = self._compact_published_stats()
+        load_fn = getattr(self._store, "load", None)
+        save_fn = getattr(self._store, "save", None)
+        if callable(load_fn) and callable(save_fn):
+            lock = getattr(self._store, "_lock", None) or contextlib.nullcontext()
+            with lock:
+                root = load_fn()
+                if isinstance(root, dict):
+                    meta = root.setdefault("meta", {})
+                    meta["last_sync_at"] = synced_at
+                    if compact_stats is not None:
+                        meta["published_stats"] = compact_stats
+                save_fn()
+            return
+        put_meta = getattr(self._store, "put_meta", None)
+        if callable(put_meta):
+            if _util.accepts_kw(put_meta, "save"):
+                if compact_stats is not None:
+                    put_meta("published_stats", compact_stats, save=False)
+                put_meta("last_sync_at", synced_at, save=True)
+            else:
+                if compact_stats is not None:
+                    put_meta("published_stats", compact_stats)
+                put_meta("last_sync_at", synced_at)
+
+    def _prepare_sync_outputs(
+        self,
+        cfg: dict[str, Any],
+        account_ids: list[str],
+    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        self._load_published_stats_sync()
+        series_list = self._prepare_statistics_sync(cfg, account_ids or self._store.list_account_ids())
+        return series_list, self.status_payload()
+
     def _post_sync_sync(
         self,
         cfg: dict[str, Any],
         account_ids: list[str],
         synced_at: float,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-        self._store.put_meta("last_sync_at", synced_at)
-        series_list = self._prepare_statistics_sync(cfg, account_ids or self._store.list_account_ids())
-        return series_list, self.status_payload()
+        self._persist_sync_meta_sync(synced_at)
+        return self._prepare_sync_outputs(cfg, account_ids)
 
     async def async_status_payload(self) -> dict[str, Any]:
         """Load SGCC summary and budget off the event loop."""
@@ -443,7 +521,7 @@ class SgccHub:
             from unihome.platforms.sgcc.client import ApiError
 
             try:
-                account_ids = await self._run_blocking(self._sync_blocking, cfg)
+                account_ids = await self._run_blocking(self._sync_blocking, cfg, save=False)
             except ApiError as err:
                 self.last_error = str(err)
                 raise
@@ -452,12 +530,12 @@ class SgccHub:
             self.last_sync_at = time.time()
             self._meta_loaded = True
             series_list, status = await self._run_blocking(
-                self._post_sync_sync,
+                self._prepare_sync_outputs,
                 cfg,
                 account_ids,
-                self.last_sync_at,
             )
             imported = self._publish_statistics(series_list)
+            await self._run_blocking(self._persist_sync_meta_sync, self.last_sync_at)
             self._notify_listeners()
             return {
                 "skipped": False,

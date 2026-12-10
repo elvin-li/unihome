@@ -34,6 +34,12 @@ _RELEVANT_SVC_UUID16 = frozenset({
     QINGPING_UUID16, ATC_PVVX_UUID16, SWITCHBOT_UUID16,
 })
 _RELEVANT_LIST_UUID16 = frozenset({0x1828, 0x1827, 0xFE95})
+_KNOWN_UUID_STR_TO_16: dict[str, int] = {
+    k: u16
+    for u16 in _RELEVANT_SVC_UUID16
+    for hx in (f"{u16:04x}", f"{u16:04X}")
+    for k in (hx, f"0000{hx}-0000-1000-8000-00805f9b34fb", f"0000{hx}-0000-1000-8000-00805F9B34FB")
+}
 
 ESPHOME_MSG_LE_ADV = 67
 ESPHOME_MSG_LE_RAW_ADVS = 93
@@ -84,13 +90,17 @@ def mac_from_int(address: int) -> str:
 
 def has_relevant_ble_ad(raw: bytes | bytearray | memoryview) -> bool:
     """Zero-copy LTV scan returning True if *raw* carries MiBeacon, BTHome, or SIG Mesh AD data."""
-    pos, n = 0, len(raw)
+    n = len(raw)
+    pos = 3 if n >= 3 and raw[0] == 2 and raw[1] == 0x01 else 0
     while pos < n:
         ln = raw[pos]
         pos += 1
         if ln == 0 or pos + ln > n:
             break
         ad_type = raw[pos]
+        if ad_type == 0x01:
+            pos += ln
+            continue
         if ad_type in (AD_MESH_MESSAGE, AD_MESH_BEACON):
             if ln >= 2:
                 return True
@@ -120,7 +130,7 @@ def parse_ad_structures(
 ) -> Advertisement:
     """Parse LTV structures. Stops silently at the first malformed structure."""
     adv = Advertisement(
-        mac=mac.upper(),
+        mac=mac if mac.isupper() else mac.upper(),
         rssi=int(rssi),
         address_type=address_type,
         source_node=source_node,
@@ -130,20 +140,29 @@ def parse_ad_structures(
     while pos < n:
         ln = raw[pos]
         pos += 1
-        if ln == 0 or pos + ln > n:
+        end = pos + ln
+        if ln == 0 or end > n:
             break
-        t, val = raw[pos], raw[pos + 1:pos + ln]
-        pos += ln
-        if t == AD_SERVICE_DATA_16 and len(val) >= 2:
-            adv.service_data[val[0] | (val[1] << 8)] = bytes(val[2:])
-        elif t == AD_MANUFACTURER_DATA and len(val) >= 2:
-            adv.manufacturer_data[val[0] | (val[1] << 8)] = bytes(val[2:])
-        elif t == AD_MESH_MESSAGE and len(val) >= 14:
-            adv.mesh_messages.append(bytes(val))
-        elif t == AD_MESH_BEACON and len(val) >= 2:
-            adv.mesh_beacons.append(bytes(val))
-        elif t in (AD_COMPLETE_NAME, AD_SHORT_NAME) and not adv.name:
-            adv.name = val.decode("utf-8", "replace").strip("\x00 ")
+        t = raw[pos]
+        vpos = pos + 1
+        vlen = ln - 1
+        pos = end
+        if t == 0x01:
+            continue
+        if t == AD_SERVICE_DATA_16:
+            if vlen >= 2:
+                adv.service_data[raw[vpos] | (raw[vpos + 1] << 8)] = bytes(raw[vpos + 2:end])
+        elif t == AD_MANUFACTURER_DATA:
+            if vlen >= 2:
+                adv.manufacturer_data[raw[vpos] | (raw[vpos + 1] << 8)] = bytes(raw[vpos + 2:end])
+        elif t == AD_MESH_MESSAGE:
+            if vlen >= 14:
+                adv.mesh_messages.append(bytes(raw[vpos:end]))
+        elif t == AD_MESH_BEACON:
+            if vlen >= 2:
+                adv.mesh_beacons.append(bytes(raw[vpos:end]))
+        elif t in (AD_COMPLETE_NAME, AD_SHORT_NAME) and not adv.name and vlen > 0:
+            adv.name = bytes(raw[vpos:end]).decode("utf-8", "replace").strip("\x00 ")
     return adv
 
 
@@ -220,7 +239,13 @@ def pb_bytes(num: int, b: bytes) -> bytes:
     return _put_varint(num << 3 | 2) + _put_varint(len(b)) + b
 
 
-def _parse_raw_adv(buf: bytes, *, source_node: str = "", rx_mono: float = 0.0) -> Advertisement | None:
+def _parse_raw_adv(
+    buf: bytes,
+    *,
+    source_node: str = "",
+    rx_mono: float = 0.0,
+    relevant_only: bool = False,
+) -> Advertisement | None:
     addr, rssi, atype, data = 0, -75, 0, b""
     for num, wt, val in iter_fields(buf):
         if num == 1 and wt == 0:
@@ -230,8 +255,10 @@ def _parse_raw_adv(buf: bytes, *, source_node: str = "", rx_mono: float = 0.0) -
         elif num == 3 and wt == 0:
             atype = int(val)
         elif num == 4 and wt == 2:
-            data = bytes(val)
+            data = val if type(val) is bytes else bytes(val)
     if not addr or addr >> 48:   # 0 = absent; a BLE address is 48 bits
+        return None
+    if relevant_only and not has_relevant_ble_ad(data):
         return None
     return parse_ad_structures(
         mac_from_int(addr), rssi, data, atype, source_node=source_node, rx_mono=rx_mono
@@ -239,7 +266,13 @@ def _parse_raw_adv(buf: bytes, *, source_node: str = "", rx_mono: float = 0.0) -
 
 
 def _uuid_to_u16(text: str) -> int | None:
+    hit = _KNOWN_UUID_STR_TO_16.get(text)
+    if hit is not None:
+        return hit
     t = text.lower().strip()
+    hit = _KNOWN_UUID_STR_TO_16.get(t)
+    if hit is not None:
+        return hit
     if len(t) == 4:
         return int(t, 16)
     if len(t) == 36 and t.startswith("0000") and t.endswith("-0000-1000-8000-00805f9b34fb"):
@@ -247,7 +280,13 @@ def _uuid_to_u16(text: str) -> int | None:
     return None
 
 
-def _parse_legacy_adv(buf: bytes, *, source_node: str = "", rx_mono: float = 0.0) -> Advertisement | None:
+def _parse_legacy_adv(
+    buf: bytes,
+    *,
+    source_node: str = "",
+    rx_mono: float = 0.0,
+    relevant_only: bool = False,
+) -> Advertisement | None:
     addr, rssi, atype, name = 0, -75, 0, b""
     service_data: dict[int, bytes] = {}
     manufacturer_data: dict[int, bytes] = {}
@@ -278,6 +317,15 @@ def _parse_legacy_adv(buf: bytes, *, source_node: str = "", rx_mono: float = 0.0
             atype = int(val)
     if not addr or addr >> 48:   # 0 = absent; a BLE address is 48 bits
         return None
+    if relevant_only:
+        has_rel = MFR_SWITCHBOT in manufacturer_data
+        if not has_rel:
+            for k in service_data:
+                if k in _RELEVANT_SVC_UUID16:
+                    has_rel = True
+                    break
+        if not has_rel:
+            return None
     return Advertisement(
         mac=mac_from_int(addr),
         rssi=rssi,
@@ -296,6 +344,7 @@ def parse_esphome_message(
     *,
     source_node: str = "",
     rx_mono: float = 0.0,
+    relevant_only: bool = False,
 ) -> list[Advertisement]:
     """Decode an ESPHome advertisement message payload. Bad input returns ``[]``."""
     try:
@@ -303,12 +352,22 @@ def parse_esphome_message(
             out = []
             for num, wt, val in iter_fields(payload):
                 if num == 1 and wt == 2:
-                    adv = _parse_raw_adv(bytes(val), source_node=source_node, rx_mono=rx_mono)
+                    adv = _parse_raw_adv(
+                        bytes(val),
+                        source_node=source_node,
+                        rx_mono=rx_mono,
+                        relevant_only=relevant_only,
+                    )
                     if adv is not None:
                         out.append(adv)
             return out
         if msg_type == ESPHOME_MSG_LE_ADV:
-            adv = _parse_legacy_adv(payload, source_node=source_node, rx_mono=rx_mono)
+            adv = _parse_legacy_adv(
+                payload,
+                source_node=source_node,
+                rx_mono=rx_mono,
+                relevant_only=relevant_only,
+            )
             return [adv] if adv is not None else []
     except (ValueError, struct.error):
         return []

@@ -141,21 +141,21 @@ def parse_header(data: bytes | bytearray | memoryview) -> TuyaHeader:
     """Parse a 0x000055AA or 0x00006699 packet header without decrypting payload."""
     if len(data) < 4:
         raise IncompleteFrameError("not enough bytes for Tuya frame prefix")
-    prefix_bytes = bytes(data[:4])
-    if prefix_bytes == PREFIX_6699_BYTES:
+    mv4 = memoryview(data)[:4]
+    if mv4 == PREFIX_6699_BYTES:
         hdr_len = HEADER_6699_STRUCT.size
         if len(data) < hdr_len:
             raise IncompleteFrameError("not enough bytes for 0x6699 header")
         prefix, _unknown, seqno, cmd, length = HEADER_6699_STRUCT.unpack_from(data, 0)
         total_length = hdr_len + length + 4
-    elif prefix_bytes == PREFIX_55AA_BYTES:
+    elif mv4 == PREFIX_55AA_BYTES:
         hdr_len = HEADER_55AA_STRUCT.size
         if len(data) < hdr_len:
             raise IncompleteFrameError("not enough bytes for 0x55AA header")
         prefix, seqno, cmd, length = HEADER_55AA_STRUCT.unpack_from(data, 0)
         total_length = hdr_len + length
     else:
-        raise TuyaProtocolError(f"invalid Tuya prefix: {prefix_bytes.hex()}")
+        raise TuyaProtocolError(f"invalid Tuya prefix: {bytes(mv4).hex()}")
 
     if length > MAX_PAYLOAD_LENGTH:
         raise TuyaProtocolError(f"Tuya payload length {length} exceeds {MAX_PAYLOAD_LENGTH}")
@@ -233,15 +233,16 @@ def unpack_frame(
     hmac_key: bytes | None = None,
     gcm_key: bytes | None = None,
     has_retcode: bool | None = True,
+    _hdr: TuyaHeader | None = None,
 ) -> tuple[TuyaFrame, int]:
     """Unpack one Tuya 0x55AA or 0x6699 frame from *buf*, returning ``(frame, consumed)``."""
-    hdr = parse_header(buf)
+    hdr = _hdr if _hdr is not None else parse_header(buf)
     if len(buf) < hdr.total_length:
         raise IncompleteFrameError(
             f"need {hdr.total_length} bytes for Tuya frame, have {len(buf)}"
         )
 
-    frame_bytes = bytes(buf[: hdr.total_length])
+    mv = memoryview(buf)[: hdr.total_length]
     if hdr.prefix == PREFIX_6699:
         key = gcm_key if gcm_key is not None else hmac_key
         if not key:
@@ -251,13 +252,14 @@ def unpack_frame(
         if hdr.length < min_len:
             raise TuyaProtocolError(f"truncated 0x6699 frame length: {hdr.length}")
         end_pos = hdr_len + hdr.length
-        tag, suffix = END_6699_STRUCT.unpack_from(frame_bytes, end_pos - GCM_TAG_LEN)
+        tag, suffix = END_6699_STRUCT.unpack_from(mv, end_pos - GCM_TAG_LEN)
         if suffix != SUFFIX_6699:
             raise TuyaProtocolError(f"invalid 0x6699 suffix: 0x{suffix:08X}")
-        iv = frame_bytes[hdr_len : hdr_len + GCM_IV_LEN]
-        ciphertext = frame_bytes[hdr_len + GCM_IV_LEN : end_pos - GCM_TAG_LEN]
+        iv_mv = mv[hdr_len : hdr_len + GCM_IV_LEN]
+        iv = bytes(iv_mv)
+        ciphertext = mv[hdr_len + GCM_IV_LEN : end_pos - GCM_TAG_LEN]
         try:
-            decrypted = aes_gcm_decrypt(key, ciphertext, iv, tag, aad=frame_bytes[4:hdr_len])
+            decrypted = aes_gcm_decrypt(key, ciphertext, iv_mv, tag, aad=mv[4:hdr_len])
         except TuyaCryptoError as exc:
             raise TuyaProtocolError(str(exc)) from exc
         retcode: int | None = None
@@ -296,23 +298,22 @@ def unpack_frame(
         raise TuyaProtocolError(f"truncated 0x55AA frame length: {hdr.length}")
 
     body_end = hdr.total_length - end_len
-    raw_body = frame_bytes[hdr_len:body_end]
-    expected_mac_or_crc, suffix = end_struct.unpack_from(frame_bytes, body_end)
+    raw_body = mv[hdr_len:body_end]
+    expected_mac_or_crc, suffix = end_struct.unpack_from(mv, body_end)
     if suffix != SUFFIX_55AA:
         raise TuyaProtocolError(f"invalid 0x55AA suffix: 0x{suffix:08X}")
     if hmac_key:
-        actual_mac = hmac_sha256(hmac_key, frame_bytes[:body_end])
+        actual_mac = hmac_sha256(hmac_key, mv[:body_end])
         if not hmac.compare_digest(actual_mac, expected_mac_or_crc):
             raise TuyaProtocolError("HMAC-SHA256 mismatch in Tuya 0x55AA frame")
     else:
-        actual_crc = crc32_u32(frame_bytes[:body_end])
+        actual_crc = crc32_u32(mv[:body_end])
         if actual_crc != expected_mac_or_crc:
             raise TuyaProtocolError(
                 f"CRC32 mismatch in Tuya 0x55AA frame: 0x{actual_crc:08X} != 0x{expected_mac_or_crc:08X}"
             )
 
     retcode = None
-    payload = raw_body
     strip_ret = False
     if has_retcode is True and len(raw_body) >= RETCODE_STRUCT.size:
         strip_ret = True
@@ -327,7 +328,9 @@ def unpack_frame(
             strip_ret = True
     if strip_ret:
         retcode = RETCODE_STRUCT.unpack_from(raw_body, 0)[0]
-        payload = raw_body[RETCODE_STRUCT.size :]
+        payload = bytes(raw_body[RETCODE_STRUCT.size :])
+    else:
+        payload = bytes(raw_body)
 
     return (
         TuyaFrame(
@@ -429,7 +432,7 @@ def decode_command_frame(
     key = local_key if is_neg else (session_key or local_key)
 
     if hdr.prefix == PREFIX_6699 or ver == "3.5":
-        frame, consumed = unpack_frame(buf, gcm_key=key, has_retcode=has_retcode)
+        frame, consumed = unpack_frame(buf, gcm_key=key, has_retcode=has_retcode, _hdr=hdr)
         plain = frame.payload
         if plain.startswith((PROTOCOL_35_HEADER, b"3.5\x00")):
             plain = plain[len(PROTOCOL_35_HEADER) :]
@@ -447,7 +450,7 @@ def decode_command_frame(
         )
 
     if ver == "3.4":
-        frame, consumed = unpack_frame(buf, hmac_key=key, has_retcode=has_retcode)
+        frame, consumed = unpack_frame(buf, hmac_key=key, has_retcode=has_retcode, _hdr=hdr)
         plain = aes_ecb_decrypt(key, frame.payload, unpad=True) if frame.payload else b""
         if plain.startswith((PROTOCOL_34_HEADER, b"3.4\x00")):
             plain = plain[len(PROTOCOL_34_HEADER) :]
@@ -464,7 +467,7 @@ def decode_command_frame(
             consumed,
         )
 
-    frame, consumed = unpack_frame(buf, hmac_key=None, has_retcode=has_retcode)
+    frame, consumed = unpack_frame(buf, hmac_key=None, has_retcode=has_retcode, _hdr=hdr)
     payload = frame.payload
     if ver == "3.3":
         if payload.startswith((PROTOCOL_33_HEADER, b"3.3\x00")):

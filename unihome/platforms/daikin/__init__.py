@@ -7,7 +7,12 @@ from typing import Any
 
 from unihome.core.bus import EventBus
 from unihome.core.types import TransportKind
-from unihome.platforms._lan_common import extract_spec_loader, normalize_lan_platform_options
+from unihome.platforms._lan_common import (
+    extract_spec_loader,
+    make_platform_getattr,
+    normalize_lan_device_entry,
+    normalize_lan_platform_options,
+)
 from unihome.platforms.base import (
     DeviceCatalog,
     DeviceModel,
@@ -60,6 +65,9 @@ __all__ = [
     "probe_daikin_lan",
 ]
 
+_DEFAULT_HTTP_PORT = 80
+_DEFAULT_HTTPS_PORT = 443
+
 _PASSTHROUGH_KEYS = (
     "mac",
     "name",
@@ -76,6 +84,8 @@ _PASSTHROUGH_KEYS = (
 class DaikinUdpDiscovery:
     """Active UDP port 30050 discovery for Daikin LAN adapters."""
 
+    __slots__ = ()
+
     name = "udp"
     active = True
 
@@ -83,6 +93,8 @@ class DaikinUdpDiscovery:
         from .client import async_discover_daikin
         from .converter import MODEL, make_did
 
+        if not ctx.allow_active:
+            return []
         hosts = [str(h.get("host") or "").strip() for h in ctx.hosts if h.get("host")]
         found = await async_discover_daikin(hosts=hosts, timeout=ctx.timeout)
         return [
@@ -110,14 +122,16 @@ class DaikinUdpDiscovery:
 class DaikinPlatform(Platform):
     """UniHome platform plugin for Daikin LAN air conditioners."""
 
+    __slots__ = ("_catalog", "_converter", "_discovery", "_specs")
+
     name = "daikin"
     title = "Daikin"
     version = "1"
 
     def __init__(self) -> None:
-        from .converter import MODEL, DaikinConverter
+        from .converter import CONVERTER, MODEL
 
-        self._converter = DaikinConverter()
+        self._converter = CONVERTER
         self._specs = (
             TransportSpec(
                 "lan",
@@ -187,23 +201,12 @@ class DaikinPlatform(Platform):
 
 
 def _normalize_device_entry(raw: Mapping[str, Any]) -> dict[str, Any] | None:
-    from . import protocol as P
-
-    if raw.get("enabled") is False:
-        return None
-    host = str(raw.get("host") or "").strip()
-    if not host:
-        return None
-    use_ssl = raw.get("use_ssl")
-    default_port = P.DEFAULT_HTTPS_PORT if use_ssl else P.DEFAULT_HTTP_PORT
-    entry: dict[str, Any] = {
-        "host": host,
-        "port": int(raw.get("port") or default_port),
-    }
-    for k in _PASSTHROUGH_KEYS:
-        if k in raw and raw[k] not in (None, ""):
-            entry[k] = raw[k]
-    return entry
+    default_port = _DEFAULT_HTTPS_PORT if raw.get("use_ssl") else _DEFAULT_HTTP_PORT
+    return normalize_lan_device_entry(
+        raw,
+        default_port=default_port,
+        passthrough_keys=_PASSTHROUGH_KEYS,
+    )
 
 
 def entry_platform_options(options: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -211,28 +214,11 @@ def entry_platform_options(options: Mapping[str, Any]) -> dict[str, Any] | None:
     return normalize_lan_platform_options(options, "daikin", _normalize_device_entry)
 
 
-def __getattr__(name: str) -> Any:
-    if name == "platform":
-        val = DaikinPlatform()
-        globals()["platform"] = val
-        return val
-    target = _EXPORTS.get(name)
-    if target is None:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    sub = target[0]
-    if sub == ".client":
-        from . import client as mod
-    elif sub == ".converter":
-        from . import converter as mod
-    elif sub == ".protocol":
-        from . import protocol as mod
-    elif sub == ".transport":
-        from . import transport as mod
-    else:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    val = getattr(mod, target[1])
-    globals()[name] = val
-    return val
+def _platform_cls() -> type[Platform]:
+    return DaikinPlatform
+
+
+__getattr__ = make_platform_getattr(__name__, globals(), _EXPORTS, _platform_cls)
 
 
 def __dir__() -> list[str]:

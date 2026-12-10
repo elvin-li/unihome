@@ -47,6 +47,7 @@ from unihome.net.jsonwire import dumps_bytes, dumps_compact
 
 from .config import Config, DeviceOverride
 from .entities import (
+    _EMPTY_MAP,
     COMPONENTS,
     EntityError,
     EntitySpec,
@@ -149,30 +150,30 @@ class _RichEntity:
     disabled: bool = False
     on_value: Any = True
     off_value: Any = False
-    props: dict[str, tuple[int, int]] = field(default_factory=dict)
-    actions: dict[str, tuple[int, int, tuple[Any, ...]]] = field(default_factory=dict)
+    props: Mapping[str, tuple[int, int]] = _EMPTY_MAP
+    actions: Mapping[str, tuple[int, int, tuple[Any, ...]]] = _EMPTY_MAP
     readable_props: set[tuple[int, int]] | None = None
     # climate
-    mode_map: dict[str, Any] = field(default_factory=dict)
-    mode_rev: dict[Any, str] = field(default_factory=dict)
+    mode_map: Mapping[str, Any] = _EMPTY_MAP
+    mode_rev: Mapping[Any, str] = _EMPTY_MAP
     hvac_modes: list[str] = field(default_factory=list)
     default_hvac_mode: str = "auto"
     temp_range: tuple[float, float, float | None] | None = None
     temp_is_int: bool = False
-    fan_options: dict[Any, str] = field(default_factory=dict)
-    swing_options: dict[Any, str] = field(default_factory=dict)
+    fan_options: Mapping[Any, str] = _EMPTY_MAP
+    swing_options: Mapping[Any, str] = _EMPTY_MAP
     # fan
     speed_range: tuple[float, float, float] | None = None
     fan_levels: list[tuple[Any, str]] = field(default_factory=list)
     preset_role: str | None = None
-    preset_options: dict[Any, str] = field(default_factory=dict)
+    preset_options: Mapping[Any, str] = _EMPTY_MAP
     # cover
-    motor_values: dict[str, Any] = field(default_factory=dict)
+    motor_values: Mapping[str, Any] = _EMPTY_MAP
     pos_range: tuple[float, float] = (0.0, 100.0)
     target_pos_range: tuple[float, float] = (0.0, 100.0)
     motor_reverse: bool = False
     position_reverse: bool = False
-    status_options: dict[Any, str] = field(default_factory=dict)
+    status_options: Mapping[Any, str] = _EMPTY_MAP
 
     def prop_key(self, did: str, role: str) -> PropKey | None:
         ref = self.props.get(role)
@@ -690,12 +691,12 @@ class MqttBridge:
         self._specs: dict[str, list[EntitySpec | _RichEntity]] = {}  # did -> entities
         self._devices: dict[str, DeviceInfo] = {}
         self._cmd_routes: dict[str, _Route] = {}
-        self._state_routes: dict[tuple[str, int, int], list[tuple[EntitySpec | _RichEntity, str, str]]] = {}
-        self._rich_keys: set[tuple[str, int, int]] = set()
-        self._did_state_keys: dict[str, set[tuple[str, int, int]]] = {}
+        self._state_routes: dict[PropKey, list[tuple[EntitySpec | _RichEntity, str, str]]] = {}
+        self._rich_keys: set[PropKey] = set()
+        self._did_state_keys: dict[str, set[PropKey]] = {}
         self._did_cmd_topics: dict[str, list[str]] = {}
         self._synced_sig: dict[str, tuple[Any, ...]] = {}
-        self._prop_cache: dict[tuple[str, int, int], Any] = {}
+        self._prop_cache: dict[PropKey, Any] = {}
         self._avail_src: dict[str, dict[TransportKind | None, bool]] = {}
         self._last: dict[str, str] = {}                       # topic -> last published payload
         self._disc: dict[str, bytes] = {}                      # discovery topic -> blake2b digest
@@ -898,9 +899,12 @@ class MqttBridge:
                 if not force_refresh and did in self._specs and self._synced_sig.get(did) == sig:
                     continue
                 specs = await self._resolve_entities(dev, ov)
-                new = did not in self._specs
+                old_specs = self._specs.get(did)
+                new = old_specs is None
                 self._specs[did] = specs
                 self._index(did, specs)
+                if old_specs is not None:
+                    self._evict_orphaned_device_state(did, old_specs, specs)
                 await self._publish_device(did, dev, specs)
                 # Refresh spec reference after _resolve_entities in case entities() loads the spec.
                 self._synced_sig[did] = self._dev_sync_sig(dev, ov, self._spec_for(did))
@@ -908,6 +912,41 @@ class MqttBridge:
                     fresh.append(did)
             if self.cfg.initial_refresh and fresh:
                 self._spawn(self._refresh(fresh))
+
+    def _evict_orphaned_device_state(
+        self,
+        did: str,
+        old_specs: list[EntitySpec | _RichEntity],
+        specs: list[EntitySpec | _RichEntity],
+    ) -> None:
+        new_disc = {self._disc_topic(did, s) for s in specs}
+        for s in old_specs:
+            t = self._disc_topic(did, s)
+            if t not in new_disc:
+                self._disc.pop(t, None)
+        for k in [k for k in self._prop_cache if k.did == did and k not in self._rich_keys]:
+            del self._prop_cache[k]
+        prefix = f"{self._base}/{self._tdid[did]}/"
+        valid_topics = {f"{prefix}availability"}
+        rich_prefixes: list[str] = []
+        for s in specs:
+            ent_base = f"{prefix}{s.object_id}"
+            if isinstance(s, _RichEntity):
+                rich_prefixes.append(f"{ent_base}/")
+            elif s.component != "button":
+                valid_topics.add(f"{ent_base}/state")
+                if s.component == "light":
+                    if s.bright_siid is not None and s.bright_piid is not None:
+                        valid_topics.add(f"{ent_base}/brightness")
+                    if s.ct_siid is not None and s.ct_piid is not None:
+                        valid_topics.add(f"{ent_base}/color_temp")
+        rich_tup = tuple(rich_prefixes)
+        for cache in (self._last, self._pending):
+            for t in [
+                t for t in cache
+                if t.startswith(prefix) and t not in valid_topics and not (rich_tup and t.startswith(rich_tup))
+            ]:
+                del cache[t]
 
     def _clear_routes(self, did: str) -> None:
         for k in self._did_state_keys.pop(did, ()):
@@ -919,18 +958,18 @@ class MqttBridge:
     def _add_state_route(
         self,
         did: str,
-        k3: tuple[str, int, int],
+        key: PropKey,
         entry: tuple[EntitySpec | _RichEntity, str, str],
         *,
         rich: bool = False,
     ) -> None:
-        self._state_routes.setdefault(k3, []).append(entry)
-        self._did_state_keys.setdefault(did, set()).add(k3)
+        self._state_routes.setdefault(key, []).append(entry)
+        self._did_state_keys.setdefault(did, set()).add(key)
         if rich:
-            self._rich_keys.add(k3)
+            self._rich_keys.add(key)
 
-    def _add_cmd_route(self, did: str, topic: str, route: _Route) -> None:
-        self._cmd_routes[topic] = route
+    def _add_cmd_route(self, did: str, topic: str, spec: EntitySpec | _RichEntity, role: str) -> None:
+        self._cmd_routes[topic] = _Route(did, spec, role)
         self._did_cmd_topics.setdefault(did, []).append(topic)
 
     def _index(self, did: str, specs: list[EntitySpec | _RichEntity]) -> None:
@@ -939,7 +978,7 @@ class MqttBridge:
             base = self._t(did, s.object_id)
             if isinstance(s, _RichEntity):
                 for role, (siid, piid) in s.props.items():
-                    self._add_state_route(did, (did, siid, piid), (s, role, base), rich=True)
+                    self._add_state_route(did, PropKey(did, siid, piid), (s, role, base), rich=True)
                 self._index_rich(did, base, s)
                 continue
             roles = (
@@ -949,45 +988,45 @@ class MqttBridge:
             )
             for role, key, topic in roles:
                 if key is not None:
-                    self._add_state_route(did, (did, key.siid, key.piid), (s, role, topic))
+                    self._add_state_route(did, key, (s, role, topic))
             if s.component == "button":
-                self._add_cmd_route(did, f"{base}/press", _Route(did, s, "press"))
+                self._add_cmd_route(did, f"{base}/press", s, "press")
             elif s.component in ("switch", "light", "number", "select"):
-                self._add_cmd_route(did, f"{base}/set", _Route(did, s, "main"))
+                self._add_cmd_route(did, f"{base}/set", s, "main")
                 if s.component == "light":
                     if s.bright_key(did):
-                        self._add_cmd_route(did, f"{base}/brightness/set", _Route(did, s, "brightness"))
+                        self._add_cmd_route(did, f"{base}/brightness/set", s, "brightness")
                     if s.ct_key(did):
-                        self._add_cmd_route(did, f"{base}/color_temp/set", _Route(did, s, "color_temp"))
+                        self._add_cmd_route(did, f"{base}/color_temp/set", s, "color_temp")
 
     def _index_rich(self, did: str, base: str, s: _RichEntity) -> None:
         c = s.component
         if c == "climate":
-            self._add_cmd_route(did, f"{base}/mode/set", _Route(did, s, "mode"))
+            self._add_cmd_route(did, f"{base}/mode/set", s, "mode")
             if "on" in s.props:
-                self._add_cmd_route(did, f"{base}/power/set", _Route(did, s, "power"))
+                self._add_cmd_route(did, f"{base}/power/set", s, "power")
             if "target_temperature" in s.props:
-                self._add_cmd_route(did, f"{base}/temperature/set", _Route(did, s, "temperature"))
+                self._add_cmd_route(did, f"{base}/temperature/set", s, "temperature")
             if "fan_level" in s.props and s.fan_options:
-                self._add_cmd_route(did, f"{base}/fan_mode/set", _Route(did, s, "fan_mode"))
+                self._add_cmd_route(did, f"{base}/fan_mode/set", s, "fan_mode")
             if "swing" in s.props:
-                self._add_cmd_route(did, f"{base}/swing_mode/set", _Route(did, s, "swing_mode"))
+                self._add_cmd_route(did, f"{base}/swing_mode/set", s, "swing_mode")
         elif c == "fan":
-            self._add_cmd_route(did, f"{base}/set", _Route(did, s, "power"))
+            self._add_cmd_route(did, f"{base}/set", s, "power")
             if "speed" in s.props or ("fan_level" in s.props and s.fan_levels):
-                self._add_cmd_route(did, f"{base}/percentage/set", _Route(did, s, "percentage"))
+                self._add_cmd_route(did, f"{base}/percentage/set", s, "percentage")
             if "swing" in s.props:
-                self._add_cmd_route(did, f"{base}/oscillation/set", _Route(did, s, "oscillation"))
+                self._add_cmd_route(did, f"{base}/oscillation/set", s, "oscillation")
             if s.preset_role and s.preset_options:
-                self._add_cmd_route(did, f"{base}/preset_mode/set", _Route(did, s, "preset_mode"))
+                self._add_cmd_route(did, f"{base}/preset_mode/set", s, "preset_mode")
         elif c == "cover":
-            self._add_cmd_route(did, f"{base}/set", _Route(did, s, "cover"))
+            self._add_cmd_route(did, f"{base}/set", s, "cover")
             if "target_position" in s.props:
-                self._add_cmd_route(did, f"{base}/position/set", _Route(did, s, "position"))
+                self._add_cmd_route(did, f"{base}/position/set", s, "position")
         elif c == "vacuum":
-            self._add_cmd_route(did, f"{base}/set", _Route(did, s, "vacuum"))
+            self._add_cmd_route(did, f"{base}/set", s, "vacuum")
             if "fan_level" in s.props and s.fan_options:
-                self._add_cmd_route(did, f"{base}/fan_speed/set", _Route(did, s, "fan_speed"))
+                self._add_cmd_route(did, f"{base}/fan_speed/set", s, "fan_speed")
 
     async def _remove_device(self, did: str) -> None:
         for spec in self._specs.get(did, []):
@@ -1313,12 +1352,11 @@ class MqttBridge:
         if (type(pv) is not PropValue and not isinstance(pv, PropValue)) or pv.code != 0:
             return
         key = pv.key
-        k3 = (key.did, key.siid, key.piid)
-        routes = self._state_routes.get(k3)
+        routes = self._state_routes.get(key)
         if not routes:
             return
-        if k3 in self._rich_keys:
-            self._prop_cache[k3] = pv.value
+        if key in self._rich_keys:
+            self._prop_cache[key] = pv.value
         try:
             for spec, role, topic in routes:
                 if type(spec) is _RichEntity:
@@ -1334,7 +1372,7 @@ class MqttBridge:
 
     def _prop_val(self, did: str, spec: _RichEntity, role: str) -> Any:
         ref = spec.props.get(role)
-        return None if ref is None else self._prop_cache.get((did, ref[0], ref[1]))
+        return None if ref is None else self._prop_cache.get(PropKey(did, ref[0], ref[1]))
 
     def _climate_hvac_state(self, did: str, spec: _RichEntity) -> str | None:
         on_val = self._prop_val(did, spec, "on")
@@ -1522,7 +1560,8 @@ class MqttBridge:
         return out
 
     def _queue_state(self, topic: str, payload: str) -> None:
-        if topic not in self._pending and self._last.get(topic) == payload:
+        if self._last.get(topic) == payload:
+            self._pending.pop(topic, None)
             return
         self._pending[topic] = payload
         if getattr(self.mqtt, "connected", True) and (self._flusher is None or self._flusher.done()):
@@ -1584,7 +1623,8 @@ class MqttBridge:
 
     # ---- commands ---------------------------------------------------------
     def _on_ha_status(self, msg: Message) -> None:
-        if msg.text.strip().lower() == "online":
+        p = msg.payload
+        if p == b"online" or p.strip().lower() == b"online":
             _LOG.info("Home Assistant came online; republishing discovery")
             self._last.clear()
             self._disc.clear()
@@ -1663,9 +1703,8 @@ class MqttBridge:
         if any(r.code != 0 for r in res):
             return False  # code == 1 (WRITE_ACCEPTED): let device push confirm
         for k, v in pairs:
-            k3 = (k.did, k.siid, k.piid)
-            if k3 in self._rich_keys:
-                self._prop_cache[k3] = v
+            if k in self._rich_keys:
+                self._prop_cache[k] = v
         return True
 
     async def _execute(self, route: _Route, text: str) -> None:

@@ -14,6 +14,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+from unihome.net.engine import kill_process
+
 from .manager import is_fake_ip
 
 _LOG = logging.getLogger(__name__)
@@ -21,8 +23,15 @@ _LOG = logging.getLogger(__name__)
 _VERSION_CACHE_TTL_S = 1800.0
 _version_cache: dict[str, Any] = {}
 _version_cache_ts: float = 0.0
+_MAX_OUTPUT_BYTES = 64 * 1024
+_SUBPROC_EXTRA_ENV = {
+    "PIP_NO_CACHE_DIR": "1",
+    "PIP_DISABLE_PIP_VERSION_CHECK": "1",
+    "PYTHONDONTWRITEBYTECODE": "1",
+}
 
 _SEMVER_RE = re.compile(r"(\d+)(?:\.(\d+))?(?:\.(\d+))?(?:[.-]?([a-zA-Z0-9]+))?")
+_CLI_VER_RE = re.compile(r"(\d+\.\d+\.\d+(?:[.-][a-zA-Z0-9]+)?)")
 _CLI_CANDIDATES = (
     "/opt/homebrew/bin/esphome",
     "/usr/local/bin/esphome",
@@ -96,35 +105,74 @@ def _read_api_version() -> str:
             return ""
 
 
+async def _drain_tail(stream: asyncio.StreamReader | None, limit: int = _MAX_OUTPUT_BYTES) -> bytes:
+    """Read *stream* to EOF while retaining at most the trailing *limit* bytes."""
+    if stream is None:
+        return b""
+    buf = bytearray()
+    while True:
+        chunk = await stream.read(8192)
+        if not chunk:
+            return bytes(buf)
+        buf.extend(chunk)
+        if len(buf) > limit:
+            del buf[:-limit]
+
+
+def _tail_lines(text: str, max_lines: int = 40) -> str:
+    """Return at most the trailing *max_lines* lines of *text*."""
+    if not text:
+        return ""
+    return "\n".join(text.splitlines()[-max_lines:])
+
+
 async def _run_exec(
     args: list[str],
     *,
     timeout_s: float = 60.0,
 ) -> tuple[int, str, str]:
     """Execute a subprocess asynchronously without shell expansion."""
+    env = {**os.environ, **_SUBPROC_EXTRA_ENV}
     proc = await asyncio.create_subprocess_exec(
         *args,
         # never share HA's stdin: `esphome run` asks for an upload port when it finds serial ports
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
+        env=env,
     )
-    async def _kill_proc() -> None:
-        with contextlib.suppress(Exception):
-            proc.kill()
-            await proc.wait()
+
+    async def _collect() -> tuple[bytes, bytes, int]:
+        if getattr(proc, "stdout", None) is not None or getattr(proc, "stderr", None) is not None:
+            out_b, err_b = await asyncio.gather(
+                _drain_tail(proc.stdout),
+                _drain_tail(proc.stderr),
+            )
+            rc = await proc.wait()
+            return out_b, err_b, int(rc or 0)
+        out_b, err_b = await proc.communicate()
+        return (
+            (out_b or b"")[-_MAX_OUTPUT_BYTES:],
+            (err_b or b"")[-_MAX_OUTPUT_BYTES:],
+            int(proc.returncode or 0),
+        )
 
     try:
-        stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=timeout_s)
+        stdout_b, stderr_b, rc = await asyncio.wait_for(_collect(), timeout=timeout_s)
     except TimeoutError as err:
-        await _kill_proc()
+        await kill_process(proc, terminate_timeout=0.5)
         raise TimeoutError(f"Command timed out after {timeout_s}s: {' '.join(args)}") from err
     except BaseException:
-        await _kill_proc()
+        await kill_process(proc, terminate_timeout=0.5)
         raise
-    stdout = (stdout_b or b"").decode("utf-8", errors="replace").strip()
-    stderr = (stderr_b or b"").decode("utf-8", errors="replace").strip()
-    return int(proc.returncode or 0), stdout, stderr
+    stdout = stdout_b.decode("utf-8", errors="replace").strip()
+    stderr = stderr_b.decode("utf-8", errors="replace").strip()
+    return rc, stdout, stderr
+
+
+def _probe_local_env() -> tuple[str | None, str, bool]:
+    cli_path = find_esphome_cli()
+    return cli_path, _read_api_version(), _is_homebrew_cli(cli_path)
 
 
 async def get_esphome_versions(force: bool = False) -> dict[str, Any]:
@@ -134,7 +182,7 @@ async def get_esphome_versions(force: bool = False) -> dict[str, Any]:
     if not force and _version_cache and (now - _version_cache_ts) < _VERSION_CACHE_TTL_S:
         return dict(_version_cache)
 
-    cli_path = await asyncio.to_thread(find_esphome_cli)
+    cli_path, api_version, homebrew = await asyncio.to_thread(_probe_local_env)
     cli_version = ""
     if cli_path:
         try:
@@ -142,15 +190,11 @@ async def get_esphome_versions(force: bool = False) -> dict[str, Any]:
             text = out or err
             if rc == 0 and text:
                 # Output is usually "Version: 2026.10.1"
-                m = re.search(r"(\d+\.\d+\.\d+(?:[.-][a-zA-Z0-9]+)?)", text)
+                m = _CLI_VER_RE.search(text)
                 cli_version = m.group(1) if m else text.splitlines()[-1].strip()
         except Exception as exc:
             _LOG.debug("Failed to query esphome CLI version: %s", exc)
 
-    api_version, homebrew = await asyncio.gather(
-        asyncio.to_thread(_read_api_version),
-        asyncio.to_thread(_is_homebrew_cli, cli_path),
-    )
     info = {
         "cli_path": cli_path or "",
         "cli_version": cli_version,
@@ -228,7 +272,7 @@ def _needs_break_system_packages(py_exe: str) -> bool:
 
 def _pip_upgrade_cmd(py_exe: str, *pkgs: str) -> list[str]:
     """Build a `pip install -U` command respecting PEP-668 EXTERNALLY-MANAGED markers."""
-    cmd = [py_exe, "-m", "pip", "install", "-U"]
+    cmd = [py_exe, "-m", "pip", "install", "-U", "--no-cache-dir", "--disable-pip-version-check"]
     if _needs_break_system_packages(py_exe):
         cmd.append("--break-system-packages")
     cmd.extend(pkgs)
@@ -283,7 +327,7 @@ async def ota_update_node(
 
     rc, out, err = await _run_exec(cmd, timeout_s=timeout_s)
     combined = "\n".join(part for part in (out, err) if part)
-    tail = "\n".join(combined.splitlines()[-40:]) if combined else ""
+    tail = _tail_lines(combined, 40)
     if rc != 0:
         return {
             "ok": False,
@@ -300,6 +344,15 @@ async def ota_update_node(
     }
 
 
+def _probe_upgrade_env(initial_exe: str | None) -> tuple[str | None, str | None, str | None, bool, bool]:
+    exe = initial_exe or find_esphome_cli()
+    brew = _find_brew()
+    cli_py = _cli_python(exe)
+    use_brew = _is_homebrew_cli(exe) and bool(brew)
+    same_py = _same_python(cli_py or sys.executable) if exe else True
+    return exe, brew, cli_py, use_brew, same_py
+
+
 async def upgrade_esphome_core(
     *,
     cli_path: str | None = None,
@@ -307,8 +360,10 @@ async def upgrade_esphome_core(
 ) -> dict[str, Any]:
     """Upgrade the local ESPHome CLI and/or `aioesphomeapi` library."""
     before = await get_esphome_versions(force=True)
-    exe = cli_path or before.get("cli_path") or await asyncio.to_thread(find_esphome_cli)
-    brew = await asyncio.to_thread(_find_brew)
+    exe, brew, cli_py, use_brew, same_py = await asyncio.to_thread(
+        _probe_upgrade_env,
+        cli_path or before.get("cli_path") or None,
+    )
 
     outputs: list[str] = []
 
@@ -320,6 +375,16 @@ async def upgrade_esphome_core(
             outputs.append(err)
         return rc, out, err
 
+    async def _run_pip(py_exe: str, *pkgs: str) -> tuple[int, list[str], str]:
+        pip_cmd = await asyncio.to_thread(_pip_upgrade_cmd, py_exe, *pkgs)
+        rc, _out, err = await _run_upgrade(pip_cmd)
+        return rc, pip_cmd, err
+
+    async def _upgrade_api_best_effort() -> None:
+        rc_pip, _pip_cmd, e2 = await _run_pip(sys.executable, "aioesphomeapi")
+        if rc_pip != 0:
+            _LOG.warning("pip upgrade of aioesphomeapi exited with %s: %s", rc_pip, e2)
+
     def _fail_result(rc: int, cmd: list[str], err: str, after_fail: dict[str, Any]) -> dict[str, Any]:
         return {
             "ok": False,
@@ -328,43 +393,30 @@ async def upgrade_esphome_core(
             "error": (err.splitlines()[-1] if err else f"upgrade exited with code {rc}"),
             "before": before,
             "after": after_fail,
-            "output": "\n".join("\n".join(outputs).splitlines()[-40:]),
+            "output": _tail_lines("\n".join(outputs), 40),
         }
 
-    cli_py = await asyncio.to_thread(_cli_python, exe)
-    use_brew = await asyncio.to_thread(_is_homebrew_cli, exe) and bool(brew)
     if use_brew:
         assert brew is not None
         cmd = [brew, "upgrade", "esphome"]
         rc, _out, err = await _run_upgrade(cmd)
         if rc != 0 and "not installed" in err.lower():
-            pip_cmd = await asyncio.to_thread(_pip_upgrade_cmd, cli_py or sys.executable, "esphome")
-            rc, _out, err = await _run_upgrade(pip_cmd)
-            cmd = pip_cmd
+            rc, cmd, err = await _run_pip(cli_py or sys.executable, "esphome")
         if rc != 0:
             return _fail_result(rc, cmd, err, await get_esphome_versions(force=True))
-        rc_pip, _o2, e2 = await _run_upgrade(await asyncio.to_thread(_pip_upgrade_cmd, sys.executable, "aioesphomeapi"))
-        if rc_pip != 0:
-            _LOG.warning("pip upgrade of aioesphomeapi exited with %s: %s", rc_pip, e2)
+        await _upgrade_api_best_effort()
     elif exe:
-        target_py = cli_py or sys.executable
-        same_py = await asyncio.to_thread(_same_python, target_py)
         if same_py:
-            cmd = await asyncio.to_thread(_pip_upgrade_cmd, sys.executable, "esphome", "aioesphomeapi")
-            rc, _out, err = await _run_upgrade(cmd)
+            rc, cmd, err = await _run_pip(sys.executable, "esphome", "aioesphomeapi")
             if rc != 0:
                 return _fail_result(rc, cmd, err, await get_esphome_versions(force=True))
         else:
-            cmd = await asyncio.to_thread(_pip_upgrade_cmd, target_py, "esphome")
-            rc, _out, err = await _run_upgrade(cmd)
+            rc, cmd, err = await _run_pip(cli_py or sys.executable, "esphome")
             if rc != 0:
                 return _fail_result(rc, cmd, err, await get_esphome_versions(force=True))
-            rc_pip, _o2, e2 = await _run_upgrade(await asyncio.to_thread(_pip_upgrade_cmd, sys.executable, "aioesphomeapi"))
-            if rc_pip != 0:
-                _LOG.warning("pip upgrade of aioesphomeapi exited with %s: %s", rc_pip, e2)
+            await _upgrade_api_best_effort()
     else:
-        cmd = await asyncio.to_thread(_pip_upgrade_cmd, sys.executable, "aioesphomeapi")
-        rc, _out, err = await _run_upgrade(cmd)
+        rc, cmd, err = await _run_pip(sys.executable, "aioesphomeapi")
         if rc != 0:
             return _fail_result(rc, cmd, err, await get_esphome_versions(force=True))
 
@@ -373,5 +425,5 @@ async def upgrade_esphome_core(
         "ok": True,
         "before": before,
         "after": after,
-        "output": "\n".join("\n".join(outputs).splitlines()[-40:]),
+        "output": _tail_lines("\n".join(outputs), 40),
     }

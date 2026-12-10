@@ -154,3 +154,22 @@ def test_statistics_publish_end_to_end_native_recorder(monkeypatch: pytest.Monke
     assert len(pushed) == 2
     assert pushed[0][0]["unit_class"] == "energy" and pushed[1][0]["unit_class"] is None
     assert pushed[0][1][0]["sum"] == 2.0
+
+
+def test_no_entity_attr_in_slots() -> None:
+    """Entity subclasses must not place HA ``_attr_*`` fields in ``__slots__``."""
+    offenders: list[str] = []
+    for path in sorted(COMPONENT.rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.ClassDef):
+                continue
+            for stmt in node.body:
+                if isinstance(stmt, ast.Assign) and any(
+                    isinstance(t, ast.Name) and t.id == "__slots__" for t in stmt.targets
+                ):
+                    if isinstance(stmt.value, (ast.Tuple, ast.List)):
+                        for elt in stmt.value.elts:
+                            if isinstance(elt, ast.Constant) and isinstance(elt.value, str) and elt.value.startswith("_attr_"):
+                                offenders.append(f"{path.relative_to(COMPONENT)}:{node.name}.{elt.value}")
+    assert not offenders, offenders

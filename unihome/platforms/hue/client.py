@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import codecs
 from collections.abc import Callable, Mapping
 import contextlib
 from dataclasses import dataclass, field
@@ -13,7 +14,12 @@ from urllib.parse import quote
 
 import aiohttp
 
-from unihome.platforms._lan_common import cached_insecure_ssl_context, norm_mac_colon
+from unihome.platforms._lan_common import (
+    cached_insecure_ssl_context,
+    format_http_base_url,
+    make_lan_http_session,
+    norm_mac_colon,
+)
 
 from . import protocol as P
 
@@ -35,13 +41,6 @@ class HueConfig:
     timeout: float = 5.0
     poll_interval: float = 15.0
     confirm_window: float = 6.0
-
-
-def _base_url(host: str, port: int, use_ssl: bool) -> str:
-    clean = str(host).strip()
-    host_part = f"[{clean}]" if ":" in clean and not clean.startswith("[") else clean
-    scheme = "https" if use_ssl else "http"
-    return f"{scheme}://{host_part}:{int(port)}"
 
 
 def _ssl_candidates(port: int, use_ssl: bool | None) -> tuple[bool, ...]:
@@ -75,6 +74,7 @@ class HueBridgeClient:
 
     __slots__ = (
         "_api_version",
+        "_base",
         "_external_session",
         "_on_disconnect",
         "_on_events",
@@ -82,6 +82,7 @@ class HueBridgeClient:
         "_sse_stop",
         "_sse_task",
         "_ssl_context",
+        "_timeout",
         "config",
     )
 
@@ -100,6 +101,8 @@ class HueBridgeClient:
         self._on_events = on_events
         self._on_disconnect = on_disconnect
         self._ssl_context = ssl_context
+        self._base = format_http_base_url(config.host, config.port, tls=config.use_ssl)
+        self._timeout = aiohttp.ClientTimeout(total=max(0.5, float(config.timeout)))
         self._api_version: str | None = None
         self._sse_task: asyncio.Task[Any] | None = None
         self._sse_stop = False
@@ -118,7 +121,7 @@ class HueBridgeClient:
         return self._ssl_context or cached_insecure_ssl_context()
 
     def _url(self, path: str) -> str:
-        return f"{_base_url(self.config.host, self.config.port, self.config.use_ssl)}{path}"
+        return f"{self._base}{path}"
 
     def _headers(self, extra: Mapping[str, str] | None = None) -> dict[str, str]:
         hdrs: dict[str, str] = {}
@@ -130,8 +133,7 @@ class HueBridgeClient:
 
     def _ensure_session(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
-            timeout = aiohttp.ClientTimeout(total=self.config.timeout)
-            self._session = aiohttp.ClientSession(timeout=timeout)
+            self._session = make_lan_http_session(timeout=self.config.timeout)
         return self._session
 
     async def close(self) -> None:
@@ -153,11 +155,11 @@ class HueBridgeClient:
         allow_404: bool = False,
     ) -> tuple[int, Any]:
         sess = self._ensure_session()
-        timeout = aiohttp.ClientTimeout(total=self.config.timeout)
         kwargs: dict[str, Any] = {
             "headers": self._headers(headers),
-            "timeout": timeout,
         }
+        if sess is self._external_session:
+            kwargs["timeout"] = self._timeout
         if json_body is not None:
             kwargs["json"] = json_body
         ssl_ctx = self._ssl_arg()
@@ -317,12 +319,15 @@ class HueBridgeClient:
 
             buf = bytearray()
 
-            async def _process_line(raw_line: bytes) -> None:
-                line = raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
+            async def _process_line(raw_line: bytes | memoryview) -> None:
+                if not raw_line or raw_line == b"\r":
+                    await _flush()
+                    return
+                if raw_line[0] == 58:  # ':' comment line
+                    return
+                line = codecs.utf_8_decode(raw_line, "replace")[0].rstrip("\r\n")
                 if not line:
                     await _flush()
-                elif line.startswith(":"):
-                    return
                 elif line.startswith("data:"):
                     val = line[5:]
                     if val.startswith(" "):
@@ -338,20 +343,24 @@ class HueBridgeClient:
                 if len(buf) > MAX_SSE_BUF:
                     raise P.HueProtocolError("Hue EventStream buffer exceeded limit")
                 start = 0
-                while not self._sse_stop:
-                    nl = buf.find(b"\n", start)
-                    if nl < 0:
-                        break
-                    await _process_line(bytes(buf[start:nl]))
-                    start = nl + 1
+                with memoryview(buf) as mv:
+                    while not self._sse_stop:
+                        nl = buf.find(b"\n", start)
+                        if nl < 0:
+                            break
+                        await _process_line(mv[start:nl])
+                        start = nl + 1
                 if start:
                     del buf[:start]
+                    if not buf and buf.__sizeof__() > 16384:
+                        buf = bytearray()
                 if self._sse_stop:
                     break
 
             if not self._sse_stop:
                 if buf:
-                    await _process_line(bytes(buf))
+                    with memoryview(buf) as mv:
+                        await _process_line(mv)
                 await _flush()
 
     def start_eventstream(

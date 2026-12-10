@@ -12,7 +12,7 @@ import re
 from collections.abc import Iterable
 from typing import Any
 
-from .._util import device_config_entry_ids, iter_device_entries
+from .._util import device_config_entry_ids, iter_device_entries, iter_pairs
 from ..const import DOMAIN
 
 _LOG = logging.getLogger(__name__)
@@ -86,14 +86,8 @@ async def async_prune_ghost_registry_entries(hass: Any, entry: Any) -> tuple[int
 
     ghost_dev_ids: list[str] = []
     for dev in dev_entries:
-        for ident in getattr(dev, "identifiers", ()) or ():
-            if (
-                isinstance(ident, (tuple, list))
-                and len(ident) >= 2
-                and ident[0] == DOMAIN
-                and isinstance(ident[1], str)
-                and is_ghost_cloud_did(ident[1])
-            ):
+        for ns, ident in iter_pairs(getattr(dev, "identifiers", ())):
+            if ns == DOMAIN and is_ghost_cloud_did(ident):
                 ghost_dev_ids.append(dev.id)
                 break
 
@@ -104,7 +98,7 @@ async def async_prune_ghost_registry_entries(hass: Any, entry: Any) -> tuple[int
             if getattr(reg_entry, "platform", DOMAIN) != DOMAIN:
                 continue
             uid = str(getattr(reg_entry, "unique_id", "") or "")
-            if getattr(reg_entry, "device_id", None) in ghost_dev_set or _GHOST_UID_RE.match(uid):
+            if getattr(reg_entry, "device_id", None) in ghost_dev_set or ("." in uid and _GHOST_UID_RE.match(uid)):
                 ent_reg.async_remove(reg_entry.entity_id)
                 removed_entities += 1
 

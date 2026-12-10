@@ -6,11 +6,14 @@ import base64
 from collections.abc import Mapping, Sequence
 import contextlib
 from dataclasses import dataclass
+import hashlib
 import json
 from typing import Any
 from urllib.parse import urlencode
 
 import aiohttp
+
+from unihome.platforms._lan_common import format_http_base_url, make_lan_http_session
 
 from . import protocol as P
 
@@ -42,7 +45,10 @@ class ShellyLanClient:
     """Async local LAN client supporting Shelly Gen2/Gen3 RPC and Gen1 REST APIs."""
 
     __slots__ = (
+        "_base",
+        "_basic_auth",
         "_digest_challenge",
+        "_digest_ha1",
         "_gen",
         "_nc",
         "_owns_session",
@@ -61,8 +67,11 @@ class ShellyLanClient:
         self.cfg = cfg
         self._session = session
         self._owns_session = session is None
+        self._base = format_http_base_url(cfg.host, cfg.port)
         self._gen = int(cfg.gen) if cfg.gen else 0
         self._digest_challenge: dict[str, str] | None = None
+        self._digest_ha1: tuple[tuple[str, str, str], str] | None = None
+        self._basic_auth: str | None = None
         self._nc = 0
         self.device_info: dict[str, Any] = {}
         self.last_status: dict[str, Any] = {}
@@ -72,14 +81,30 @@ class ShellyLanClient:
         return self._gen
 
     def _base_url(self) -> str:
-        return f"http://{self.cfg.host}:{self.cfg.port}"
+        return self._base
 
     def _get_session(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
-            timeout = aiohttp.ClientTimeout(total=max(0.5, float(self.cfg.timeout)))
-            self._session = aiohttp.ClientSession(timeout=timeout)
+            self._session = make_lan_http_session(timeout=self.cfg.timeout)
             self._owns_session = True
         return self._session
+
+    def _cached_basic_auth(self, user: str) -> str:
+        if self._basic_auth is None:
+            self._basic_auth = _basic_auth_header(user, self.cfg.password)
+        return self._basic_auth
+
+    def _cached_digest_ha1(self, user: str, challenge: Mapping[str, str]) -> str:
+        realm = str(challenge.get("realm") or "")
+        alg_upper = str(challenge.get("algorithm") or "SHA-256").strip().upper()
+        key = (user, realm, alg_upper)
+        cached = self._digest_ha1
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        hash_fn = hashlib.md5 if alg_upper == "MD5" else hashlib.sha256
+        ha1 = hash_fn(f"{user}:{realm}:{self.cfg.password}".encode()).hexdigest()
+        self._digest_ha1 = (key, ha1)
+        return ha1
 
     async def close(self) -> None:
         if self._owns_session and self._session is not None and not self._session.closed:
@@ -112,9 +137,10 @@ class ShellyLanClient:
                     uri=uri,
                     challenge=self._digest_challenge,
                     nc=self._nc,
+                    ha1=self._cached_digest_ha1(user, self._digest_challenge),
                 )
             elif self._gen == 1:
-                headers["Authorization"] = _basic_auth_header(user, self.cfg.password)
+                headers["Authorization"] = self._cached_basic_auth(user)
 
         try:
             async with session.request(
@@ -153,9 +179,10 @@ class ShellyLanClient:
                 uri=uri,
                 challenge=challenge,
                 nc=self._nc,
+                ha1=self._cached_digest_ha1(user, challenge),
             )
         else:
-            retry_headers["Authorization"] = _basic_auth_header(user, self.cfg.password)
+            retry_headers["Authorization"] = self._cached_basic_auth(user)
 
         try:
             async with session.request(
@@ -197,8 +224,8 @@ class ShellyLanClient:
                 _, doc = await self._request_json("GET", "/shelly")
                 info = P.parse_shelly_info(doc)
         self._gen = info["gen"]
-        self.device_info = dict(info)
-        return dict(info)
+        self.device_info = info
+        return info
 
     async def get_status(self) -> dict[str, Any]:
         """Fetch live component/telemetry status via Gen2/3 RPC or Gen1 ``/status``."""
@@ -208,8 +235,9 @@ class ShellyLanClient:
         _, doc = await self._request_json("GET", path)
         if not isinstance(doc, Mapping):
             raise P.ShellyProtocolError(f"unexpected non-object response from {path}")
-        self.last_status = dict(doc)
-        return dict(doc)
+        status = doc if isinstance(doc, dict) else dict(doc)
+        self.last_status = status
+        return status
 
     async def refresh(self) -> dict[str, Any]:
         """Refresh device info (if unknown) and current status into one payload dict."""
@@ -218,7 +246,7 @@ class ShellyLanClient:
         status = await self.get_status()
         return {
             "gen": self._gen,
-            "info": dict(self.device_info),
+            "info": self.device_info,
             "status": status,
         }
 

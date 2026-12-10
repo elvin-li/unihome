@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
+from functools import lru_cache
 from typing import Any
 
 from homeassistant.components import cover as ha_cover
@@ -29,6 +30,11 @@ def scale_from_ha(p: int, lo: float, hi: float) -> int:
     return round(scaled)
 
 
+@lru_cache(maxsize=256)
+def _motor_word_re(word: str) -> re.Pattern[str]:
+    return re.compile(rf"(?<![a-z]){re.escape(word)}(?![a-z])")
+
+
 def _find_motor_cmd(vlist: list[tuple[Any, str]], texts: list[str]) -> Any | None:
     """Resolve the first motor value-list item matching any text in *texts*."""
     if not vlist or not texts:
@@ -39,7 +45,7 @@ def _find_motor_cmd(vlist: list[tuple[Any, str]], texts: list[str]) -> Any | Non
             if desc.strip().lower() == want:
                 return val
     for t in texts:
-        pat = re.compile(rf"(?<![a-z]){re.escape(str(t).strip().lower())}(?![a-z])")
+        pat = _motor_word_re(str(t).strip().lower())
         for val, desc in vlist:
             if pat.search(desc.strip().lower()):
                 return val
@@ -48,8 +54,6 @@ def _find_motor_cmd(vlist: list[tuple[Any, str]], texts: list[str]) -> Any | Non
 
 class UniHomeCover(UniHomeEntity, CoverEntity):
     __slots__ = (
-        "_attr_device_class",
-        "_attr_supported_features",
         "_cur_range",
         "_cur_tilt_range",
         "_deviated",
@@ -115,14 +119,12 @@ class UniHomeCover(UniHomeEntity, CoverEntity):
     def _view(self) -> dict[str, Any]:
         return self.rt.display(self.unique_id, "cover") or {}
 
-    @property
-    def current_cover_position(self) -> int | None:
+    def _position_with_view(self, view: Mapping[str, Any]) -> int | None:
         use_target = (self._target2current and self.has("target_position")) or not self.has("position")
         v = self.pv("target_position") if use_target else self.pv("position")
         fv = safe_float(v)
         if fv is None:
             return None
-        view = self._view
         rev = bool(self._pos_reverse) ^ bool(view.get("reverse"))
         dz = safe_float(view.get("dead_zone"))
         dead = max(0, int(dz) if dz is not None else 0, self._deviated)
@@ -135,6 +137,10 @@ class UniHomeCover(UniHomeEntity, CoverEntity):
                     return cover_position(ha_pos, dead, rev)
         rng = self._range if use_target else self._cur_range
         return cover_position(scale_to_ha(fv, *rng), dead, rev)
+
+    @property
+    def current_cover_position(self) -> int | None:
+        return self._position_with_view(self._view)
 
     @property
     def current_cover_tilt_position(self) -> int | None:
@@ -150,7 +156,8 @@ class UniHomeCover(UniHomeEntity, CoverEntity):
 
     @property
     def is_closed(self) -> bool | None:
-        rev = bool(self._pos_reverse) ^ bool(self._view.get("reverse"))
+        view = self._view
+        rev = bool(self._pos_reverse) ^ bool(view.get("reverse"))
         s = self._status_word()
         if s:
             if "closed" in s:
@@ -161,7 +168,7 @@ class UniHomeCover(UniHomeEntity, CoverEntity):
                 return not rev
             if any(w in s for w in ("upper limit", "highest", "ceiling", "top")):
                 return rev
-        p = self.current_cover_position
+        p = self._position_with_view(view)
         return None if p is None else p == 0
 
     def _status_word(self) -> str:

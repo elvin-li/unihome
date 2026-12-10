@@ -139,6 +139,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: UniHomeConfigEntry) -> b
         raise ConfigEntryNotReady(f"UniHome core not installed: {e}") from e
 
     ensure_client_id(hass, entry)
+    if any(
+        isinstance(v, Mapping) and isinstance(v.get("devices"), list) and len(v["devices"]) > 1
+        for v in entry.options.values()
+    ):
+        from .ecosystems.lan_brands import sanitize_stored_lan_brands
+
+        sanitize_stored_lan_brands(hass, entry)
     options = merged_options(dict(entry.options))
     options[CONF_MODE] = entry.data.get(CONF_MODE, MODE_LOCAL)
     logging.getLogger("unihome").setLevel(str(options["log_level"]).upper())
@@ -254,14 +261,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: UniHomeConfigEntry) -> b
         await rt.async_add_all(background_threshold=64)
         rt.apply_pins()
         rt.start_polling()
-        from .ai.control import attach as attach_ai
+        ai_opt = options.get("ai")
+        if isinstance(ai_opt, Mapping) and ai_opt.get("enabled"):
+            from .ai.control import attach as attach_ai
 
-        attach_ai(hass, rt)              # AI control: off by default, live settings
-        await _ensure_ai_agent(hass, entry, rt)
+            attach_ai(hass, rt)
+            await _ensure_ai_agent(hass, entry, rt)
 
         from .bridges import xiaoai as xiaoai_bridge
 
-        await xiaoai_bridge.async_attach(hass, rt)
+        await xiaoai_bridge.async_attach(hass, rt, lazy_when_disabled=True)
 
         from .panel import async_register_panel
 
@@ -276,7 +285,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: UniHomeConfigEntry) -> b
                 await xiaoai_bridge.async_detach(hass, rt)
             except Exception:
                 _LOG.debug("xiaoai cleanup after setup failure failed", exc_info=True)
-            ai = getattr(rt, "ai", None)
+            ai = _attached_ai(rt)
             if ai is not None:
                 with contextlib.suppress(Exception):
                     await ai.async_stop()
@@ -312,9 +321,32 @@ async def async_setup_entry(hass: HomeAssistant, entry: UniHomeConfigEntry) -> b
         raise
 
 
+def _attached_ai(rt: Any) -> Any:
+    """Return already-attached AiManager without triggering lazy ``rt.ai`` creation."""
+    if isinstance(getattr(type(rt), "attached_ai", None), property):
+        return rt.attached_ai
+    if isinstance(getattr(type(rt), "ai", None), property):
+        ai = getattr(rt, "_ai", None)
+        return None if type(ai) is object else ai
+    return getattr(rt, "ai", None)
+
+
+def _canonical_stack_options(options: Mapping[str, Any]) -> dict[str, Any]:
+    """Compare stack options with canonical Aqara transport config to ignore Zeroconf metadata churn."""
+    from .ecosystems.aqara import platform_options
+
+    opts = _stack_options(options)
+    opts["aqara_hubs"] = platform_options({
+        "aqara": options.get("aqara"),
+        "aqara_hubs": options.get("aqara_hubs"),
+        "platforms": options.get("platforms"),
+    }).get("aqara")
+    return opts
+
+
 async def _ensure_ai_agent(hass: HomeAssistant, entry: UniHomeConfigEntry, rt: Any) -> None:
     """Forward active AI platforms on demand without adding entities while AI is off."""
-    ai = getattr(rt, "ai", None)
+    ai = _attached_ai(rt)
     if ai is None or not ai.enabled:
         return
     from .const import AI_PLATFORM, AI_STT_PLATFORM, AI_TASK_PLATFORM, AI_TTS_PLATFORM
@@ -338,7 +370,7 @@ async def _ensure_ai_agent(hass: HomeAssistant, entry: UniHomeConfigEntry, rt: A
 
 async def _async_options_updated(hass: HomeAssistant, entry: UniHomeConfigEntry) -> None:
     rt: UniHomeRuntime | None = getattr(entry, "runtime_data", None)
-    if rt is not None and _stack_options(entry.options) == _stack_options(rt.applied_options):
+    if rt is not None and _canonical_stack_options(entry.options) == _canonical_stack_options(rt.applied_options):
         prev_opts, rt.applied_options = rt.applied_options, dict(entry.options)
         if (prev_opts.get("ble_bindkeys") or prev_opts.get("bindkeys")) != (
             entry.options.get("ble_bindkeys") or entry.options.get("bindkeys")
@@ -361,10 +393,13 @@ async def _async_options_updated(hass: HomeAssistant, entry: UniHomeConfigEntry)
         video = getattr(rt, "video", None)
         if video is not None:
             video.apply_options()
-        ai = getattr(rt, "ai", None)
+        ai = _attached_ai(rt)
         if ai is not None:
             ai.apply_options()
             await _ensure_ai_agent(hass, entry, rt)
+        elif isinstance(entry.options.get("ai"), Mapping) and entry.options["ai"].get("enabled"):
+            if getattr(rt, "ai", None) is not None:
+                await _ensure_ai_agent(hass, entry, rt)
         return
     await hass.config_entries.async_reload(entry.entry_id)
 
@@ -373,7 +408,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: UniHomeConfigEntry) -> 
     from .const import AI_PLATFORM, AI_STT_PLATFORM, AI_TASK_PLATFORM, AI_TTS_PLATFORM
 
     rt0 = getattr(entry, "runtime_data", None)
-    ai0 = getattr(rt0, "ai", None)
+    ai0 = _attached_ai(rt0) if rt0 is not None else None
     extra_ai = [
         plat
         for flag, plat in (
@@ -393,7 +428,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: UniHomeConfigEntry) -> 
         from .bridges import xiaoai as xiaoai_bridge
 
         await xiaoai_bridge.async_detach(hass, rt)
-        ai = getattr(rt, "ai", None)
+        ai = _attached_ai(rt)
         if ai is not None:
             await ai.async_stop()
         await rt.async_stop()

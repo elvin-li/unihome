@@ -27,11 +27,17 @@ import logging
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Protocol, TypeVar, runtime_checkable
 
 from unihome.core.bus import EventBus
 from unihome.core.types import DEFAULT_PRIORITY, DeviceInfo, TransportKind
-from unihome.net.engine import maybe_await as _maybe_await, unix_socket_present as _unix_socket_present
+from unihome.net.engine import (
+    maybe_await as _maybe_await,
+    tcp_probe as _engine_tcp_probe,
+    unix_socket_present as _unix_socket_present,
+)
+
+_T = TypeVar("_T")
 
 _LOG = logging.getLogger(__name__)
 _NON_LAN_PROTOS = frozenset({"ble", "bt", "mesh", "zigbee", "subdevice"})
@@ -85,11 +91,11 @@ def _is_miio_lan_candidate(d: DeviceInfo) -> bool:
     return addr.is_private and not addr.is_loopback and not addr.is_link_local and not addr.is_unspecified
 
 
-def _miio_lan_candidates(raw_devs: Iterable[DeviceInfo]) -> list[DeviceInfo]:
+def _miio_lan_candidates(raw_devs: Iterable[DeviceInfo], *, already_filtered: bool = False) -> list[DeviceInfo]:
     from unihome.core.customizes.miio2miot import is_unsupported_legacy
     from unihome.transports.miio_lan.roborock import is_roborock_miio
 
-    cands = [d for d in raw_devs if _is_miio_lan_candidate(d)]
+    cands = list(raw_devs) if already_filtered else [d for d in raw_devs if _is_miio_lan_candidate(d)]
     ip_counts = Counter(d.ip for d in cands if d.ip is not None)
     gw_ips = {
         d.ip for d in cands
@@ -124,6 +130,21 @@ def _miio_lan_subdevices(raw_devs: Iterable[DeviceInfo], parent_devs: Iterable[D
         and not d.did.startswith("blt.")
         and (d.protocol or "").strip().lower() not in ("ble", "bt", "mesh")
     ]
+
+async def _collect_miio_lan_devices(raw_devs: Iterable[DeviceInfo]) -> tuple[list[DeviceInfo], list[DeviceInfo]]:
+    raw_all = list(raw_devs)
+    cands = [d for d in raw_all if _is_miio_lan_candidate(d)]
+    if not cands:
+        return [], []
+    if any(d.model and ".router." not in d.model.lower() for d in cands):
+        from unihome.core.customizes import miio2miot
+
+        if miio2miot._data.cache_info().currsize == 0:
+            await asyncio.to_thread(miio2miot._data)
+    fresh = _miio_lan_candidates(cands, already_filtered=True)
+    subs = _miio_lan_subdevices(raw_all, fresh) if fresh else []
+    return fresh, subs
+
 
 CENTRAL_SERVICE = "_miot-central._tcp.local."
 DEFAULT_XIAOMIHUB_HOST = "127.0.0.1"
@@ -185,8 +206,6 @@ ProbeFn = Callable[[str, int, float], Awaitable[bool]]
 
 async def tcp_probe(host: str, port: int, timeout: float) -> bool:
     """Plain TCP connect, no payload. Used only for loopback or an explicitly configured host."""
-    from unihome.net.engine import tcp_probe as _engine_tcp_probe
-
     return (await _engine_tcp_probe(host, port, timeout=timeout)) is not None
 
 
@@ -413,11 +432,34 @@ def _should_drop_18883(host: str, h18883_name: str, other_ports: set[int]) -> bo
     return h18883_name in (host, f"{host}:18883", "")
 
 
-def _dedup_central_hubs(hubs: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """Deduplicate central hubs, preferring mDNS ports (e.g. 8883) over manual 18883 per host."""
-    items: list[dict[str, Any]] = []
+def _dedup_endpoints(entries: Iterable[tuple[_T, str, int | None, str]]) -> list[_T]:
+    """Deduplicate ``(item, host, port, name)`` endpoints, preferring non-18883 ports per host."""
+    items: list[tuple[_T, str, int | None, str]] = []
     seen_hp: set[tuple[str, int | None]] = set()
     ports_by_host: dict[str, set[int]] = {}
+    for item, host, port, name in entries:
+        if not host:
+            continue
+        key = (host, port)
+        if key in seen_hp:
+            continue
+        seen_hp.add(key)
+        items.append((item, host, port, name))
+        if port is not None:
+            ports_by_host.setdefault(host, set()).add(port)
+    return [
+        item
+        for item, host, port, name in items
+        if not (
+            port == 18883
+            and _should_drop_18883(host, name, ports_by_host.get(host, set()))
+        )
+    ]
+
+
+def _dedup_central_hubs(hubs: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Deduplicate central hubs, preferring mDNS ports (e.g. 8883) over manual 18883 per host."""
+    entries: list[tuple[dict[str, Any], str, int | None, str]] = []
     for raw in hubs:
         if not isinstance(raw, Mapping):
             continue
@@ -428,43 +470,15 @@ def _dedup_central_hubs(hubs: Iterable[Mapping[str, Any]]) -> list[dict[str, Any
         h["host"] = host
         raw_port = h.get("port")
         port = int(raw_port) if raw_port is not None else None
-        key = (host, port)
-        if key in seen_hp:
-            continue
-        seen_hp.add(key)
-        items.append(h)
-        if port is not None:
-            ports_by_host.setdefault(host, set()).add(port)
-    return [
-        h for h in items
-        if not (
-            h.get("port") == 18883
-            and _should_drop_18883(h["host"], str(h.get("name") or ""), ports_by_host.get(h["host"], set()))
-        )
-    ]
+        entries.append((h, host, port, str(h.get("name") or "")))
+    return _dedup_endpoints(entries)
 
 
 def _dedup_service_records(records: Iterable[ServiceRecord]) -> list[ServiceRecord]:
-    items: list[ServiceRecord] = []
-    seen_hp: set[tuple[str, int]] = set()
-    ports_by_host: dict[str, set[int]] = {}
-    for r in records:
-        host = str(r.host or "").strip()
-        if not host:
-            continue
-        key = (host, int(r.port))
-        if key in seen_hp:
-            continue
-        seen_hp.add(key)
-        items.append(r)
-        ports_by_host.setdefault(host, set()).add(int(r.port))
-    return [
-        r for r in items
-        if not (
-            int(r.port) == 18883
-            and _should_drop_18883(str(r.host).strip(), str(r.name or ""), ports_by_host.get(str(r.host).strip(), set()))
-        )
-    ]
+    return _dedup_endpoints(
+        (r, str(r.host or "").strip(), int(r.port), str(r.name or ""))
+        for r in records
+    )
 
 
 def _format_map_from_spec(spec: Any) -> dict[tuple[int, int], str]:
@@ -572,17 +586,9 @@ class Stack:
             devs: dict[str, DeviceInfo] = {}
             subs: list[DeviceInfo] = []
             if p.tokens is not None:
-                raw_all = list(p.tokens.devices() or ())
-                cands = [d for d in raw_all if _is_miio_lan_candidate(d)]
-                if cands:
-                    if any(d.model and ".router." not in d.model.lower() for d in cands):
-                        from unihome.core.customizes import miio2miot
-
-                        if miio2miot._data.cache_info().currsize == 0:
-                            await asyncio.to_thread(miio2miot._data)
-                    for d in _miio_lan_candidates(cands):
-                        devs[d.did] = d
-                    subs = _miio_lan_subdevices(raw_all, devs.values())
+                fresh, subs = await _collect_miio_lan_devices(p.tokens.devices() or ())
+                for d in fresh:
+                    devs[d.did] = d
             for raw in o["miio_devices"]:
                 d = _device_from_dict(raw)
                 devs[d.did] = d
@@ -796,25 +802,22 @@ class Stack:
         # running miio LAN transports learn new tokens / ips in place
         tokens = self.providers.tokens
         if tokens is not None:
-            raw_all = list(tokens.devices() or ())
-            cands = [d for d in raw_all if _is_miio_lan_candidate(d)]
-            if cands and any(d.model and ".router." not in d.model.lower() for d in cands):
-                from unihome.core.customizes import miio2miot
-
-                if miio2miot._data.cache_info().currsize == 0:
-                    await asyncio.to_thread(miio2miot._data)
-            fresh = _miio_lan_candidates(cands) if cands else []
-            subs = _miio_lan_subdevices(raw_all, fresh) if fresh else []
-            for t in self.transports:
-                add = getattr(t, "add_device", None)
-                if t.kind is TransportKind.MIIO_LAN and callable(add):
+            miio_transports = [
+                t for t in self.transports
+                if t.kind is TransportKind.MIIO_LAN and callable(getattr(t, "add_device", None))
+            ]
+            if miio_transports:
+                fresh, subs = await _collect_miio_lan_devices(tokens.devices() or ())
+                for t in miio_transports:
+                    add = t.add_device
                     for d in fresh:
                         add(d)
                     add_sub = getattr(t, "add_subdevice", None)
                     if callable(add_sub):
                         for s in subs:
                             add_sub(s)
-                elif t.kind is TransportKind.GATEWAY_ROOT:
+            for t in self.transports:
+                if t.kind is TransportKind.GATEWAY_ROOT:
                     add_many = getattr(t, "add_devices", None)
                     cfg = getattr(t, "config", None)
                     if callable(add_many) and cfg is not None:

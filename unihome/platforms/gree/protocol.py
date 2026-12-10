@@ -1,14 +1,14 @@
 """Gree Wi-Fi LAN JSON/UDP protocol framing, discovery, sub-units, and column helpers."""
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from unihome.net.jsonwire import dumps_bytes, loads_object
 from unihome.platforms._lan_common import norm_mac_compact
 
-from .cipher import GreeCipher, create_cipher
+from .cipher import _DEFAULT_V1, _DEFAULT_V2, GreeCipher
 
 DEFAULT_PORT = 7000
 
@@ -119,7 +119,7 @@ def wrap_pack(
     }
     if tag_b64 is not None:
         outer["tag"] = tag_b64
-    return json.dumps(outer, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return dumps_bytes(outer)
 
 
 def build_bind_packet(mac: str, cipher: GreeCipher) -> bytes:
@@ -176,16 +176,17 @@ def unpack_packet(
     Replies where inner ``pack["mac"]`` differs from outer ``cid`` are kept intact so
     gateways and sub-units never lose responses.
     """
-    text = raw.decode("utf-8", errors="replace") if isinstance(raw, (bytes, bytearray)) else str(raw)
-    outer = json.loads(text)
-    if not isinstance(outer, dict):
-        raise ValueError(f"Gree outer packet must be a JSON object, got {type(outer).__name__}")
+    outer = loads_object(raw, None)
+    if outer is None:
+        raise ValueError("Gree outer packet must be a JSON object")
     pack_b64 = outer.get("pack")
     if not isinstance(pack_b64, str) or not pack_b64:
         raise ValueError("Gree outer packet missing 'pack' field")
     tag = outer.get("tag")
     cipher_ver = 2 if isinstance(tag, str) and tag else 1
-    active_cipher = cipher if cipher is not None else create_cipher(cipher_ver)
+    active_cipher = (
+        cipher if cipher is not None else (_DEFAULT_V2 if cipher_ver == 2 else _DEFAULT_V1)
+    )
     inner = active_cipher.decrypt(pack_b64, tag=tag if isinstance(tag, str) else None)
     return outer, inner, cipher_ver
 

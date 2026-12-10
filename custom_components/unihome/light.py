@@ -21,7 +21,6 @@ from ._platform_helpers import (
     linear_scale,
     make_platform_setup,
     role_describe_prop,
-    role_vlist_prop,
 )
 from .entity import UniHomeEntity
 
@@ -83,9 +82,6 @@ def rgb_to_int(rgb: tuple[int, int, int]) -> int:
 
 class UniHomeLight(UniHomeEntity, LightEntity):
     __slots__ = (
-        "_attr_max_color_temp_kelvin",
-        "_attr_min_color_temp_kelvin",
-        "_attr_supported_color_modes",
         "_b_range",
         "_ct_mired",
         "_ct_mired_range",
@@ -94,7 +90,6 @@ class UniHomeLight(UniHomeEntity, LightEntity):
         "_last_mode",
     )
 
-    effect_list = role_vlist_prop("mode")
     effect = role_describe_prop("mode")
 
     def __init__(self, rt, info, desc, use_device_name=False) -> None:
@@ -144,7 +139,9 @@ class UniHomeLight(UniHomeEntity, LightEntity):
         self._attr_supported_color_modes = modes
         self._last_mode = ColorMode.COLOR_TEMP if ColorMode.COLOR_TEMP in modes else next(iter(modes))
         feat = LightEntityFeature(0)
-        if self.has("mode") and self.vlist("mode"):
+        effects = self.vlist_descriptions("mode") if self.has("mode") else []
+        if effects:
+            self._attr_effect_list = effects
             feat |= LightEntityFeature.EFFECT
         if self.has("transition"):
             feat |= LightEntityFeature.TRANSITION

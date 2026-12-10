@@ -533,6 +533,7 @@ class ZhongHongUdpClient(_ZhongHongBaseClient):
         self._awaiting_uid = True
         self._probe_sent_at: float | None = None
         self._last_dgram: tuple[bytes, int, list[P.Frame]] | None = None
+        self._last_bus_dgram: tuple[bytes, int, list[P.Frame]] | None = None
         self.dropped_bytes = 0
 
     def _clear_waiters(self) -> None:
@@ -546,6 +547,7 @@ class ZhongHongUdpClient(_ZhongHongBaseClient):
         self._clear_waiters()
         self._udp_error = None
         self._last_dgram = None
+        self._last_bus_dgram = None
         tr, self._transport = self._transport, None
         if tr is not None:
             tr.close()
@@ -612,6 +614,7 @@ class ZhongHongUdpClient(_ZhongHongBaseClient):
         self._awaiting_uid = self.gateway_uid is None
         self._last_cmd_ts = None
         self._last_dgram = None
+        self._last_bus_dgram = None
         self.active_gateway = cfg.gateway_addr
 
         primary = cfg.gateway_addr
@@ -666,17 +669,15 @@ class ZhongHongUdpClient(_ZhongHongBaseClient):
 
     def _on_datagram(self, data: bytes) -> None:
         expected_gw = self.active_gateway if self.connected else None
-        cached = self._last_dgram
-        if (
-            self.connected
-            and not self._awaiting_uid
-            and expected_gw is not None
-            and cached is not None
-            and cached[0] == data
-            and cached[1] == expected_gw
-        ):
-            frames = cached[2]
-        else:
+        frames: list[P.Frame] | None = None
+        if self.connected and not self._awaiting_uid and expected_gw is not None:
+            cached = self._last_dgram
+            cached_bus = self._last_bus_dgram
+            if cached is not None and cached[0] == data and cached[1] == expected_gw:
+                frames = cached[2]
+            elif cached_bus is not None and cached_bus[0] == data and cached_bus[1] == expected_gw:
+                frames = cached_bus[2]
+        if frames is None:
             frames, uid, dropped = P.decode_datagram(
                 data, expected_gw, expect_uid=self._awaiting_uid
             )
@@ -686,7 +687,10 @@ class ZhongHongUdpClient(_ZhongHongBaseClient):
             if not frames:
                 return
             if self.connected and not self._awaiting_uid and expected_gw is not None:
-                self._last_dgram = (data, expected_gw, frames)
+                if len(frames) == 1 and frames[0].function == P.FN_STATUS and frames[0].control == P.ST_BUS:
+                    self._last_bus_dgram = (data, expected_gw, frames)
+                else:
+                    self._last_dgram = (data, expected_gw, frames)
         now = self._clock()
         self.last_rx = now
         self.active_gateway = frames[0].gateway

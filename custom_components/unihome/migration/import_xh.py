@@ -17,7 +17,6 @@ Secrets are never logged and are excluded from ``repr``.
 """
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import hashlib
 import json
@@ -36,6 +35,8 @@ from cryptography.hazmat.primitives import serialization
 from unihome.account_providers import mijia_root_from
 from unihome.transports.central_mips.certs import cert_common_name
 from unihome.transports.cloud.regions import REGIONS
+
+from .._util import run_blocking
 
 _LOG = logging.getLogger(__name__)
 
@@ -102,7 +103,7 @@ def _read_regular_capped(path: Path, max_bytes: int) -> bytes | None:
         return None
     try:
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode):
+        if not stat.S_ISREG(st.st_mode) or st.st_size <= 0 or st.st_size > max_bytes:
             return None
         chunks: list[bytes] = []
         total = 0
@@ -141,7 +142,7 @@ def _read_sha256_json(path: Path) -> dict[str, Any] | None:
 def _load_xiaomi_home_storage_entries(config_dir: Path) -> list[dict[str, Any]]:
     """Read ``xiaomi_home`` config entry objects from ``.storage/core.config_entries``."""
     raw = _read_regular_capped(config_dir / ".storage" / "core.config_entries", 4 * 1024 * 1024)
-    if raw is None:
+    if raw is None or b"xiaomi_home" not in raw:
         return []
     try:
         doc = json.loads(raw.decode("utf-8"))
@@ -179,10 +180,10 @@ def _entry_data_from_storage(config_dir: Path) -> dict[str, Any]:
     return {}
 
 
-def _extract_cn(cert_pem: bytes) -> str:
+def _extract_cn(cert_pem: bytes, *, cert: x509.Certificate | None = None) -> str:
     try:
-        cert = x509.load_pem_x509_certificate(cert_pem)
-        attrs = cert.subject.get_attributes_for_oid(x509.oid.NameOID.COMMON_NAME)
+        loaded = cert if cert is not None else x509.load_pem_x509_certificate(cert_pem)
+        attrs = loaded.subject.get_attributes_for_oid(x509.oid.NameOID.COMMON_NAME)
         return str(attrs[0].value) if attrs else ""
     except ValueError:
         return cert_common_name(cert_pem)
@@ -192,13 +193,20 @@ def _extract_cn(cert_pem: bytes) -> str:
 
 def _cert_key_pair(cert_pem: bytes, key_pem: bytes) -> bool:
     """True when the PEM private key belongs to the PEM certificate."""
+    return _verify_cert_and_extract_cn(cert_pem, key_pem) is not None
+
+
+def _verify_cert_and_extract_cn(cert_pem: bytes, key_pem: bytes) -> str | None:
+    """Verify PEM cert/key pairing in a single X.509 parse and return CN (or ``None`` on mismatch)."""
     try:
         cert = x509.load_pem_x509_certificate(cert_pem)
         key = serialization.load_pem_private_key(key_pem, password=None)
         fmt = (serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
-        return cert.public_key().public_bytes(*fmt) == key.public_key().public_bytes(*fmt)
+        if cert.public_key().public_bytes(*fmt) != key.public_key().public_bytes(*fmt):
+            return None
+        return _extract_cn(cert_pem, cert=cert)
     except Exception:
-        return False
+        return None
 
 
 def discover_all_xiaomi_home_storage(
@@ -223,6 +231,7 @@ def discover_all_xiaomi_home_storage(
     if want_region and want_region not in REGIONS:
         return []
 
+    dict_files: list[Path] | None = None
     meta_map: Mapping[tuple[str, str], Mapping[str, Any]]
     if isinstance(entry_map, Mapping):
         meta_map = entry_map
@@ -231,6 +240,9 @@ def discover_all_xiaomi_home_storage(
         hint_region = str(entry_data.get("cloud_server") or "").strip().lower()
         meta_map = {(hint_uid, hint_region): entry_data} if hint_uid and hint_region else {}
     else:
+        dict_files = sorted(cfg_dir.glob("*.dict"))
+        if not dict_files:
+            return []
         meta_map = _entry_map_from_storage(base)
 
     candidates: list[tuple[str, str, Path]] = []
@@ -251,12 +263,15 @@ def discover_all_xiaomi_home_storage(
                     candidates.append((h_uid, h_reg, p))
                     seen_paths.add(p)
 
-    for p in sorted(cfg_dir.glob("*.dict")):
+    for p in (dict_files if dict_files is not None else sorted(cfg_dir.glob("*.dict"))):
         if p in seen_paths:
             continue
         m = _DICT_NAME_RE.match(p.name)
         if m and m.group(2) in REGIONS:
             candidates.append((m.group(1), m.group(2), p))
+
+    if not candidates:
+        return []
 
     cert_dir = xh_dir / "cert"
     central_ca_pem = ""
@@ -301,12 +316,12 @@ def discover_all_xiaomi_home_storage(
         central_cn = ""
         central_client_id = virtual_did
 
-        if cert_raw and key_raw and not _cert_key_pair(cert_raw, key_raw):
-            _LOG.debug("ignoring xiaomi_home central cert: the key does not belong to the certificate")
-            cert_raw = key_raw = None
         if cert_raw and key_raw:
-            cn = _extract_cn(cert_raw)
-            if cn:
+            cn = _verify_cert_and_extract_cn(cert_raw, key_raw)
+            if cn is None:
+                _LOG.debug("ignoring xiaomi_home central cert: the key does not belong to the certificate")
+                cert_raw = key_raw = None
+            elif cn:
                 central_cn = cn
                 central_cert_pem = cert_raw.decode("ascii", "ignore")
                 central_key_pem = key_raw.decode("ascii", "ignore")
@@ -385,7 +400,8 @@ async def async_discover_all_from_ha(hass: Any) -> list[ImportedXiaomiHome]:
     if not config_dir:
         return []
     entry_map = _ha_entry_map(hass)
-    return await asyncio.to_thread(
+    return await run_blocking(
+        hass,
         discover_all_xiaomi_home_storage,
         config_dir,
         entry_map=entry_map or None,
@@ -404,7 +420,8 @@ async def async_import_from_ha(
     if not config_dir:
         return None
     entry_map = _ha_entry_map(hass)
-    return await asyncio.to_thread(
+    return await run_blocking(
+        hass,
         discover_xiaomi_home_storage,
         config_dir,
         entry_map=entry_map or None,

@@ -27,9 +27,14 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
+import stat
 import sys
+import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+
+from unihome.core.customizes.store import _clone
 
 if TYPE_CHECKING:
     import ast
@@ -87,7 +92,7 @@ class _Eval:
             return [self.ev(e) for e in node.elts]
         if isinstance(node, ast.Name):
             if node.id in self.consts:
-                return json.loads(json.dumps(self.consts[node.id]))  # deep copy
+                return _clone(self.consts[node.id])
             if node.id[:1].isupper():
                 return node.id  # converter class kept by name
             raise _Unsupported(f"name {node.id}")
@@ -272,8 +277,30 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--sha", default="", help="upstream commit the file was taken from")
     args = ap.parse_args(argv)
     doc = convert_source(args.source.read_text(encoding="utf-8"), args.sha)
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(dump(doc), encoding="utf-8")
+    payload = dump(doc).encode("utf-8")
+    out_path = args.out
+    try:
+        st = out_path.lstat()
+    except FileNotFoundError:
+        st = None
+    if not (
+        st is not None
+        and stat.S_ISREG(st.st_mode)
+        and st.st_size == len(payload)
+        and out_path.read_bytes() == payload
+    ):
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(prefix=f".{out_path.name}-", suffix=".tmp", dir=str(out_path.parent))
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(payload)
+            with contextlib.suppress(OSError):
+                os.chmod(tmp_name, 0o644)
+            os.replace(tmp_name, out_path)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp_name)
+            raise
     m = doc["meta"]
     print(f"{m['models']} models, {m['entity_options']} entity options, "
           f"{m['global_converters']} global converters, {len(m['skipped'])} skipped -> {args.out}")

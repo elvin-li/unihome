@@ -20,7 +20,7 @@ _FEATURE = {"armed_home": F.ARM_HOME, "armed_away": F.ARM_AWAY, "armed_night": F
 
 
 class UniHomeAlarm(UniHomeEntity, AlarmControlPanelEntity):
-    __slots__ = ("_attr_supported_features", "_states")
+    __slots__ = ("_states",)
     _attr_code_arm_required = False
 
     def __init__(self, rt, info, desc, use_device_name=False) -> None:

@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any
 
-from .catalog import AiDevice, AiProp, Catalog, clean_text
+from .catalog import AiDevice, AiProp, Catalog, clean_text, is_zh
 from .plan import Plan, PlanError, validate_plan
 
 MAX_TEXT = 120               # a spoken command is short; longer text is for the model
@@ -29,6 +29,7 @@ _MARK = "\ue000"             # stands for the device in the text (a private-use 
 
 _DIGITS = {"零": 0, "〇": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6,
            "七": 7, "八": 8, "九": 9}
+_ZH_NUM_CHARS = frozenset("零〇一二两三四五六七八九十百")
 _ZH_NUM: re.Pattern[str] | None = None
 _PERCENT_ZH: re.Pattern[str] | None = None
 _FILLER_ZH: re.Pattern[str] | None = None
@@ -98,7 +99,7 @@ class FastPlan:
     value: Any = None
 
     def answer(self, lang: str | None) -> str:
-        zh = str(lang or "").lower().startswith("zh")
+        zh = is_zh(lang)
         n, v = self.name, self.value
         if self.kind == KIND_ON:
             return f"好的，{n}已打开。" if zh else f"Okay, {n} is on."
@@ -134,6 +135,8 @@ def normalize(text: str) -> str:
 
 def _numerals(s: str) -> str:
     """Spoken numbers to digits: ``百分之五十`` -> ``50%``, ``二十六度`` -> ``26度``."""
+    if not any(ch in _ZH_NUM_CHARS for ch in s):
+        return s
     _compile_text_res()
     assert _ZH_NUM is not None and _PERCENT_ZH is not None
 
@@ -149,8 +152,8 @@ def _numerals(s: str) -> str:
     return _ZH_NUM.sub(num, _PERCENT_ZH.sub(pct, s))
 
 
-def _name_pattern(name: str) -> str:
-    chars = [re.escape(c) for c in normalize(name).replace(" ", "")]
+def _name_pattern(norm_nospace: str) -> str:
+    chars = [re.escape(c) for c in norm_nospace]
     pat = r"\s*".join(chars)
     if chars and chars[0].isalnum() and chars[0].isascii():
         pat = r"(?<![a-z0-9])" + pat
@@ -173,13 +176,12 @@ def _device_matcher(name: str, room: str) -> tuple[str, re.Pattern[str] | None, 
     norm_name = normalize(name).replace(" ", "")
     if not norm_name:
         return "", None, ""
-    base = _name_pattern(name)
-    if not base:
-        return "", None, ""
+    base = _name_pattern(norm_name)
     if room:
-        room_pat = _name_pattern(room)
-        if room_pat:
-            return norm_name, re.compile(rf"(?:{room_pat}\s*(?:的|'s)?\s*)?(?:{base})"), normalize(room).replace(" ", "")
+        norm_room = normalize(room).replace(" ", "")
+        if norm_room:
+            room_pat = _name_pattern(norm_room)
+            return norm_name, re.compile(rf"(?:{room_pat}\s*(?:的|'s)?\s*)?(?:{base})"), norm_room
     return norm_name, re.compile(base), ""
 
 

@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from unihome.cli._common import clone_json as _clone_json
 from unihome.core._io import atomic_write_json
 from unihome.core.types import DEFAULT_PRIORITY, TransportKind
 
@@ -305,15 +306,6 @@ def default_path(env: Mapping[str, str] | None = None) -> Path:
     return Path(DEFAULT_PATH) if Path(DEFAULT_PATH).parent.is_dir() else Path("unihome.json")
 
 
-def _clone_json(value: Any) -> Any:
-    """Clone nested JSON containers (dict/Mapping/list) without ``copy.deepcopy`` overhead."""
-    if isinstance(value, Mapping):
-        return {k: _clone_json(v) for k, v in value.items()}
-    if isinstance(value, list):
-        return [_clone_json(v) for v in value]
-    return value
-
-
 def _deep_merge(base: dict[str, Any], patch: Mapping[str, Any]) -> dict[str, Any]:
     """Merge ``patch`` into a copy of ``base``. ``None`` deletes a key. Lists replace."""
     out: dict[str, Any] = {}
@@ -435,7 +427,7 @@ class ConfigStore:
         """Validate ``raw + patch`` and write it. Nothing changes when validation fails."""
         merged = _deep_merge(self.raw, _strip_masked(dict(patch), self.raw))
         cfg = parse_config(merged, self.env)      # raises ConfigError before anything is written
-        if persist:
+        if persist and self.path is not None and (merged != self.raw or not self.path.exists()):
             self._write(merged)
         self.raw, self.cfg = merged, cfg
         return cfg

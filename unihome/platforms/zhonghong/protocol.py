@@ -579,8 +579,13 @@ def decode_datagram(
                         None,
                         0,
                     )
-    reader = FrameReader(gateway)
-    frames = reader.feed(raw)
+    frames: list[Frame] = []
+    view = memoryview(raw)
+    try:
+        pos, dropped, _hbs = _scan_frames(view, gateway, frames)
+    finally:
+        view.release()
+    pending = nbytes - pos
     if not frames and expect_uid and nbytes == GW_UID_LEN:
         return [], raw.hex().upper(), 0
-    return frames, None, reader.dropped + reader.pending
+    return frames, None, dropped + pending

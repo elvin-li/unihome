@@ -179,6 +179,7 @@ def _first_pattern(text: Any, patterns: tuple[tuple[str, re.Pattern[str]], ...])
     return None
 
 
+@lru_cache(maxsize=256)
 def hvac_mode_from_text(text: str) -> str | None:
     """Map a mode description (English or Chinese) to an HA hvac mode name."""
     return _first_pattern(text, _hvac_patterns())
@@ -336,7 +337,8 @@ class FanConverter(Converter):
             lo, hi = self._speed_range
             if hi < lo:
                 return 1
-            raw_step = (self.prop("speed").value_range.step or 1) if self.prop("speed") else 1  # type: ignore[union-attr]
+            speed_prop = self.prop("speed")
+            raw_step = (speed_prop.value_range.step or 1) if speed_prop and speed_prop.value_range else 1
             step = raw_step if raw_step > 0 else 1
             return max(1, int((hi - lo) / step) + 1)
         return len(self._levels)
@@ -367,10 +369,13 @@ class FanConverter(Converter):
         if on_b is False:
             pct = 0
         preset = None
-        if self.prop("mode") is not None:
-            preset = describe(self.prop("mode"), self.raw(values, "mode"))
-        elif self.prop("fan_level") is not None:
-            preset = describe(self.prop("fan_level"), self.raw(values, "fan_level"))
+        mode_prop = self.prop("mode")
+        if mode_prop is not None:
+            preset = describe(mode_prop, self.raw(values, "mode"))
+        else:
+            fl_prop = self.prop("fan_level")
+            if fl_prop is not None:
+                preset = describe(fl_prop, self.raw(values, "fan_level"))
         swing = self.raw(values, "swing")
         return {
             "is_on": on_b,
@@ -469,7 +474,8 @@ class CoverConverter(Converter):
         self.target2current = o.get("target2current_position")
         if self.target2current is None:
             self.target2current = not has_current
-        self.is_airer = (self.spec.services.get(ent.siid).name == "airer") if self.spec.services.get(ent.siid) else False
+        svc = self.spec.services.get(ent.siid)
+        self.is_airer = svc.name == "airer" if svc is not None else False
 
     @property
     def supports_position(self) -> bool:
@@ -592,25 +598,35 @@ def _vacuum_patterns() -> tuple[tuple[str, re.Pattern[str]], ...]:
     return pats
 
 
+@lru_cache(maxsize=256)
 def vacuum_state_from_text(text: str) -> str | None:
     return _first_pattern(text, _vacuum_patterns())
 
 
 class VacuumConverter(Converter):
-    __slots__ = ()
+    __slots__ = ("_fan_speeds",)
     platform = Platform.VACUUM
+
+    def __init__(self, ent: EntityDesc, spec: DeviceSpec) -> None:
+        super().__init__(ent, spec)
+        fan_prop = self.prop("fan_level")
+        self._fan_speeds: tuple[str, ...] = (
+            tuple(i.description for i in fan_prop.value_list)
+            if fan_prop is not None
+            else ()
+        )
 
     def decode(self, values: Values) -> dict[str, Any]:
         st = self.raw(values, "status")
         desc = describe(self.prop("status"), st)
-        fan = describe(self.prop("fan_level"), self.raw(values, "fan_level"))
+        fan_prop = self.prop("fan_level")
+        fan = describe(fan_prop, self.raw(values, "fan_level")) if fan_prop is not None else None
         return {
             "state": vacuum_state_from_text(desc) if desc else None,
             "status_text": desc,
             "battery": self.raw(values, "battery"),
             "fan_speed": fan,
-            "fan_speed_list": [i.description for i in self.prop("fan_level").value_list]  # type: ignore[union-attr]
-            if self.prop("fan_level") is not None else [],
+            "fan_speed_list": list(self._fan_speeds),
         }
 
     def start(self) -> list[Command]:

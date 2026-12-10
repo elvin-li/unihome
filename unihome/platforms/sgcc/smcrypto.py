@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import functools
 import secrets
 
 from cryptography.hazmat.primitives import hashes, padding
@@ -20,7 +21,7 @@ _WINDOW = 4
 if (_A + 3) % _P != 0:
     raise RuntimeError("SM2 curve invariant failed")
 
-_G_TABLE: list[list[tuple[int, int] | None]] | None = None
+_G_TABLE: tuple[tuple[tuple[int, int] | None, ...], ...] | None = None
 
 
 def sm3_digest(data: bytes | str) -> bytes:
@@ -123,7 +124,7 @@ def _jadd_affine(p1: tuple[int, int, int] | None, x2: int, y2: int) -> tuple[int
     return x3, y3, z1 * h % _P
 
 
-def _g_table() -> list[list[tuple[int, int] | None]]:
+def _g_table() -> tuple[tuple[tuple[int, int] | None, ...], ...]:
     global _G_TABLE
     if _G_TABLE is None:
         jac: list[list[tuple[int, int, int] | None]] = []
@@ -147,7 +148,7 @@ def _g_table() -> list[list[tuple[int, int] | None]]:
             zinv2 = zinv * zinv % _P
             aff[i] = (flat[i][0] * zinv2 % _P, flat[i][1] * zinv2 * zinv % _P)
         step = (1 << _WINDOW) - 1
-        _G_TABLE = [[None, *aff[i : i + step]] for i in range(0, len(aff), step)]
+        _G_TABLE = tuple((None, *aff[i : i + step]) for i in range(0, len(aff), step))
     return _G_TABLE
 
 
@@ -155,6 +156,7 @@ def clear_g_table() -> None:
     """Release the cached SM2 base-point precomputation table."""
     global _G_TABLE
     _G_TABLE = None
+    parse_public_key.cache_clear()
 
 
 def _to_affine(acc: tuple[int, int, int] | None) -> tuple[int, int] | None:
@@ -226,6 +228,7 @@ def _kdf(z: bytes, klen: int) -> bytes:
     return out[:klen]
 
 
+@functools.lru_cache(maxsize=4)
 def parse_public_key(hex_key: str) -> tuple[int, int]:
     """Parse uncompressed SM2 public key hex ('04'+x+y or raw x+y)."""
     text = (hex_key or "").strip()

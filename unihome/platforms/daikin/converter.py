@@ -6,6 +6,7 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from unihome.core.types import ActionCall, DeviceInfo, Event, PropKey, PropValue, TransportKind
+from unihome.core.values import safe_bool
 from unihome.platforms._lan_common import (
     RO,
     RW,
@@ -57,65 +58,74 @@ SWING_MODES: tuple[tuple[int, str], ...] = (
     (3, "Both"),
 )
 
-SPEC_DOC: dict[str, Any] = climate_spec_doc(
-    urn=URN,
-    vendor_tag=VENDOR_TAG,
-    description="Daikin LAN Air Conditioner",
-    modes=MODES,
-    fans=FAN_LEVELS,
-    temp_min=16.0,
-    temp_max=32.0,
-    temp_step=0.5,
-    extra_ac_props=(
-        spec_prop(
-            4,
-            "target-humidity",
-            "00000022",
-            "uint8",
-            RW,
-            VENDOR_TAG,
-            description="Target Humidity",
-            unit="percentage",
-            **{"value-range": [0, 100, 1]},
+def _build_spec_doc() -> dict[str, Any]:
+    return climate_spec_doc(
+        urn=URN,
+        vendor_tag=VENDOR_TAG,
+        description="Daikin LAN Air Conditioner",
+        modes=MODES,
+        fans=FAN_LEVELS,
+        temp_min=16.0,
+        temp_max=32.0,
+        temp_step=0.5,
+        extra_ac_props=(
+            spec_prop(
+                4,
+                "target-humidity",
+                "00000022",
+                "uint8",
+                RW,
+                VENDOR_TAG,
+                description="Target Humidity",
+                unit="percentage",
+                **{"value-range": [0, 100, 1]},
+            ),
         ),
-    ),
-    extra_fan_props=(
-        spec_prop(
-            2,
-            "vertical-swing",
-            "00000017",
-            "uint8",
-            RW,
-            VENDOR_TAG,
-            description="Swing Mode",
-            **{"value-list": [{"value": v, "description": t} for v, t in SWING_MODES]},
+        extra_fan_props=(
+            spec_prop(
+                2,
+                "vertical-swing",
+                "00000017",
+                "uint8",
+                RW,
+                VENDOR_TAG,
+                description="Swing Mode",
+                **{"value-list": [{"value": v, "description": t} for v, t in SWING_MODES]},
+            ),
         ),
-    ),
-    extra_env_props=(
-        spec_prop(
-            2,
-            "relative-humidity",
-            "00000023",
-            "float",
-            RO,
-            VENDOR_TAG,
-            description="Indoor Humidity",
-            unit="percentage",
-            **{"value-range": [0, 100, 1]},
+        extra_env_props=(
+            spec_prop(
+                2,
+                "relative-humidity",
+                "00000023",
+                "float",
+                RO,
+                VENDOR_TAG,
+                description="Indoor Humidity",
+                unit="percentage",
+                **{"value-range": [0, 100, 1]},
+            ),
+            spec_prop(
+                3,
+                "outdoor-temperature",
+                "00000024",
+                "float",
+                RO,
+                VENDOR_TAG,
+                description="Outdoor Temperature",
+                unit="celsius",
+                **{"value-range": [-40, 80, 0.5]},
+            ),
         ),
-        spec_prop(
-            3,
-            "outdoor-temperature",
-            "00000024",
-            "float",
-            RO,
-            VENDOR_TAG,
-            description="Outdoor Temperature",
-            unit="celsius",
-            **{"value-range": [-40, 80, 0.5]},
-        ),
-    ),
-)
+    )
+
+
+def __getattr__(name: str) -> Any:
+    if name == "SPEC_DOC":
+        val = _build_spec_doc()
+        globals()["SPEC_DOC"] = val
+        return val
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 _BRP_MODE_FROM_WIRE: dict[str, int] = {
     "0": 0,
@@ -366,10 +376,8 @@ def encode_prop_update(
 ) -> dict[str, str]:
     """Encode one MIoT-shaped property write into Daikin ``set_control_info`` fields."""
     if prop == ON:
-        if isinstance(value, str):
-            flag = value.strip().lower() in ("1", "true", "on")
-        else:
-            flag = bool(value)
+        parsed = safe_bool(value)
+        flag = (False if isinstance(value, str) else bool(value)) if parsed is None else parsed
         return {"pow": "1" if flag else "0"}
 
     if prop == MODE:
@@ -479,3 +487,6 @@ class DaikinConverter:
     ) -> tuple[str, str]:
         ep = P.endpoint_paths(self._variant(device))
         return (ep.control_info, ep.sensor_info)
+
+
+CONVERTER = DaikinConverter()

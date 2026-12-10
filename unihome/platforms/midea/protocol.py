@@ -92,26 +92,22 @@ def build_uart_frame(
     append_crc8: bool = True,
 ) -> bytes:
     """Build a Midea 0xAA UART frame with header, optional payload CRC8, and frame checksum."""
-    payload = bytes(body)
+    body_len = len(body)
+    payload_len = body_len + (1 if append_crc8 else 0)
+    total_len = 11 + payload_len
+    frame = bytearray(total_len)
+    frame[0] = 0xAA
+    frame[1] = (total_len - 1) & 0xFF
+    frame[2] = device_type & 0xFF
+    frame[8] = protocol_version & 0xFF
+    frame[9] = frame_type & 0xFF
+    frame[10 : 10 + body_len] = body
     if append_crc8:
-        payload = payload + bytes([crc8_calculate(payload)])
-    total_minus_one = 10 + len(payload)
-    header = bytes(
-        [
-            0xAA,
-            total_minus_one & 0xFF,
-            device_type & 0xFF,
-            0x00,
-            0x00,
-            0x00,
-            0x00,
-            0x00,
-            protocol_version & 0xFF,
-            frame_type & 0xFF,
-        ]
-    )
-    without_csum = header + payload
-    return without_csum + bytes([frame_checksum(without_csum[1:])])
+        frame[10 + body_len] = crc8_calculate(body)
+    mv = memoryview(frame)
+    frame[-1] = frame_checksum(mv[1:-1])
+    mv.release()
+    return bytes(frame)
 
 
 def validate_uart_frame(
@@ -424,12 +420,8 @@ def cc_fan_level_to_legacy(level: int) -> int:
 
 def cc_legacy_to_fan_level(raw: int) -> int:
     """Convert legacy 0xC3 bitmask fan speed to unified 1-8 (8=auto) level."""
-    if raw == 0x80 or raw == 0:
-        return 8
-    for bit in range(7):
-        if raw & (1 << bit):
-            return bit + 1
-    return 8
+    low = raw & 0x7F
+    return (low & -low).bit_length() if low else 8
 
 
 @dataclass(slots=True)
@@ -455,10 +447,14 @@ class CCState:
     fahrenheit: bool = False
 
 
+_CC_QUERY_FRAME = build_uart_frame(
+    DeviceType.COMMERCIAL_AC, FrameType.QUERY, bytes([0x01]) + bytes(23)
+)
+
+
 def build_cc_query() -> bytes:
     """Build an 0xCC 0x01 query frame."""
-    body = bytes([0x01]) + bytes(23)
-    return build_uart_frame(DeviceType.COMMERCIAL_AC, FrameType.QUERY, body)
+    return _CC_QUERY_FRAME
 
 
 def build_cc_legacy_set(
@@ -575,13 +571,7 @@ def decode_cc_state(frame: bytes) -> CCState:
 
     if len(body) < 20:
         raise MideaProtocolError(f"CC legacy body too short: {len(body)} bytes")
-    mode_bits = body[1] & 0x1F
-    mode = 0
-    while mode_bits >= 1:
-        mode_bits //= 2
-        mode += 1
-    if mode == 0:
-        mode = CCMode.AUTO
+    mode = (body[1] & 0x1F).bit_length() or CCMode.AUTO
     fan_raw = body[2]
     indoor_legacy: float | None = None if body[4] == 0xFF else (body[4] - 40) / 2.0
     return CCState(

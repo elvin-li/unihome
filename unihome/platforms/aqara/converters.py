@@ -13,7 +13,6 @@ is kept in ``DeviceInfo.extra["lan_attrs"]`` by the LAN transport.
 from __future__ import annotations
 
 import json
-import logging
 import math
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
@@ -23,13 +22,16 @@ from unihome.core.types import ActionCall, DeviceInfo, Event, PropKey, PropValue
 from unihome.net.jsonwire import loads_object
 from unihome.transports.base import NotSupported
 
-_LOG = logging.getLogger(__name__)
+_ZIGBEE_CONV: Any = None
 
 
 def _zigbee_conv() -> Any:
-    from unihome.transports.gateway_root.converters import zigbee as zigbee_conv
+    global _ZIGBEE_CONV
+    if _ZIGBEE_CONV is None:
+        from unihome.transports.gateway_root.converters import zigbee as zigbee_conv
 
-    return zigbee_conv
+        _ZIGBEE_CONV = zigbee_conv
+    return _ZIGBEE_CONV
 
 
 # --------------------------------------------------------------------------- rooted
@@ -178,7 +180,7 @@ def lan_attrs(msg: Mapping[str, Any]) -> dict[str, Any]:
 
 
 class LumiLanConverter:
-    __slots__ = ("lan_models", "maps", "source")
+    __slots__ = ("_prop_maps", "_rev_models", "_wire_maps", "lan_models", "maps", "source")
 
     name = "lumi_lan"
 
@@ -188,6 +190,21 @@ class LumiLanConverter:
         self.lan_models = dict(lan_models or {})   # short -> full model
         self.maps = dict(maps or LAN_MAPS)
         self.source = source
+        self._rev_models: dict[str, str] = {}
+        for short, full in self.lan_models.items():
+            self._rev_models.setdefault(full, short)
+        self._wire_maps: dict[str, dict[str, AttrMap]] = {}
+        self._prop_maps: dict[str, dict[tuple[int, int], tuple[str, AttrMap]]] = {}
+        for model, (pmap, _emap) in self.maps.items():
+            wmap: dict[str, AttrMap] = {}
+            kmap: dict[tuple[int, int], tuple[str, AttrMap]] = {}
+            for attr, am in pmap.items():
+                if am.wire:
+                    wmap.setdefault(am.wire, am)
+                wmap[attr] = am
+                kmap.setdefault((am.siid, am.piid), (attr, am))
+            self._wire_maps[model] = wmap
+            self._prop_maps[model] = kmap
 
     def model_of(self, msg: Mapping[str, Any], device: DeviceInfo | None) -> str:
         short = msg.get("model")
@@ -210,7 +227,10 @@ class LumiLanConverter:
         if not isinstance(sid, str) or not sid:
             return [], []
         model = self.model_of(msg, device)
-        pmap, emap = self.maps.get(model, ({}, {}))
+        wmap = self._wire_maps.get(model)
+        emap = self.maps[model][1] if model in self.maps else {}
+        if wmap is None:
+            wmap = {}
         did = lan_did(sid)
         props: list[PropValue] = []
         events: list[Event] = []
@@ -220,7 +240,7 @@ class LumiLanConverter:
             if ev is not None:
                 events.append(Event(did=did, siid=ev.siid, eiid=ev.eiid, source=self.source))
                 continue
-            am = pmap.get(attr) or _by_wire(pmap, attr)
+            am = wmap.get(attr)
             if am is None:
                 continue
             val = am.decode(raw)
@@ -236,12 +256,11 @@ class LumiLanConverter:
         The transport adds the ``key`` and keeps the shape its hub speaks.
         """
         model = device.model if device is not None else ""
-        pmap, _ = self.maps.get(model, ({}, {}))
+        kmap = self._prop_maps.get(model, {})
         data: dict[str, Any] = {}
         params: list[dict[str, Any]] = []
         for v in values:
-            hit = next(((a, m) for a, m in pmap.items()
-                        if m.siid == v.key.siid and m.piid == v.key.piid), None)
+            hit = kmap.get((v.key.siid, v.key.piid))
             if hit is None or hit[1].encode is None:
                 raise NotSupported(f"{model or did}: ({v.key.siid},{v.key.piid}) not writable over LAN")
             attr, am = hit
@@ -249,7 +268,7 @@ class LumiLanConverter:
             data[attr] = wire
             params.append({am.wire or attr: wire})
         msg: dict[str, Any] = {"cmd": "write", "sid": lan_sid(did), "data": data, "params": params}
-        short = next((s for s, f in self.lan_models.items() if f == model), None)
+        short = self._rev_models.get(model)
         if short:
             msg["model"] = short
         return msg
@@ -262,14 +281,11 @@ class LumiLanConverter:
         return {"cmd": "read", "sid": lan_sid(did)}
 
 
-def _by_wire(pmap: Mapping[str, AttrMap], attr: str) -> AttrMap | None:
-    for m in pmap.values():
-        if m.wire == attr:
-            return m
-    return None
-
-
 def _loads(payload: Any) -> dict[str, Any]:
     if isinstance(payload, dict):   # callers pass mappings around this; a raw dict is not JSON
         return {}
     return loads_object(payload, {})
+
+
+ZIGBEE_CONVERTER = LumiZigbeeConverter()
+LAN_CONVERTER = LumiLanConverter()

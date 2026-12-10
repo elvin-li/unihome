@@ -13,15 +13,26 @@ import socket
 import struct
 from typing import Any
 
-from unihome.platforms._lan_common import build_discovery_targets, norm_mac_compact
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
+from unihome.platforms._lan_common import (
+    build_discovery_targets,
+    norm_mac_compact,
+    pkcs7_pad,
+    pkcs7_unpad,
+)
 
 DEFAULT_PORT = 9999
 KLAP_PORT = 80
 XOR_INIT_KEY = 0xAB
 MAX_FRAME_BYTES = 1_048_576
 
+_U32_BE = struct.Struct(">I")
+_I32_BE = struct.Struct(">i")
+
 GET_SYSINFO_QUERY = b'{"system":{"get_sysinfo":{}}}'
 GET_EMETER_QUERY = b'{"emeter":{"get_realtime":{}}}'
+GET_LIGHT_STATE_QUERY = b'{"smartlife.iot.smartbulb.lightingservice":{"get_light_state":{}}}'
 
 
 class TpLinkProtocolError(ValueError):
@@ -44,35 +55,39 @@ def xor_encrypt(plain: bytes) -> bytes:
     return bytes(out)
 
 
-def xor_decrypt(cipher: bytes) -> bytes:
+def xor_decrypt(cipher: bytes | bytearray | memoryview) -> bytes:
     """Decrypt *cipher* encrypted with TP-Link Kasa autokey XOR starting at ``0xAB``."""
-    raw = bytes(cipher)
-    key = XOR_INIT_KEY
-    out = bytearray(len(raw))
-    for idx, byte in enumerate(raw):
-        out[idx] = byte ^ key
-        key = byte
-    return bytes(out)
+    n = len(cipher)
+    if n == 0:
+        return b""
+    c_int = int.from_bytes(cipher, "big")
+    return (c_int ^ ((XOR_INIT_KEY << ((n - 1) * 8)) | (c_int >> 8))).to_bytes(n, "big")
 
 
 def pack_tcp_frame(plain: bytes) -> bytes:
     """Frame *plain* for Kasa TCP port 9999 (4-byte big-endian length + XOR ciphertext)."""
     cipher = xor_encrypt(plain)
-    return struct.pack(">I", len(cipher)) + cipher
+    return _U32_BE.pack(len(cipher)) + cipher
+
+
+GET_SYSINFO_UDP_PROBE: bytes = xor_encrypt(GET_SYSINFO_QUERY)
+GET_SYSINFO_FRAME: bytes = pack_tcp_frame(GET_SYSINFO_QUERY)
+GET_EMETER_FRAME: bytes = pack_tcp_frame(GET_EMETER_QUERY)
+GET_LIGHT_STATE_FRAME: bytes = pack_tcp_frame(GET_LIGHT_STATE_QUERY)
 
 
 def unpack_tcp_frame(frame: bytes) -> bytes:
     """Unframe and XOR-decrypt a complete Kasa TCP port 9999 message."""
     if len(frame) < 4:
         raise TpLinkProtocolError(f"truncated TP-Link TCP header ({len(frame)} bytes)")
-    length = struct.unpack(">I", frame[:4])[0]
+    length = _U32_BE.unpack_from(frame, 0)[0]
     if length > MAX_FRAME_BYTES:
         raise TpLinkProtocolError(f"TP-Link TCP frame exceeds limit: {length}")
     if len(frame) < 4 + length:
         raise TpLinkProtocolError(
             f"truncated TP-Link TCP payload: expected {length} bytes, got {len(frame) - 4}"
         )
-    return xor_decrypt(frame[4 : 4 + length])
+    return xor_decrypt(memoryview(frame)[4 : 4 + length])
 
 
 async def read_tcp_frame(
@@ -85,7 +100,7 @@ async def read_tcp_frame(
         header = await reader.readexactly(4)
     except asyncio.IncompleteReadError as exc:
         raise TpLinkProtocolError("incomplete TP-Link TCP frame header") from exc
-    length = struct.unpack(">I", header)[0]
+    length = _U32_BE.unpack(header)[0]
     if length <= 0 or length > max_bytes:
         raise TpLinkProtocolError(f"invalid TP-Link TCP frame length: {length}")
     try:
@@ -134,6 +149,8 @@ class KlapSession:
     iv_prefix: bytes = b""
     sig_key: bytes = b""
     seq: int = 0
+    _aes_alg: Any = field(default=None, init=False, repr=False)
+    _sig_hasher: Any = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
         if len(self.auth_hash) != 32:
@@ -156,6 +173,8 @@ class KlapSession:
         self.iv_prefix = iv_hash[:12]
         self.seq = int.from_bytes(iv_hash[-4:], "big", signed=True)
         self.sig_key = hashlib.sha256(b"ldk" + material).digest()[:28]
+        self._aes_alg = algorithms.AES(self.key)
+        self._sig_hasher = hashlib.sha256(self.sig_key)
 
     def handshake1_payload(self) -> bytes:
         """Return the 16-byte ``local_seed`` body for ``POST /app/handshake1``."""
@@ -187,49 +206,50 @@ class KlapSession:
     def _require_ready(self) -> None:
         if len(self.key) != 16 or len(self.iv_prefix) != 12 or len(self.sig_key) != 28:
             raise TpLinkProtocolError("KLAP session keys are not initialized")
+        if self._aes_alg is None:
+            self._aes_alg = algorithms.AES(self.key)
+        if self._sig_hasher is None:
+            self._sig_hasher = hashlib.sha256(self.sig_key)
 
     def encrypt(self, plaintext: bytes) -> tuple[bytes, int]:
         """Encrypt *plaintext* with AES-128-CBC and prepend 32-byte SHA-256 signature.
 
         Returns ``(payload, seq)`` where ``seq`` is passed as ``/app/request?seq={seq}``.
         """
-        from cryptography.hazmat.primitives import padding as sym_padding
-        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-
         self._require_ready()
         self.seq = _wrap_i32(self.seq + 1)
-        seq_bytes = struct.pack(">i", self.seq)
+        seq_bytes = _I32_BE.pack(self.seq)
         iv = self.iv_prefix + seq_bytes
 
-        padder = sym_padding.PKCS7(128).padder()
-        padded = padder.update(bytes(plaintext)) + padder.finalize()
-        encryptor = Cipher(algorithms.AES(self.key), modes.CBC(iv)).encryptor()
+        padded = pkcs7_pad(bytes(plaintext) if not isinstance(plaintext, bytes) else plaintext)
+        encryptor = Cipher(self._aes_alg, modes.CBC(iv)).encryptor()
         ciphertext = encryptor.update(padded) + encryptor.finalize()
-        signature = hashlib.sha256(self.sig_key + seq_bytes + ciphertext).digest()
-        return signature + ciphertext, self.seq
+        sig_hasher = self._sig_hasher.copy()
+        sig_hasher.update(seq_bytes)
+        sig_hasher.update(ciphertext)
+        return sig_hasher.digest() + ciphertext, self.seq
 
     def decrypt(self, payload: bytes, seq: int | None = None) -> bytes:
         """Verify SHA-256 signature and decrypt an AES-128-CBC ``/app/request`` response."""
-        from cryptography.hazmat.primitives import padding as sym_padding
-        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-
         self._require_ready()
         if len(payload) < 48 or (len(payload) - 32) % 16 != 0:
             raise TpLinkProtocolError(f"invalid KLAP encrypted payload length: {len(payload)}")
         use_seq = self.seq if seq is None else int(seq)
-        seq_bytes = struct.pack(">i", use_seq)
-        signature = payload[:32]
-        ciphertext = payload[32:]
-        expected_sig = hashlib.sha256(self.sig_key + seq_bytes + ciphertext).digest()
-        if not hmac.compare_digest(signature, expected_sig):
+        seq_bytes = _I32_BE.pack(use_seq)
+        mv = memoryview(payload)
+        signature = mv[:32]
+        ciphertext = mv[32:]
+        sig_hasher = self._sig_hasher.copy()
+        sig_hasher.update(seq_bytes)
+        sig_hasher.update(ciphertext)
+        if not hmac.compare_digest(signature, sig_hasher.digest()):
             raise TpLinkAuthError("KLAP response signature mismatch")
 
         iv = self.iv_prefix + seq_bytes
-        decryptor = Cipher(algorithms.AES(self.key), modes.CBC(iv)).decryptor()
+        decryptor = Cipher(self._aes_alg, modes.CBC(iv)).decryptor()
         padded = decryptor.update(ciphertext) + decryptor.finalize()
-        unpadder = sym_padding.PKCS7(128).unpadder()
         try:
-            return unpadder.update(padded) + unpadder.finalize()
+            return pkcs7_unpad(padded)
         except ValueError as exc:
             raise TpLinkProtocolError("invalid KLAP PKCS7 padding") from exc
 
@@ -345,7 +365,7 @@ async def async_discover_tplink(
 ) -> list[TpLinkDiscoveryInfo]:
     """Discover TP-Link Kasa devices via UDP XOR ``get_sysinfo`` broadcast/unicast."""
     targets = build_discovery_targets(hosts)
-    probe_packet = xor_encrypt(GET_SYSINFO_QUERY)
+    probe_packet = GET_SYSINFO_UDP_PROBE
     loop = asyncio.get_running_loop()
     factory = create_datagram_endpoint or loop.create_datagram_endpoint
     transport, proto = await factory(

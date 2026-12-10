@@ -28,6 +28,12 @@ from urllib.parse import urlparse, urlunparse
 
 import aiohttp
 
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from unihome.cli._common import format_table  # noqa: E402
+
 DEFAULT_URL = "http://127.0.0.1:8124"
 DEFAULT_TIMEOUT = 15.0
 EXIT_OK = 0
@@ -257,17 +263,6 @@ def _percentile(sorted_vals: Sequence[float], q: float) -> float:
     if lo == hi:
         return sorted_vals[lo]
     return sorted_vals[lo] + (sorted_vals[hi] - sorted_vals[lo]) * (pos - lo)
-
-
-def _format_table(rows: Sequence[Sequence[str]]) -> str:
-    if not rows:
-        return ""
-    ncols = len(rows[0])
-    widths = [max(len(r[i]) for r in rows) for i in range(ncols)]
-    return "\n".join(
-        "  ".join(cell.ljust(w) for cell, w in zip(row, widths)).rstrip()
-        for row in rows
-    )
 
 
 def _active_devices(devices_payload: Any) -> list[dict[str, Any]]:
@@ -577,7 +572,7 @@ def _render_summary(data: dict[str, Any]) -> str:
                 )
             )
         lines.append("")
-        lines.append(_format_table(rows))
+        lines.append(format_table(rows))
     else:
         lines.append("Transports: (none)")
     return "\n".join(lines)
@@ -605,7 +600,7 @@ def _render_latency(data: dict[str, Any]) -> str:
                 )
             )
         lines.append("")
-        lines.append(_format_table(prows))
+        lines.append(format_table(prows))
     slowest = data.get("slowest") or []
     if slowest:
         srows: list[Sequence[str]] = [("NAME", "MODEL", "PATH", "P50_MS", "P95_MS")]
@@ -620,7 +615,7 @@ def _render_latency(data: dict[str, Any]) -> str:
                 )
             )
         lines.append("")
-        lines.append(_format_table(srows))
+        lines.append(format_table(srows))
     return "\n".join(lines)
 
 

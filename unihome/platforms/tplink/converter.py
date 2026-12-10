@@ -13,6 +13,7 @@ from unihome.platforms._lan_common import (
     norm_mac_compact,
     parse_prefixed_did,
     plug_spec_doc,
+    props_map_to_values,
 )
 
 from . import protocol as P
@@ -39,26 +40,40 @@ LIGHT_BRIGHTNESS = (2, 2)
 LIGHT_COLOR_TEMP = (2, 3)
 LIGHT_COLOR_RGB = (2, 4)
 
-SPEC_DOC_PLUG: dict[str, Any] = plug_spec_doc(
-    urn=URN_PLUG,
-    vendor_tag=VENDOR_TAG,
-    description="TP-Link Smart Plug / Outlet",
-    has_power_meter=True,
-)
-
-SPEC_DOC_BULB: dict[str, Any] = light_spec_doc(
-    urn=URN_BULB,
-    vendor_tag=VENDOR_TAG,
-    description="TP-Link Smart Bulb",
-    has_brightness=True,
-    ct_range=(2500, 9000, 1),
-    has_rgb=True,
-)
-
-_MODEL_SPECS: dict[str, tuple[str, dict[str, Any]]] = {
-    MODEL_PLUG: (URN_PLUG, SPEC_DOC_PLUG),
-    MODEL_BULB: (URN_BULB, SPEC_DOC_BULB),
+_MODEL_URNS: dict[str, str] = {
+    MODEL_PLUG: URN_PLUG,
+    MODEL_BULB: URN_BULB,
 }
+
+
+def get_spec_doc_plug() -> dict[str, Any]:
+    """Lazily build and cache ``SPEC_DOC_PLUG``."""
+    doc = globals().get("SPEC_DOC_PLUG")
+    if doc is None:
+        doc = plug_spec_doc(
+            urn=URN_PLUG,
+            vendor_tag=VENDOR_TAG,
+            description="TP-Link Smart Plug / Outlet",
+            has_power_meter=True,
+        )
+        globals()["SPEC_DOC_PLUG"] = doc
+    return doc
+
+
+def get_spec_doc_bulb() -> dict[str, Any]:
+    """Lazily build and cache ``SPEC_DOC_BULB``."""
+    doc = globals().get("SPEC_DOC_BULB")
+    if doc is None:
+        doc = light_spec_doc(
+            urn=URN_BULB,
+            vendor_tag=VENDOR_TAG,
+            description="TP-Link Smart Bulb",
+            has_brightness=True,
+            ct_range=(2500, 9000, 1),
+            has_rgb=True,
+        )
+        globals()["SPEC_DOC_BULB"] = doc
+    return doc
 
 
 def normalize_model(model: str | None, *, is_bulb: bool | None = None) -> str:
@@ -66,7 +81,7 @@ def normalize_model(model: str | None, *, is_bulb: bool | None = None) -> str:
     if is_bulb is True:
         return MODEL_BULB
     raw = str(model or "").strip().lower()
-    if raw in _MODEL_SPECS:
+    if raw in _MODEL_URNS:
         return raw
     if any(tok in raw for tok in ("bulb", "light", "lamp")) or raw.startswith(("kl", "lb", "l5", "l6", "l9")):
         return MODEL_BULB
@@ -75,9 +90,17 @@ def normalize_model(model: str | None, *, is_bulb: bool | None = None) -> str:
     return MODEL_PLUG
 
 
+def urn_for_model(model: str | None) -> str:
+    """Return the MIoT URN for *model* without materializing ``SPEC_DOC``."""
+    return _MODEL_URNS[normalize_model(model)]
+
+
 def spec_for_model(model: str | None) -> tuple[str, dict[str, Any]]:
     """Return ``(urn, spec_doc)`` for *model*."""
-    return _MODEL_SPECS[normalize_model(model)]
+    canon = normalize_model(model)
+    if canon == MODEL_BULB:
+        return URN_BULB, get_spec_doc_bulb()
+    return URN_PLUG, get_spec_doc_plug()
 
 
 def make_did(identifier: str) -> str:
@@ -106,7 +129,7 @@ def device_info(
 ) -> DeviceInfo:
     """Construct a UniHome :class:`DeviceInfo` for a TP-Link Kasa or Tapo LAN device."""
     canon_model = normalize_model(model)
-    urn, _doc = spec_for_model(canon_model)
+    urn = urn_for_model(canon_model)
     mac_colon = norm_mac_colon(mac) if mac else None
     extra: dict[str, Any] = {
         "manufacturer": "TP-Link",
@@ -300,26 +323,32 @@ class TpLinkConverter:
 
     name = "tplink"
 
+    def decode_map(
+        self,
+        payload: Any,
+        *,
+        device: DeviceInfo | None = None,
+    ) -> dict[tuple[int, int], Any]:
+        if not isinstance(payload, Mapping):
+            return {}
+        is_bulb: bool | None = None
+        if "is_bulb" in payload:
+            is_bulb = bool(payload["is_bulb"])
+        elif device is not None and device.model:
+            is_bulb = normalize_model(device.model) == MODEL_BULB
+        return decode_payload(payload, is_bulb=is_bulb)
+
     def decode(
         self,
         payload: Any,
         *,
         device: DeviceInfo | None = None,
     ) -> tuple[list[PropValue], list[Event]]:
-        if not isinstance(payload, Mapping):
+        props = self.decode_map(payload, device=device)
+        if not props:
             return [], []
-        is_bulb: bool | None = None
-        if "is_bulb" in payload:
-            is_bulb = bool(payload["is_bulb"])
-        elif device is not None and device.model:
-            is_bulb = normalize_model(device.model) == MODEL_BULB
         did = device.did if device is not None else make_did(str(payload.get("mac") or "unknown"))
-        props = decode_payload(payload, is_bulb=is_bulb)
-        out = [
-            PropValue(PropKey(did, siid, piid), val, source=TransportKind.MIIO_LAN)
-            for (siid, piid), val in props.items()
-        ]
-        return out, []
+        return props_map_to_values(did, props, source=TransportKind.MIIO_LAN), []
 
     def encode_set(
         self,
@@ -391,3 +420,18 @@ class TpLinkConverter:
             "sysinfo": True,
             "emeter": not is_bulb and (not key_props or any(p[0] == 3 for p in key_props)),
         }
+
+
+CONVERTER = TpLinkConverter()
+
+
+def __getattr__(name: str) -> Any:
+    if name == "SPEC_DOC_PLUG":
+        return get_spec_doc_plug()
+    if name == "SPEC_DOC_BULB":
+        return get_spec_doc_bulb()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | {"SPEC_DOC_PLUG", "SPEC_DOC_BULB"})

@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import base64
-import json
 from collections.abc import Mapping
 from typing import Any
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
+from unihome.net.jsonwire import dumps_bytes, loads_object
+from unihome.platforms._lan_common import pkcs7_pad, pkcs7_unpad
 
 GENERIC_KEY_V1: bytes = b"a3K8Bx%2r8Y7#xDh"
 GENERIC_KEY_V2: bytes = b"{yxAHAY_Lm6pbC/<"
@@ -39,37 +41,33 @@ def _serialize_payload(payload: Mapping[str, Any] | str | bytes) -> bytes:
     if isinstance(payload, str):
         return payload.encode("utf-8")
     obj = payload if isinstance(payload, dict) else dict(payload)
-    return json.dumps(obj, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
-
-
-def _pkcs7_pad(data: bytes) -> bytes:
-    pad = AES_BLOCK_SIZE - (len(data) % AES_BLOCK_SIZE)
-    return data + bytes([pad]) * pad
+    return dumps_bytes(obj)
 
 
 def _parse_json_with_trailing_tolerance(raw: bytes) -> dict[str, Any]:
+    obj = loads_object(raw, None, lossy=False)
+    if obj is not None:
+        return obj
     try:
-        text = raw.decode("utf-8")
-        obj = json.loads(text)
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        try:
-            end = raw.rindex(b"}") + 1
-        except ValueError as exc:
-            raise ValueError("decrypted Gree payload missing closing '}'") from exc
-        text = raw[:end].decode("utf-8")
-        obj = json.loads(text)
-    if not isinstance(obj, dict):
-        raise ValueError(f"decrypted Gree payload must be a JSON object, got {type(obj).__name__}")
+        end = raw.rindex(b"}") + 1
+    except ValueError as exc:
+        raise ValueError("decrypted Gree payload missing closing '}'") from exc
+    obj = loads_object(raw[:end], None, lossy=False)
+    if obj is None:
+        raise ValueError("decrypted Gree payload must be a JSON object")
     return obj
 
 
 class CipherV1:
     """Gree V1 cipher: AES-128-ECB with PKCS7 padding."""
 
+    __slots__ = ("_cipher", "_key")
+
     version = 1
 
     def __init__(self, key: str | bytes | None = None) -> None:
         self._key: bytes = GENERIC_KEY_V1 if key is None else _normalize_aes_key(key)
+        self._cipher = Cipher(algorithms.AES(self._key), modes.ECB())
 
     @property
     def key(self) -> bytes:
@@ -77,14 +75,19 @@ class CipherV1:
 
     def set_key(self, key: str | bytes) -> None:
         """Install the per-device session key from ``bindok``."""
-        self._key = _normalize_aes_key(key)
+        new_key = _normalize_aes_key(key)
+        if new_key != self._key:
+            self._key = new_key
+            self._cipher = Cipher(algorithms.AES(new_key), modes.ECB())
 
     def reset_key(self) -> None:
-        self._key = GENERIC_KEY_V1
+        if self._key != GENERIC_KEY_V1:
+            self._key = GENERIC_KEY_V1
+            self._cipher = Cipher(algorithms.AES(GENERIC_KEY_V1), modes.ECB())
 
     def encrypt(self, payload: Mapping[str, Any] | str | bytes) -> tuple[str, str | None]:
-        padded = _pkcs7_pad(_serialize_payload(payload))
-        enc = Cipher(algorithms.AES(self._key), modes.ECB()).encryptor()
+        padded = pkcs7_pad(_serialize_payload(payload), AES_BLOCK_SIZE)
+        enc = self._cipher.encryptor()
         ct = enc.update(padded) + enc.finalize()
         return base64.b64encode(ct).decode("ascii"), None
 
@@ -94,28 +97,31 @@ class CipherV1:
         usable = (len(ct) // AES_BLOCK_SIZE) * AES_BLOCK_SIZE
         if usable == 0:
             raise ValueError("CipherV1 payload shorter than one AES block")
-        ct = ct[:usable]
-        dec = Cipher(algorithms.AES(self._key), modes.ECB()).decryptor()
+        if usable != len(ct):
+            ct = ct[:usable]
+        dec = self._cipher.decryptor()
         pt = dec.update(ct) + dec.finalize()
-        pad = pt[-1]
-        if 1 <= pad <= AES_BLOCK_SIZE and pt[-pad:] == bytes([pad]) * pad:
-            unpadded = pt[:-pad]
-            try:
-                obj = json.loads(unpadded.decode("utf-8"))
-                if isinstance(obj, dict):
-                    return obj
-            except (UnicodeDecodeError, json.JSONDecodeError):
-                pass
+        try:
+            unpadded = pkcs7_unpad(pt, AES_BLOCK_SIZE)
+        except ValueError:
+            unpadded = None
+        if unpadded is not None:
+            obj = loads_object(unpadded, None, lossy=False)
+            if obj is not None:
+                return obj
         return _parse_json_with_trailing_tolerance(pt)
 
 
 class CipherV2:
     """Gree V2 cipher: AES-128-GCM with fixed 12-byte nonce and ``qualcomm-test`` AAD."""
 
+    __slots__ = ("_aes", "_key")
+
     version = 2
 
     def __init__(self, key: str | bytes | None = None) -> None:
         self._key: bytes = GENERIC_KEY_V2 if key is None else _normalize_aes_key(key)
+        self._aes = algorithms.AES(self._key)
 
     @property
     def key(self) -> bytes:
@@ -123,14 +129,19 @@ class CipherV2:
 
     def set_key(self, key: str | bytes) -> None:
         """Install the per-device session key from ``bindok``."""
-        self._key = _normalize_aes_key(key)
+        new_key = _normalize_aes_key(key)
+        if new_key != self._key:
+            self._key = new_key
+            self._aes = algorithms.AES(new_key)
 
     def reset_key(self) -> None:
-        self._key = GENERIC_KEY_V2
+        if self._key != GENERIC_KEY_V2:
+            self._key = GENERIC_KEY_V2
+            self._aes = algorithms.AES(GENERIC_KEY_V2)
 
     def encrypt(self, payload: Mapping[str, Any] | str | bytes) -> tuple[str, str]:
         plaintext = _serialize_payload(payload)
-        enc = Cipher(algorithms.AES(self._key), modes.GCM(NONCE_V2)).encryptor()
+        enc = Cipher(self._aes, modes.GCM(NONCE_V2)).encryptor()
         enc.authenticate_additional_data(AAD_V2)
         ct = enc.update(plaintext) + enc.finalize()
         return (
@@ -145,7 +156,7 @@ class CipherV2:
         tag_bytes = _b64_decode(tag)
         if len(tag_bytes) != GCM_TAG_SIZE:
             raise ValueError(f"CipherV2 GCM tag must be {GCM_TAG_SIZE} bytes, got {len(tag_bytes)}")
-        dec = Cipher(algorithms.AES(self._key), modes.GCM(NONCE_V2, tag_bytes)).decryptor()
+        dec = Cipher(self._aes, modes.GCM(NONCE_V2, tag_bytes)).decryptor()
         dec.authenticate_additional_data(AAD_V2)
         try:
             pt = dec.update(ct) + dec.finalize()
@@ -153,6 +164,9 @@ class CipherV2:
             raise ValueError("CipherV2 GCM authentication failed") from exc
         return _parse_json_with_trailing_tolerance(pt)
 
+
+_DEFAULT_V1 = CipherV1()
+_DEFAULT_V2 = CipherV2()
 
 GreeCipher = CipherV1 | CipherV2
 

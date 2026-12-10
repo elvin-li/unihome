@@ -16,6 +16,7 @@ offer the Aqara cloud are listed in the panel but build nothing.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
+import functools
 from typing import Any
 
 from ..const import fast_copy
@@ -25,6 +26,7 @@ AQARA_SERVICES = ("_aqara._tcp.local.", "_aqara-setup._tcp.local.")
 MAX_HUBS = 32
 
 
+@functools.lru_cache(maxsize=1)
 def _catalog() -> Any:
     from unihome.platforms.aqara.catalog import build_catalog
 

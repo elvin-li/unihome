@@ -2,17 +2,19 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 from collections.abc import Awaitable, Callable
 import contextlib
 from dataclasses import dataclass
-from functools import partial
 import inspect
+import json
 import logging
 import os
 from pathlib import Path
 import re
 import shutil
 import socket
+import sys
 import tempfile
 import time
 from typing import Any
@@ -23,6 +25,9 @@ from homeassistant import const as _ha_const
 from homeassistant.components.camera import Camera
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
+
+from .._util import run_blocking
+from unihome.net.engine import kill_process
 
 EVENT_HOMEASSISTANT_STOP = getattr(_ha_const, "EVENT_HOMEASSISTANT_STOP", "homeassistant_stop")
 
@@ -70,6 +75,7 @@ _QUERY_SECRET_RE = re.compile(
     re.IGNORECASE,
 )
 _STREAM_ID_RE = re.compile(r"[^A-Za-z0-9_.-]+")
+_SNAPSHOT_MAX_BYTES = 4 * 1024 * 1024
 # Delay forwarding go2rtc host ICE candidates slightly after HAWebRTCAnswer because
 # HA Core's built-in <ha-web-rtc-player> does not await pc.setRemoteDescription(answer).
 _CANDIDATE_DELAY_S = 0.05
@@ -95,6 +101,30 @@ def _find_binary(name: str, extra_paths: tuple[str, ...]) -> str | None:
         if os.path.isfile(cand) and os.access(cand, os.X_OK):
             return cand
     return None
+
+
+def _unlink_quiet(path: str) -> None:
+    with contextlib.suppress(OSError):
+        os.unlink(path)
+
+
+def _prepare_sock_dir(existing: str | None) -> str:
+    if existing and os.path.isdir(existing):
+        with contextlib.suppress(OSError):
+            os.chmod(existing, 0o700)
+        _unlink_quiet(str(Path(existing) / "go2rtc.sock"))
+        return existing
+    base_dir = (
+        "/dev/shm"
+        if sys.platform.startswith("linux")
+        and os.path.isdir("/dev/shm")
+        and os.access("/dev/shm", os.W_OK | os.X_OK)
+        else tempfile.gettempdir()
+    )
+    sock_dir = tempfile.mkdtemp(prefix="unihome-go2rtc-", dir=base_dir)
+    with contextlib.suppress(OSError):
+        os.chmod(sock_dir, 0o700)
+    return sock_dir
 
 
 @dataclass(slots=True)
@@ -242,6 +272,8 @@ class Go2RtcSupervisor:
         self._ffmpeg: str | None = None
         self._ffmpeg_checked = False
         self._proc: asyncio.subprocess.Process | None = None
+        self._stderr_tail: deque[str] = deque(maxlen=16)
+        self._stderr_task: asyncio.Task[None] | None = None
         self._temp_dir: str | None = None
         self._sock_path: str | None = None
         self._session: aiohttp.ClientSession | None = None
@@ -279,11 +311,6 @@ class Go2RtcSupervisor:
     def client_session(self) -> aiohttp.ClientSession | None:
         return self._session
 
-    async def _run_job(self, fn: Callable[..., Any], *args: Any) -> Any:
-        if self.hass is not None and callable(getattr(self.hass, "async_add_executor_job", None)):
-            return await self.hass.async_add_executor_job(fn, *args)
-        return await asyncio.to_thread(fn, *args)
-
     async def _resolve_binaries(self) -> tuple[str | None, str | None]:
         def _locate_go2rtc() -> str | None:
             return _find_binary("go2rtc", ("/opt/homebrew/bin/go2rtc", "/usr/local/bin/go2rtc", "/usr/bin/go2rtc"))
@@ -292,9 +319,9 @@ class Go2RtcSupervisor:
             return _find_binary("ffmpeg", ("/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"))
 
         if self._binary is None:
-            self._binary = self._binary_override if self._binary_override is not None else await self._run_job(_locate_go2rtc)
+            self._binary = self._binary_override if self._binary_override is not None else await run_blocking(self.hass, _locate_go2rtc)
         if self._ffmpeg is None and not self._ffmpeg_checked:
-            self._ffmpeg = self._ffmpeg_override if self._ffmpeg_override is not None else await self._run_job(_locate_ffmpeg)
+            self._ffmpeg = self._ffmpeg_override if self._ffmpeg_override is not None else await run_blocking(self.hass, _locate_ffmpeg)
             self._ffmpeg_checked = True
         return self._binary, self._ffmpeg
 
@@ -304,7 +331,8 @@ class Go2RtcSupervisor:
             self._ffmpeg = (
                 self._ffmpeg_override
                 if self._ffmpeg_override is not None
-                else await self._run_job(
+                else await run_blocking(
+                    self.hass,
                     _find_binary,
                     "ffmpeg",
                     ("/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"),
@@ -327,7 +355,8 @@ class Go2RtcSupervisor:
         def _fire() -> None:
             self._idle_handle = None
             if self._active_streams <= 0 and self.running:
-                self.hass.async_create_task(self.async_stop())
+                spawn = getattr(self.hass, "async_create_task", None) or asyncio.create_task
+                spawn(self._cleanup_process(remove_dir=False))
 
         self._idle_handle = loop.call_later(self.idle_ttl_s, _fire)
 
@@ -340,80 +369,99 @@ class Go2RtcSupervisor:
         if self._active_streams == 0:
             self._schedule_idle_timer()
 
+    async def _drain_stderr(self, proc: asyncio.subprocess.Process) -> None:
+        stream = proc.stderr
+        if stream is None:
+            return
+        try:
+            while True:
+                line = await stream.readline()
+                if not line:
+                    break
+                text = line.decode("utf-8", errors="ignore").rstrip()
+                if text:
+                    self._stderr_tail.append(text)
+        except asyncio.CancelledError:
+            return
+        except Exception:
+            return
+
     async def ensure_started(self) -> tuple[aiohttp.ClientSession, str]:
         """Boot go2rtc on a private Unix socket on demand (<100 ms) and return HTTP client session."""
         self._cancel_idle_timer()
         if self.running and self._session is not None and not self._session.closed:
+            if self._active_streams == 0:
+                self._schedule_idle_timer()
             return self._session, "http://localhost"
 
         async with self._start_lock:
             if self.running and self._session is not None and not self._session.closed:
+                if self._active_streams == 0:
+                    self._schedule_idle_timer()
                 return self._session, "http://localhost"
 
             binary, ffmpeg = await self._resolve_binaries()
             if not binary:
                 raise HomeAssistantError("未检测到 go2rtc 可执行文件，请先安装 go2rtc（例如 brew install go2rtc）")
 
-            await self._cleanup_process()
+            await self._cleanup_process(remove_dir=False)
             self._registered_streams.clear()
-            self._temp_dir = await self._run_job(partial(tempfile.mkdtemp, prefix="unihome-go2rtc-"))
-            self._sock_path = str(Path(self._temp_dir) / "go2rtc.sock")
-            cfg_path = str(Path(self._temp_dir) / "go2rtc.yaml")
-            rtsp_port = await self._run_job(_pick_loopback_port)
+            self._stderr_tail.clear()
 
-            lines = [
-                "api:",
-                '  listen: ""',
-                f'  unix_listen: "{self._sock_path}"',
-                "rtsp:",
-                f'  listen: "127.0.0.1:{rtsp_port}"',
-                "webrtc:",
-                '  listen: ":0"',
-                "  ice_servers: []",
-                "hass:",
-                '  config: ""',
-                "log:",
-                '  level: "warn"',
-            ]
-            if ffmpeg:
-                lines.extend(["ffmpeg:", f'  bin: "{ffmpeg}"'])
-            cfg_body = "\n".join(lines) + "\n"
-            await self._run_job(partial(Path(cfg_path).write_text, cfg_body, encoding="utf-8"))
+            try:
+                self._temp_dir = await run_blocking(self.hass, _prepare_sock_dir, self._temp_dir)
+                self._sock_path = str(Path(self._temp_dir) / "go2rtc.sock")
+                rtsp_port = await run_blocking(self.hass, _pick_loopback_port)
 
-            self._proc = await asyncio.create_subprocess_exec(
-                binary,
-                "-c",
-                cfg_path,
-                cwd=self._temp_dir,
-                env={**os.environ, "GOMEMLIMIT": "48MiB", "GOGC": "50"},
-                stdout=asyncio.subprocess.DEVNULL,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            self._session = aiohttp.ClientSession(connector=aiohttp.UnixConnector(path=self._sock_path))
+                cfg_obj: dict[str, Any] = {
+                    "api": {"listen": "", "unix_listen": self._sock_path},
+                    "rtsp": {"listen": f"127.0.0.1:{rtsp_port}"},
+                    "webrtc": {"listen": ":0", "ice_servers": []},
+                    "hass": {"config": ""},
+                    "log": {"level": "warn"},
+                }
+                if ffmpeg:
+                    cfg_obj["ffmpeg"] = {"bin": ffmpeg}
+                cfg_json = json.dumps(cfg_obj, separators=(",", ":"))
 
-            # Wait briefly for the Unix socket API to respond.
-            deadline = time.monotonic() + 3.5
-            last_err = ""
-            while time.monotonic() < deadline:
-                if self._proc.returncode is not None:
-                    err_b = await self._proc.stderr.read() if self._proc.stderr else b""
-                    last_err = err_b.decode("utf-8", errors="ignore").strip()
-                    break
-                if not self._sock_path or not os.path.exists(self._sock_path):
-                    await asyncio.sleep(0.004)
-                    continue
-                try:
-                    async with self._session.get("http://localhost/api", timeout=aiohttp.ClientTimeout(total=0.4)) as r:
-                        if r.status == 200:
-                            self._started_at = time.time()
-                            self._schedule_idle_timer()
-                            return self._session, "http://localhost"
-                except Exception as exc:
-                    last_err = str(exc)
-                await asyncio.sleep(0.005)
+                self._proc = await asyncio.create_subprocess_exec(
+                    binary,
+                    "-c",
+                    cfg_json,
+                    cwd=self._temp_dir,
+                    env={**os.environ, "GOMEMLIMIT": "48MiB", "GOGC": "50"},
+                    stdout=asyncio.subprocess.DEVNULL,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+                self._stderr_task = asyncio.create_task(self._drain_stderr(self._proc))
+                self._session = aiohttp.ClientSession(connector=aiohttp.UnixConnector(path=self._sock_path))
 
-            await self._cleanup_process()
-            raise HomeAssistantError(f"go2rtc 按需启动失败: {last_err or 'Unix socket timeout'}")
+                # Wait briefly for the Unix socket API to respond.
+                deadline = time.monotonic() + 3.5
+                last_err = ""
+                while time.monotonic() < deadline:
+                    if self._proc.returncode is not None:
+                        if self._stderr_task is not None:
+                            with contextlib.suppress(Exception):
+                                await asyncio.wait_for(self._stderr_task, timeout=0.2)
+                        last_err = "\n".join(self._stderr_tail).strip()
+                        break
+                    try:
+                        async with self._session.get("http://localhost/api", timeout=aiohttp.ClientTimeout(total=0.4)) as r:
+                            if r.status == 200:
+                                self._started_at = time.time()
+                                self._schedule_idle_timer()
+                                return self._session, "http://localhost"
+                    except Exception as exc:
+                        last_err = str(exc)
+                    await asyncio.sleep(0.005)
+
+                if not last_err and self._stderr_tail:
+                    last_err = "\n".join(self._stderr_tail).strip()
+                raise HomeAssistantError(f"go2rtc 按需启动失败: {last_err or 'Unix socket timeout'}")
+            except BaseException:
+                await self._cleanup_process(remove_dir=False)
+                raise
 
     async def async_set_stream(self, stream_id: str, sources: list[str]) -> None:
         src_tuple = tuple(sources)
@@ -438,46 +486,66 @@ class Go2RtcSupervisor:
             ):
                 pass
 
+    async def _read_frame_jpeg(self, session: aiohttp.ClientSession, base_url: str, stream_id: str) -> bytes | None:
+        async with session.get(
+            f"{base_url}/api/frame.jpeg?{urlencode({'src': stream_id})}",
+            timeout=aiohttp.ClientTimeout(total=8.0),
+        ) as r:
+            if r.status != 200:
+                return None
+            content = getattr(r, "content", None)
+            if content is not None and callable(getattr(content, "read", None)):
+                data = await content.read(_SNAPSHOT_MAX_BYTES + 1)
+            else:
+                data = await r.read()
+            if not isinstance(data, (bytes, bytearray)) or len(data) > _SNAPSHOT_MAX_BYTES:
+                return None
+            raw = bytes(data)
+            return raw if raw.startswith(b"\xff\xd8") else None
+
+    async def async_get_live_snapshot(self, stream_id: str) -> bytes | None:
+        """Fetch a JPEG frame from an already-running registered stream without booting a second stream."""
+        if not self.running or self._session is None or self._session.closed:
+            return None
+        if stream_id not in self._registered_streams:
+            return None
+        with contextlib.suppress(Exception):
+            return await self._read_frame_jpeg(self._session, "http://localhost", stream_id)
+        return None
+
     async def async_get_snapshot(self, stream_id: str, sources: list[str]) -> bytes | None:
         session, base_url = await self.ensure_started()
         self.acquire_stream_ref()
         try:
             await self.async_set_stream(stream_id, sources)
-            async with session.get(
-                f"{base_url}/api/frame.jpeg?{urlencode({'src': stream_id})}",
-                timeout=aiohttp.ClientTimeout(total=8.0),
-            ) as r:
-                if r.status != 200:
-                    return None
-                data = await r.read()
-                return data if data.startswith(b"\xff\xd8") else None
+            return await self._read_frame_jpeg(session, base_url, stream_id)
         finally:
             await self.async_delete_stream(stream_id)
             self.release_stream_ref()
 
-    async def _cleanup_process(self) -> None:
+    async def _cleanup_process(self, *, remove_dir: bool = False) -> None:
         self._cancel_idle_timer()
         sess, self._session = self._session, None
         if sess is not None and not sess.closed:
             with contextlib.suppress(Exception):
                 await sess.close()
         proc, self._proc = self._proc, None
-        if proc is not None and proc.returncode is None:
-            with contextlib.suppress(ProcessLookupError):
-                proc.terminate()
-            try:
-                await asyncio.wait_for(proc.wait(), timeout=3.0)
-            except TimeoutError:
-                with contextlib.suppress(ProcessLookupError):
-                    proc.kill()
-                with contextlib.suppress(Exception):
-                    await proc.wait()
-        tmp, self._temp_dir = self._temp_dir, None
-        self._sock_path = None
+        await kill_process(proc, terminate_timeout=3.0)
+        stderr_task, self._stderr_task = self._stderr_task, None
+        if stderr_task is not None:
+            if not stderr_task.done():
+                stderr_task.cancel()
+            with contextlib.suppress(BaseException):
+                await stderr_task
+        sock, self._sock_path = self._sock_path, None
         self._started_at = None
         self._registered_streams.clear()
-        if tmp and os.path.isdir(tmp):
-            await self._run_job(shutil.rmtree, tmp, True)
+        if remove_dir:
+            tmp, self._temp_dir = self._temp_dir, None
+            if tmp:
+                await run_blocking(self.hass, shutil.rmtree, tmp, True)
+        elif sock:
+            await run_blocking(self.hass, _unlink_quiet, sock)
 
     async def async_stop(self) -> None:
         """Stop the supervised go2rtc process cleanly and reclaim all memory/temp files."""
@@ -485,7 +553,7 @@ class Go2RtcSupervisor:
         if callable(unsub):
             with contextlib.suppress(Exception):
                 unsub()
-        await self._cleanup_process()
+        await self._cleanup_process(remove_dir=True)
 
     def status_dict(self) -> dict[str, Any]:
         return {
@@ -576,6 +644,9 @@ class UniHomeWebRTCProvider(CameraWebRTCProvider):
         resolved_opened = False
         registered_stream = False
         ws_client: Any = None
+        prewarm_task: asyncio.Task[tuple[aiohttp.ClientSession, str]] | None = None
+        if not getattr(self._supervisor, "running", False) and getattr(self._supervisor, "_binary_override", None) != "":
+            prewarm_task = asyncio.create_task(self._supervisor.ensure_started())
         try:
             sources = await (
                 self._resolve_stream(camera, offer_sdp)
@@ -584,13 +655,27 @@ class UniHomeWebRTCProvider(CameraWebRTCProvider):
             )
             resolved_opened = bool(sources)
             if session_id in self._aborted_sessions:
+                if prewarm_task is not None:
+                    if not prewarm_task.done():
+                        prewarm_task.cancel()
+                    with contextlib.suppress(BaseException):
+                        await prewarm_task
+                    prewarm_task = None
                 if resolved_opened:
                     await self._on_close(camera)
                 return
             if not sources:
+                if prewarm_task is not None:
+                    if not prewarm_task.done():
+                        prewarm_task.cancel()
+                    with contextlib.suppress(BaseException):
+                        await prewarm_task
+                    prewarm_task = None
                 raise HomeAssistantError("摄像头未提供可用视频流地址")
 
-            session, base_url = await self._supervisor.ensure_started()
+            pt = prewarm_task
+            prewarm_task = None
+            session, base_url = await (pt if pt is not None else self._supervisor.ensure_started())
             if session_id in self._aborted_sessions:
                 await self._on_close(camera)
                 return
@@ -716,6 +801,11 @@ class UniHomeWebRTCProvider(CameraWebRTCProvider):
             _LOG.warning("UniHome WebRTC offer failed for %s: %s", getattr(camera, "entity_id", "?"), scrub_media_url(str(err)))
             send_message(WebRTCError("unihome_webrtc_offer_failed", scrub_media_url(str(err)) or type(err).__name__))
         finally:
+            if prewarm_task is not None:
+                if not prewarm_task.done():
+                    prewarm_task.cancel()
+                with contextlib.suppress(BaseException):
+                    await prewarm_task
             self._inflight_sessions.discard(session_id)
             self._aborted_sessions.discard(session_id)
             if acquired_cleanup:

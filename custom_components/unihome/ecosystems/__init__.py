@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     from .collect import _collect_ha_ecosystem_data
     from .config import (
         PROTOCOL_IDS,
+        _PROBE_TIMEOUT_S,
         _clean_host,
         is_protocol_enabled,
         normalize_ecosystems_config,
@@ -27,8 +28,6 @@ if TYPE_CHECKING:
     )
     from .lan_brands import async_discover_aqara_whois
     from .payload import build_ecosystems_payload, is_esphome_enabled, sync_esphome_specs
-
-_DEFAULT_PROBE_TIMEOUT_S = 2.5
 
 _LAZY_MODS: dict[str, tuple[str, ...]] = {
     "..core.redact": ("MASK",),
@@ -191,14 +190,15 @@ def _elapsed_ms(t0: float) -> float:
     return round((time.monotonic() - t0) * 1000.0, 1)
 
 
-async def _tcp_probe(host: str, port: int, timeout: float = _DEFAULT_PROBE_TIMEOUT_S) -> tuple[bool, float, str]:
+async def _tcp_probe(host: str, port: int, timeout: float | None = None) -> tuple[bool, float, str]:
     from unihome.net.engine import tcp_probe as _engine_tcp_probe
 
-    _ensure("_clean_host")
+    _ensure("_clean_host", "_PROBE_TIMEOUT_S")
     _clean_host(host, "probe host")
+    eff_timeout = _PROBE_TIMEOUT_S if timeout is None else timeout
     t0 = time.monotonic()
     try:
-        rtt_ms = await _engine_tcp_probe(host, port, timeout=timeout)
+        rtt_ms = await _engine_tcp_probe(host, port, timeout=eff_timeout)
     except Exception as exc:
         return False, _elapsed_ms(t0), str(exc) or type(exc).__name__
     if rtt_ms is None:
@@ -215,10 +215,11 @@ async def _default_ssl_context() -> ssl.SSLContext:
         return await asyncio.to_thread(ssl.create_default_context)
 
 
-async def _http_get_probe(url: str, path_suffix: str = "", timeout: float = _DEFAULT_PROBE_TIMEOUT_S) -> dict[str, Any]:
+async def _http_get_probe(url: str, path_suffix: str = "", timeout: float | None = None) -> dict[str, Any]:
     from unihome.net.engine import safe_close_writer
 
-    _ensure("_clean_host")
+    _ensure("_clean_host", "_PROBE_TIMEOUT_S")
+    eff_timeout = _PROBE_TIMEOUT_S if timeout is None else timeout
     parsed = urlsplit(url.strip())
     scheme = parsed.scheme.lower()
     host = _clean_host(parsed.hostname, "probe url host")
@@ -236,12 +237,12 @@ async def _http_get_probe(url: str, path_suffix: str = "", timeout: float = _DEF
         ssl_ctx = await _default_ssl_context() if use_tls else None
         reader, writer = await asyncio.wait_for(
             asyncio.open_connection(host, port, ssl=ssl_ctx),
-            timeout=timeout,
+            timeout=eff_timeout,
         )
         req = f"GET {path} HTTP/1.1\r\nHost: {host_hdr}\r\nConnection: close\r\nUser-Agent: UniHome/1.0\r\n\r\n"
         writer.write(req.encode("ascii"))
-        await asyncio.wait_for(writer.drain(), timeout=timeout)
-        raw = await asyncio.wait_for(reader.read(4096), timeout=timeout)
+        await asyncio.wait_for(writer.drain(), timeout=eff_timeout)
+        raw = await asyncio.wait_for(reader.read(4096), timeout=eff_timeout)
         rtt = _elapsed_ms(t0)
         head, _, body = raw.decode("utf-8", errors="replace").partition("\r\n\r\n")
         parts = (head.splitlines()[0] if head else "").split()
@@ -354,7 +355,7 @@ async def async_probe_protocol(
     if not is_protocol_enabled(protocol, cur):
         return {"protocol": protocol, "reachable": False, "error": "protocol_disabled"}
 
-    collected = _collect_ha_ecosystem_data(hass, eco_cfg)
+    collected = _collect_ha_ecosystem_data(hass, eco_cfg, include_entities=False)
     hints = collected["hints"][protocol]
     entries = collected["ha_entries"][protocol]
     dev_count = len(collected["proto_devices"][protocol])
@@ -575,29 +576,14 @@ async def async_build_ecosystems_payload(
         except Exception:
             pass
 
-    if not is_esphome_enabled(options):
-        payload = build_ecosystems_payload(
-            hass,
-            esphome_manager,
-            options,
-            yaml_specs=[],
-            versions={},
-            built_platforms=built_platforms,
-            haier_account=haier_account,
-            matter_bridge=matter_bridge,
-            runtime=runtime,
+    if is_esphome_enabled(options):
+        yaml_dir = str(((options or {}).get("esphome") or {}).get("yaml_dir") or "")
+        yaml_specs, versions = await asyncio.gather(
+            _scan_yaml_offload(hass, yaml_dir),
+            get_esphome_versions(),
         )
-        video = getattr(runtime, "video", None)
-        if video is not None:
-            with contextlib.suppress(Exception):
-                payload["video"] = await video.async_build_panel_summary()
-        await _async_enrich_ha_translations(hass, payload)
-        return payload
-    yaml_dir = str(((options or {}).get("esphome") or {}).get("yaml_dir") or "")
-    yaml_specs, versions = await asyncio.gather(
-        _scan_yaml_offload(hass, yaml_dir),
-        get_esphome_versions(),
-    )
+    else:
+        yaml_specs, versions = [], {}
     payload = build_ecosystems_payload(
         hass,
         esphome_manager,

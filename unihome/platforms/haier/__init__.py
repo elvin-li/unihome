@@ -8,7 +8,7 @@ from typing import Any
 
 from unihome.core.bus import EventBus
 from unihome.core.types import TransportKind
-from unihome.platforms._lan_common import extract_spec_loader
+from unihome.platforms._lan_common import extract_spec_loader, resolve_lazy_export
 from unihome.platforms.base import DeviceCatalog, DeviceModel, Platform, TransportSpec
 from unihome.transports.base import Transport
 
@@ -135,15 +135,7 @@ class HaierPlatform(Platform):
         )
 
 
-def __getattr__(name: str) -> Any:
-    if name == "platform":
-        val = HaierPlatform()
-        globals()["platform"] = val
-        return val
-    target = _EXPORTS.get(name)
-    if target is None:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    sub = target[0]
+def _import_sub(sub: str) -> Any:
     if sub == ".profiles":
         from . import profiles as mod
     elif sub == ".protocol":
@@ -153,10 +145,12 @@ def __getattr__(name: str) -> Any:
     elif sub == ".uss":
         from . import uss as mod
     else:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    val = getattr(mod, target[1])
-    globals()[name] = val
-    return val
+        raise AttributeError(f"module {__name__!r} has no attribute {sub!r}")
+    return mod
+
+
+def __getattr__(name: str) -> Any:
+    return resolve_lazy_export(__name__, globals(), name, _EXPORTS, lambda: HaierPlatform, _import_sub)
 
 
 def __dir__() -> list[str]:

@@ -25,10 +25,14 @@ this follows the one-interface rule (docs/lanes/UI_CONFIG.md).
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import logging
 import time
 from collections.abc import Callable
 from typing import Any
+
+from .stack_adapter import kind_str
 
 _LOG = logging.getLogger(__name__)
 
@@ -41,8 +45,9 @@ SEED_S = 120.0
 NAMES_SHOWN = 10
 
 
-def _kind(k: Any) -> str:
-    return str(getattr(k, "value", k))
+def _known_sig(known: dict[str, dict[str, Any]]) -> str:
+    raw = json.dumps(known, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.blake2b(raw.encode("utf-8"), digest_size=16).hexdigest()
 
 
 _ECOSYSTEM_PREFIXES = (
@@ -50,6 +55,22 @@ _ECOSYSTEM_PREFIXES = (
     "broadlink:", "tuya:", "homeconnect:", "tplink:", "shelly:",
     "yeelight:", "wiz:", "hue:",
 )
+_ECOSYSTEM_TRANSPORT_NAMES = frozenset({
+    "ZhongHongTransport",
+    "HaierLanTransport",
+    "AqaraLanTransport",
+    "GreeTransport",
+    "MideaTransport",
+    "DaikinTransport",
+    "BroadlinkTransport",
+    "TuyaTransport",
+    "HomeConnectTransport",
+    "TpLinkTransport",
+    "ShellyTransport",
+    "YeelightTransport",
+    "WizTransport",
+    "HueTransport",
+})
 
 
 def _is_ecosystem_transport(t: Any) -> bool:
@@ -62,22 +83,7 @@ def _is_ecosystem_transport(t: Any) -> bool:
     iid = str(getattr(getattr(t, "health", None), "instance_id", "") or "")
     if iid.startswith(_ECOSYSTEM_PREFIXES):
         return True
-    return type(t).__name__ in (
-        "ZhongHongTransport",
-        "HaierLanTransport",
-        "AqaraLanTransport",
-        "GreeTransport",
-        "MideaTransport",
-        "DaikinTransport",
-        "BroadlinkTransport",
-        "TuyaTransport",
-        "HomeConnectTransport",
-        "TpLinkTransport",
-        "ShellyTransport",
-        "YeelightTransport",
-        "WizTransport",
-        "HueTransport",
-    )
+    return type(t).__name__ in _ECOSYSTEM_TRANSPORT_NAMES
 
 
 class DeviceNotices:
@@ -99,6 +105,7 @@ class DeviceNotices:
         self.added: dict[str, dict[str, Any]] = {}     # pending notice
         self.removed: dict[str, dict[str, Any]] = {}
         self._dirty = False
+        self._persisted_sig: str | None = None
         self._first_change: float | None = None
         self._handle: asyncio.TimerHandle | None = None
         self._stopped = False
@@ -125,16 +132,17 @@ class DeviceNotices:
                     self.known[did] = {"name": rec.get("name"), "model": rec.get("model"),
                                        "sources": [s for s in rec.get("sources") or []
                                                    if isinstance(s, str)]}
+            self._persisted_sig = _known_sig(self.known)
         else:
             self._seed_until = self._clock() + self.seed_s
-            self._dirty = True
+            self._persisted_sig = _known_sig({})
         self.loaded = True
         # Replay events buffered during store load, then sync devices already in the hub.
         hub = getattr(self.rt, "hub", None)
         if hub is not None:
             for did, info in list(hub.devices.items()):
                 for k in hub.sources(did) or ():
-                    self._listed(_kind(k), did, info)
+                    self._listed(kind_str(k), did, info)
         buf, self._buffer = self._buffer, []
         for payload in buf:
             self.on_devices(payload)
@@ -162,7 +170,7 @@ class DeviceNotices:
             infos = list(infos)
         except (TypeError, ValueError):
             return
-        k = _kind(kind)
+        k = kind_str(kind)
         listed: set[str] = set()
         for info in infos:
             did = getattr(info, "did", None)
@@ -171,39 +179,41 @@ class DeviceNotices:
                 self._listed(k, did, info)
         origin = getattr(payload, "origin", None)
         origin_eco = _is_ecosystem_transport(origin)
-        if listed and not self._multi(k):
-            eco_transports = []
-            if k == "miio_lan" and not origin_eco:
-                try:
+        if listed:
+            try:
+                transports = self.rt._router_transports()
+            except Exception:
+                transports = ()
+            if not self._multi(k, transports):
+                eco_transports = []
+                if k == "miio_lan" and not origin_eco:
                     eco_transports = [
-                        t for _, t in self.rt._router_transports()
-                        if _kind(t.kind) == k and _is_ecosystem_transport(t)
+                        t for _, t in transports
+                        if kind_str(t.kind) == k and _is_ecosystem_transport(t)
                     ]
-                except Exception:
-                    eco_transports = []
-            for did in [d for d, rec in self.known.items() if k in rec["sources"] and d not in listed]:
-                if origin_eco:
-                    can_reach = getattr(origin, "can_reach", None)
-                    if callable(can_reach):
-                        try:
-                            if not can_reach(did):
+                for did in [d for d, rec in self.known.items() if k in rec["sources"] and d not in listed]:
+                    if origin_eco:
+                        can_reach = getattr(origin, "can_reach", None)
+                        if callable(can_reach):
+                            try:
+                                if not can_reach(did):
+                                    continue
+                            except Exception:
                                 continue
-                        except Exception:
+                        else:
                             continue
-                    else:
+                    elif eco_transports and any(
+                        callable(getattr(t, "can_reach", None)) and t.can_reach(did)
+                        for t in eco_transports
+                    ):
                         continue
-                elif eco_transports and any(
-                    callable(getattr(t, "can_reach", None)) and t.can_reach(did)
-                    for t in eco_transports
-                ):
-                    continue
-                rec = self.known[did]
-                rec["sources"].remove(k)
-                self._dirty = True
-                if not rec["sources"]:
-                    del self.known[did]
-                    if self.added.pop(did, None) is None and not self._seeding():
-                        self.removed[did] = rec
+                    rec = self.known[did]
+                    rec["sources"].remove(k)
+                    self._dirty = True
+                    if not rec["sources"]:
+                        del self.known[did]
+                        if self.added.pop(did, None) is None and not self._seeding():
+                            self.removed[did] = rec
         if self._dirty:
             self._schedule()
 
@@ -251,21 +261,20 @@ class DeviceNotices:
         except Exception:
             return False
 
-    def _multi(self, kind: str) -> bool:
+    def _multi(self, kind: str, transports: Any = None) -> bool:
         """True when several router paths share ``kind`` (their lists cannot be told apart)."""
-        try:
-            transports = self.rt._router_transports()
-        except Exception:
-            return False
-        if kind == "miio_lan":
-            kinds = [
-                _kind(t.kind)
-                for _, t in transports
-                if _kind(t.kind) == kind and not _is_ecosystem_transport(t)
-            ]
-        else:
-            kinds = [_kind(t.kind) for _, t in transports]
-        return kinds.count(kind) > 1
+        if transports is None:
+            try:
+                transports = self.rt._router_transports()
+            except Exception:
+                return False
+        count = 0
+        for _, t in transports:
+            if kind_str(t.kind) == kind and (kind != "miio_lan" or not _is_ecosystem_transport(t)):
+                count += 1
+                if count > 1:
+                    return True
+        return False
 
     def _schedule(self) -> None:
         if self._stopped:
@@ -297,10 +306,13 @@ class DeviceNotices:
             self._announce(added, removed)
         if self._dirty:
             self._dirty = False
-            try:
-                await self._get_store().async_save({"devices": self.known})
-            except Exception:
-                _LOG.debug("known-device list could not be saved")
+            sig = _known_sig(self.known)
+            if sig != self._persisted_sig:
+                try:
+                    await self._get_store().async_save({"devices": self.known})
+                    self._persisted_sig = sig
+                except Exception:
+                    _LOG.debug("known-device list could not be saved")
 
     def _announce(self, added: dict[str, dict[str, Any]], removed: dict[str, dict[str, Any]]) -> None:
         bus = getattr(self.hass, "bus", None)

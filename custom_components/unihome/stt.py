@@ -6,13 +6,26 @@ from collections.abc import AsyncIterable
 
 from homeassistant.components import stt
 
-from unihome.ai.speech import MAX_STT_BYTES, SUPPORTED_LANGUAGES as _SUPPORTED_LANGUAGES
+from unihome.ai.speech import MAX_STT_BYTES
 
-from .ai.entity_base import _UniHomeAiEntityMixin, make_setup_entry
+from .ai.entity_base import SUPPORTED_LANGUAGES, _UniHomeAiEntityMixin, make_setup_entry
 
 _LOG = logging.getLogger(__name__)
 
-SUPPORTED_LANGUAGES: list[str] = list(_SUPPORTED_LANGUAGES)
+_SUPPORTED_FORMATS: list[stt.AudioFormats] = [stt.AudioFormats.WAV, stt.AudioFormats.OGG]
+_SUPPORTED_CODECS: list[stt.AudioCodecs] = [stt.AudioCodecs.PCM, stt.AudioCodecs.OPUS]
+_SUPPORTED_BIT_RATES: list[stt.AudioBitRates] = [stt.AudioBitRates.BITRATE_16]
+_SUPPORTED_SAMPLE_RATES: list[stt.AudioSampleRates] = [
+    stt.AudioSampleRates.SAMPLERATE_8000,
+    stt.AudioSampleRates.SAMPLERATE_16000,
+    stt.AudioSampleRates.SAMPLERATE_22000,
+    stt.AudioSampleRates.SAMPLERATE_44100,
+    stt.AudioSampleRates.SAMPLERATE_48000,
+]
+_SUPPORTED_CHANNELS: list[stt.AudioChannels] = [
+    stt.AudioChannels.CHANNEL_MONO,
+    stt.AudioChannels.CHANNEL_STEREO,
+]
 
 
 class UniHomeSttEntity(_UniHomeAiEntityMixin, stt.SpeechToTextEntity):
@@ -27,29 +40,23 @@ class UniHomeSttEntity(_UniHomeAiEntityMixin, stt.SpeechToTextEntity):
 
     @property
     def supported_formats(self) -> list[stt.AudioFormats]:
-        return [stt.AudioFormats.WAV, stt.AudioFormats.OGG]
+        return _SUPPORTED_FORMATS
 
     @property
     def supported_codecs(self) -> list[stt.AudioCodecs]:
-        return [stt.AudioCodecs.PCM, stt.AudioCodecs.OPUS]
+        return _SUPPORTED_CODECS
 
     @property
     def supported_bit_rates(self) -> list[stt.AudioBitRates]:
-        return [stt.AudioBitRates.BITRATE_16]
+        return _SUPPORTED_BIT_RATES
 
     @property
     def supported_sample_rates(self) -> list[stt.AudioSampleRates]:
-        return [
-            stt.AudioSampleRates.SAMPLERATE_8000,
-            stt.AudioSampleRates.SAMPLERATE_16000,
-            stt.AudioSampleRates.SAMPLERATE_22000,
-            stt.AudioSampleRates.SAMPLERATE_44100,
-            stt.AudioSampleRates.SAMPLERATE_48000,
-        ]
+        return _SUPPORTED_SAMPLE_RATES
 
     @property
     def supported_channels(self) -> list[stt.AudioChannels]:
-        return [stt.AudioChannels.CHANNEL_MONO, stt.AudioChannels.CHANNEL_STEREO]
+        return _SUPPORTED_CHANNELS
 
     async def async_process_audio_stream(
         self,
@@ -77,7 +84,7 @@ class UniHomeSttEntity(_UniHomeAiEntityMixin, stt.SpeechToTextEntity):
             sr = int(getattr(getattr(metadata, "sample_rate", 16000), "value", getattr(metadata, "sample_rate", 16000)))
             ch = int(getattr(getattr(metadata, "channel", 1), "value", getattr(metadata, "channel", 1)))
             lang = getattr(metadata, "language", None)
-            text = await ai.transcribe_audio(bytes(buf), sample_rate=sr, channels=ch, language=lang)
+            text = await ai.transcribe_audio(buf, sample_rate=sr, channels=ch, language=lang)
         except Exception as e:
             _LOG.debug("UniHome STT request failed: %s", type(e).__name__)
             return stt.SpeechResult(None, stt.SpeechResultState.ERROR)

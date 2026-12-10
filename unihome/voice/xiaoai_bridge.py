@@ -59,6 +59,8 @@ ANSWER_FAILED = "抱歉，UniHome AI 暂时没有回应。"
 class BridgeSettingsError(ValueError):
     """A settings value is out of range; the message says which."""
 
+    __slots__ = ()
+
 
 @dataclass(frozen=True, slots=True)
 class BridgeSettings:
@@ -266,7 +268,13 @@ class XiaoAiBridge:
     async def _nap(self, seconds: float) -> None:
         """Sleep, but wake early on a settings change."""
         self._wake.clear()
-        sleeper = asyncio.ensure_future(self._sleep(max(0.0, seconds)))
+        delay = max(0.0, seconds)
+        if self._sleep is asyncio.sleep:
+            with contextlib.suppress(TimeoutError):
+                async with asyncio.timeout(delay):
+                    await self._wake.wait()
+            return
+        sleeper = asyncio.ensure_future(self._sleep(delay))
         waker = asyncio.ensure_future(self._wake.wait())
         try:
             await asyncio.wait({sleeper, waker}, return_when=asyncio.FIRST_COMPLETED)

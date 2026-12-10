@@ -5,7 +5,6 @@ prompts, TTS text, and audio bytes are never logged or persisted.
 """
 from __future__ import annotations
 
-import asyncio
 import io
 import json
 import wave
@@ -15,14 +14,11 @@ from typing import Any, TypeVar
 
 from .catalog import clean_text
 from .client import (
-    AiAuthError,
     AiConfigError,
-    AiError,
-    AiHttpError,
-    AiRateLimited,
     AiReplyError,
-    AiTimeout,
     normalize_base_url,
+    ollama_root,
+    request_bytes,
     strip_emoji,
     strip_thinking,
 )
@@ -42,6 +38,8 @@ SUPPORTED_LANGUAGES: tuple[str, ...] = (
 
 class SpeechError(ValueError):
     """Bad STT, TTS, or AI Task settings."""
+
+    __slots__ = ()
 
 
 def _opt_url(v: Any, strict: bool, what: str) -> str:
@@ -99,6 +97,7 @@ _T = TypeVar("_T")
 class _SpeechConfigMixin:
     """Shared serialization and secret masking for speech/task dataclasses."""
 
+    __slots__ = ()
     _secret_pairs: tuple[tuple[str, str], ...] = (("api_key", "key_set"),)
 
     def to_store(self) -> dict[str, Any]:
@@ -238,25 +237,29 @@ def parse_task(raw: Any, *, strict: bool = False, prev_key: str = "", prev_image
 
 
 def pcm_to_wav(
-    data: bytes,
+    data: bytes | bytearray | memoryview,
     *,
     sample_rate: int = 16000,
     channels: int = 1,
     sample_width: int = 2,
 ) -> tuple[bytes, str, str]:
     """Return ``(payload, filename, content_type)``, wrapping raw PCM in WAV when needed."""
-    if len(data) > MAX_STT_BYTES:
+    mv = memoryview(data)
+    if mv.format != "B":
+        mv = mv.cast("B")
+    if mv.nbytes > MAX_STT_BYTES:
         raise AiReplyError("audio payload exceeds limit")
-    if data[:4] == b"RIFF" and len(data) >= 12 and data[8:12] == b"WAVE":
-        return data, "audio.wav", "audio/wav"
-    if data[:4] == b"OggS":
-        return data, "audio.ogg", "audio/ogg"
+    head = mv[:4]
+    if head == b"RIFF" and mv.nbytes >= 12 and mv[8:12] == b"WAVE":
+        return data if isinstance(data, bytes) else bytes(mv), "audio.wav", "audio/wav"
+    if head == b"OggS":
+        return data if isinstance(data, bytes) else bytes(mv), "audio.ogg", "audio/ogg"
     buf = io.BytesIO()
     with wave.open(buf, "wb") as wf:
         wf.setnchannels(max(1, min(2, int(channels))))
         wf.setsampwidth(max(1, min(4, int(sample_width))))
         wf.setframerate(max(8000, min(48000, int(sample_rate))))
-        wf.writeframes(data)
+        wf.writeframes(mv)
     return buf.getvalue(), "audio.wav", "audio/wav"
 
 
@@ -264,57 +267,9 @@ def _openai_speech_base(base_url: str, fallback: str = "") -> str:
     raw = base_url or fallback
     norm = normalize_base_url(raw)
     if resolve_protocol("auto", norm) == "ollama":
-        u = norm.rstrip("/")
-        if u.endswith(("/api/chat", "/api/tags")):
-            u = u[: u.rfind("/api")]
-        elif u.endswith("/api"):
-            u = u[:-4]
-        return f"{u}/v1" if not u.endswith("/v1") else u
+        u = ollama_root(norm)
+        return f"{u}/v1"
     return norm
-
-
-def _check_status(status: int) -> None:
-    if status in (401, 403):
-        raise AiAuthError(status, "AI service refused the API key")
-    if status == 429:
-        raise AiRateLimited(status, "AI service is rate limiting")
-    if status >= 400:
-        raise AiHttpError(status)
-
-
-async def _post_speech(
-    session: Any,
-    url: str,
-    *,
-    timeout: float,
-    headers: dict[str, str],
-    max_bytes: int,
-    service_name: str,
-    **request_kw: Any,
-) -> bytes:
-    """POST to an OpenAI-compatible speech endpoint with timeout, status, and cap checks."""
-    import aiohttp
-
-    try:
-        async with asyncio.timeout(timeout):
-            async with session.request(
-                "POST",
-                url,
-                headers=headers,
-                allow_redirects=False,
-                timeout=aiohttp.ClientTimeout(total=timeout),
-                **request_kw,
-            ) as resp:
-                raw = await resp.content.read(max_bytes + 1)
-                status = resp.status
-    except TimeoutError:
-        raise AiTimeout(f"{service_name} service did not answer in time") from None
-    except aiohttp.ClientError as e:
-        raise AiError(f"cannot reach {service_name} service: {type(e).__name__}") from None
-    _check_status(status)
-    if len(raw) > max_bytes:
-        raise AiReplyError(f"{service_name} reply is too big")
-    return raw
 
 
 class SttClient:
@@ -346,7 +301,7 @@ class SttClient:
 
     async def transcribe(
         self,
-        audio: bytes,
+        audio: bytes | bytearray | memoryview,
         *,
         sample_rate: int = 16000,
         channels: int = 1,
@@ -355,7 +310,7 @@ class SttClient:
     ) -> str:
         import aiohttp
 
-        if not audio:
+        if not audio or len(audio) == 0:
             raise AiConfigError("empty audio stream")
         payload, filename, content_type = pcm_to_wav(
             audio, sample_rate=sample_rate, channels=channels, sample_width=sample_width
@@ -371,8 +326,9 @@ class SttClient:
         form.add_field("response_format", "json")
         headers = {"Authorization": f"Bearer {self._key}"} if self._key else {}
         url = f"{self.base_url}/audio/transcriptions"
-        raw = await _post_speech(
+        raw, _ctype = await request_bytes(
             self._session,
+            "POST",
             url,
             timeout=self.timeout,
             headers=headers,
@@ -456,8 +412,9 @@ class TtsClient:
         if self._key:
             headers["Authorization"] = f"Bearer {self._key}"
         url = f"{self.base_url}/audio/speech"
-        raw = await _post_speech(
+        raw, _ctype = await request_bytes(
             self._session,
+            "POST",
             url,
             timeout=self.timeout,
             headers=headers,

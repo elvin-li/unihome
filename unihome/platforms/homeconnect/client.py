@@ -5,6 +5,7 @@ import asyncio
 import contextlib
 import logging
 import os
+import re
 import socket
 import time
 from collections.abc import Awaitable, Callable, Mapping
@@ -28,6 +29,11 @@ from .protocol import (
 )
 
 _LOG = logging.getLogger(__name__)
+_SSL_REPR_RE = re.compile(r"\s*ssl:<ssl\.SSLContext[^>]*>")
+
+
+def _clean_conn_exc(exc: BaseException) -> str:
+    return _SSL_REPR_RE.sub("", str(exc)).strip()
 
 
 @dataclass(slots=True)
@@ -215,6 +221,7 @@ class HomeConnectLanClient:
                 self._ws = await self._ws_connect(url, ssl=ssl_ctx, autoping=False)
             else:
                 self._session = aiohttp.ClientSession(
+                    connector=aiohttp.TCPConnector(resolver=aiohttp.ThreadedResolver()),
                     timeout=aiohttp.ClientTimeout(total=None, sock_connect=self.config.timeout, sock_read=None),
                 )
                 try:
@@ -224,10 +231,10 @@ class HomeConnectLanClient:
                     )
                 except aiohttp.ClientConnectorSSLError as exc:
                     await self.close()
-                    raise HomeConnectAuthError(f"TLS-PSK auth failed on {self.config.host}: {exc}") from exc
+                    raise HomeConnectAuthError(f"TLS-PSK auth failed on {self.config.host}: {_clean_conn_exc(exc)}") from exc
                 except Exception as exc:
                     await self.close()
-                    raise ConnectionError(f"connect failed to {url}: {exc}") from exc
+                    raise ConnectionError(f"connect failed to {url}: {_clean_conn_exc(exc)}") from exc
                 with contextlib.suppress(Exception):
                     sock = self._ws._response.connection.transport.get_extra_info("socket")
                     if sock is not None:
@@ -331,7 +338,7 @@ class HomeConnectLanClient:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            _LOG.debug("Home Connect receive loop ended (%s): %s", self.config.host, exc)
+            _LOG.debug("Home Connect receive loop ended (%s): %s", self.config.host, _clean_conn_exc(exc))
         finally:
             pw = self._pong_waiter
             self._pong_waiter = None

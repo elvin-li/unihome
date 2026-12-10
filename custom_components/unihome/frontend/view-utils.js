@@ -884,3 +884,15 @@ export async function startHaWebRtc(panel, entityId, videoElOrGetter, onState, k
     stopHaWebRtc(key);
   }
 }
+
+export const NO_AUTO = 'autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false"';
+
+export function fmtFloat(v) {
+  if (typeof v !== "number" || !Number.isFinite(v) || Number.isInteger(v)) return v;
+  const r = Math.round(v * 1000) / 1000;
+  return Math.abs(v - r) < 1e-6 ? r : Number(v.toFixed(2));
+}
+
+export function dotPill(txt, cls = "") {
+  return `<span class="pill ${cls}"><span class="dot" aria-hidden="true"></span>${txt}</span>`;
+}

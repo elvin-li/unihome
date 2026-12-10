@@ -44,8 +44,8 @@ class YeelightTransport(BaseLanPlatformTransport):
             poll_interval=first.poll_interval if first is not None else 6.0,
             clock=clock,
         )
-        self._converter = C.YeelightConverter()
-        self._register_spec(C.URN, C.SPEC_DOC, C.MODEL)
+        self._converter = C.CONVERTER
+        self._register_spec(C.URN, C.get_spec_doc, C.MODEL)
         for cfg in cfg_list:
             did = C.make_did(cfg.mac or cfg.device_id or cfg.host)
             info = C.device_info(
@@ -56,38 +56,26 @@ class YeelightTransport(BaseLanPlatformTransport):
                 model=cfg.model,
                 name=cfg.name,
             )
-            dev_ref: dict[str, ManagedLanDevice] = {}
-
-            def _on_props(
-                params: Mapping[str, Any],
-                _ref: dict[str, ManagedLanDevice] = dev_ref,
-            ) -> None:
-                mdev = _ref.get("dev")
-                if mdev is None:
-                    return
-                pvs, _ = self._converter.decode(params, device=mdev.info)
-                if pvs:
-                    self._apply_reported(
-                        mdev, {(pv.key.siid, pv.key.piid): pv.value for pv in pvs}
-                    )
-
-            def _on_disconnect(_ref: dict[str, ManagedLanDevice] = dev_ref) -> None:
-                mdev = _ref.get("dev")
-                if mdev is not None and self._started:
-                    self._set_online(mdev, False)
-
             client = YeelightLanClient(
                 cfg,
-                on_props=_on_props,
-                on_disconnect=_on_disconnect,
+                on_props=lambda params, _did=did: self._on_client_props(_did, params),
+                on_disconnect=lambda _did=did: self._on_client_disconnect(_did),
                 open_connection=open_connection,
             )
-            mdev = self._register_device(info, meta={"client": client, "config": cfg})
-            dev_ref["dev"] = mdev
+            self._register_device(info, meta={"client": client, "config": cfg})
 
-    async def start(self) -> None:
-        self._register_spec(C.URN, C.SPEC_DOC, C.MODEL)
-        await super().start()
+    def _on_client_props(self, did: str, params: Mapping[str, Any]) -> None:
+        mdev = self._devices.get(did)
+        if mdev is None:
+            return
+        reported = self._converter.decode_map(params, device=mdev.info)
+        if reported:
+            self._apply_reported(mdev, reported)
+
+    def _on_client_disconnect(self, did: str) -> None:
+        mdev = self._devices.get(did)
+        if mdev is not None and self._started:
+            self._set_online(mdev, False)
 
     async def stop(self) -> None:
         await super().stop()
@@ -108,8 +96,7 @@ class YeelightTransport(BaseLanPlatformTransport):
         if raw_name and not cfg.name:
             dev.info.name = raw_name
 
-        pvs, _ = self._converter.decode(props, device=dev.info)
-        reported = {(pv.key.siid, pv.key.piid): pv.value for pv in pvs}
+        reported = self._converter.decode_map(props, device=dev.info)
         self._apply_reported(dev, reported)
 
     async def _write_props(

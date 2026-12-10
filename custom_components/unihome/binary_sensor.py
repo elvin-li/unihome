@@ -5,12 +5,12 @@ import asyncio
 from typing import Any
 
 from homeassistant.components.binary_sensor import BinarySensorDeviceClass, BinarySensorEntity
-from homeassistant.const import STATE_ON
+from homeassistant.const import STATE_ON, EntityCategory
 from homeassistant.core import callback
 from homeassistant.helpers.restore_state import RestoreEntity
 
 from ._platform_helpers import make_platform_setup
-from .entity import UniHomeEntity, coerce_device_class, role_ref
+from .entity import UniHomeEntity, binary_invert_flag, coerce_device_class, role_ref
 
 DEFAULT_LUMI_MOTION_TIMEOUT_S = 90.0
 
@@ -35,7 +35,6 @@ def _motion_timeout_for(info: Any, dc: str | None) -> float | None:
 
 class UniHomeBinarySensor(UniHomeEntity, RestoreEntity, BinarySensorEntity):
     __slots__ = (
-        "_attr_device_class",
         "_clear_handle",
         "_invert",
         "_motion_active",
@@ -51,8 +50,7 @@ class UniHomeBinarySensor(UniHomeEntity, RestoreEntity, BinarySensorEntity):
         dc = desc.device_class
         self._attr_device_class = coerce_device_class(BinarySensorDeviceClass, dc)
         # MIoT contact-state is true while the contact is closed; HA "door" is on = open.
-        base_inv = bool(self.desc_opts.get("invert", dc == "door"))
-        self._invert = (not base_inv) if self.desc_opts.get("reverse_state") else base_inv
+        self._invert = binary_invert_flag(desc)
         self._motion_timeout = _motion_timeout_for(info, dc)
 
     def _cancel_motion_timer(self) -> None:
@@ -155,13 +153,11 @@ class UniHomeBinarySensor(UniHomeEntity, RestoreEntity, BinarySensorEntity):
 class UniHomeGatewayConnectivity(UniHomeEntity, BinarySensorEntity):
     """Diagnostic binary sensor exposing the live ``gateway_root`` local MQTT connection state."""
 
-    __slots__ = ("_attr_device_class", "_attr_entity_category", "_attr_icon")
+    __slots__ = ()
     _unrecorded_attributes = frozenset({"host", "port", "model"})
 
     def __init__(self, rt, info, desc, use_device_name=False) -> None:
         super().__init__(rt, info, desc, False)
-        from homeassistant.const import EntityCategory
-
         self._attr_device_class = coerce_device_class(BinarySensorDeviceClass, desc.device_class or "connectivity")
         self._attr_entity_category = EntityCategory.DIAGNOSTIC
         self._attr_icon = "mdi:lan-connect"

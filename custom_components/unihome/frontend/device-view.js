@@ -1,5 +1,5 @@
 // Lazy-loaded device control and settings dialog view.
-import { COMMON_STATE_ZH, copyText, ensureStyle, esc as _esc, fmtEventTime, fmtIsoFinishTime, fmtLocalFullTime, fmtMs, fmtOptionLabel, fmtStep, fmtUnit, haFormatState, hasValState, isIsoTimestamp, isZhLang, lazyDraft, openMoreInfo, opt, pickLocale, rangeSlider, setHaWebRtcMuted, sliderPct, startHaWebRtc, stopAllHaWebRtc, stopHaWebRtc, syncHaWebRtcVideo } from "./view-utils.js";
+import { COMMON_STATE_ZH, copyText, ensureStyle, esc as _esc, fmtEventTime, fmtFloat, fmtIsoFinishTime, fmtLocalFullTime, fmtMs, fmtOptionLabel, fmtStep, fmtUnit, haFormatState, hasValState, isIsoTimestamp, isZhLang, lazyDraft, openMoreInfo, opt, pickLocale, rangeSlider, setHaWebRtcMuted, sliderPct, startHaWebRtc, stopAllHaWebRtc, stopHaWebRtc, syncHaWebRtcVideo } from "./view-utils.js";
 
 export { fmtUnit };
 
@@ -1428,8 +1428,8 @@ function renderHero(dev, prim, st, sensEnts, panel, s, esc, icon, lang, ctlEnts 
     const hasT = a.temperature != null && !isNaN(Number(a.temperature));
     const tv = hasT ? Number(a.temperature) : minT;
     const tvTxt = fmtStep(tv, step);
-    const stepDown = Number(Math.max(minT, tv - step).toFixed(1));
-    const stepUp = Number(Math.min(maxT, tv + step).toFixed(1));
+    const stepDown = fmtFloat(Math.max(minT, tv - step));
+    const stepUp = fmtFloat(Math.min(maxT, tv + step));
     const pct = hasT ? sliderPct(tv, minT, maxT) : 0;
     const stLow = String(st.state || "").toLowerCase();
     const climOrb = stLow === "heat" ? "#f97316" : stLow === "dry" ? "#38bdf8" : stLow === "fan_only" ? "#14b8a6" : "var(--dlg-acc)";
@@ -1491,8 +1491,8 @@ function renderHero(dev, prim, st, sensEnts, panel, s, esc, icon, lang, ctlEnts 
     const hasTarget = a.temperature != null && !isNaN(Number(a.temperature));
     const tv = hasTarget ? Number(a.temperature) : minT;
     const tvTxt = fmtStep(tv, step);
-    const stepDown = Number(Math.max(minT, tv - step).toFixed(1));
-    const stepUp = Number(Math.min(maxT, tv + step).toFixed(1));
+    const stepDown = fmtFloat(Math.max(minT, tv - step));
+    const stepUp = fmtFloat(Math.min(maxT, tv + step));
     const pct = hasTarget ? sliderPct(tv, minT, maxT) : 0;
     const curT = a.current_temperature != null && !isNaN(Number(a.current_temperature))
       ? fmtState(a.current_temperature, isZh) : null;

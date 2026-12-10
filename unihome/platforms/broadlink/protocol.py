@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import datetime as dt
 import enum
-import json
+import functools
 import socket
 import struct
 import time
@@ -21,6 +21,7 @@ from typing import Any
 
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
+from unihome.net.jsonwire import dumps_bytes, loads_object
 from unihome.platforms._lan_common import crc16_ansi, norm_mac_colon, norm_mac_compact
 
 BROADLINK_PORT = 80
@@ -82,6 +83,22 @@ _AUX_HDR_STRUCT = struct.Struct("<HHHHH")
 _SP4_HDR_STRUCT = struct.Struct("<HHHBBI")
 _SP4B_HDR_STRUCT = struct.Struct("<HHHHBBI")
 _U32_LE = struct.Struct("<I")
+_U16_LE = struct.Struct("<H")
+_DT_STRUCT = struct.Struct("<iH6B")
+_PKT_META_STRUCT = struct.Struct("<HHH6sIH")
+_PKT_UNPACK_STRUCT = struct.Struct("<HhHHH6sI")
+
+_DEVTYPE_KIND: dict[int, str] = {
+    **{dt: "hvac" for dt in HVAC_DEVTYPES},
+    **{dt: "sp2s" for dt in SP2S_DEVTYPES},
+    **{dt: "sp2" for dt in SP2_DEVTYPES},
+    **{dt: "sp3s" for dt in SP3S_DEVTYPES},
+    **{dt: "sp3" for dt in SP3_DEVTYPES},
+    **{dt: "sp4b" for dt in SP4B_DEVTYPES},
+    **{dt: "sp4" for dt in SP4_DEVTYPES},
+    **{dt: "mp1s" for dt in MP1S_DEVTYPES},
+    **{dt: "mp1" for dt in MP1_DEVTYPES},
+}
 
 
 class BroadlinkProtocolError(ValueError):
@@ -106,26 +123,7 @@ def parse_mac_bytes(mac: bytes | bytearray | str) -> bytes:
 
 def devtype_kind(devtype: int) -> str:
     """Classify a 16-bit Broadlink devtype code into a device family string."""
-    dt_id = int(devtype) & 0xFFFF
-    if dt_id in HVAC_DEVTYPES:
-        return "hvac"
-    if dt_id in SP2S_DEVTYPES:
-        return "sp2s"
-    if dt_id in SP2_DEVTYPES:
-        return "sp2"
-    if dt_id in SP3S_DEVTYPES:
-        return "sp3s"
-    if dt_id in SP3_DEVTYPES:
-        return "sp3"
-    if dt_id in SP4B_DEVTYPES:
-        return "sp4b"
-    if dt_id in SP4_DEVTYPES:
-        return "sp4"
-    if dt_id in MP1S_DEVTYPES:
-        return "mp1s"
-    if dt_id in MP1_DEVTYPES:
-        return "mp1"
-    return "unknown"
+    return _DEVTYPE_KIND.get(int(devtype) & 0xFFFF, "unknown")
 
 
 def is_hvac_devtype(devtype: int) -> bool:
@@ -143,17 +141,24 @@ def plug_has_energy(devtype: int) -> bool:
     return devtype_kind(devtype) in ("sp2s", "sp3s", "sp4b", "mp1s")
 
 
+@functools.lru_cache(maxsize=16)
+def _aes_cbc_cipher(key: bytes, iv: bytes) -> Cipher[modes.CBC]:
+    return Cipher(algorithms.AES(key), modes.CBC(iv))
+
+
 def aes_encrypt(
     payload: bytes,
     key: bytes = INIT_KEY,
     iv: bytes = INIT_IV,
 ) -> bytes:
     """Zero-pad *payload* to a 16-byte boundary and encrypt with AES-128-CBC."""
-    if len(key) != 16 or len(iv) != 16:
+    key_b = key if type(key) is bytes else bytes(key)
+    iv_b = iv if type(iv) is bytes else bytes(iv)
+    if len(key_b) != 16 or len(iv_b) != 16:
         raise BroadlinkProtocolError("AES key and IV must each be 16 bytes")
-    padding = (16 - len(payload)) % 16
-    padded = bytes(payload) + bytes(padding)
-    encryptor = Cipher(algorithms.AES(bytes(key)), modes.CBC(bytes(iv))).encryptor()
+    padding = (-len(payload)) & 0x0F
+    padded = (payload if type(payload) is bytes else bytes(payload)) if not padding else bytes(payload) + bytes(padding)
+    encryptor = _aes_cbc_cipher(key_b, iv_b).encryptor()
     return encryptor.update(padded) + encryptor.finalize()
 
 
@@ -163,14 +168,16 @@ def aes_decrypt(
     iv: bytes = INIT_IV,
 ) -> bytes:
     """Decrypt AES-128-CBC *ciphertext* (must be a non-empty multiple of 16 bytes)."""
-    if len(key) != 16 or len(iv) != 16:
+    key_b = key if type(key) is bytes else bytes(key)
+    iv_b = iv if type(iv) is bytes else bytes(iv)
+    if len(key_b) != 16 or len(iv_b) != 16:
         raise BroadlinkProtocolError("AES key and IV must each be 16 bytes")
     if not ciphertext or (len(ciphertext) % 16) != 0:
         raise BroadlinkProtocolError(
             f"AES ciphertext must be a non-empty multiple of 16 bytes, got {len(ciphertext)}"
         )
-    decryptor = Cipher(algorithms.AES(bytes(key)), modes.CBC(bytes(iv))).decryptor()
-    return decryptor.update(bytes(ciphertext)) + decryptor.finalize()
+    decryptor = _aes_cbc_cipher(key_b, iv_b).decryptor()
+    return decryptor.update(ciphertext if type(ciphertext) is bytes else bytes(ciphertext)) + decryptor.finalize()
 
 
 # ------------------------------------------------------------------ discovery
@@ -183,16 +190,16 @@ def pack_datetime(now: dt.datetime | None = None) -> bytes:
         now = dt.datetime.now(tz_info)
     offset = now.utcoffset()
     utcoffset = int(offset.total_seconds() / 3600) if offset is not None else 0
-    data = bytearray(12)
-    data[0x00:0x04] = utcoffset.to_bytes(4, "little", signed=True)
-    data[0x04:0x06] = now.year.to_bytes(2, "little")
-    data[0x06] = now.minute
-    data[0x07] = now.hour
-    data[0x08] = now.year % 100
-    data[0x09] = now.isoweekday()
-    data[0x0A] = now.day
-    data[0x0B] = now.month
-    return bytes(data)
+    return _DT_STRUCT.pack(
+        utcoffset,
+        now.year,
+        now.minute,
+        now.hour,
+        now.year % 100,
+        now.isoweekday(),
+        now.day,
+        now.month,
+    )
 
 
 def build_hello_packet(
@@ -208,10 +215,10 @@ def build_hello_packet(
     packet = bytearray(0x30)
     packet[0x08:0x14] = pack_datetime(now)
     packet[0x18:0x1C] = ip_bytes[::-1]
-    packet[0x1C:0x1E] = (int(local_port) & 0xFFFF).to_bytes(2, "little")
+    _U16_LE.pack_into(packet, 0x1C, int(local_port) & 0xFFFF)
     packet[0x26] = 6
     checksum = sum(packet, 0xBEAF) & 0xFFFF
-    packet[0x20:0x22] = checksum.to_bytes(2, "little")
+    _U16_LE.pack_into(packet, 0x20, checksum)
     return bytes(packet)
 
 
@@ -288,22 +295,23 @@ def pack_packet(
 ) -> bytes:
     """Pack and AES-128-CBC encrypt a ``0x5aa5aa555aa5aa55`` Broadlink UDP packet."""
     mac_bytes = parse_mac_bytes(mac)
-    packet = bytearray(0x38)
-    packet[0x00:0x08] = PACKET_MAGIC
-    packet[0x24:0x26] = (int(devtype) & 0xFFFF).to_bytes(2, "little")
-    packet[0x26:0x28] = (int(packet_type) & 0xFFFF).to_bytes(2, "little")
-    packet[0x28:0x2A] = (int(count) & 0xFFFF).to_bytes(2, "little")
-    packet[0x2A:0x30] = mac_bytes[::-1]
-    packet[0x30:0x34] = (int(device_id) & 0xFFFFFFFF).to_bytes(4, "little")
-
     p_checksum = sum(payload, 0xBEAF) & 0xFFFF
-    packet[0x34:0x36] = p_checksum.to_bytes(2, "little")
-
     encrypted = aes_encrypt(payload, key=key, iv=iv)
-    packet.extend(encrypted)
-
+    packet = bytearray(0x38 + len(encrypted))
+    packet[0x00:0x08] = PACKET_MAGIC
+    _PKT_META_STRUCT.pack_into(
+        packet,
+        0x24,
+        int(devtype) & 0xFFFF,
+        int(packet_type) & 0xFFFF,
+        int(count) & 0xFFFF,
+        mac_bytes[::-1],
+        int(device_id) & 0xFFFFFFFF,
+        p_checksum,
+    )
+    packet[0x38:] = encrypted
     checksum = sum(packet, 0xBEAF) & 0xFFFF
-    packet[0x20:0x22] = checksum.to_bytes(2, "little")
+    _U16_LE.pack_into(packet, 0x20, checksum)
     return bytes(packet)
 
 
@@ -315,28 +323,24 @@ def unpack_packet(
     check_error: bool = True,
 ) -> BroadlinkPacket:
     """Validate checksums, check error header, and decrypt a Broadlink response."""
-    if len(resp) < 0x30:
+    if len(resp) < 0x34:
         raise BroadlinkProtocolError(f"packet too short: {len(resp)} bytes")
     if resp[0x00:0x08] != PACKET_MAGIC:
         raise BroadlinkProtocolError("bad Broadlink packet magic")
 
-    nom_checksum = int.from_bytes(resp[0x20:0x22], "little")
-    real_checksum = (sum(resp, 0xBEAF) - sum(resp[0x20:0x22])) & 0xFFFF
+    nom_checksum, err, devtype, packet_type, count, mac_rev, device_id = _PKT_UNPACK_STRUCT.unpack_from(
+        resp, 0x20
+    )
+    real_checksum = (sum(resp, 0xBEAF) - resp[0x20] - resp[0x21]) & 0xFFFF
     if nom_checksum != real_checksum:
         raise BroadlinkProtocolError(
             f"packet checksum mismatch: expected {nom_checksum:#06x}, got {real_checksum:#06x}"
         )
 
-    err = int.from_bytes(resp[0x22:0x24], "little", signed=True)
     if check_error and err != 0:
         raise BroadlinkProtocolError(f"Broadlink device error {err}")
 
-    devtype = int.from_bytes(resp[0x24:0x26], "little")
-    packet_type = int.from_bytes(resp[0x26:0x28], "little")
-    count = int.from_bytes(resp[0x28:0x2A], "little")
-    mac = bytes(resp[0x2A:0x30][::-1])
-    device_id = int.from_bytes(resp[0x30:0x34], "little")
-
+    mac = mac_rev[::-1]
     enc_body = resp[0x38:] if len(resp) > 0x38 else b""
     if enc_body and key is not None:
         payload = aes_decrypt(enc_body, key=key, iv=iv)
@@ -381,7 +385,7 @@ def parse_auth_payload(payload: bytes) -> AuthSession:
     if len(payload) < 0x14:
         raise BroadlinkProtocolError(f"auth payload too short: {len(payload)} bytes")
     return AuthSession(
-        device_id=int.from_bytes(payload[0x00:0x04], "little"),
+        device_id=_U32_LE.unpack_from(payload, 0x00)[0],
         session_key=bytes(payload[0x04:0x14]),
     )
 
@@ -454,12 +458,13 @@ class AuxAcInfo:
 
 def pack_aux_frame(data: bytes, *, subtype: int = AUX_REQ_SUBTYPE) -> bytes:
     """Wrap *data* inside the ``0x00BB`` length + CRC-16 (``0x9BE4``) HVAC frame."""
-    p_len = 10 + len(data)
-    packet = bytearray(10)
-    _AUX_HDR_STRUCT.pack_into(packet, 0, p_len, AUX_FRAME_MAGIC, subtype, 0, len(data))
-    packet.extend(data)
-    crc = crc16_ansi(packet[0x02:], polynomial=CRC_POLY_AUX)
-    packet.extend(crc.to_bytes(2, "little"))
+    d_len = len(data)
+    p_len = 10 + d_len
+    packet = bytearray(p_len + 2)
+    _AUX_HDR_STRUCT.pack_into(packet, 0, p_len, AUX_FRAME_MAGIC, subtype, 0, d_len)
+    packet[10:p_len] = data
+    crc = crc16_ansi(memoryview(packet)[0x02:p_len], polynomial=CRC_POLY_AUX)
+    _U16_LE.pack_into(packet, p_len, crc)
     return bytes(packet)
 
 
@@ -467,19 +472,17 @@ def unpack_aux_frame(payload: bytes) -> bytes:
     """Verify CRC-16 (``0x9BE4``) on an ``0x00BB`` HVAC frame and return its data slice."""
     if len(payload) < 12:
         raise BroadlinkProtocolError(f"AUX HVAC frame too short: {len(payload)} bytes")
-    p_len = int.from_bytes(payload[0x00:0x02], "little")
+    p_len, magic, _subtype, _unk, d_len = _AUX_HDR_STRUCT.unpack_from(payload, 0x00)
     if p_len < 10 or p_len + 2 > len(payload):
         raise BroadlinkProtocolError(f"AUX HVAC frame length out of bounds: {p_len}")
-    magic = int.from_bytes(payload[0x02:0x04], "little")
     if magic != AUX_FRAME_MAGIC:
         raise BroadlinkProtocolError(f"bad AUX HVAC magic: {magic:#06x}")
-    nom_crc = int.from_bytes(payload[p_len : p_len + 2], "little")
-    real_crc = crc16_ansi(payload[0x02:p_len], polynomial=CRC_POLY_AUX)
+    nom_crc = _U16_LE.unpack_from(payload, p_len)[0]
+    real_crc = crc16_ansi(memoryview(payload)[0x02:p_len], polynomial=CRC_POLY_AUX)
     if nom_crc != real_crc:
         raise BroadlinkProtocolError(
             f"AUX CRC-16 mismatch: expected {nom_crc:#06x}, got {real_crc:#06x}"
         )
-    d_len = int.from_bytes(payload[0x08:0x0A], "little")
     if 0x0A + d_len > p_len:
         raise BroadlinkProtocolError(f"AUX inner data length {d_len} exceeds frame {p_len}")
     return bytes(payload[0x0A : 0x0A + d_len])
@@ -491,14 +494,18 @@ def build_aux_command(command: int, data: bytes = b"") -> bytes:
     return pack_aux_frame(prefix + data)
 
 
+_AUX_GET_STATE_PAYLOAD = build_aux_command(AUX_CMD_GET_STATE)
+_AUX_GET_AC_INFO_PAYLOAD = build_aux_command(AUX_CMD_GET_AC_INFO)
+
+
 def build_aux_get_state() -> bytes:
     """Build the ``cmd=1`` AUX HVAC query payload."""
-    return build_aux_command(AUX_CMD_GET_STATE)
+    return _AUX_GET_STATE_PAYLOAD
 
 
 def build_aux_get_ac_info() -> bytes:
     """Build the ``cmd=2`` AUX HVAC ambient-info query payload."""
-    return build_aux_command(AUX_CMD_GET_AC_INFO)
+    return _AUX_GET_AC_INFO_PAYLOAD
 
 
 def encode_aux_state_bytes(state: AuxHvacState) -> bytes:
@@ -624,21 +631,22 @@ class PlugState:
 
 
 def _build_sp4_packet(flag: int, state: Mapping[str, Any], *, type_b: bool) -> bytes:
-    data = json.dumps(dict(state), separators=(",", ":")).encode("utf-8")
+    data = dumps_bytes(state if isinstance(state, dict) else dict(state))
+    d_len = len(data)
     if type_b:
-        packet = bytearray(14)
+        packet = bytearray(14 + d_len)
         _SP4B_HDR_STRUCT.pack_into(
-            packet, 0, 12 + len(data), 0xA5A5, 0x5A5A, 0x0000, flag, 0x0B, len(data)
+            packet, 0, 12 + d_len, 0xA5A5, 0x5A5A, 0x0000, flag, 0x0B, d_len
         )
-        packet.extend(data)
-        checksum = sum(packet[0x02:], 0xBEAF) & 0xFFFF
-        packet[0x06:0x08] = checksum.to_bytes(2, "little")
+        packet[14:] = data
+        checksum = sum(memoryview(packet)[0x02:], 0xBEAF) & 0xFFFF
+        _U16_LE.pack_into(packet, 0x06, checksum)
         return bytes(packet)
-    packet = bytearray(12)
-    _SP4_HDR_STRUCT.pack_into(packet, 0, 0xA5A5, 0x5A5A, 0x0000, flag, 0x0B, len(data))
-    packet.extend(data)
+    packet = bytearray(12 + d_len)
+    _SP4_HDR_STRUCT.pack_into(packet, 0, 0xA5A5, 0x5A5A, 0x0000, flag, 0x0B, d_len)
+    packet[12:] = data
     checksum = sum(packet, 0xBEAF) & 0xFFFF
-    packet[0x04:0x06] = checksum.to_bytes(2, "little")
+    _U16_LE.pack_into(packet, 0x04, checksum)
     return bytes(packet)
 
 
@@ -650,12 +658,9 @@ def _parse_sp4_payload(payload: bytes, *, type_b: bool) -> dict[str, Any]:
     js_len = _U32_LE.unpack_from(payload, len_offset)[0]
     if json_offset + js_len > len(payload):
         raise BroadlinkProtocolError(f"SP4 JSON length {js_len} exceeds payload {len(payload)}")
-    try:
-        obj = json.loads(payload[json_offset : json_offset + js_len].decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise BroadlinkProtocolError(f"invalid SP4 JSON payload: {exc}") from exc
-    if not isinstance(obj, dict):
-        raise BroadlinkProtocolError("SP4 JSON payload must be an object")
+    obj = loads_object(payload[json_offset : json_offset + js_len], None, lossy=False)
+    if obj is None:
+        raise BroadlinkProtocolError("invalid SP4 JSON payload")
     if type_b:
         for attr in ("current", "volt", "power", "totalconsum", "overload"):
             val = obj.pop(attr, -1)
@@ -782,7 +787,7 @@ def parse_plug_energy_response(devtype: int, payload: bytes) -> float:
     if kind == "sp2s":
         if len(payload) < 7:
             raise BroadlinkProtocolError(f"SP2S energy payload too short: {len(payload)} bytes")
-        return int.from_bytes(payload[0x04:0x07], "little") / 1000.0
+        return (payload[0x04] | (payload[0x05] << 8) | (payload[0x06] << 16)) / 1000.0
     if kind == "sp3s":
         if len(payload) < 8:
             raise BroadlinkProtocolError(f"SP3S energy payload too short: {len(payload)} bytes")

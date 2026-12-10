@@ -13,6 +13,7 @@ from unihome.core.types import PropValue, TransportKind
 from unihome.platforms._lan_common import (
     BaseLanPlatformTransport,
     ManagedLanDevice,
+    make_lan_http_session,
     norm_mac_colon,
     norm_mac_compact,
 )
@@ -52,7 +53,7 @@ class TpLinkTransport(BaseLanPlatformTransport):
             poll_interval=first.poll_interval if first is not None else 4.0,
             clock=clock,
         )
-        self._converter = C.TpLinkConverter()
+        self._converter = C.CONVERTER
         self._external_session = session
         self._owned_session: aiohttp.ClientSession | None = None
         self._register_specs()
@@ -76,11 +77,10 @@ class TpLinkTransport(BaseLanPlatformTransport):
             self._register_device(info, meta={"client": client, "config": cfg})
 
     def _register_specs(self) -> None:
-        self._register_spec(C.URN_PLUG, C.SPEC_DOC_PLUG, C.MODEL_PLUG)
-        self._register_spec(C.URN_BULB, C.SPEC_DOC_BULB, C.MODEL_BULB)
+        self._register_spec(C.URN_PLUG, C.get_spec_doc_plug, C.MODEL_PLUG)
+        self._register_spec(C.URN_BULB, C.get_spec_doc_bulb, C.MODEL_BULB)
 
     async def start(self) -> None:
-        self._register_specs()
         if self._external_session is None and self._owned_session is None:
             klap_devs = [
                 dev for dev in self._devices.values() if dev.meta["client"].protocol == "klap"
@@ -89,12 +89,13 @@ class TpLinkTransport(BaseLanPlatformTransport):
                 max_timeout = max(
                     max(0.5, float(dev.meta["config"].timeout)) for dev in klap_devs
                 )
-                self._owned_session = aiohttp.ClientSession(
-                    timeout=aiohttp.ClientTimeout(total=max_timeout)
-                )
+                self._owned_session = make_lan_http_session(timeout=max_timeout)
                 for dev in klap_devs:
                     client: TpLinkLanClient = dev.meta["client"]
-                    if client._session is None or client._session.closed:
+                    if client._owns_session and client._session is not None and not client._session.closed:
+                        with contextlib.suppress(Exception):
+                            await client._session.close()
+                    if client._session is None or client._session.closed or client._owns_session:
                         client._session = self._owned_session
                         client._owns_session = False
         await super().start()
@@ -135,10 +136,9 @@ class TpLinkTransport(BaseLanPlatformTransport):
             resolved_model = C.normalize_model(client.model, is_bulb=bool(payload.get("is_bulb")))
             if resolved_model != dev.info.model:
                 dev.info.model = resolved_model
-                dev.info.urn, _ = C.spec_for_model(resolved_model)
+                dev.info.urn = C.urn_for_model(resolved_model)
 
-        prop_values, _events = self._converter.decode(payload, device=dev.info)
-        reported = {(pv.key.siid, pv.key.piid): pv.value for pv in prop_values}
+        reported = self._converter.decode_map(payload, device=dev.info)
         self._apply_reported(dev, reported)
 
     async def _write_props(

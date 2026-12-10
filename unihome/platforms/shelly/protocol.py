@@ -8,19 +8,16 @@ from dataclasses import dataclass
 import hashlib
 import re
 import secrets
-import socket
 import struct
 from typing import Any
 
 from unihome.platforms._lan_common import (
     MDNS_ADDR as MDNS_ADDR,
     MDNS_PORT as MDNS_PORT,
-    build_mdns_ptr_query,
-    decode_dns_name,
-    encode_dns_name,
     mdns_browse_ptr,
     norm_mac_colon,
     norm_mac_compact,
+    parse_mdns_service_packet,
 )
 
 DEFAULT_PORT = 80
@@ -158,6 +155,7 @@ def build_digest_auth_header(
     challenge: Mapping[str, str],
     nc: int = 1,
     cnonce: str | None = None,
+    ha1: str | None = None,
 ) -> str:
     """Build an RFC 7616 ``Authorization: Digest ...`` header (defaulting to SHA-256)."""
     realm = str(challenge.get("realm") or "")
@@ -169,7 +167,7 @@ def build_digest_auth_header(
     alg_upper = alg_raw.upper()
     hash_fn = hashlib.md5 if alg_upper == "MD5" else hashlib.sha256
 
-    ha1 = hash_fn(f"{username}:{realm}:{password}".encode()).hexdigest()
+    ha1_val = ha1 or hash_fn(f"{username}:{realm}:{password}".encode()).hexdigest()
     ha2 = hash_fn(f"{method.upper()}:{uri}".encode()).hexdigest()
 
     qop_tokens = [tok.strip().lower() for tok in str(challenge.get("qop") or "").split(",") if tok.strip()]
@@ -178,9 +176,9 @@ def build_digest_auth_header(
     client_nonce = cnonce or secrets.token_hex(8)
 
     if qop:
-        digest = hash_fn(f"{ha1}:{nonce}:{nc_str}:{client_nonce}:{qop}:{ha2}".encode()).hexdigest()
+        digest = hash_fn(f"{ha1_val}:{nonce}:{nc_str}:{client_nonce}:{qop}:{ha2}".encode()).hexdigest()
     else:
-        digest = hash_fn(f"{ha1}:{nonce}:{ha2}".encode()).hexdigest()
+        digest = hash_fn(f"{ha1_val}:{nonce}:{ha2}".encode()).hexdigest()
 
     parts = [
         f'username="{username}"',
@@ -200,136 +198,59 @@ def build_digest_auth_header(
 # ------------------------------------------------------------------ mDNS DNS-SD discovery
 
 
-_encode_dns_name = encode_dns_name
-_decode_dns_name = decode_dns_name
-
-
-def _build_mdns_ptr_query(service_type: str = SERVICE_TYPE) -> bytes:
-    return build_mdns_ptr_query(service_type)
-
-
 def parse_mdns_shelly_packet(
     data: bytes,
     sender_ip: str = "",
 ) -> list[ShellyDiscoveryInfo]:
     """Parse one mDNS response packet and return any ``_shelly._tcp`` discovery records."""
-    if len(data) < 12:
+    if len(data) < 12 or (struct.unpack_from("!H", data, 2)[0] & 0x8000) == 0:
         return []
-    _, flags, qdcount, ancount, nscount, arcount = struct.unpack("!HHHHHH", data[:12])
-    if (flags & 0x8000) == 0:
-        return []
-
-    svc_low = SERVICE_TYPE.lower()
-    off = 12
     try:
-        for _ in range(qdcount):
-            _, off = _decode_dns_name(data, off)
-            off += 4
-            if off > len(data):
-                return []
-
-        srv_by_inst: dict[str, tuple[str, int]] = {}
-        txt_by_inst: dict[str, dict[str, str]] = {}
-        ptr_insts: list[str] = []
-        inst_display: dict[str, str] = {}
-        a_by_host: dict[str, str] = {}
-
-        for _ in range(ancount + nscount + arcount):
-            if off >= len(data):
-                break
-            rname, off = _decode_dns_name(data, off)
-            if off + 10 > len(data):
-                break
-            rtype, _rclass, _ttl, rdlen = struct.unpack("!HHIH", data[off : off + 10])
-            off += 10
-            rend = off + rdlen
-            if rend > len(data):
-                break
-
-            low_name = rname.lower()
-            if rtype == 12 and low_name == svc_low:  # PTR
-                target, _ = _decode_dns_name(data, off)
-                if target not in ptr_insts:
-                    ptr_insts.append(target)
-                inst_display.setdefault(target.lower(), target)
-            elif rtype == 33:  # SRV
-                if rdlen >= 6:
-                    _prio, _w, port = struct.unpack("!HHH", data[off : off + 6])
-                    target_host, _ = _decode_dns_name(data, off + 6)
-                    srv_by_inst[low_name] = (target_host, int(port))
-                    inst_display.setdefault(low_name, rname)
-            elif rtype == 16:  # TXT
-                pos = off
-                kv: dict[str, str] = {}
-                while pos < rend:
-                    tlen = data[pos]
-                    pos += 1
-                    item = data[pos : min(pos + tlen, rend)].decode("utf-8", errors="replace")
-                    pos += tlen
-                    if "=" in item:
-                        k, v = item.split("=", 1)
-                        kv[k.strip().lower()] = v.strip()
-                txt_by_inst[low_name] = kv
-                inst_display.setdefault(low_name, rname)
-            elif rtype == 1 and rdlen == 4:  # A
-                a_by_host[low_name] = socket.inet_ntoa(data[off:rend])
-            off = rend
+        instance, port, raw_txt, host_ip = parse_mdns_service_packet(
+            data, SERVICE_TYPE, sender_ip=sender_ip, default_port=DEFAULT_PORT
+        )
     except Exception:
         return []
+    if (not instance and not raw_txt) or not host_ip:
+        return []
 
-    cand_insts = [i.lower() for i in ptr_insts if svc_low in i.lower()]
-    if not cand_insts:
-        cand_insts = [k for k in set(srv_by_inst) | set(txt_by_inst) if svc_low in k]
+    txt = {k.lower(): v for k, v in raw_txt.items()} if raw_txt else {}
+    raw_inst_name = instance
+    inst_prefix = raw_inst_name.split(f".{SERVICE_TYPE}", 1)[0]
+    if inst_prefix.lower() == raw_inst_name.lower():
+        inst_prefix = raw_inst_name.split(".", 1)[0]
 
-    out: list[ShellyDiscoveryInfo] = []
-    for inst in cand_insts:
-        txt = txt_by_inst.get(inst, {})
-        srv_host, srv_port = srv_by_inst.get(inst, ("", 0))
-        ip = a_by_host.get(srv_host.lower(), "") if srv_host else ""
-        if not ip and a_by_host:
-            ip = next(iter(a_by_host.values()))
-        if not ip:
-            ip = sender_ip
-        if not ip:
-            continue
+    gen = 0
+    if "gen" in txt:
+        with contextlib.suppress(ValueError):
+            gen = int(txt["gen"])
+    if gen == 0 and ("fw_id" in txt or "type" in txt):
+        gen = 1
 
-        raw_inst_name = inst_display.get(inst, inst)
-        inst_prefix = raw_inst_name.split(f".{SERVICE_TYPE}", 1)[0]
-        if inst_prefix.lower() == raw_inst_name.lower():
-            inst_prefix = raw_inst_name.split(".", 1)[0]
+    device_id = txt.get("id") or inst_prefix
+    app = txt.get("app") or txt.get("type") or ""
+    model = txt.get("model") or app
+    mac = norm_mac_colon(txt.get("mac", ""))
+    fw_id = txt.get("ver") or txt.get("fw_id") or ""
+    auth_en = txt.get("auth", txt.get("auth_en", "")).lower() in ("1", "true", "yes")
+    name = txt.get("name") or device_id or f"Shelly ({host_ip})"
+    kind = infer_shelly_kind(model=model, app=app, profile=txt.get("profile", ""))
 
-        gen = 0
-        if "gen" in txt:
-            with contextlib.suppress(ValueError):
-                gen = int(txt["gen"])
-        if gen == 0 and ("fw_id" in txt or "type" in txt):
-            gen = 1
-
-        device_id = txt.get("id") or inst_prefix
-        app = txt.get("app") or txt.get("type") or ""
-        model = txt.get("model") or app
-        mac = norm_mac_colon(txt.get("mac", ""))
-        fw_id = txt.get("ver") or txt.get("fw_id") or ""
-        auth_en = txt.get("auth", txt.get("auth_en", "")).lower() in ("1", "true", "yes")
-        name = txt.get("name") or device_id or f"Shelly ({ip})"
-        kind = infer_shelly_kind(model=model, app=app, profile=txt.get("profile", ""))
-
-        out.append(
-            ShellyDiscoveryInfo(
-                host=ip,
-                port=srv_port or DEFAULT_PORT,
-                device_id=device_id,
-                mac=mac,
-                model=model,
-                app=app,
-                name=name,
-                gen=gen,
-                fw_id=fw_id,
-                auth_en=auth_en,
-                kind=kind,
-            )
+    return [
+        ShellyDiscoveryInfo(
+            host=host_ip,
+            port=port or DEFAULT_PORT,
+            device_id=device_id,
+            mac=mac,
+            model=model,
+            app=app,
+            name=name,
+            gen=gen,
+            fw_id=fw_id,
+            auth_en=auth_en,
+            kind=kind,
         )
-    return out
+    ]
 
 
 async def async_discover_shelly(

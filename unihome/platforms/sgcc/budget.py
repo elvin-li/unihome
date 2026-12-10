@@ -45,14 +45,16 @@ def load_state(path: Path) -> object:
 
 def save_state(state: dict[str, Any], path: Path) -> None:
     """Atomically write budget state."""
-    atomic_write_json(path, state, indent=None, trailing_newline=False)
+    atomic_write_json(path, state, indent=None, trailing_newline=False, separators=(",", ":"))
 
 
 def try_consume(path: Path, now: float | None = None, budget: int = DEFAULT_BUDGET) -> tuple[bool, int, int]:
     """Read, consume, and persist 1 login attempt for today."""
     today = _today(now)
-    allowed, new_state = consume(load_state(path), today, budget)
-    save_state(new_state, path)
+    raw = load_state(path)
+    allowed, new_state = consume(raw, today, budget)
+    if allowed or raw != new_state:
+        save_state(new_state, path)
     return allowed, int(new_state["count"]), max(0, int(budget))
 
 

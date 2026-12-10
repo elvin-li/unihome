@@ -6,6 +6,7 @@ import importlib.util
 import os
 import sys
 from pathlib import Path
+from typing import Any
 
 
 def _purge_stale_modules(expected_root: Path) -> None:
@@ -27,8 +28,15 @@ def _purge_stale_modules(expected_root: Path) -> None:
         importlib.invalidate_caches()
 
 
+_VERIFIED_MOD: Any = None
+
+
 def ensure_core_importable() -> bool:
     """Prefer bundled ``custom_components/unihome/_lib`` over any stale global ``unihome``."""
+    global _VERIFIED_MOD
+    loaded = sys.modules.get("unihome")
+    if _VERIFIED_MOD is not None and loaded is _VERIFIED_MOD:
+        return True
     here = Path(__file__).resolve().parent
     vendor = here / "_lib"
     if (vendor / "unihome" / "__init__.py").is_file():
@@ -36,8 +44,10 @@ def ensure_core_importable() -> bool:
         if sys.path[:1] != [s]:
             sys.path[:] = [s, *(p for p in sys.path if p != s)]
         _purge_stale_modules(vendor)
+        _VERIFIED_MOD = sys.modules.get("unihome")
         return True
     if importlib.util.find_spec("unihome") is not None:
+        _VERIFIED_MOD = sys.modules.get("unihome")
         return True
     repo_root = here.parents[1]
     if (repo_root / "unihome" / "__init__.py").is_file():
@@ -45,6 +55,7 @@ def ensure_core_importable() -> bool:
         if s not in sys.path:
             sys.path.insert(0, s)
         importlib.invalidate_caches()
+        _VERIFIED_MOD = sys.modules.get("unihome")
         return True
     return False
 

@@ -11,6 +11,7 @@ from unihome.platforms._lan_common import (
     light_spec_doc,
     norm_mac_colon,
     norm_mac_compact,
+    props_map_to_values,
     spec_prop,
 )
 
@@ -77,30 +78,36 @@ _SCENE_NAME_TO_ID.update(
     }
 )
 
-SPEC_DOC: dict[str, Any] = light_spec_doc(
-    urn=URN,
-    vendor_tag=VENDOR_TAG,
-    description="WiZ Smart Light",
-    has_brightness=True,
-    ct_range=(CT_MIN, CT_MAX, 1),
-    has_rgb=True,
-    extra_light_props=(
-        spec_prop(
-            5,
-            "mode",
-            "00000008",
-            "uint16",
-            RW,
-            VENDOR_TAG,
-            description="Scene Mode",
-            **{
-                "value-list": [
-                    {"value": sid, "description": label} for sid, label in WIZ_SCENES
-                ]
-            },
-        ),
-    ),
-)
+def get_spec_doc() -> dict[str, Any]:
+    """Lazily build and cache the WiZ Smart Light ``SPEC_DOC``."""
+    doc = globals().get("SPEC_DOC")
+    if doc is None:
+        doc = light_spec_doc(
+            urn=URN,
+            vendor_tag=VENDOR_TAG,
+            description="WiZ Smart Light",
+            has_brightness=True,
+            ct_range=(CT_MIN, CT_MAX, 1),
+            has_rgb=True,
+            extra_light_props=(
+                spec_prop(
+                    5,
+                    "mode",
+                    "00000008",
+                    "uint16",
+                    RW,
+                    VENDOR_TAG,
+                    description="Scene Mode",
+                    **{
+                        "value-list": [
+                            {"value": sid, "description": label} for sid, label in WIZ_SCENES
+                        ]
+                    },
+                ),
+            ),
+        )
+        globals()["SPEC_DOC"] = doc
+    return doc
 
 
 def make_did(identifier: str) -> str:
@@ -266,21 +273,28 @@ class WizConverter:
 
     name = "wiz_lan"
 
+    def decode_map(
+        self,
+        payload: Any,
+        *,
+        device: DeviceInfo | None = None,
+    ) -> dict[tuple[int, int], Any]:
+        del device
+        if not isinstance(payload, Mapping):
+            return {}
+        return decode_payload(payload)
+
     def decode(
         self,
         payload: Any,
         *,
         device: DeviceInfo | None = None,
     ) -> tuple[list[PropValue], list[Event]]:
-        if not isinstance(payload, Mapping):
+        props = self.decode_map(payload, device=device)
+        if not props:
             return [], []
         did = device.did if device is not None else make_did(str(payload.get("mac") or "unknown"))
-        props = decode_payload(payload)
-        out = [
-            PropValue(PropKey(did, siid, piid), val, source=TransportKind.MIIO_LAN)
-            for (siid, piid), val in props.items()
-        ]
-        return out, []
+        return props_map_to_values(did, props, source=TransportKind.MIIO_LAN), []
 
     def encode_set(
         self,
@@ -308,3 +322,16 @@ class WizConverter:
     ) -> dict[str, Any]:
         del did, keys, device
         return {"method": "getPilot", "params": {}}
+
+
+CONVERTER = WizConverter()
+
+
+def __getattr__(name: str) -> Any:
+    if name == "SPEC_DOC":
+        return get_spec_doc()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | {"SPEC_DOC"})

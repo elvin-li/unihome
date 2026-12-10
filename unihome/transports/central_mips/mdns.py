@@ -81,8 +81,7 @@ class CentralService:
 
     @property
     def address(self) -> str:
-        v4 = [a for a in self.addresses if ":" not in a]
-        return (v4 or self.addresses or [""])[0]
+        return next((a for a in self.addresses if ":" not in a), self.addresses[0] if self.addresses else "")
 
 
 def _read_name(buf: bytes, off: int) -> tuple[str, int]:

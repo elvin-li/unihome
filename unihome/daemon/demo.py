@@ -27,6 +27,8 @@ SENSOR = "demo.sensor"
 
 
 class DemoHub:
+    __slots__ = ("__dict__", "action_calls", "bus", "devices", "latency_s", "props", "set_calls", "started")
+
     def __init__(self, bus: EventBus, latency_s: float = 0.0) -> None:
         self.bus = bus
         self.latency_s = latency_s

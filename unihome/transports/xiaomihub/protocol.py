@@ -52,6 +52,7 @@ def node_id_for_did(did: str) -> str:
     return "xh_" + hashlib.sha1(did.strip().encode("utf-8")).hexdigest()[:10]
 
 
+@lru_cache(maxsize=2048)
 def nid_for_did(did: str) -> str:
     """Return ``did`` when it is already an ``xh_`` node id, else its derived node id."""
     return did if NODE_ID_RE.fullmatch(did) else node_id_for_did(did)
@@ -122,11 +123,18 @@ def _extract_pdid(dev: dict[str, Any], model: str) -> int:
     return 0
 
 
-def parse_discovery(topic: Topics, mqtt_topic: str, payload: bytes) -> DiscoveryEntry | None:
+def parse_discovery(
+    topic: Topics,
+    mqtt_topic: str,
+    payload: bytes,
+    *,
+    parsed: tuple[str, str, str] | None = None,
+) -> DiscoveryEntry | None:
     """Parse one discovery config; None when it is not one of the hub's entities."""
-    parsed = topic.parse_discovery_topic(mqtt_topic)
     if parsed is None:
-        return None
+        parsed = topic.parse_discovery_topic(mqtt_topic)
+        if parsed is None:
+            return None
     comp, nid, key = parsed
     doc = loads_object(payload, lossy=False)
     if doc is None:

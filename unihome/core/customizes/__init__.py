@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import importlib
+import sys
 from typing import Any
 
 _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
@@ -49,7 +50,10 @@ def __getattr__(name: str) -> Any:
     if target is None:
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     modname, attr = target
-    val = getattr(importlib.import_module(modname), attr)
+    mod = sys.modules.get(modname)
+    if mod is None:
+        mod = importlib.import_module(modname)
+    val = getattr(mod, attr)
     globals()[name] = val
     return val
 

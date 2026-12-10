@@ -1,7 +1,6 @@
 """Philips Hue local LAN protocol: mDNS discovery and CIE XY / mirek color math."""
 from __future__ import annotations
 
-import socket
 import struct
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -10,11 +9,9 @@ from typing import Any
 from unihome.platforms._lan_common import (
     MDNS_ADDR as MDNS_ADDR,
     MDNS_PORT as MDNS_PORT,
-    build_mdns_ptr_query,
-    decode_dns_name,
-    encode_dns_name,
     mdns_browse_ptr,
     norm_mac_colon,
+    parse_mdns_service_packet,
 )
 
 DEFAULT_PORT = 443
@@ -24,6 +21,10 @@ SERVICE_TYPE = "_hue._tcp.local."
 MIN_MIREK = 153
 MAX_MIREK = 500
 _D65_WHITE_XY = (0.3127, 0.3290)
+_SRGB_TO_LINEAR: tuple[float, ...] = tuple(
+    ((i / 255.0 + 0.055) / 1.055) ** 2.4 if (i / 255.0) > 0.04045 else (i / 255.0) / 12.92
+    for i in range(256)
+)
 
 
 class HueProtocolError(Exception):
@@ -61,11 +62,6 @@ def mirek_to_kelvin(m: int) -> int:
     return round(1_000_000 / val)
 
 
-def _srgb_to_linear(channel_255: int) -> float:
-    c = max(0, min(255, channel_255)) / 255.0
-    return ((c + 0.055) / 1.055) ** 2.4 if c > 0.04045 else c / 12.92
-
-
 def _linear_to_srgb(c: float) -> int:
     clamped = max(0.0, min(1.0, c))
     gamma = 12.92 * clamped if clamped <= 0.0031308 else 1.055 * (clamped ** (1.0 / 2.4)) - 0.055
@@ -81,9 +77,9 @@ def rgb_to_xy(rgb: int) -> tuple[float, float]:
     if r_i == 0 and g_i == 0 and b_i == 0:
         return _D65_WHITE_XY
 
-    r = _srgb_to_linear(r_i)
-    g = _srgb_to_linear(g_i)
-    b = _srgb_to_linear(b_i)
+    r = _SRGB_TO_LINEAR[r_i]
+    g = _SRGB_TO_LINEAR[g_i]
+    b = _SRGB_TO_LINEAR[b_i]
 
     x_cap = r * 0.4124564 + g * 0.3575761 + b * 0.1804375
     y_cap = r * 0.2126729 + g * 0.7151522 + b * 0.0721750
@@ -124,14 +120,6 @@ def xy_to_rgb(x: float, y: float, bri_pct: float = 100.0) -> int:
     return (_linear_to_srgb(r) << 16) | (_linear_to_srgb(g) << 8) | _linear_to_srgb(b)
 
 
-_encode_dns_name = encode_dns_name
-_decode_dns_name = decode_dns_name
-
-
-def _build_mdns_ptr_query(service_type: str = SERVICE_TYPE) -> bytes:
-    return build_mdns_ptr_query(service_type)
-
-
 def _mac_from_bridge_id(bridge_id: str) -> str:
     clean = bridge_id.strip().lower()
     if len(clean) == 16 and clean[6:10] == "fffe":
@@ -143,98 +131,34 @@ def _mac_from_bridge_id(bridge_id: str) -> str:
 
 def parse_mdns_hue_packet(pkt: bytes, sender_ip: str = "") -> list[HueDiscoveryInfo]:
     """Parse one mDNS response packet and return any ``_hue._tcp.local.`` bridge records."""
-    if len(pkt) < 12:
+    if len(pkt) < 12 or (struct.unpack_from("!H", pkt, 2)[0] & 0x8000) == 0:
         return []
-    _, flags, qdcount, ancount, nscount, arcount = struct.unpack("!HHHHHH", pkt[:12])
-    if (flags & 0x8000) == 0:
-        return []
-
-    off = 12
     try:
-        for _ in range(qdcount):
-            _, off = _decode_dns_name(pkt, off)
-            off += 4
-            if off > len(pkt):
-                return []
-
-        srv_by_inst: dict[str, tuple[str, int]] = {}
-        txt_by_inst: dict[str, dict[str, str]] = {}
-        ptr_insts: list[str] = []
-        a_by_host: dict[str, str] = {}
-
-        for _ in range(ancount + nscount + arcount):
-            if off >= len(pkt):
-                break
-            rname, off = _decode_dns_name(pkt, off)
-            if off + 10 > len(pkt):
-                break
-            rtype, _rclass, _ttl, rdlen = struct.unpack("!HHIH", pkt[off : off + 10])
-            off += 10
-            rend = off + rdlen
-            if rend > len(pkt):
-                break
-
-            low_name = rname.lower()
-            if rtype == 12 and low_name == SERVICE_TYPE.lower():
-                target, _ = _decode_dns_name(pkt, off)
-                if target not in ptr_insts:
-                    ptr_insts.append(target)
-            elif rtype == 33 and rdlen >= 6:
-                _prio, _w, port = struct.unpack("!HHH", pkt[off : off + 6])
-                target_host, _ = _decode_dns_name(pkt, off + 6)
-                srv_by_inst[low_name] = (target_host, int(port))
-            elif rtype == 16:
-                pos = off
-                kv: dict[str, str] = {}
-                while pos < rend:
-                    tlen = pkt[pos]
-                    pos += 1
-                    item = pkt[pos : min(pos + tlen, rend)].decode("utf-8", errors="replace")
-                    pos += tlen
-                    if "=" in item:
-                        k, v = item.split("=", 1)
-                        kv[k.strip().lower()] = v.strip()
-                txt_by_inst[low_name] = kv
-            elif rtype == 1 and rdlen == 4:
-                a_by_host[low_name] = socket.inet_ntoa(pkt[off:rend])
-            off = rend
+        instance, port, raw_txt, host_ip = parse_mdns_service_packet(
+            pkt, SERVICE_TYPE, sender_ip=sender_ip, default_port=DEFAULT_PORT
+        )
     except Exception:
         return []
+    if (not instance and not raw_txt) or not host_ip:
+        return []
 
-    svc_low = SERVICE_TYPE.lower()
-    cand_insts = [i.lower() for i in ptr_insts if svc_low in i.lower()]
-    if not cand_insts:
-        cand_insts = [k for k in set(srv_by_inst) | set(txt_by_inst) if svc_low in k]
-
-    out: list[HueDiscoveryInfo] = []
-    for inst in cand_insts:
-        txt = txt_by_inst.get(inst, {})
-        srv_host, srv_port = srv_by_inst.get(inst, ("", 0))
-        ip = a_by_host.get(srv_host.lower(), "") if srv_host else ""
-        if not ip and a_by_host:
-            ip = next(iter(a_by_host.values()))
-        if not ip:
-            ip = sender_ip
-        if not ip:
-            continue
-        port = srv_port or DEFAULT_PORT
-        bridge_id = txt.get("bridgeid") or txt.get("id") or ""
-        model_id = txt.get("modelid") or ""
-        mac = norm_mac_colon(txt.get("mac", "")) or _mac_from_bridge_id(bridge_id)
-        inst_label = inst.split("._hue._tcp", 1)[0].strip()
-        name = txt.get("name") or (inst_label.title() if inst_label else "") or f"Philips Hue ({ip})"
-        out.append(
-            HueDiscoveryInfo(
-                host=ip,
-                port=port,
-                bridge_id=bridge_id,
-                model_id=model_id,
-                mac=mac,
-                name=name,
-                use_ssl=port != DEFAULT_HTTP_PORT,
-            )
+    txt = {k.lower(): v for k, v in raw_txt.items()} if raw_txt else {}
+    bridge_id = txt.get("bridgeid") or txt.get("id") or ""
+    model_id = txt.get("modelid") or ""
+    mac = norm_mac_colon(txt.get("mac", "")) or _mac_from_bridge_id(bridge_id)
+    inst_label = instance.lower().split("._hue._tcp", 1)[0].strip()
+    name = txt.get("name") or (inst_label.title() if inst_label else "") or f"Philips Hue ({host_ip})"
+    return [
+        HueDiscoveryInfo(
+            host=host_ip,
+            port=port or DEFAULT_PORT,
+            bridge_id=bridge_id,
+            model_id=model_id,
+            mac=mac,
+            name=name,
+            use_ssl=(port or DEFAULT_PORT) != DEFAULT_HTTP_PORT,
         )
-    return out
+    ]
 
 
 async def async_discover_hue(

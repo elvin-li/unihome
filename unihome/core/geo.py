@@ -11,7 +11,17 @@ import math
 
 _A = 6378245.0                      # Krasovsky 1940 semi-major axis used by GCJ-02
 _EE = 0.00669342162296594323        # its first eccentricity squared
+_A_1_EE = _A * (1.0 - _EE)
 _X_PI = math.pi * 3000.0 / 180.0    # BD-09 scaling
+_DEG_TO_RAD = math.pi / 180.0
+_RAD_TO_DEG = 180.0 / math.pi
+_TWO_THIRDS = 2.0 / 3.0
+_PI = math.pi
+_PI2 = 2.0 * math.pi
+_PI6 = 6.0 * math.pi
+_PI_3 = math.pi / 3.0
+_PI_12 = math.pi / 12.0
+_PI_30 = math.pi / 30.0
 
 
 def in_china(lat: float, lon: float) -> bool:
@@ -19,32 +29,37 @@ def in_china(lat: float, lon: float) -> bool:
     return 0.8293 <= lat <= 55.8271 and 72.004 <= lon <= 137.8347
 
 
-def _dlat(x: float, y: float) -> float:
-    r = -100.0 + 2.0 * x + 3.0 * y + 0.2 * y * y + 0.1 * x * y + 0.2 * math.sqrt(abs(x))
-    r += (20.0 * math.sin(6.0 * x * math.pi) + 20.0 * math.sin(2.0 * x * math.pi)) * 2.0 / 3.0
-    r += (20.0 * math.sin(y * math.pi) + 40.0 * math.sin(y / 3.0 * math.pi)) * 2.0 / 3.0
-    r += (160.0 * math.sin(y / 12.0 * math.pi) + 320.0 * math.sin(y * math.pi / 30.0)) * 2.0 / 3.0
-    return r
-
-
-def _dlon(x: float, y: float) -> float:
-    r = 300.0 + x + 2.0 * y + 0.1 * x * x + 0.1 * x * y + 0.1 * math.sqrt(abs(x))
-    r += (20.0 * math.sin(6.0 * x * math.pi) + 20.0 * math.sin(2.0 * x * math.pi)) * 2.0 / 3.0
-    r += (20.0 * math.sin(x * math.pi) + 40.0 * math.sin(x / 3.0 * math.pi)) * 2.0 / 3.0
-    r += (150.0 * math.sin(x / 12.0 * math.pi) + 300.0 * math.sin(x / 30.0 * math.pi)) * 2.0 / 3.0
-    return r
+def _gcj_delta(lat: float, lon: float) -> tuple[float, float]:
+    x = lon - 105.0
+    y = lat - 35.0
+    xy = 0.1 * x * y
+    sqx = math.sqrt(abs(x))
+    common_x_sin = (20.0 * math.sin(_PI6 * x) + 20.0 * math.sin(_PI2 * x)) * _TWO_THIRDS
+    dlat = (
+        -100.0 + 2.0 * x + 3.0 * y + 0.2 * y * y + xy + 0.2 * sqx
+        + common_x_sin
+        + (20.0 * math.sin(y * _PI) + 40.0 * math.sin(y * _PI_3)) * _TWO_THIRDS
+        + (160.0 * math.sin(y * _PI_12) + 320.0 * math.sin(y * _PI_30)) * _TWO_THIRDS
+    )
+    dlon = (
+        300.0 + x + 2.0 * y + 0.1 * x * x + xy + 0.1 * sqx
+        + common_x_sin
+        + (20.0 * math.sin(x * _PI) + 40.0 * math.sin(x * _PI_3)) * _TWO_THIRDS
+        + (150.0 * math.sin(x * _PI_12) + 300.0 * math.sin(x * _PI_30)) * _TWO_THIRDS
+    )
+    rad = lat * _DEG_TO_RAD
+    s = math.sin(rad)
+    magic = 1.0 - _EE * s * s
+    sq = math.sqrt(magic)
+    dlat = (dlat * _RAD_TO_DEG) / (_A_1_EE / (magic * sq))
+    dlon = (dlon * _RAD_TO_DEG) / (_A / sq * math.cos(rad))
+    return dlat, dlon
 
 
 def wgs84_to_gcj02(lat: float, lon: float) -> tuple[float, float]:
     if not in_china(lat, lon):
         return lat, lon
-    dlat = _dlat(lon - 105.0, lat - 35.0)
-    dlon = _dlon(lon - 105.0, lat - 35.0)
-    rad = lat / 180.0 * math.pi
-    magic = 1 - _EE * math.sin(rad) ** 2
-    sq = math.sqrt(magic)
-    dlat = (dlat * 180.0) / ((_A * (1 - _EE)) / (magic * sq) * math.pi)
-    dlon = (dlon * 180.0) / (_A / sq * math.cos(rad) * math.pi)
+    dlat, dlon = _gcj_delta(lat, lon)
     return lat + dlat, lon + dlon
 
 

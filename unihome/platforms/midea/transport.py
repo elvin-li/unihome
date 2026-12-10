@@ -49,8 +49,8 @@ class MideaTransport(BaseLanPlatformTransport):
             post_write_readback_delay=readback_delay,
             clock=clock,
         )
-        self._register_spec(C.URN_AC, C.SPEC_DOC_AC, C.MODEL_AC)
-        self._register_spec(C.URN_CC, C.SPEC_DOC_CC, C.MODEL_CC)
+        self._register_spec(C.URN_AC, C._build_spec_doc_ac, C.MODEL_AC)
+        self._register_spec(C.URN_CC, C._build_spec_doc_cc, C.MODEL_CC)
 
         for cfg in cfg_list:
             client = MideaLanClient(
@@ -79,17 +79,17 @@ class MideaTransport(BaseLanPlatformTransport):
                 meta={"client": client, "config": cfg, "last_state": None},
             )
 
-    async def start(self) -> None:
-        self._register_spec(C.URN_AC, C.SPEC_DOC_AC, C.MODEL_AC)
-        self._register_spec(C.URN_CC, C.SPEC_DOC_CC, C.MODEL_CC)
-        await super().start()
-
     async def stop(self) -> None:
         await super().stop()
         for dev in self._devices.values():
             client: MideaLanClient = dev.meta["client"]
             with contextlib.suppress(Exception):
                 await client.close()
+
+    async def _on_device_offline(self, dev: ManagedLanDevice) -> None:
+        client: MideaLanClient | None = dev.meta.get("client")
+        if client is not None:
+            await client.close()
 
     async def _poll_device(self, dev: ManagedLanDevice) -> None:
         client: MideaLanClient = dev.meta["client"]

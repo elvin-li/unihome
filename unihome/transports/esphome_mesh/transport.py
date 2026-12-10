@@ -290,37 +290,63 @@ class EspHomeMeshTransport(Transport):
         if msg.kind == "miot_status":
             siid = int(msg.data["siid"])
             piid = int(msg.data["piid"])
-            raw = bytes(msg.data.get("raw") or b"")
-            fmt = dev.formats.get((siid, piid), "")
-            if not fmt:
-                m_type = msg.data.get("miot_type")
-                if m_type == meshmod.MIOT_TYPE_BOOL:
-                    fmt = "bool"
-                elif m_type == meshmod.MIOT_TYPE_FLOAT:
-                    fmt = "float"
-                elif m_type == meshmod.MIOT_TYPE_NUMBER and len(raw) == 4:
-                    fmt = "int32" if (raw[3] & 0x80) and raw != b"\xff\xff\xff\xff" else "uint32"
-                elif dev.category in ("curtain", "cover"):
-                    fmt = "uint8" if len(raw) == 1 else ("uint16" if len(raw) == 2 else ("uint32" if len(raw) == 4 else "uint8"))
-                else:
-                    fmt = "bool" if len(raw) == 1 and piid == 1 else ("uint16" if len(raw) == 2 else ("uint32" if len(raw) == 4 else "uint8"))
-            self.state.record_learned_rule(
-                dev.did,
-                MeshRule(siid=siid, piid=piid, fmt=fmt, index=0, notify="C5"),
-                learned_proto="miot",
-            )
+            rkey = (siid, piid)
+            existing_rule = dev.learned_rules.get(rkey)
+            if (
+                existing_rule is None
+                or existing_rule.notify != "C5"
+                or existing_rule.index != 0
+                or dev.learned_proto != "miot"
+            ):
+                raw = bytes(msg.data.get("raw") or b"")
+                fmt = dev.formats.get(rkey, "")
+                if not fmt:
+                    m_type = msg.data.get("miot_type")
+                    if m_type == meshmod.MIOT_TYPE_BOOL:
+                        fmt = "bool"
+                    elif m_type == meshmod.MIOT_TYPE_FLOAT:
+                        fmt = "float"
+                    elif m_type == meshmod.MIOT_TYPE_NUMBER and len(raw) == 4:
+                        fmt = "int32" if (raw[3] & 0x80) and raw != b"\xff\xff\xff\xff" else "uint32"
+                    elif dev.category in ("curtain", "cover"):
+                        fmt = "uint8" if len(raw) == 1 else ("uint16" if len(raw) == 2 else ("uint32" if len(raw) == 4 else "uint8"))
+                    else:
+                        fmt = "bool" if len(raw) == 1 and piid == 1 else ("uint16" if len(raw) == 2 else ("uint32" if len(raw) == 4 else "uint8"))
+                self.state.record_learned_rule(
+                    dev.did,
+                    MeshRule(siid=siid, piid=piid, fmt=fmt, index=0, notify="C5"),
+                    learned_proto="miot",
+                )
         elif msg.kind == "onoff":
-            self.state.record_learned_rule(
-                dev.did,
-                MeshRule(siid=2 + elem_idx, piid=1, fmt="bool", index=elem_idx, notify="8204"),
-                learned_proto="sig",
-            )
+            rkey = (2 + elem_idx, 1)
+            existing_rule = dev.learned_rules.get(rkey)
+            if (
+                existing_rule is None
+                or existing_rule.fmt != "bool"
+                or existing_rule.index != elem_idx
+                or existing_rule.notify != "8204"
+                or dev.learned_proto != "sig"
+            ):
+                self.state.record_learned_rule(
+                    dev.did,
+                    MeshRule(siid=2 + elem_idx, piid=1, fmt="bool", index=elem_idx, notify="8204"),
+                    learned_proto="sig",
+                )
         elif msg.kind == "light_hsl":
-            self.state.record_learned_rule(
-                dev.did,
-                MeshRule(siid=2, piid=4, fmt="uint32", index=elem_idx, notify="8278"),
-                learned_proto="sig",
-            )
+            rkey = (2, 4)
+            existing_rule = dev.learned_rules.get(rkey)
+            if (
+                existing_rule is None
+                or existing_rule.fmt != "uint32"
+                or existing_rule.index != elem_idx
+                or existing_rule.notify != "8278"
+                or dev.learned_proto != "sig"
+            ):
+                self.state.record_learned_rule(
+                    dev.did,
+                    MeshRule(siid=2, piid=4, fmt="uint32", index=elem_idx, notify="8278"),
+                    learned_proto="sig",
+                )
         self._record_verify_message(dev, elem_idx, msg)
         self.bus.publish(AVAILABILITY, AvailEvent(dev.did, True, self.kind, origin=self))
 
@@ -501,14 +527,16 @@ class EspHomeMeshTransport(Transport):
         if self.state.proxy_health_seeds:
             self.pool.import_health_seeds(self.state.proxy_health_seeds)
         if self._key_provider is not None:
-            self.sync_keys()
+            self.sync_keys(persist=False)
         if self.state.keys_ready:
-            self.state.ensure_rpl_isolation()
-            self.state.apply_startup_stride()
+            self.state.ensure_rpl_isolation(persist=False)
+            self.state.apply_startup_stride(persist=False)
             if self.decoder is None:
                 self.decoder = self._build_decoder()
                 self.pool.decoder = self.decoder
-            self._sync_mesh_to_adapter()
+                self._sync_mesh_to_adapter()
+        if self.state._dirty:
+            await self.state.flush(fsync=True)
         if self._esphome_manager is not None and self._mgr_detach is None:
             self._mgr_detach = self.pool.attach_esphome_manager(self._esphome_manager)
         await self.pool.start()
@@ -537,7 +565,7 @@ class EspHomeMeshTransport(Transport):
             self._mgr_detach = None
         await self.pool.stop()
         seeds = self.pool.export_health_seeds()
-        if seeds:
+        if seeds and seeds != self.state.proxy_health_seeds:
             self.state.proxy_health_seeds = seeds
             self.state._dirty = True
         await self.state.flush(fsync=True)
@@ -843,7 +871,7 @@ class EspHomeMeshTransport(Transport):
             self._refresh_decoder()
         return {"unicast_address": f"0x{new_addr:04X}", "seq": self.state.seq}
 
-    def _ingest_key_provider(self) -> bool:
+    def _ingest_key_provider(self, *, persist: bool = True) -> bool:
         prov = self._key_provider
         if prov is None:
             return False
@@ -882,8 +910,10 @@ class EspHomeMeshTransport(Transport):
                 changed = True
             raw_iv = rec.get("iv_index")
             if isinstance(raw_iv, int) and not isinstance(raw_iv, bool) and raw_iv > self.state.iv_index:
-                self.state.update_iv_index(raw_iv)
-                changed = True
+                prev_iv = self.state.iv_index
+                self.state.update_iv_index(raw_iv, persist=persist)
+                if self.state.iv_index != prev_iv:
+                    changed = True
 
             if not did or did.startswith("__"):
                 continue
@@ -955,10 +985,11 @@ class EspHomeMeshTransport(Transport):
         net_key: bytes | None = None,
         app_key: bytes | None = None,
         iv_index: int | None = None,
+        persist: bool = True,
     ) -> bool:
         """Update Mesh network/app keys from explicit args or key_provider and refresh decoder."""
         changed = False
-        if self._ingest_key_provider():
+        if self._ingest_key_provider(persist=persist):
             changed = True
         if net_key is not None and bytes(net_key) != self.state.net_key:
             self.state.net_key = bytes(net_key)
@@ -967,12 +998,18 @@ class EspHomeMeshTransport(Transport):
             self.state.app_key = bytes(app_key)
             changed = True
         if iv_index is not None:
-            self.state.update_iv_index(iv_index)
-            changed = True
+            prev_iv = self.state.iv_index
+            prev_upd = self.state.iv_update_in_progress
+            self.state.update_iv_index(iv_index, persist=persist)
+            if self.state.iv_index != prev_iv or self.state.iv_update_in_progress != prev_upd:
+                changed = True
         if changed:
-            self.state.save()
+            if persist:
+                self.state.save()
+            else:
+                self.state._dirty = True
         if self.state.keys_ready:
-            self.state.ensure_rpl_isolation()
+            self.state.ensure_rpl_isolation(persist=persist)
             self._refresh_decoder()
             self.pool.recheck_nearby_network_matches()
             return True

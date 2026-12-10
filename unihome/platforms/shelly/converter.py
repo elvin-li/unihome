@@ -11,6 +11,7 @@ from unihome.platforms._lan_common import (
     norm_mac_colon,
     norm_mac_compact,
     plug_spec_doc,
+    props_map_to_values,
 )
 
 from . import protocol as P
@@ -39,21 +40,35 @@ LIGHT_BRIGHTNESS = (2, 2)
 LIGHT_CT = (2, 3)
 LIGHT_COLOR = (2, 4)
 
-PLUG_SPEC_DOC: dict[str, Any] = plug_spec_doc(
-    urn=URN_PLUG,
-    vendor_tag=VENDOR_TAG,
-    description="Shelly LAN Smart Plug / Switch",
-    has_power_meter=True,
-)
-LIGHT_SPEC_DOC: dict[str, Any] = light_spec_doc(
-    urn=URN_LIGHT,
-    vendor_tag=VENDOR_TAG,
-    description="Shelly LAN Light / Dimmer",
-    has_brightness=True,
-    ct_range=(2700, 6500, 1),
-    has_rgb=True,
-)
-SPEC_DOC: dict[str, Any] = PLUG_SPEC_DOC
+def get_plug_spec_doc() -> dict[str, Any]:
+    """Lazily build and cache ``PLUG_SPEC_DOC``."""
+    doc = globals().get("PLUG_SPEC_DOC")
+    if doc is None:
+        doc = plug_spec_doc(
+            urn=URN_PLUG,
+            vendor_tag=VENDOR_TAG,
+            description="Shelly LAN Smart Plug / Switch",
+            has_power_meter=True,
+        )
+        globals()["PLUG_SPEC_DOC"] = doc
+        globals()["SPEC_DOC"] = doc
+    return doc
+
+
+def get_light_spec_doc() -> dict[str, Any]:
+    """Lazily build and cache ``LIGHT_SPEC_DOC``."""
+    doc = globals().get("LIGHT_SPEC_DOC")
+    if doc is None:
+        doc = light_spec_doc(
+            urn=URN_LIGHT,
+            vendor_tag=VENDOR_TAG,
+            description="Shelly LAN Light / Dimmer",
+            has_brightness=True,
+            ct_range=(2700, 6500, 1),
+            has_rgb=True,
+        )
+        globals()["LIGHT_SPEC_DOC"] = doc
+    return doc
 
 
 def make_did(ident: str) -> str:
@@ -135,20 +150,19 @@ class ShellyConverter:
 
     name = "shelly"
 
-    def decode(
+    def decode_map(
         self,
         payload: Any,
         *,
         device: DeviceInfo | None = None,
-    ) -> tuple[list[PropValue], list[Event]]:
+    ) -> dict[tuple[int, int], Any]:
         if not isinstance(payload, Mapping):
-            return [], []
+            return {}
 
         raw_status = payload.get("status")
         status: Mapping[str, Any] = raw_status if isinstance(raw_status, Mapping) else payload
         info = payload.get("info") if isinstance(payload.get("info"), Mapping) else {}
 
-        did = device.did if device is not None else make_did(str(info.get("device_id") or "0"))
         fallback_kind = (
             str(info.get("kind") or "")
             or (str(device.extra.get("kind") or "") if device is not None else "")
@@ -165,14 +179,27 @@ class ShellyConverter:
         ) and not status.get("relays"):
             kind = "light"
 
-        props: list[PropValue] = []
+        props: dict[tuple[int, int], Any] = {}
         if kind == "light":
-            self._decode_light(did, status, props)
+            self._decode_light_map(status, props)
         else:
-            self._decode_plug(did, status, props)
-        return props, []
+            self._decode_plug_map(status, props)
+        return props
 
-    def _decode_plug(self, did: str, status: Mapping[str, Any], out: list[PropValue]) -> None:
+    def decode(
+        self,
+        payload: Any,
+        *,
+        device: DeviceInfo | None = None,
+    ) -> tuple[list[PropValue], list[Event]]:
+        props = self.decode_map(payload, device=device)
+        if not props:
+            return [], []
+        info = payload.get("info") if isinstance(payload.get("info"), Mapping) else {}
+        did = device.did if device is not None else make_did(str(info.get("device_id") or "0"))
+        return props_map_to_values(did, props, source=TransportKind.MIIO_LAN), []
+
+    def _decode_plug_map(self, status: Mapping[str, Any], out: dict[tuple[int, int], Any]) -> None:
         sw = status.get("switch:0")
         pm = status.get("pm1:0")
         relays = status.get("relays")
@@ -184,59 +211,41 @@ class ShellyConverter:
                 pm if isinstance(pm, Mapping) else sw_map
             )
             if "output" in sw_map:
-                out.append(PropValue(PropKey(did, *PLUG_ON), bool(sw_map["output"]), source=TransportKind.MIIO_LAN))
+                out[PLUG_ON] = bool(sw_map["output"])
             elif "ison" in sw_map:
-                out.append(PropValue(PropKey(did, *PLUG_ON), bool(sw_map["ison"]), source=TransportKind.MIIO_LAN))
+                out[PLUG_ON] = bool(sw_map["ison"])
 
             if (power := _float_if_present(meter_map.get("apower"))) is not None:
-                out.append(PropValue(PropKey(did, *PLUG_POWER), round(power, 3), source=TransportKind.MIIO_LAN))
+                out[PLUG_POWER] = round(power, 3)
             if (voltage := _float_if_present(meter_map.get("voltage"))) is not None:
-                out.append(PropValue(PropKey(did, *PLUG_VOLTAGE), round(voltage, 2), source=TransportKind.MIIO_LAN))
+                out[PLUG_VOLTAGE] = round(voltage, 2)
             if (current := _float_if_present(meter_map.get("current"))) is not None:
-                out.append(PropValue(PropKey(did, *PLUG_CURRENT), round(current, 4), source=TransportKind.MIIO_LAN))
+                out[PLUG_CURRENT] = round(current, 4)
             aenergy = meter_map.get("aenergy")
             if isinstance(aenergy, Mapping) and (total_wh := _float_if_present(aenergy.get("total"))) is not None:
-                out.append(
-                    PropValue(
-                        PropKey(did, *PLUG_ENERGY),
-                        round(total_wh / 1000.0, 6),
-                        source=TransportKind.MIIO_LAN,
-                    )
-                )
+                out[PLUG_ENERGY] = round(total_wh / 1000.0, 6)
             return
 
         if isinstance(relays, Sequence) and relays and isinstance(relays[0], Mapping):
             r0 = relays[0]
             if "ison" in r0:
-                out.append(PropValue(PropKey(did, *PLUG_ON), bool(r0["ison"]), source=TransportKind.MIIO_LAN))
+                out[PLUG_ON] = bool(r0["ison"])
 
         if isinstance(meters, Sequence) and meters and isinstance(meters[0], Mapping):
             m0 = meters[0]
             if (power := _float_if_present(m0.get("power"))) is not None:
-                out.append(PropValue(PropKey(did, *PLUG_POWER), round(power, 3), source=TransportKind.MIIO_LAN))
+                out[PLUG_POWER] = round(power, 3)
             if (voltage := _float_if_present(m0.get("voltage") or status.get("voltage"))) is not None:
-                out.append(PropValue(PropKey(did, *PLUG_VOLTAGE), round(voltage, 2), source=TransportKind.MIIO_LAN))
+                out[PLUG_VOLTAGE] = round(voltage, 2)
             if (current := _float_if_present(m0.get("current"))) is not None:
-                out.append(PropValue(PropKey(did, *PLUG_CURRENT), round(current, 4), source=TransportKind.MIIO_LAN))
+                out[PLUG_CURRENT] = round(current, 4)
             aenergy = m0.get("aenergy")
             if isinstance(aenergy, Mapping) and (total_wh := _float_if_present(aenergy.get("total"))) is not None:
-                out.append(
-                    PropValue(
-                        PropKey(did, *PLUG_ENERGY),
-                        round(total_wh / 1000.0, 6),
-                        source=TransportKind.MIIO_LAN,
-                    )
-                )
+                out[PLUG_ENERGY] = round(total_wh / 1000.0, 6)
             elif (total_wm := _float_if_present(m0.get("total"))) is not None:
-                out.append(
-                    PropValue(
-                        PropKey(did, *PLUG_ENERGY),
-                        round(total_wm / 60000.0, 6),
-                        source=TransportKind.MIIO_LAN,
-                    )
-                )
+                out[PLUG_ENERGY] = round(total_wm / 60000.0, 6)
 
-    def _decode_light(self, did: str, status: Mapping[str, Any], out: list[PropValue]) -> None:
+    def _decode_light_map(self, status: Mapping[str, Any], out: dict[tuple[int, int], Any]) -> None:
         lt: Mapping[str, Any] | None = None
         for key in ("light:0", "rgb:0", "rgbw:0", "cct:0"):
             cand = status.get(key)
@@ -251,33 +260,21 @@ class ShellyConverter:
             return
 
         if "output" in lt:
-            out.append(PropValue(PropKey(did, *LIGHT_ON), bool(lt["output"]), source=TransportKind.MIIO_LAN))
+            out[LIGHT_ON] = bool(lt["output"])
         elif "ison" in lt:
-            out.append(PropValue(PropKey(did, *LIGHT_ON), bool(lt["ison"]), source=TransportKind.MIIO_LAN))
+            out[LIGHT_ON] = bool(lt["ison"])
 
         bright_raw = lt.get("brightness") if lt.get("brightness") is not None else lt.get("gain")
         if (bright := _float_if_present(bright_raw)) is not None:
-            out.append(
-                PropValue(
-                    PropKey(did, *LIGHT_BRIGHTNESS),
-                    max(0, min(100, round(bright))),
-                    source=TransportKind.MIIO_LAN,
-                )
-            )
+            out[LIGHT_BRIGHTNESS] = max(0, min(100, round(bright)))
 
         ct_raw = lt.get("temp") if lt.get("temp") is not None else lt.get("ct")
         if (ct := _float_if_present(ct_raw)) is not None and ct > 0:
-            out.append(
-                PropValue(
-                    PropKey(did, *LIGHT_CT),
-                    round(ct),
-                    source=TransportKind.MIIO_LAN,
-                )
-            )
+            out[LIGHT_CT] = round(ct)
 
         rgb_val = _decode_rgb(lt)
         if rgb_val is not None:
-            out.append(PropValue(PropKey(did, *LIGHT_COLOR), rgb_val, source=TransportKind.MIIO_LAN))
+            out[LIGHT_COLOR] = rgb_val
 
     def encode_set(
         self,
@@ -337,3 +334,18 @@ class ShellyConverter:
         device: DeviceInfo | None = None,
     ) -> list[PropKey]:
         return list(keys)
+
+
+CONVERTER = ShellyConverter()
+
+
+def __getattr__(name: str) -> Any:
+    if name in ("PLUG_SPEC_DOC", "SPEC_DOC"):
+        return get_plug_spec_doc()
+    if name == "LIGHT_SPEC_DOC":
+        return get_light_spec_doc()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | {"LIGHT_SPEC_DOC", "PLUG_SPEC_DOC", "SPEC_DOC"})

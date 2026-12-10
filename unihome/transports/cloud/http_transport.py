@@ -51,8 +51,10 @@ class CloudHttpTransport(Transport):
             d.did: d for d in initial_devices if getattr(d, "did", None)
         }
         reg = getattr(api, "register_device_models", None)
+        self._models_registered = False
         if callable(reg) and self._devices:
             reg(self._devices.values())
+            self._models_registered = True
         self._excluded: set[str] = set()
 
     async def start(self) -> None:
@@ -159,7 +161,8 @@ class CloudHttpTransport(Transport):
         reg = getattr(self.api, "register_device_models", None)
         if callable(reg):
             reg(devs)
-        self.bus.publish(topics.DEVICES, (self.kind, list(devs)))
+            self._models_registered = True
+        self.bus.publish(topics.DEVICES, (self.kind, devs))
         for d in devs:
             if d.online is not None:
                 self.bus.publish(
@@ -176,27 +179,20 @@ class CloudHttpTransport(Transport):
         return dict(self._devices)
 
     async def get_props(self, keys: Iterable[PropKey]) -> list[PropValue]:
-        keys = list(keys)
+        if not isinstance(keys, (list, tuple)):
+            keys = list(keys)
         if not keys:
             return []
-        reg = getattr(self.api, "register_device_models", None)
-        if callable(reg) and self._devices:
-            known = getattr(self.api, "_did_models", None)
-            missing = [
-                self._devices[k.did]
-                for k in keys
-                if k.did.startswith("lumi.")
-                and k.siid == 2
-                and k.piid == 1
-                and k.did in self._devices
-                and (not known or k.did not in known)
-            ]
-            if missing:
-                reg(missing)
+        if not self._models_registered and self._devices:
+            reg = getattr(self.api, "register_device_models", None)
+            if callable(reg):
+                reg(self._devices.values())
+            self._models_registered = True
         return await self._timed(self.api.prop_get(keys, self.kind), f"read of {len(keys)} props")
 
     async def set_props(self, values: Iterable[PropValue]) -> list[PropValue]:
-        values = list(values)
+        if not isinstance(values, (list, tuple)):
+            values = list(values)
         if not values:
             return []
         return await self._timed(self.api.prop_set(values, self.kind), f"write of {len(values)} props")

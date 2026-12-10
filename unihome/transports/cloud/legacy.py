@@ -306,6 +306,7 @@ class LegacyApi(CloudApi):
         self.auth = auth
         self._clock = clock
         self._headers_cache: dict[str, str] | None = None
+        self._cookies_cache: tuple[str, str, dict[str, str]] | None = None
 
     def _headers(self, *, plain: bool = False) -> dict[str, str]:
         if plain:
@@ -322,10 +323,6 @@ class LegacyApi(CloudApi):
 
     async def close(self) -> None:
         await self.auth.close()
-
-    def account_uid(self) -> str:
-        tok = self.auth._token or {}
-        return str(tok.get("user_id") or "")
 
     async def _post(self, path: str, payload: dict[str, Any], tok: dict[str, Any]):
         return await self._post_to(path, payload, tok)
@@ -344,12 +341,19 @@ class LegacyApi(CloudApi):
         params, sn = rc4.encrypt_params(
             "POST", path, tok["ssecurity"], nonce,
             {"data": dumps_compact(payload)})
-        cookies = {
-            **_BASE_COOKIES,
-            "userId": tok.get("user_id", ""),
-            "yetAnotherServiceToken": tok["service_token"],
-            "serviceToken": tok["service_token"],
-        }
+        uid = tok.get("user_id", "")
+        svc_tok = tok["service_token"]
+        cached = self._cookies_cache
+        if cached is None or cached[0] != uid or cached[1] != svc_tok:
+            cookies = {
+                **_BASE_COOKIES,
+                "userId": uid,
+                "yetAnotherServiceToken": svc_tok,
+                "serviceToken": svc_tok,
+            }
+            self._cookies_cache = (uid, svc_tok, cookies)
+        else:
+            cookies = cached[2]
         url = (base_url.rstrip("/") if base_url else self.auth.endpoints.legacy_api_base) + path
         async with self.auth.session().post(
             url,

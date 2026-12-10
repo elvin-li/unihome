@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 from collections.abc import Mapping
 import contextlib
+import gzip
 import hashlib
 import logging
 import re
@@ -14,7 +16,9 @@ from .._util import (
     iter_device_entries,
     norm_host as _norm_host,
     norm_mac_colon as _norm_mac_colon,
+    run_blocking,
 )
+from unihome.net.engine import safe_close_writer, tcp_probe
 
 _LOG = logging.getLogger(__name__)
 
@@ -184,16 +188,14 @@ class _G2HTelnetClient:
         return self
 
     async def __aexit__(self, *_: Any) -> None:
-        if self._writer is not None:
-            with contextlib.suppress(Exception):
-                self._writer.close()
-                await self._writer.wait_closed()
+        await safe_close_writer(self._writer)
         self._reader = None
         self._writer = None
 
     async def _read_until(self, markers: tuple[bytes, ...], *, timeout: float | None = None) -> bytes:
         assert self._reader is not None and self._writer is not None
         buf = bytearray()
+        max_mlen = max(len(m) for m in markers)
         deadline = asyncio.get_running_loop().time() + (timeout or self.timeout)
         while True:
             left = deadline - asyncio.get_running_loop().time()
@@ -203,25 +205,30 @@ class _G2HTelnetClient:
             if not chunk:
                 raise ConnectionError("telnet connection closed")
             # Reply WONT/DONT to IAC negotiations inline so BusyBox login proceeds cleanly.
-            cleaned = bytearray()
-            i = 0
-            while i < len(chunk):
-                b = chunk[i]
-                if b == 0xFF and i + 2 < len(chunk):
-                    cmd, opt = chunk[i + 1], chunk[i + 2]
-                    if cmd in (251, 252):
-                        self._writer.write(bytes((255, 254, opt)))
-                    elif cmd in (253, 254):
-                        self._writer.write(bytes((255, 252, opt)))
-                    i += 3
-                    continue
-                cleaned.append(b)
-                i += 1
+            if b"\xff" in chunk:
+                cleaned = bytearray()
+                i = 0
+                n = len(chunk)
+                while i < n:
+                    b = chunk[i]
+                    if b == 0xFF and i + 2 < n:
+                        cmd, opt = chunk[i + 1], chunk[i + 2]
+                        if cmd in (251, 252):
+                            self._writer.write(bytes((255, 254, opt)))
+                        elif cmd in (253, 254):
+                            self._writer.write(bytes((255, 252, opt)))
+                        i += 3
+                        continue
+                    cleaned.append(b)
+                    i += 1
+            else:
+                cleaned = chunk
             if cleaned:
-                self._writer.write(b"")
+                prev_len = len(buf)
                 buf.extend(cleaned)
+                tail_start = max(0, prev_len - max_mlen + 1)
                 for m in markers:
-                    if m in buf:
+                    if buf.find(m, tail_start) >= 0:
                         return bytes(buf)
 
     async def login(self, user: str = "root", password: str = "") -> None:
@@ -239,12 +246,9 @@ class _G2HTelnetClient:
                 res = await self._read_until((b"# ", b"$ ", b"Login incorrect"))
                 if b"Login incorrect" in res:
                     raise PermissionError("G2H telnet password rejected")
-        self._writer.write(b"stty -echo\n")
+        self._writer.write(b"stty -echo\nprintf '\\n__UH_RDY__\\n'\n")
         await self._writer.drain()
-        await asyncio.sleep(0.08)
-        assert self._reader is not None
-        with contextlib.suppress(TimeoutError):
-            await asyncio.wait_for(self._reader.read(4096), timeout=0.15)
+        await self._read_until((b"\n__UH_RDY__\n", b"\n__UH_RDY__\r\n"), timeout=3.0)
 
     async def run(self, command: str, *, timeout: float = 12.0) -> str:
         assert self._writer is not None
@@ -269,10 +273,7 @@ async def _send_rtsp_once(host: str, port: int, raw_req: bytes, timeout: float) 
             data = await reader.read(4096)
             return data.decode("utf-8", errors="ignore")
     finally:
-        if writer is not None:
-            with contextlib.suppress(Exception):
-                writer.close()
-                await writer.wait_closed()
+        await safe_close_writer(writer)
 
 
 def _build_digest_auth_header(
@@ -456,6 +457,28 @@ def build_g2h_busybox_patch_cmd(
     )
 
 
+def _analyze_g2h_gz_b64(b64_gz: str) -> tuple[int, int, str]:
+    raw_bin = gzip.decompress(base64.b64decode(b64_gz))
+    meta = find_g2h_patch_offsets(raw_bin)
+    task_off = int(meta["task_offset"])
+    irled_off = int(meta["irled_offset"])
+    patches = sorted(
+        ((irled_off, b"\x00\x20\x70\x47"), (task_off, b"rtsp_task")),
+        key=lambda x: x[0],
+    )
+    (o1, b1), (o2, b2) = patches
+    if o1 < 0 or o1 + len(b1) > o2 or o2 + len(b2) > len(raw_bin):
+        raise ValueError("invalid or overlapping G2H binary patch offsets")
+    mv = memoryview(raw_bin)
+    h = hashlib.md5()
+    h.update(mv[:o1])
+    h.update(b1)
+    h.update(mv[o1 + len(b1) : o2])
+    h.update(b2)
+    h.update(mv[o2 + len(b2) :])
+    return task_off, irled_off, h.hexdigest()
+
+
 async def async_enable_g2h_ram_rtsp(
     host: str,
     *,
@@ -500,8 +523,6 @@ async def async_enable_g2h_ram_rtsp(
         verified_known = False
         if known is not None:
             task_off, irled_off, expected_md5 = known
-            import base64
-
             verify_cmd = (
                 f"{_read_busybox_slice_cmd('/tmp/out/camera.orig', task_off - 16, 48, '/tmp/.uh_s1')}; "
                 "echo __SEP__; "
@@ -526,16 +547,8 @@ async def async_enable_g2h_ram_rtsp(
                     verified_known = False
 
         if not verified_known:
-            import base64
-            import gzip
-
             b64_gz = await cli.run("busybox gzip -c /tmp/out/camera.orig | busybox base64", timeout=40.0)
-            raw_bin = gzip.decompress(base64.b64decode(re.sub(r"\s+", "", b64_gz)))
-            meta = find_g2h_patch_offsets(raw_bin)
-            task_off = int(meta["task_offset"])
-            irled_off = int(meta["irled_offset"])
-            _, p_meta = patch_g2h_camera_binary(raw_bin)
-            expected_md5 = str(p_meta.get("patched_md5") or "")
+            task_off, irled_off, expected_md5 = await run_blocking(None, _analyze_g2h_gz_b64, b64_gz)
             if orig_md5:
                 _G2H_KNOWN_OFFSETS[orig_md5] = (task_off, irled_off, expected_md5)
 
@@ -721,14 +734,16 @@ async def async_fetch_aqara_pro_rtsp_urls(
 
     def _rewrite(u: str) -> str:
         parts = urlsplit(u)
-        auth = ""
-        if parts.username is not None or parts.password is not None:
-            auth = f"{quote(parts.username or '', safe='')}:{quote(parts.password or '', safe='')}@"
-        port = int(parts.port or 8554)
         path = parts.path or "/1080p"
         if parts.query:
             path = f"{path}?{parts.query}"
-        return f"rtsp://{auth}{clean_host}:{port}{path}"
+        return build_rtsp_url(
+            host=clean_host,
+            port=int(parts.port or 8554),
+            path=path,
+            username=parts.username or "",
+            password=parts.password or "",
+        )
 
     want_key = str(channel or "1080p").lstrip("/").lower()
     ordered_keys = [want_key, "1080p", "720p", "360p"]
@@ -772,7 +787,7 @@ def clean_camera_name(raw: str, *, kind: str = "", mac: str = "", model: str = "
     cleaned = _STRIP_MAC_SUFFIX_RE.sub("", str(raw or "").strip()).strip()
     suffix = ""
     norm_mac = _norm_mac_colon(mac)
-    if norm_mac and ":" in norm_mac:
+    if norm_mac:
         suffix = norm_mac.replace(":", "")[-4:].upper()
     if not suffix:
         hm = _HEX4_SUFFIX_RE.search(cleaned)
@@ -801,17 +816,8 @@ async def async_probe_host_ports(
         return set()
 
     async def _chk(port: int) -> int | None:
-        writer: asyncio.StreamWriter | None = None
-        try:
-            async with asyncio.timeout(timeout):
-                _, writer = await asyncio.open_connection(clean, int(port))
-                return int(port)
-        except (OSError, TimeoutError):
-            return None
-        finally:
-            if writer is not None:
-                with contextlib.suppress(Exception):
-                    writer.close()
+        p = int(port)
+        return p if (await tcp_probe(clean, p, timeout=timeout)) is not None else None
 
     res = await asyncio.gather(*(_chk(p) for p in ports), return_exceptions=True)
     return {p for p in res if isinstance(p, int)}
@@ -939,7 +945,7 @@ async def async_scan_lan_video_candidates(
 
         cur = by_host.setdefault(host, {"host": host, "homekit_paired": False})
         mac = _mac_from_aqara_id(props.get("id", "")) or _norm_mac_colon(str(props.get("mac") or ""))
-        if mac and ":" in mac and not cur.get("mac"):
+        if mac and not cur.get("mac"):
             cur["mac"] = mac
         if stype == "_hap._tcp.local.":
             if props.get("sf") == "0":
@@ -1043,9 +1049,6 @@ def discover_local_video_candidates(
         kind = str(clean_row.get("kind") or "")
         host = _norm_host(str(clean_row.get("host") or ""))
         mac = _norm_mac_colon(str(clean_row.get("mac") or ""))
-        if mac and (":" not in mac or mac.startswith("0X")):
-            mac = ""
-            clean_row["mac"] = ""
 
         # Deduplicate across MAC-keyed and host-keyed sources for the same physical device.
         existing_sid = ""
@@ -1243,37 +1246,35 @@ def discover_local_video_candidates(
                     model_low = model.lower()
                     title_low = title.lower()
                     if model_low in _G2H_MODELS or ("g2h" in title_low and "pro" not in title_low):
-                        clean_mac = mac if ":" in mac and not mac.startswith("0X") else ""
-                        sid = f"g2h_{slug_source_id(clean_mac or host)}"
+                        sid = f"g2h_{slug_source_id(mac or host)}"
                         _upsert(sid, {
                             "id": sid,
                             "kind": "g2h_ram",
-                            "name": user_name or clean_camera_name(title, kind="g2h_ram", mac=clean_mac, model=model),
+                            "name": user_name or clean_camera_name(title, kind="g2h_ram", mac=mac, model=model),
                             "brand": "Aqara",
                             "model": model or "lumi.camera.gwagl02",
                             "host": host,
                             "port": 554,
                             "path": "/14",
                             "sub_path": "/15",
-                            "mac": clean_mac,
+                            "mac": mac,
                             "room": room,
                             "ha_entry_id": eid,
                             "ha_disabled": is_disabled,
                         })
                     elif model_low in _G2H_PRO_MODELS or "g2hpro" in title_low or "g2h pro" in title_low:
-                        clean_mac = mac if ":" in mac and not mac.startswith("0X") else ""
-                        sid = f"aqara_rtsp_{slug_source_id(clean_mac or host)}"
+                        sid = f"aqara_rtsp_{slug_source_id(mac or host)}"
                         _upsert(sid, {
                             "id": sid,
                             "kind": "aqara_rtsp",
-                            "name": user_name or clean_camera_name(title, kind="aqara_rtsp", mac=clean_mac, model=model),
+                            "name": user_name or clean_camera_name(title, kind="aqara_rtsp", mac=mac, model=model),
                             "brand": "Aqara",
                             "model": model or "lumi.camera.agl001",
                             "host": host,
                             "port": 8554,
                             "path": "/1080p",
                             "sub_path": "/720p",
-                            "mac": clean_mac,
+                            "mac": mac,
                             "room": room,
                             "ha_entry_id": eid,
                         })

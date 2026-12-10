@@ -16,7 +16,6 @@ Nothing is logged except debug lines without the text. Voice is off until the us
 from __future__ import annotations
 
 import contextlib
-import importlib.util
 import logging
 import time
 from collections.abc import Iterator, Mapping
@@ -46,7 +45,6 @@ from unihome.ai.voice import (
 )
 from unihome.core.types import is_write_ok
 
-from .._util import update_entry_options
 from ..const import DOMAIN
 
 _LOG = logging.getLogger(__name__)
@@ -182,12 +180,12 @@ class AiVoice:
         except Exception:
             return ""
 
-    def _is_airplay_target(self, target: VoiceTarget) -> bool:
+    def _is_airplay(self, target: VoiceTarget, via: str | None = None) -> bool:
         if target.kind != KIND_MEDIA_PLAYER:
             return False
-        via = self._player_via(target.id).lower()
+        v = (self._player_via(target.id) if via is None else via).lower()
         hay = f"{target.id} {target.name}".lower()
-        return via == "apple_tv" or "homepod" in hay or "airplay" in hay
+        return v == "apple_tv" or "homepod" in hay or "airplay" in hay
 
     async def _media_player(self, t: VoiceTarget, text: str, lang: str) -> dict[str, Any]:
         st = self._states()
@@ -200,7 +198,7 @@ class AiVoice:
         if not tts:
             raise SpeakError("no_tts")
         via = self._player_via(t.id).lower()
-        is_airplay = via == "apple_tv" or "homepod" in f"{t.id} {t.name}".lower()
+        is_airplay = self._is_airplay(t, via)
         svc = self.hass.services
         first: Exception | None = None
 
@@ -381,7 +379,7 @@ class AiVoice:
         )
         if not res.get("ok") and not hint:
             checked = [only] if only is not None else list(cfg.targets)
-            if any(self._is_airplay_target(tg) for tg in checked):
+            if any(self._is_airplay(tg) for tg in checked):
                 hint = airplay_access_hint(err)
         return {
             **res,
@@ -397,15 +395,9 @@ class AiVoice:
     def set(self, raw: Any) -> VoiceConfig:
         cfg = parse_voice(raw, strict=True)
         stored = cfg.to_dict()
-        update_opt = getattr(self.mgr, "_update_ai_option", None)
-        if callable(update_opt):
-            update_opt("voice", stored)
-        else:
-            from .control import ai_options
-
-            ai = {**ai_options(self.mgr.rt.entry.options), "voice": stored}
-            update_entry_options(self.hass, self.mgr.rt.entry, ai=ai)
-            self.mgr.cfg["voice"] = stored
+        self.mgr._update_ai_options(voice=stored)
+        self._cfg_raw = dict(stored)
+        self._cfg_cache = cfg
         return cfg
 
     def candidates(self) -> dict[str, Any]:
@@ -464,7 +456,7 @@ class AiVoice:
             "stt": self.mgr.stt_cfg.to_public_dict(),
             "tts": self.mgr.tts_cfg.to_public_dict(),
             "task": self.mgr.task_cfg.to_public_dict(),
-            "task_supported": bool(importlib.util.find_spec("homeassistant.components.ai_task")),
+            "task_supported": True,
             "presets": preset_payload(),
         }
 

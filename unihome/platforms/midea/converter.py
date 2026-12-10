@@ -6,6 +6,7 @@ from dataclasses import asdict
 from typing import Any
 
 from unihome.core.types import ActionCall, DeviceInfo, Event, PropKey, PropValue, TransportKind
+from unihome.core.values import safe_bool
 from unihome.platforms._lan_common import RO, RW, climate_spec_doc, parse_prefixed_did, spec_prop
 
 from . import protocol as P
@@ -66,57 +67,84 @@ _CC_FANS: tuple[tuple[int, str], ...] = (
     (7, "Level 7"),
 )
 
-SPEC_DOC_AC: dict[str, Any] = climate_spec_doc(
-    urn=URN_AC,
-    vendor_tag="midea-ac",
-    description="Midea Split/Cabinet Air Conditioner",
-    modes=_AC_MODES,
-    fans=_AC_FANS,
-    temp_min=12.0,
-    temp_max=43.0,
-    temp_step=0.5,
-    extra_ac_props=(
-        spec_prop(4, "eco", "00000001", "bool", RW, "midea-ac", description="ECO Mode"),
-        spec_prop(5, "turbo", "00000002", "bool", RW, "midea-ac", description="Turbo Mode"),
-        spec_prop(6, "sleep", "00000003", "bool", RW, "midea-ac", description="Sleep Mode"),
-        spec_prop(7, "aux-heat", "00000004", "bool", RW, "midea-ac", description="Aux Heat"),
-    ),
-    extra_fan_props=(
-        spec_prop(2, "vertical-swing", "00000018", "bool", RW, "midea-ac", description="Vertical Swing"),
-        spec_prop(3, "horizontal-swing", "00000019", "bool", RW, "midea-ac", description="Horizontal Swing"),
-    ),
-    extra_env_props=(
-        spec_prop(
-            2,
-            "outdoor-temperature",
-            "00000022",
-            "float",
-            RO,
-            "midea-ac",
-            description="Outdoor Temperature",
-            unit="celsius",
-            **{"value-range": [-40, 100, 0.5]},
+def _build_spec_doc_ac() -> dict[str, Any]:
+    return climate_spec_doc(
+        urn=URN_AC,
+        vendor_tag="midea-ac",
+        description="Midea Split/Cabinet Air Conditioner",
+        modes=_AC_MODES,
+        fans=_AC_FANS,
+        temp_min=12.0,
+        temp_max=43.0,
+        temp_step=0.5,
+        extra_ac_props=(
+            spec_prop(4, "eco", "00000001", "bool", RW, "midea-ac", description="ECO Mode"),
+            spec_prop(5, "turbo", "00000002", "bool", RW, "midea-ac", description="Turbo Mode"),
+            spec_prop(6, "sleep", "00000003", "bool", RW, "midea-ac", description="Sleep Mode"),
+            spec_prop(7, "aux-heat", "00000004", "bool", RW, "midea-ac", description="Aux Heat"),
         ),
-    ),
-)
+        extra_fan_props=(
+            spec_prop(2, "vertical-swing", "00000018", "bool", RW, "midea-ac", description="Vertical Swing"),
+            spec_prop(3, "horizontal-swing", "00000019", "bool", RW, "midea-ac", description="Horizontal Swing"),
+        ),
+        extra_env_props=(
+            spec_prop(
+                2,
+                "outdoor-temperature",
+                "00000022",
+                "float",
+                RO,
+                "midea-ac",
+                description="Outdoor Temperature",
+                unit="celsius",
+                **{"value-range": [-40, 100, 0.5]},
+            ),
+        ),
+    )
 
-SPEC_DOC_CC: dict[str, Any] = climate_spec_doc(
-    urn=URN_CC,
-    vendor_tag="midea-cc",
-    description="Midea Commercial / VRF Wired Panel",
-    modes=_CC_MODES,
-    fans=_CC_FANS,
-    temp_min=16.0,
-    temp_max=32.0,
-    temp_step=0.5,
-    extra_ac_props=(
-        spec_prop(4, "eco", "00000001", "bool", RW, "midea-cc", description="ECO Mode"),
-        spec_prop(6, "sleep", "00000003", "bool", RW, "midea-cc", description="Sleep Mode"),
-    ),
-    extra_fan_props=(
-        spec_prop(2, "vertical-swing", "00000018", "bool", RW, "midea-cc", description="Swing"),
-    ),
-)
+
+def _build_spec_doc_cc() -> dict[str, Any]:
+    return climate_spec_doc(
+        urn=URN_CC,
+        vendor_tag="midea-cc",
+        description="Midea Commercial / VRF Wired Panel",
+        modes=_CC_MODES,
+        fans=_CC_FANS,
+        temp_min=16.0,
+        temp_max=32.0,
+        temp_step=0.5,
+        extra_ac_props=(
+            spec_prop(4, "eco", "00000001", "bool", RW, "midea-cc", description="ECO Mode"),
+            spec_prop(6, "sleep", "00000003", "bool", RW, "midea-cc", description="Sleep Mode"),
+        ),
+        extra_fan_props=(
+            spec_prop(2, "vertical-swing", "00000018", "bool", RW, "midea-cc", description="Swing"),
+        ),
+    )
+
+
+def _get_spec_doc_ac() -> dict[str, Any]:
+    doc = globals().get("SPEC_DOC_AC")
+    if doc is None:
+        doc = _build_spec_doc_ac()
+        globals()["SPEC_DOC_AC"] = doc
+    return doc
+
+
+def _get_spec_doc_cc() -> dict[str, Any]:
+    doc = globals().get("SPEC_DOC_CC")
+    if doc is None:
+        doc = _build_spec_doc_cc()
+        globals()["SPEC_DOC_CC"] = doc
+    return doc
+
+
+def __getattr__(name: str) -> Any:
+    if name == "SPEC_DOC_AC":
+        return _get_spec_doc_ac()
+    if name == "SPEC_DOC_CC":
+        return _get_spec_doc_cc()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def make_did(ident: int | str) -> str:
@@ -141,8 +169,8 @@ def model_for_device_type(device_type: int) -> str:
 def spec_for_model(model: str) -> tuple[str, dict[str, Any]]:
     """Return ``(urn, spec_doc)`` for *model*."""
     if model == MODEL_CC:
-        return URN_CC, SPEC_DOC_CC
-    return URN_AC, SPEC_DOC_AC
+        return URN_CC, _get_spec_doc_cc()
+    return URN_AC, _get_spec_doc_ac()
 
 
 def device_info(
@@ -196,9 +224,10 @@ def _normalize_ac_fan(raw: int) -> int:
 
 
 def _to_bool(val: Any) -> bool:
-    if isinstance(val, str):
-        return val.strip().lower() in ("1", "true", "on", "yes")
-    return bool(val)
+    parsed = safe_bool(val)
+    if parsed is not None:
+        return parsed
+    return False if isinstance(val, str) else bool(val)
 
 
 def ac_state_to_props(state: P.ACState) -> dict[tuple[int, int], Any]:
@@ -402,6 +431,10 @@ class MideaCcConverter(_MideaBaseConverter):
 
     name = "midea_cc"
     device_type = P.DeviceType.COMMERCIAL_AC
+
+
+CONVERTER_AC = MideaAcConverter()
+CONVERTER_CC = MideaCcConverter()
 
 
 def state_to_dict(state: P.ACState | P.CCState) -> dict[str, Any]:

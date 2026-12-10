@@ -7,6 +7,7 @@ from typing import Any
 from homeassistant.components import number as ha_number
 from homeassistant.components.number import NumberEntity, NumberMode
 
+from unihome.core.customizes.converters import apply_value_ratio, invert_value_ratio
 from unihome.core.values import safe_float
 
 from ._platform_helpers import make_platform_setup
@@ -17,10 +18,6 @@ NumberDeviceClass = getattr(ha_number, "NumberDeviceClass", None)
 
 class UniHomeNumber(UniHomeEntity, NumberEntity):
     __slots__ = (
-        "_attr_native_max_value",
-        "_attr_native_min_value",
-        "_attr_native_step",
-        "_attr_native_unit_of_measurement",
         "_int",
         "_ratio",
     )
@@ -44,8 +41,6 @@ class UniHomeNumber(UniHomeEntity, NumberEntity):
         step = raw_step if raw_step is not None and raw_step > 0 else 1.0
         self._int = step.is_integer() and lo.is_integer()
         if ratio is not None and ratio != 1.0:
-            from unihome.core.customizes.converters import apply_value_ratio
-
             scaled_lo = float(apply_value_ratio(lo, ratio))
             scaled_hi = float(apply_value_ratio(hi, ratio))
             lo, hi = min(scaled_lo, scaled_hi), max(scaled_lo, scaled_hi)
@@ -61,8 +56,6 @@ class UniHomeNumber(UniHomeEntity, NumberEntity):
         if fv is None:
             return None
         if self._ratio is not None:
-            from unihome.core.customizes.converters import apply_value_ratio
-
             fv = float(apply_value_ratio(fv, self._ratio))
         return fv if math.isfinite(fv) else None
 
@@ -77,8 +70,6 @@ class UniHomeNumber(UniHomeEntity, NumberEntity):
         if hi is not None and math.isfinite(hi):
             val = min(float(hi), val)
         if self._ratio is not None:
-            from unihome.core.customizes.converters import invert_value_ratio
-
             val = invert_value_ratio(val, self._ratio)
             if not math.isfinite(val):
                 return

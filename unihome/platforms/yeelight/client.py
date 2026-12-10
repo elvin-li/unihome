@@ -9,6 +9,8 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from unihome.net.engine import configure_tcp_socket, safe_close_writer
+
 from . import converter as C
 from . import protocol as P
 
@@ -98,10 +100,10 @@ class YeelightLanClient:
                 timeout=self.cfg.timeout,
             )
             if self._closing:
-                writer.close()
-                with contextlib.suppress(OSError, TimeoutError, asyncio.CancelledError):
-                    await asyncio.wait_for(writer.wait_closed(), timeout=0.5)
+                await safe_close_writer(writer, timeout=0.5)
                 raise ConnectionError("yeelight client closed during connect")
+            if hasattr(writer, "get_extra_info"):
+                configure_tcp_socket(writer)
             self._reader = reader
             self._writer = writer
             self._reader_task = asyncio.get_running_loop().create_task(self._read_loop())
@@ -121,10 +123,7 @@ class YeelightLanClient:
         writer = self._writer
         self._writer = None
         self._reader = None
-        if writer is not None:
-            writer.close()
-            with contextlib.suppress(OSError, TimeoutError, asyncio.CancelledError):
-                await asyncio.wait_for(writer.wait_closed(), timeout=0.5)
+        await safe_close_writer(writer, timeout=0.5)
         pending = list(self._pending.values())
         self._pending.clear()
         for fut in pending:
@@ -192,7 +191,7 @@ class YeelightLanClient:
             raise ConnectionError("yeelight TCP writer unavailable")
 
         cmd_id = self._next_id
-        self._next_id += 1
+        self._next_id = (cmd_id % 0x7FFFFFFF) + 1
         fut: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
         self._pending[cmd_id] = fut
         frame = P.encode_command(cmd_id, method, params)

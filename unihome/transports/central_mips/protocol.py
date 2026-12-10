@@ -27,7 +27,8 @@ from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any
 
-from unihome.net.jsonwire import dumps_compact, loads, loads_object
+from unihome.net.jsonwire import dumps_bytes, loads, loads_object
+from unihome.transports._common import is_strict_int
 
 # Hub protocol fact (docs/central-protocol.md): method names, topics and frame layout
 M_GET = "proxy/get"
@@ -122,8 +123,7 @@ def unpack_frame(raw: bytes | bytearray | memoryview) -> Frame | None:
         return None
     fr = Frame()
     off, seen = 0, False
-    is_buf = isinstance(raw, (bytes, bytearray))
-    mv = raw if is_buf or isinstance(raw, memoryview) else memoryview(raw)
+    mv = memoryview(raw)
     unpack_hdr = _HDR_STR.unpack_from
     try:
         while off < rlen:
@@ -161,8 +161,48 @@ def unpack_frame(raw: bytes | bytearray | memoryview) -> Frame | None:
             seen = True
         return fr if seen else None
     finally:
-        if mv is not raw:
-            del mv
+        mv.release()
+
+
+def _unpack_payload(raw: bytes | bytearray | memoryview) -> tuple[int, str | None] | None:
+    """Fast-path MIPS decoder returning ``(mid, payload)`` without allocating a Frame or decoding unused TLVs."""
+    rlen = len(raw)
+    if not rlen or rlen > _MAX_FRAME_BYTES:
+        return None
+    mid = 0
+    payload: str | None = None
+    off, seen = 0, False
+    mv = memoryview(raw)
+    unpack_hdr = _HDR_STR.unpack_from
+    try:
+        while off < rlen:
+            if off + 5 > rlen:
+                return None
+            ln, rtype = unpack_hdr(mv, off)
+            off += 5
+            if off + ln > rlen:
+                return None
+            if rtype == F_ID:
+                mid = (
+                    _U32_LE.unpack_from(mv, off)[0]
+                    if ln == 4
+                    else int.from_bytes(mv[off:off + ln], "little")
+                )
+            elif rtype == F_PAYLOAD:
+                end = off + ln
+                if end > off and mv[end - 1] == 0:
+                    end -= 1
+                    while end > off and mv[end - 1] == 0:
+                        end -= 1
+                try:
+                    payload = _utf8_decode(mv[off:end], "strict", True)[0]
+                except UnicodeDecodeError:
+                    return None
+            off += ln
+            seen = True
+        return (mid, payload) if seen else None
+    finally:
+        mv.release()
 
 
 @lru_cache(maxsize=64)
@@ -201,20 +241,35 @@ def event_filter(did: str, *, local_bus: bool = False) -> str:
     return f"{prefix}{NOTIFY}/{did}/event/#"
 
 
+@lru_cache(maxsize=64)
+def _reply_topic_tlv(client_id: str) -> bytes:
+    raw = reply_topic(client_id).encode("utf-8")
+    return _HDR_STR.pack(len(raw) + 1, F_RET_TOPIC) + raw + b"\x00"
+
+
 def encode_request(req_id: int, client_id: str, payload: dict[str, Any] | str) -> bytes:
-    text = payload if isinstance(payload, str) else dumps_compact(payload)
-    return pack_frame(req_id, text, ret_topic=reply_topic(client_id))
+    if not 0 <= req_id <= U32_MAX:
+        raise ValueError("frame id out of range")
+    raw = payload.encode("utf-8") if isinstance(payload, str) else dumps_bytes(payload)
+    return (
+        _HDR_ID.pack(4, F_ID, req_id)
+        + _SENDER_LOCAL_TLV
+        + _reply_topic_tlv(client_id)
+        + _HDR_STR.pack(len(raw) + 1, F_PAYLOAD)
+        + raw
+        + b"\x00"
+    )
 
 
 def decode_reply(raw: bytes) -> tuple[int, Any] | None:
-    fr = unpack_frame(raw)
-    if fr is None:
+    unpacked = _unpack_payload(raw)
+    if unpacked is None:
         return None
-    text = fr.payload or "{}"
+    mid, text = unpacked
     try:
-        return fr.mid, loads(text)
+        return mid, loads(text or "{}")
     except ValueError:
-        return fr.mid, {"error": {"code": -1, "message": "reply is not JSON"}}
+        return mid, {"error": {"code": -1, "message": "reply is not JSON"}}
 
 
 def devlist_payload(dids: list[str] | None = None) -> dict[str, Any]:
@@ -255,11 +310,11 @@ def scene_run_payload(scene_id: str) -> dict[str, Any]:
 
 def parse_devlist_change(raw: bytes) -> list[str] | None:
     """Changed dids from a devListChange push; None when malformed."""
-    fr = unpack_frame(raw)
-    if fr is None or not fr.payload:
+    unpacked = _unpack_payload(raw)
+    if unpacked is None or not unpacked[1]:
         return None
     try:
-        obj = loads(fr.payload)
+        obj = loads(unpacked[1])
     except ValueError:
         return None
     lst = obj.get("devList") if isinstance(obj, dict) else None
@@ -349,10 +404,10 @@ def _decode_notify_frame(
             topic_siid, topic_iid = int(a), int(b)
         except ValueError:
             return None
-    fr = unpack_frame(raw)
-    if fr is None or not fr.payload:
+    unpacked = _unpack_payload(raw)
+    if unpacked is None or not unpacked[1]:
         return None
-    obj = loads_object(fr.payload)
+    obj = loads_object(unpacked[1])
     if obj is None:
         return None
     return did, kind, topic_siid, topic_iid, obj
@@ -402,12 +457,12 @@ def result_code(obj: Any) -> int:
     if isinstance(obj, dict):
         for k in ("code", "error_code"):
             v = obj.get(k)
-            if isinstance(v, int) and not isinstance(v, bool) and v != 0:
+            if is_strict_int(v) and v != 0:
                 return v
         err = obj.get("error")
         if isinstance(err, dict):
             ev = err.get("code")
-            if isinstance(ev, int) and not isinstance(ev, bool) and ev != 0:
+            if is_strict_int(ev) and ev != 0:
                 return ev
         res = obj.get("result")
         if isinstance(res, dict):

@@ -14,6 +14,12 @@ from .const import DOMAIN
 class UniHomeScene(Scene):
     """One manual Mi Home cloud scene synced from the user's Xiaomi account."""
 
+    __slots__ = (
+        "home_id",
+        "rt",
+        "scene_id",
+    )
+
     _attr_should_poll = False
     _unrecorded_attributes = frozenset({"scene_id", "home_id"})
 

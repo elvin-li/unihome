@@ -6,8 +6,12 @@ from typing import Any
 
 from unihome.core.bus import EventBus
 from unihome.core.types import TransportKind
-from unihome.net.engine import make_lazy_getattr
-from unihome.platforms._lan_common import extract_spec_loader, normalize_lan_platform_options
+from unihome.platforms._lan_common import (
+    coerce_port,
+    extract_spec_loader,
+    make_platform_getattr,
+    normalize_lan_platform_options,
+)
 from unihome.platforms.base import (
     DeviceCatalog,
     DeviceModel,
@@ -62,6 +66,8 @@ __all__ = [
 class TuyaUdpDiscovery:
     """Discover Tuya devices broadcasting on UDP 6666/6667."""
 
+    __slots__ = ()
+
     name = "tuya_udp"
     active = False
 
@@ -105,19 +111,13 @@ class TuyaPlatform(Platform):
 
     def __init__(self) -> None:
         from .converter import (
+            CONVERTERS,
             MODEL_CLIMATE,
             MODEL_COVER,
             MODEL_SWITCH,
-            TuyaClimateConverter,
-            TuyaCoverConverter,
-            TuyaSwitchConverter,
         )
 
-        self._converters = {
-            "tuya_switch": TuyaSwitchConverter(),
-            "tuya_climate": TuyaClimateConverter(),
-            "tuya_cover": TuyaCoverConverter(),
-        }
+        self._converters = {c.name: c for c in CONVERTERS.values()}
         self._specs = (
             TransportSpec(
                 "lan",
@@ -187,7 +187,7 @@ class TuyaPlatform(Platform):
             host=str(opts["host"]).strip(),
             device_id=str(opts["device_id"]).strip(),
             local_key=str(opts["local_key"]),
-            port=int(opts.get("port") or TUYA_TCP_PORT),
+            port=coerce_port(opts.get("port"), TUYA_TCP_PORT),
             version=str(opts.get("version") or "3.3"),
             model=str(opts.get("model") or MODEL_SWITCH),
             name=str(opts.get("name") or ""),
@@ -213,7 +213,7 @@ def _normalize_device_entry(raw: Mapping[str, Any]) -> dict[str, Any] | None:
         "host": host,
         "device_id": device_id,
         "local_key": local_key,
-        "port": int(raw.get("port") or 6668),
+        "port": coerce_port(raw.get("port"), 6668),
         "version": str(raw.get("version") or "3.3"),
         "model": str(raw.get("model") or "tuya.switch.lan"),
     }
@@ -233,15 +233,7 @@ def entry_platform_options(options: Mapping[str, Any]) -> dict[str, Any] | None:
     return normalize_lan_platform_options(options, "tuya", _normalize_device_entry)
 
 
-_lazy_getattr = make_lazy_getattr(__name__, globals(), _EXPORTS)
-
-
-def __getattr__(name: str) -> Any:
-    if name == "platform":
-        val = TuyaPlatform()
-        globals()["platform"] = val
-        return val
-    return _lazy_getattr(name)
+__getattr__ = make_platform_getattr(__name__, globals(), _EXPORTS, lambda: TuyaPlatform)
 
 
 def __dir__() -> list[str]:

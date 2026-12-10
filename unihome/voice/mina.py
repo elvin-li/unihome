@@ -59,9 +59,13 @@ _HEADERS = {"User-Agent": USER_AGENT}
 class MinaError(Exception):
     """The Mina cloud answered with something unusable (HTTP error, bad JSON, error code)."""
 
+    __slots__ = ()
+
 
 class MinaAuthError(MinaError):
     """The session was rejected, or there is no account session to get one from."""
+
+    __slots__ = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,6 +143,8 @@ class PassTokenExchange:
     ``None`` when that login holds no ``passToken`` (OAuth-only logins). The minted token is
     cached in memory until :meth:`token` is called with ``refresh=True``.
     """
+
+    __slots__ = ("_device_id", "_http", "_lock", "_source", "_token", "account_base")
 
     def __init__(self, session: aiohttp.ClientSession,
                  source: Callable[[], Awaitable[AccountSession | None]], *,

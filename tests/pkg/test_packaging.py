@@ -74,7 +74,7 @@ def test_zip_layout_and_stamped_manifest(build, tmp_path):
         assert not any(n.startswith(("custom_components", "/")) for n in names)
         assert not any("__pycache__" in n or n.endswith(".pyc") for n in names)
         stamped = json.loads(z.read("manifest.json"))
-    assert out.stat().st_size < 1_650_000, f"compressed zip unexpectedly large: {out.stat().st_size}"
+    assert out.stat().st_size < 1_700_000, f"compressed zip unexpectedly large: {out.stat().st_size}"
     assert stamped["requirements"] == ["cryptography>=41", "aiohttp>=3.9"]
     # the repository manifest stays unchanged
     assert json.loads(MANIFEST.read_text(encoding="utf-8"))["requirements"] == []

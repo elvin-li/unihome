@@ -7,13 +7,13 @@ from free text and recent log lines.
 """
 from __future__ import annotations
 
-import asyncio
 import re
 from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.core import HomeAssistant
 
+from . import _util
 from .core import stack_adapter as sa
 from .core.redact import MAC_RE as _MAC_RE, REDACTED, mask_ip as _mask_ip, scrub
 
@@ -76,10 +76,10 @@ def _has_nonempty(v: Any) -> bool:
     return True
 
 
-def _secret_key(k: str, v: Any) -> bool:
+def _secret_key(k: str, v: Any, _lk: str | None = None) -> bool:
     if not _has_nonempty(v):
         return False
-    lk = k.lower()
+    lk = _lk if _lk is not None else k.lower()
     if lk in SECRET_KEYS:
         return True
     # Protect string account identifiers (e.g. sgcc.account) while keeping status["account"] summary dicts.
@@ -129,18 +129,19 @@ def redact(obj: Any) -> Any:
         to_redact_keys: set[Any] = set()
         for k, v in obj.items():
             ks = str(k)
+            lk = ks.lower()
             out_k = _mask_dict_key(k)
-            if _secret_key(ks, v):
-                if ks.lower() in TO_REDACT:
+            if _secret_key(ks, v, lk):
+                if lk in TO_REDACT:
                     to_redact_bucket[out_k] = v
                     to_redact_keys.add(out_k)
                 else:
                     out[out_k] = REDACTED
-            elif ks.lower() in _IP_KEYS and isinstance(v, str):
+            elif lk in _IP_KEYS and isinstance(v, str):
                 out[out_k] = _mask_ip(v)
-            elif ks.lower() in _ENDPOINT_KEYS and isinstance(v, str):
+            elif lk in _ENDPOINT_KEYS and isinstance(v, str):
                 out[out_k] = _MAC_RE.sub(REDACTED, _mask_endpoint(scrub(v)))
-            elif ks.lower() in _IP_LIST_KEYS and isinstance(v, (list, tuple)):
+            elif lk in _IP_LIST_KEYS and isinstance(v, (list, tuple)):
                 out[out_k] = [_mask_ip(x) if isinstance(x, str) else redact(x) for x in v]
             else:
                 out[out_k] = redact(v)
@@ -177,10 +178,7 @@ async def _async_customizes(hass: Any, spec: Any, model: str) -> dict[str, Any] 
     from unihome.core.customizes.store import _shipped
 
     if _shipped.cache_info().currsize == 0:
-        exec_job = getattr(hass, "async_add_executor_job", None)
-        if callable(exec_job):
-            return await exec_job(_customizes, spec, model)
-        return await asyncio.to_thread(_customizes, spec, model)
+        return await _util.run_blocking(hass, _customizes, spec, model)
     return _customizes(spec, model)
 
 
@@ -299,7 +297,13 @@ async def async_get_config_entry_diagnostics(
                 "last_error": getattr(sgcc, "last_error", ""),
                 "cooldown_until": getattr(sgcc, "cooldown_until", 0.0),
             }
-        ai = getattr(rt, "ai", None)
+        if isinstance(getattr(type(rt), "attached_ai", None), property):
+            ai = rt.attached_ai
+        elif isinstance(getattr(type(rt), "ai", None), property):
+            raw_ai = getattr(rt, "_ai", None)
+            ai = None if type(raw_ai) is object else raw_ai
+        else:
+            ai = getattr(rt, "ai", None)
         if ai is not None:
             # status and audit only: prompts and replies are never kept, the key never shown
             try:

@@ -9,7 +9,8 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any
 
 from unihome.core.types import ActionCall, PropKey
@@ -17,6 +18,7 @@ from unihome.net.jsonwire import dumps_compact
 
 COMPONENTS = ("sensor", "binary_sensor", "switch", "light", "number", "select", "button")
 _OBJ_RE = re.compile(r"[^a-z0-9_]+")
+_EMPTY_MAP: Mapping[Any, Any] = MappingProxyType({})
 
 
 class EntityError(ValueError):
@@ -42,7 +44,7 @@ class EntitySpec:
     min: float | None = None
     max: float | None = None
     step: float | None = None
-    options: dict[Any, str] = field(default_factory=dict)  # select: device value -> label
+    options: Mapping[Any, str] = _EMPTY_MAP  # select: device value -> label
     # light extras (all optional): brightness property and color temperature (kelvin)
     bright_siid: int | None = None
     bright_piid: int | None = None

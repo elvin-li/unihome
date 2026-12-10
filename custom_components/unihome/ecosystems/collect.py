@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import contextlib
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from typing import Any
 
 
-from .._util import device_config_entry_ids, iter_device_entries, iter_entity_entries
+from .._util import device_config_entry_ids, iter_device_entries, iter_entity_entries, iter_pairs
 from .config import (
     _CAMERA_BRANDS, _DOMAIN_LABELS, ECOSYSTEM_DOMAINS, homekit_direction, is_protocol_enabled,
     PROTOCOL_ENTRY_DOMAINS, PROTOCOL_IDS,
@@ -16,13 +16,8 @@ from .appliances import build_appliance_hero, sort_ecosystem_entities
 
 
 _EMPTY_DICT: dict[str, Any] = {}
-
-
-def _iter_pairs(items: Any) -> Iterable[tuple[Any, Any]]:
-    """Yield (first, second) safely for 2- or 3-tuples in HA device registries."""
-    for item in items or ():
-        if isinstance(item, (tuple, list)) and len(item) >= 2:
-            yield item[0], item[1]
+_MISSING = object()
+_iter_pairs = iter_pairs
 
 
 def _entity_entry_to_summary(
@@ -132,8 +127,10 @@ def _dev_record(
     domain: str,
     dev_mac: str,
     ents: list[dict[str, Any]],
+    sorted_ents: list[dict[str, Any]] | None = None,
+    hero: Any = _MISSING,
 ) -> dict[str, Any]:
-    sorted_ents = sort_ecosystem_entities(ents)
+    ordered = sort_ecosystem_entities(ents) if sorted_ents is None else sorted_ents
     rec: dict[str, Any] = {
         "id": dev.id,
         "name": dev.name_by_user or dev.name or dev.model or dev.id,
@@ -143,12 +140,12 @@ def _dev_record(
         "manufacturer": dev.manufacturer or "",
         "model": dev.model or "",
         "sw_version": dev.sw_version or "",
-        "entities": sorted_ents[:24],
-        "entity_count": len(sorted_ents),
+        "entities": ordered[:24],
+        "entity_count": len(ordered),
     }
-    hero = build_appliance_hero(sorted_ents)
-    if hero is not None:
-        rec["hero"] = hero
+    resolved_hero = build_appliance_hero(ordered) if hero is _MISSING else hero
+    if resolved_hero is not None:
+        rec["hero"] = dict(resolved_hero)
     return rec
 
 
@@ -176,6 +173,8 @@ def _deviceless_cam_record(eid: str, row: dict[str, Any], dom: str, brand: str) 
 def _collect_ha_ecosystem_data(
     hass: Any,
     eco_cfg: Mapping[str, Mapping[str, Any]] | None = None,
+    *,
+    include_entities: bool = True,
 ) -> dict[str, Any]:
     """Single O(N) pass over HA config entries + device registry without network I/O."""
     groups: dict[str, list[dict[str, Any]]] = {"esphome": [], "ble": [], "appliances": [], "cameras": []}
@@ -233,44 +232,45 @@ def _collect_ha_ecosystem_data(
     has_er_index = False
     deviceless_cams: list[Any] = []
     disabled_cam_eids: set[str] = set()
-    try:
-        from homeassistant.helpers import entity_registry as er
+    if include_entities:
+        try:
+            from homeassistant.helpers import entity_registry as er
 
-        reg = er.async_get(hass)
-        for ent in iter_entity_entries(reg):
-            has_er_index = True
-            if getattr(ent, "disabled_by", None) is not None:
+            reg = er.async_get(hass)
+            for ent in iter_entity_entries(reg):
+                has_er_index = True
+                if getattr(ent, "disabled_by", None) is not None:
+                    dom = getattr(ent, "domain", None)
+                    if dom == "camera":
+                        eid = getattr(ent, "entity_id", None)
+                        if eid:
+                            disabled_cam_eids.add(eid if isinstance(eid, str) else str(eid))
+                    elif not dom:
+                        eid = getattr(ent, "entity_id", None)
+                        if isinstance(eid, str) and eid.startswith("camera."):
+                            disabled_cam_eids.add(eid)
+                    continue
+                dev_id = getattr(ent, "device_id", None)
                 dom = getattr(ent, "domain", None)
-                if dom == "camera":
-                    eid = getattr(ent, "entity_id", None)
-                    if eid:
-                        disabled_cam_eids.add(eid if isinstance(eid, str) else str(eid))
-                elif not dom:
-                    eid = getattr(ent, "entity_id", None)
-                    if isinstance(eid, str) and eid.startswith("camera."):
-                        disabled_cam_eids.add(eid)
-                continue
-            dev_id = getattr(ent, "device_id", None)
-            dom = getattr(ent, "domain", None)
-            if not dom:
-                eid = getattr(ent, "entity_id", None) or ""
-                dom = eid.partition(".")[0] if isinstance(eid, str) and "." in eid else ""
-            if dev_id:
-                dev_key = dev_id if isinstance(dev_id, str) else str(dev_id)
-                er_ents_by_dev.setdefault(dev_key, []).append(ent)
-            if dom != "camera":
-                continue
-            eid = getattr(ent, "entity_id", None)
-            if not eid:
-                continue
-            if dev_id:
-                er_cams_by_dev.setdefault(dev_key, []).append(ent)
-            else:
-                deviceless_cams.append(ent)
-    except Exception:
-        pass
-    for cam_list in er_cams_by_dev.values():
-        cam_list.sort(key=lambda e: str(getattr(e, "entity_id", "") or ""))
+                if not dom:
+                    eid = getattr(ent, "entity_id", None) or ""
+                    dom = eid.partition(".")[0] if isinstance(eid, str) and "." in eid else ""
+                if dev_id:
+                    dev_key = dev_id if isinstance(dev_id, str) else str(dev_id)
+                    er_ents_by_dev.setdefault(dev_key, []).append(ent)
+                if dom != "camera":
+                    continue
+                eid = getattr(ent, "entity_id", None)
+                if not eid:
+                    continue
+                if dev_id:
+                    er_cams_by_dev.setdefault(dev_key, []).append(ent)
+                else:
+                    deviceless_cams.append(ent)
+        except Exception:
+            pass
+        for cam_list in er_cams_by_dev.values():
+            cam_list.sort(key=lambda e: str(getattr(e, "entity_id", "") or ""))
 
     dev_reg = None
     try:
@@ -283,7 +283,7 @@ def _collect_ha_ecosystem_data(
     z2m_topic = str((cfg.get("zigbee") or {}).get("mqtt_topic") or "zigbee2mqtt")
     hk_include_bridges = bool((cfg.get("homekit") or {}).get("include_bridges", True))
 
-    need_children = bool(er_cams_by_dev or not has_er_index)
+    need_children = include_entities and bool(er_cams_by_dev or not has_er_index)
     children_by_parent: dict[str, list[Any]] = {}
     matched_devs: list[tuple[Any, list[str], str, str, str, str, str, str, bool, str]] = []
 
@@ -308,26 +308,27 @@ def _collect_ha_ecosystem_data(
             matched_cat = ""
             matched_dom = ""
             matched_label = ""
-            is_uh_esp = False
             uh_esp_mac = ""
-            idents = getattr(dev, "identifiers", None)
-            if idents:
-                for item in idents:
-                    if isinstance(item, (tuple, list)) and len(item) >= 2 and item[0] == "unihome":
-                        val = item[1]
-                        val_s = val if isinstance(val, str) else str(val)
-                        if val_s.startswith("esphome:"):
-                            is_uh_esp = True
-                            uh_esp_mac = val_s.split(":", 1)[1].strip().upper()
+            if include_entities:
+                is_uh_esp = False
+                idents = getattr(dev, "identifiers", None)
+                if idents:
+                    for item in idents:
+                        if isinstance(item, (tuple, list)) and len(item) >= 2 and item[0] == "unihome":
+                            val = item[1]
+                            val_s = val if isinstance(val, str) else str(val)
+                            if val_s.startswith("esphome:"):
+                                is_uh_esp = True
+                                uh_esp_mac = val_s.split(":", 1)[1].strip().upper()
+                                break
+                if is_uh_esp:
+                    matched_cat, matched_label, matched_dom = "esphome", "ESPHome", "esphome"
+                else:
+                    for dom in domains:
+                        if dom in ECOSYSTEM_DOMAINS:
+                            matched_cat, matched_label = ECOSYSTEM_DOMAINS[dom]
+                            matched_dom = dom
                             break
-            if is_uh_esp:
-                matched_cat, matched_label, matched_dom = "esphome", "ESPHome", "esphome"
-            else:
-                for dom in domains:
-                    if dom in ECOSYSTEM_DOMAINS:
-                        matched_cat, matched_label = ECOSYSTEM_DOMAINS[dom]
-                        matched_dom = dom
-                        break
 
             # 2) Unified Protocol Hub classification (only if protocol is enabled)
             proto_pid = ""
@@ -348,12 +349,36 @@ def _collect_ha_ecosystem_data(
                     proto_pid, proto_dom, proto_label = cand, dom, label
                     break
 
-            has_er_cam = dev.id in er_cams_by_dev
+            has_er_cam = include_entities and (dev.id in er_cams_by_dev)
             if matched_cat or proto_pid or has_er_cam:
+                if not include_entities and proto_pid:
+                    proto_rec: dict[str, Any] = {
+                        "id": dev.id,
+                        "name": dev.name_by_user or dev.name or dev.model or dev.id,
+                        "brand": proto_label,
+                        "domain": proto_dom,
+                    }
+                    if proto_pid == "homekit":
+                        proto_rec["direction"] = homekit_direction(proto_dom)
+                    proto_devices[proto_pid].append(proto_rec)
+                    continue
                 matched_devs.append((
                     dev, domains, matched_cat, matched_dom, matched_label,
                     proto_pid, proto_dom, proto_label, has_er_cam, uh_esp_mac,
                 ))
+
+    if not include_entities:
+        for rows in proto_devices.values():
+            rows.sort(key=lambda r: (str(r.get("name") or "").lower(), str(r.get("id") or "")))
+        for rows in ha_entries.values():
+            rows.sort(
+                key=lambda r: (
+                    str(r.get("title") or "").lower(),
+                    str(r.get("domain") or ""),
+                    str(r.get("entry_id") or ""),
+                )
+            )
+        return {"groups": groups, "ha_entries": ha_entries, "proto_devices": proto_devices, "hints": hints}
 
     ents_by_dev: dict[str, list[dict[str, Any]]] = {}
     seen_cam_eids: set[str] = set(disabled_cam_eids)
@@ -363,18 +388,33 @@ def _collect_ha_ecosystem_data(
     states_by_eid: dict[str, Any] | None = None
     cam_state_objs: list[Any] = []
     if callable(async_all):
-        states_by_eid = {}
-        try:
-            all_states = async_all()
-        except Exception:
-            all_states = ()
-        for state_obj in all_states or ():
-            s_eid = str(getattr(state_obj, "entity_id", "") or "")
-            if not s_eid:
-                continue
-            states_by_eid[s_eid] = state_obj
-            if s_eid.startswith("camera."):
-                cam_state_objs.append(state_obj)
+        if not callable(getattr(states_mgr, "get", None)):
+            states_by_eid = {}
+            try:
+                all_states = async_all()
+            except Exception:
+                all_states = ()
+            for state_obj in all_states or ():
+                s_eid = str(getattr(state_obj, "entity_id", "") or "")
+                if not s_eid:
+                    continue
+                states_by_eid[s_eid] = state_obj
+                if s_eid.startswith("camera."):
+                    cam_state_objs.append(state_obj)
+        else:
+            try:
+                cam_state_objs = list(async_all("camera") or ())
+            except TypeError:
+                try:
+                    cam_state_objs = [
+                        s
+                        for s in (async_all() or ())
+                        if str(getattr(s, "entity_id", "") or "").startswith("camera.")
+                    ]
+                except Exception:
+                    cam_state_objs = []
+            except Exception:
+                cam_state_objs = []
 
     def _get_dev_ents(dev_id: str) -> list[dict[str, Any]]:
         cached = ents_by_dev.get(dev_id)
@@ -399,8 +439,10 @@ def _collect_ha_ecosystem_data(
         dev, domains, matched_cat, matched_dom, matched_label,
         proto_pid, proto_dom, proto_label, has_er_cam, uh_esp_mac,
     ) in matched_devs:
-        # Fetch entity summary AT MOST ONCE per matched device.
+        # Fetch entity summary, sort, and extract hero AT MOST ONCE per matched device.
         ents = _get_dev_ents(dev.id)
+        sorted_ents = sort_ecosystem_entities(ents)
+        hero = build_appliance_hero(sorted_ents)
         dev_mac = uh_esp_mac or _dev_mac(dev)
 
         cam_ents = [e for e in ents if e.get("domain") == "camera"] if (has_er_cam or not has_er_index) else []
@@ -439,7 +481,15 @@ def _collect_ha_ecosystem_data(
                     "entity_count": len(c_ents),
                     "entities": c_ents[:8],
                 })
-            cam_rec = _dev_record(dev, brand=cam_brand, domain=cam_dom, dev_mac=dev_mac, ents=ents)
+            cam_rec = _dev_record(
+                dev,
+                brand=cam_brand,
+                domain=cam_dom,
+                dev_mac=dev_mac,
+                ents=ents,
+                sorted_ents=sorted_ents,
+                hero=hero,
+            )
             primary = cam_ents[0]
             cam_rec.update({
                 "device_id": dev.id,
@@ -454,7 +504,15 @@ def _collect_ha_ecosystem_data(
 
         if matched_cat and matched_cat != "cameras":
             groups[matched_cat].append(
-                _dev_record(dev, brand=matched_label, domain=matched_dom, dev_mac=dev_mac, ents=ents)
+                _dev_record(
+                    dev,
+                    brand=matched_label,
+                    domain=matched_dom,
+                    dev_mac=dev_mac,
+                    ents=ents,
+                    sorted_ents=sorted_ents,
+                    hero=hero,
+                )
             )
 
         if proto_pid:
@@ -462,7 +520,15 @@ def _collect_ha_ecosystem_data(
                 # Reuse the already-constructed record for BLE without duplicating dict work.
                 proto_devices["ble"].append(groups["ble"][-1])
             else:
-                proto_rec = _dev_record(dev, brand=proto_label, domain=proto_dom, dev_mac=dev_mac, ents=ents)
+                proto_rec = _dev_record(
+                    dev,
+                    brand=proto_label,
+                    domain=proto_dom,
+                    dev_mac=dev_mac,
+                    ents=ents,
+                    sorted_ents=sorted_ents,
+                    hero=hero,
+                )
                 if proto_pid == "homekit":
                     proto_rec["direction"] = homekit_direction(proto_dom)
                 proto_devices[proto_pid].append(proto_rec)

@@ -1,12 +1,18 @@
 """MIoT-shaped models and pure DP <-> PropValue converters for Tuya Local LAN devices."""
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Container, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
 from unihome.core.types import ActionCall, DeviceInfo, Event, PropKey, PropValue, TransportKind
-from unihome.platforms._lan_common import RO, RW, climate_spec_doc, spec_prop
+from unihome.platforms._lan_common import (
+    RO,
+    RW,
+    climate_spec_doc,
+    props_map_to_values,
+    spec_prop,
+)
 
 DID_PREFIX = "tuya:"
 
@@ -115,156 +121,184 @@ _COVER_MOTOR_ENCODE: dict[int, str] = {
     2: "close",
 }
 
-SWITCH_SPEC_DOC: dict[str, Any] = {
-    "type": URN_SWITCH,
-    "description": "Tuya LAN Switch / Smart Plug",
-    "services": [
-        {
-            "iid": 1,
-            "type": "urn:miot-spec-v2:service:device-information:00007801:tuya-lan:1",
-            "description": "Device Information",
-            "properties": [],
-        },
-        *[
-            {
-                "iid": idx + 1,
-                "type": "urn:miot-spec-v2:service:switch:0000780C:tuya-lan:1",
-                "description": f"Switch {idx}",
-                "properties": [
-                    spec_prop(
-                        1,
-                        "on",
-                        "00000006",
-                        "bool",
-                        RW,
-                        "tuya-lan",
-                        description=f"Switch {idx}",
-                    ),
+_MODEL_URNS: dict[str, str] = {
+    MODEL_SWITCH: URN_SWITCH,
+    MODEL_CLIMATE: URN_CLIMATE,
+    MODEL_COVER: URN_COVER,
+}
+
+
+def get_switch_spec_doc() -> dict[str, Any]:
+    """Lazily build and cache ``SWITCH_SPEC_DOC``."""
+    doc = globals().get("SWITCH_SPEC_DOC")
+    if doc is None:
+        doc = {
+            "type": URN_SWITCH,
+            "description": "Tuya LAN Switch / Smart Plug",
+            "services": [
+                {
+                    "iid": 1,
+                    "type": "urn:miot-spec-v2:service:device-information:00007801:tuya-lan:1",
+                    "description": "Device Information",
+                    "properties": [],
+                },
+                *[
+                    {
+                        "iid": idx + 1,
+                        "type": "urn:miot-spec-v2:service:switch:0000780C:tuya-lan:1",
+                        "description": f"Switch {idx}",
+                        "properties": [
+                            spec_prop(
+                                1,
+                                "on",
+                                "00000006",
+                                "bool",
+                                RW,
+                                "tuya-lan",
+                                description=f"Switch {idx}",
+                            ),
+                        ],
+                    }
+                    for idx in range(1, 5)
                 ],
-            }
-            for idx in range(1, 5)
-        ],
-        {
-            "iid": 6,
-            "type": "urn:miot-spec-v2:service:power-consumption:0000780E:tuya-lan:1",
-            "description": "Power Consumption",
-            "properties": [
-                spec_prop(
-                    1,
-                    "electric-current",
-                    "00000067",
-                    "float",
-                    RO,
-                    "tuya-lan",
-                    description="Current",
-                    unit="ampere",
-                    **{"value-range": [0.0, 100.0, 0.001]},
-                ),
-                spec_prop(
-                    2,
-                    "electric-power",
-                    "00000066",
-                    "float",
-                    RO,
-                    "tuya-lan",
-                    description="Power",
-                    unit="watt",
-                    **{"value-range": [0.0, 100000.0, 0.1]},
-                ),
-                spec_prop(
-                    3,
-                    "voltage",
-                    "00000068",
-                    "float",
-                    RO,
-                    "tuya-lan",
-                    description="Voltage",
-                    unit="volt",
-                    **{"value-range": [0.0, 500.0, 0.1]},
-                ),
+                {
+                    "iid": 6,
+                    "type": "urn:miot-spec-v2:service:power-consumption:0000780E:tuya-lan:1",
+                    "description": "Power Consumption",
+                    "properties": [
+                        spec_prop(
+                            1,
+                            "electric-current",
+                            "00000067",
+                            "float",
+                            RO,
+                            "tuya-lan",
+                            description="Current",
+                            unit="ampere",
+                            **{"value-range": [0.0, 100.0, 0.001]},
+                        ),
+                        spec_prop(
+                            2,
+                            "electric-power",
+                            "00000066",
+                            "float",
+                            RO,
+                            "tuya-lan",
+                            description="Power",
+                            unit="watt",
+                            **{"value-range": [0.0, 100000.0, 0.1]},
+                        ),
+                        spec_prop(
+                            3,
+                            "voltage",
+                            "00000068",
+                            "float",
+                            RO,
+                            "tuya-lan",
+                            description="Voltage",
+                            unit="volt",
+                            **{"value-range": [0.0, 500.0, 0.1]},
+                        ),
+                    ],
+                },
             ],
-        },
-    ],
-}
+        }
+        globals()["SWITCH_SPEC_DOC"] = doc
+    return doc
 
-CLIMATE_SPEC_DOC: dict[str, Any] = climate_spec_doc(
-    urn=URN_CLIMATE,
-    vendor_tag="tuya-lan",
-    description="Tuya LAN Thermostat / AC",
-    modes=CLIMATE_MODES,
-    fans=CLIMATE_FANS,
-    temp_min=5.0,
-    temp_max=35.0,
-    temp_step=0.5,
-)
 
-COVER_SPEC_DOC: dict[str, Any] = {
-    "type": URN_COVER,
-    "description": "Tuya LAN Curtain / Cover",
-    "services": [
-        {
-            "iid": 1,
-            "type": "urn:miot-spec-v2:service:device-information:00007801:tuya-lan:1",
-            "description": "Device Information",
-            "properties": [],
-        },
-        {
-            "iid": 2,
-            "type": "urn:miot-spec-v2:service:curtain:00007812:tuya-lan:1",
-            "description": "Curtain",
-            "properties": [
-                spec_prop(
-                    1,
-                    "motor-control",
-                    "00000033",
-                    "uint8",
-                    RW,
-                    "tuya-lan",
-                    description="Motor Control",
-                    **{
-                        "value-list": [
-                            {"value": v, "description": desc} for v, desc in COVER_MOTORS
-                        ]
-                    },
-                ),
-                spec_prop(
-                    2,
-                    "target-position",
-                    "00000035",
-                    "uint8",
-                    RW,
-                    "tuya-lan",
-                    description="Target Position",
-                    unit="percentage",
-                    **{"value-range": [0, 100, 1]},
-                ),
-                spec_prop(
-                    3,
-                    "current-position",
-                    "00000034",
-                    "uint8",
-                    RO,
-                    "tuya-lan",
-                    description="Current Position",
-                    unit="percentage",
-                    **{"value-range": [0, 100, 1]},
-                ),
+def get_climate_spec_doc() -> dict[str, Any]:
+    """Lazily build and cache ``CLIMATE_SPEC_DOC``."""
+    doc = globals().get("CLIMATE_SPEC_DOC")
+    if doc is None:
+        doc = climate_spec_doc(
+            urn=URN_CLIMATE,
+            vendor_tag="tuya-lan",
+            description="Tuya LAN Thermostat / AC",
+            modes=CLIMATE_MODES,
+            fans=CLIMATE_FANS,
+            temp_min=5.0,
+            temp_max=35.0,
+            temp_step=0.5,
+        )
+        globals()["CLIMATE_SPEC_DOC"] = doc
+    return doc
+
+
+def get_cover_spec_doc() -> dict[str, Any]:
+    """Lazily build and cache ``COVER_SPEC_DOC``."""
+    doc = globals().get("COVER_SPEC_DOC")
+    if doc is None:
+        doc = {
+            "type": URN_COVER,
+            "description": "Tuya LAN Curtain / Cover",
+            "services": [
+                {
+                    "iid": 1,
+                    "type": "urn:miot-spec-v2:service:device-information:00007801:tuya-lan:1",
+                    "description": "Device Information",
+                    "properties": [],
+                },
+                {
+                    "iid": 2,
+                    "type": "urn:miot-spec-v2:service:curtain:00007812:tuya-lan:1",
+                    "description": "Curtain",
+                    "properties": [
+                        spec_prop(
+                            1,
+                            "motor-control",
+                            "00000033",
+                            "uint8",
+                            RW,
+                            "tuya-lan",
+                            description="Motor Control",
+                            **{
+                                "value-list": [
+                                    {"value": v, "description": desc} for v, desc in COVER_MOTORS
+                                ]
+                            },
+                        ),
+                        spec_prop(
+                            2,
+                            "target-position",
+                            "00000035",
+                            "uint8",
+                            RW,
+                            "tuya-lan",
+                            description="Target Position",
+                            unit="percentage",
+                            **{"value-range": [0, 100, 1]},
+                        ),
+                        spec_prop(
+                            3,
+                            "current-position",
+                            "00000034",
+                            "uint8",
+                            RO,
+                            "tuya-lan",
+                            description="Current Position",
+                            unit="percentage",
+                            **{"value-range": [0, 100, 1]},
+                        ),
+                    ],
+                },
             ],
-        },
-    ],
-}
+        }
+        globals()["COVER_SPEC_DOC"] = doc
+    return doc
 
-MODEL_SPECS: dict[str, tuple[str, dict[str, Any]]] = {
-    MODEL_SWITCH: (URN_SWITCH, SWITCH_SPEC_DOC),
-    MODEL_CLIMATE: (URN_CLIMATE, CLIMATE_SPEC_DOC),
-    MODEL_COVER: (URN_COVER, COVER_SPEC_DOC),
+
+_SPEC_FACTORIES: dict[str, Callable[[], dict[str, Any]]] = {
+    MODEL_SWITCH: get_switch_spec_doc,
+    MODEL_CLIMATE: get_climate_spec_doc,
+    MODEL_COVER: get_cover_spec_doc,
 }
 
 
 def normalize_model(model: str | None) -> str:
     """Resolve a Tuya model name or category alias to one of the 3 canonical models."""
     raw = str(model or MODEL_SWITCH).strip().lower()
-    if raw in MODEL_SPECS:
+    if raw in _MODEL_URNS:
         return raw
     if any(tok in raw for tok in ("climate", "thermostat", "ac", "hvac", "kt")):
         return MODEL_CLIMATE
@@ -273,9 +307,21 @@ def normalize_model(model: str | None) -> str:
     return MODEL_SWITCH
 
 
+def urn_for_model(model: str | None) -> str:
+    """Return the MIoT URN for *model* without materializing ``SPEC_DOC``."""
+    return _MODEL_URNS[normalize_model(model)]
+
+
+def spec_factory_for_model(model: str | None) -> tuple[str, Callable[[], dict[str, Any]]]:
+    """Return ``(urn, lazy_spec_builder)`` for *model*."""
+    canon = normalize_model(model)
+    return _MODEL_URNS[canon], _SPEC_FACTORIES[canon]
+
+
 def spec_for_model(model: str | None) -> tuple[str, dict[str, Any]]:
     """Return ``(urn, spec_doc)`` for *model*."""
-    return MODEL_SPECS[normalize_model(model)]
+    canon = normalize_model(model)
+    return _MODEL_URNS[canon], _SPEC_FACTORIES[canon]()
 
 
 def make_did(device_id: str) -> str:
@@ -307,7 +353,7 @@ def device_info(
 ) -> DeviceInfo:
     """Construct a :class:`DeviceInfo` for a Tuya LAN device."""
     canon_model = normalize_model(model)
-    urn, _doc = spec_for_model(canon_model)
+    urn = urn_for_model(canon_model)
     extra: dict[str, Any] = {
         "manufacturer": "Tuya",
         "tuya_version": str(version or "3.3"),
@@ -352,17 +398,17 @@ def _as_int(val: Any) -> int | None:
         return None
 
 
-def _decode_enum(val: Any, str_map: Mapping[str, int], valid_ints: Iterable[int]) -> int | None:
+def _decode_enum(val: Any, str_map: Mapping[str, int], valid_ints: Container[int]) -> int | None:
     if isinstance(val, bool):
         return None
     if isinstance(val, int):
-        return val if val in set(valid_ints) else None
+        return val if val in valid_ints else None
     text = str(val).strip().lower()
     if text in str_map:
         return str_map[text]
     if text.isdigit():
         num = int(text)
-        return num if num in set(valid_ints) else None
+        return num if num in valid_ints else None
     return None
 
 
@@ -421,6 +467,12 @@ class _BaseTuyaConverter:
     name: str = ""
     model: str = ""
     bindings: tuple[_DpBinding, ...] = ()
+    _by_prop: Mapping[tuple[int, int], _DpBinding] = {}
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        if cls.bindings:
+            cls._by_prop = {b.prop: b for b in cls.bindings}
 
     def _dp_for_binding(self, b: _DpBinding, dp_map: Mapping[str, str] | None) -> str:
         if dp_map:
@@ -459,25 +511,31 @@ class _BaseTuyaConverter:
     ) -> Any:
         raise NotImplementedError
 
+    def decode_map(
+        self,
+        payload: Any,
+        *,
+        device: DeviceInfo | None = None,
+    ) -> dict[tuple[int, int], Any]:
+        dps = self._extract_dps(payload)
+        if not dps:
+            return {}
+        extra = device.extra if device is not None else {}
+        dp_map = extra.get("dp_map") if isinstance(extra, Mapping) else None
+        temp_scale = float(extra.get("temp_scale", 1.0) or 1.0) if isinstance(extra, Mapping) else 1.0
+        return self.decode_props(dps, dp_map=dp_map, temp_scale=temp_scale)
+
     def decode(
         self,
         payload: Any,
         *,
         device: DeviceInfo | None = None,
     ) -> tuple[list[PropValue], list[Event]]:
-        dps = self._extract_dps(payload)
-        if not dps:
+        props = self.decode_map(payload, device=device)
+        if not props:
             return [], []
-        extra = device.extra if device is not None else {}
-        dp_map = extra.get("dp_map") if isinstance(extra, Mapping) else None
-        temp_scale = float(extra.get("temp_scale", 1.0) or 1.0) if isinstance(extra, Mapping) else 1.0
         did = device.did if device is not None else make_did("unknown")
-        props = self.decode_props(dps, dp_map=dp_map, temp_scale=temp_scale)
-        out = [
-            PropValue(PropKey(did, siid, piid), val, source=TransportKind.MIIO_LAN)
-            for (siid, piid), val in props.items()
-        ]
-        return out, []
+        return props_map_to_values(did, props, source=TransportKind.MIIO_LAN), []
 
     def encode_set(
         self,
@@ -489,7 +547,7 @@ class _BaseTuyaConverter:
         extra = device.extra if device is not None else {}
         dp_map = extra.get("dp_map") if isinstance(extra, Mapping) else None
         temp_scale = float(extra.get("temp_scale", 1.0) or 1.0) if isinstance(extra, Mapping) else 1.0
-        by_prop = {b.prop: b for b in self.bindings}
+        by_prop = self._by_prop
         dps: dict[str, Any] = {}
         for pv in values:
             prop = (pv.key.siid, pv.key.piid)
@@ -512,7 +570,7 @@ class _BaseTuyaConverter:
     ) -> list[str]:
         extra = device.extra if device is not None else {}
         dp_map = extra.get("dp_map") if isinstance(extra, Mapping) else None
-        by_prop = {b.prop: b for b in self.bindings}
+        by_prop = self._by_prop
         out: list[str] = []
         for k in keys:
             binding = by_prop.get((k.siid, k.piid))
@@ -690,8 +748,34 @@ _CONVERTERS: dict[str, _BaseTuyaConverter] = {
     MODEL_CLIMATE: TuyaClimateConverter(),
     MODEL_COVER: TuyaCoverConverter(),
 }
+CONVERTERS = _CONVERTERS
 
 
 def converter_for_model(model: str | None) -> _BaseTuyaConverter:
     """Return the converter instance matching *model*."""
     return _CONVERTERS[normalize_model(model)]
+
+
+def __getattr__(name: str) -> Any:
+    if name == "SWITCH_SPEC_DOC":
+        return get_switch_spec_doc()
+    if name == "CLIMATE_SPEC_DOC":
+        return get_climate_spec_doc()
+    if name == "COVER_SPEC_DOC":
+        return get_cover_spec_doc()
+    if name == "MODEL_SPECS":
+        specs = {
+            MODEL_SWITCH: (URN_SWITCH, get_switch_spec_doc()),
+            MODEL_CLIMATE: (URN_CLIMATE, get_climate_spec_doc()),
+            MODEL_COVER: (URN_COVER, get_cover_spec_doc()),
+        }
+        globals()["MODEL_SPECS"] = specs
+        return specs
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted(
+        set(globals())
+        | {"CLIMATE_SPEC_DOC", "COVER_SPEC_DOC", "MODEL_SPECS", "SWITCH_SPEC_DOC"}
+    )

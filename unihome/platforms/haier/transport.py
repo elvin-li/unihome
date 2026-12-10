@@ -6,7 +6,9 @@ import asyncio
 from collections.abc import Callable, Iterable, Mapping
 import contextlib
 from dataclasses import dataclass, field, replace
+import hashlib
 import inspect
+import json
 import logging
 import time
 from typing import Any
@@ -14,6 +16,7 @@ from typing import Any
 from unihome.core.bus import AVAILABILITY, DEVICES, PROP, AvailEvent, DevicesEvent, EventBus
 from unihome.core.types import ActionCall, DeviceInfo, PropKey, PropValue, TransportKind
 from unihome.core.values import safe_bool
+from unihome.platforms._lan_common import norm_mac_compact
 from unihome.transports.base import NotSupported, Transport, TransportError
 
 from .cloud import HaierCloudWsSession
@@ -26,6 +29,7 @@ from .profiles import (
     is_lhpa200_digital_model,
     profile_for,
     profile_from_digital_model,
+    profile_key_index,
     profile_spec_doc,
     register_profile,
 )
@@ -77,8 +81,30 @@ _USS_NATIVE_ATTRS = frozenset(
 )
 
 
-def _clean_haier_id(val: str) -> str:
-    return val.replace(":", "").replace("-", "").strip().upper()
+_MIRROR_CLOUD_KEYS: dict[str, str] = {
+    "windSpeedL": "windSpeedR",
+    "windDirectionVerticalL": "windDirectionVerticalR",
+    "windDirectionHorizontalL": "windDirectionHorizontalR",
+}
+_MIRROR_ATTR_KEYS: dict[str, str] = {
+    "wind_speed_l": "wind_speed_r",
+    "wind_direction_vertical_l": "wind_direction_vertical_r",
+    "wind_direction_horizontal_l": "wind_direction_horizontal_r",
+}
+_VOLATILE_DM_KEYS = frozenset({"value", "timestamp", "ts", "updateTime", "update_time", "timeStamp"})
+
+_clean_haier_id = norm_mac_compact
+
+
+def _clamp_spec_value(spec: HaierAttrSpec, value: Any) -> Any:
+    if not isinstance(value, bool) and isinstance(value, (int, float)):
+        fval = float(value)
+        if spec.min_value is not None:
+            fval = max(spec.min_value, fval)
+        if spec.max_value is not None:
+            fval = min(spec.max_value, fval)
+        return fval
+    return value
 
 
 def _norm_mode_value(is_lhpa200: bool, attr_name: str, value: Any) -> Any:
@@ -133,6 +159,7 @@ class _HaierDev:
     resolved_proto: str = ""
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     session: HaierUssSession | None = None
+    json_client: HaierLanClient | None = None
     pending: dict[str, tuple[Any, float]] = field(default_factory=dict)
     timer: asyncio.TimerHandle | None = None
 
@@ -327,17 +354,11 @@ class HaierLanClient:
 
     async def set_property(self, attr: str, value: Any) -> dict[str, Any]:
         """Write a writable attribute and return updated appliance state."""
-        prof = profile_for(self.cfg.model)
-        spec = next((a for a in prof.attrs if a.key == attr), None)
+        hit = profile_key_index(profile_for(self.cfg.model)).get(attr)
+        spec = hit[1] if hit is not None else None
         if spec is None or not spec.writable:
             raise NotSupported(f"haier attribute not writable: {attr}")
-        if not isinstance(value, bool) and isinstance(value, (int, float)):
-            fval = float(value)
-            if spec.min_value is not None:
-                fval = max(spec.min_value, fval)
-            if spec.max_value is not None:
-                fval = min(spec.max_value, fval)
-            value = fval
+        value = _clamp_spec_value(spec, value)
         if self._proto == "uss":
             attrs, kv = await uss_set_property(
                 self.cfg.host,
@@ -500,8 +521,10 @@ class HaierLanTransport(Transport):
         self._enforce_tasks: set[asyncio.Task[Any]] = set()
         self._bg_tasks: set[asyncio.Task[Any]] = set()
         self._profiles: dict[str, HaierProfile] = {}
+        self._last_dm_sig: dict[str, bytes] = {}
         self._clock = clock
         self._devs: dict[str, _HaierDev] = {}
+        self._by_cloud_id: dict[str, _HaierDev] = {}
         self._last_op_rtt_ms: dict[str, float] = {}
         first_cfg: HaierLanConfig | None = None
         for cfg in configs:
@@ -521,9 +544,15 @@ class HaierLanTransport(Transport):
                 extra={"manufacturer": "Haier"},
             )
             dev = _HaierDev(info=info, cfg=cfg)
-            if any(a.key == "dual_heater_lock" for a in prof.attrs):
+            if "dual_heater_lock" in profile_key_index(prof):
                 dev.attrs["dual_heater_lock"] = bool(cfg.dual_heater_lock)
             self._devs[did] = dev
+            for cid in (
+                norm_mac_compact(cfg.mac or ""),
+                norm_mac_compact(did.removeprefix("haier:")),
+            ):
+                if cid:
+                    self._by_cloud_id.setdefault(cid, dev)
         if first_cfg is not None:
             self.health.instance_id = f"haier:{first_cfg.host}:{first_cfg.port}"
         self._started = False
@@ -554,24 +583,23 @@ class HaierLanTransport(Transport):
         )
 
     def _publish_attr(self, dev: _HaierDev, attr: str, value: Any) -> None:
-        prof = self._profile_for_dev(dev)
-        for idx, spec in enumerate(prof.attrs, 1):
-            if spec.key == attr:
-                self.bus.publish(
-                    PROP,
-                    PropValue(key=PropKey(dev.info.did, 2, idx), value=value, code=0, source=self.kind),
-                )
-                return
+        hit = profile_key_index(self._profile_for_dev(dev)).get(attr)
+        if hit is not None:
+            self.bus.publish(
+                PROP,
+                PropValue(key=PropKey(dev.info.did, 2, hit[0]), value=value, code=0, source=self.kind),
+            )
 
     def _sync_paired_attrs(
         self, dev: _HaierDev, attr_name: str, value: Any, *, publish: bool
     ) -> None:
         prof = self._profile_for_dev(dev)
-        spec = next((a for a in prof.attrs if a.key == attr_name), None)
+        hit = profile_key_index(prof).get(attr_name)
+        spec = hit[1] if hit is not None else None
         if spec is None or not spec.cloud_key:
             return
-        for sib in prof.attrs:
-            if sib.key == attr_name or sib.cloud_key != spec.cloud_key:
+        for sib in cloud_attr_index(prof).get(spec.cloud_key, ()):
+            if sib.key == attr_name:
                 continue
             if sib.key == "mode" and attr_name == "dual_heater":
                 sval: Any = "dual_heat" if bool(value) else "heat_pump"
@@ -660,16 +688,18 @@ class HaierLanTransport(Transport):
                 except Exception:
                     sent = False
             elif dev.cfg.host and eff_proto == "uhome_json":
-                client = _client_for_dev(dev)
+                client, reusable = await self._acquire_lan_client_locked(dev)
                 try:
-                    await client.connect()
                     await client.set_property("dual_heater", False)
                     sent = True
                 except Exception:
+                    if reusable:
+                        await self._drop_json_client_locked(dev)
                     sent = False
                 finally:
-                    with contextlib.suppress(Exception):
-                        await client.close()
+                    if not reusable:
+                        with contextlib.suppress(Exception):
+                            await client.close()
         if not sent and self._cloud_ws is not None and self._cloud_ws.connected:
             with contextlib.suppress(Exception):
                 await self._cloud_ws.send_command(cloud_id, {"dualHeaterMode": False})
@@ -761,13 +791,36 @@ class HaierLanTransport(Transport):
         self.health.state = "connected" if any_up else "reconnecting"
 
     def _dev_for_cloud_id(self, cloud_did: str) -> _HaierDev | None:
-        want = _clean_haier_id(cloud_did)
-        for dev in self._devs.values():
-            mac_u = _clean_haier_id(dev.cfg.mac or "")
-            raw_did = _clean_haier_id(dev.info.did.removeprefix("haier:"))
-            if want in (mac_u, raw_did):
-                return dev
-        return None
+        return self._by_cloud_id.get(norm_mac_compact(cloud_did))
+
+    async def _drop_json_client_locked(self, dev: _HaierDev) -> None:
+        client, dev.json_client = dev.json_client, None
+        if client is not None:
+            with contextlib.suppress(Exception):
+                await client.close()
+
+    async def _acquire_lan_client_locked(self, dev: _HaierDev) -> tuple[HaierLanClient, bool]:
+        """Return ``(connected_client, is_reusable)``, reusing ``dev.json_client`` for ``uhome_json``."""
+        client = dev.json_client
+        if client is not None:
+            if client._proto == "uhome_json" and client._writer is not None:
+                return client, True
+            await self._drop_json_client_locked(dev)
+        client = _client_for_dev(dev)
+        await client.connect()
+        if client._proto == "uhome_json":
+            dev.json_client = client
+            return client, True
+        return client, False
+
+    def _note_resolved_client(self, dev: _HaierDev, client: HaierLanClient) -> None:
+        if client._proto:
+            dev.resolved_proto = client._proto
+        if client._resolved_mac and not dev.cfg.mac:
+            dev.cfg.mac = client._resolved_mac
+            cid = norm_mac_compact(dev.cfg.mac)
+            if cid:
+                self._by_cloud_id.setdefault(cid, dev)
 
     def _on_cloud_schema(self, cloud_did: str, raw_attrs: list[dict[str, Any]]) -> None:
         dev = self._dev_for_cloud_id(cloud_did)
@@ -785,7 +838,18 @@ class HaierLanTransport(Transport):
             healed_model = True
         elif dev.cfg.model == "LHPA200-1.0HU1":
             return
-        prof = profile_from_digital_model(dev.cfg.model, dev.info.name or dev.cfg.model, raw_attrs)
+        schema_attrs = [
+            {k: v for k, v in a.items() if k not in _VOLATILE_DM_KEYS}
+            for a in raw_attrs
+            if isinstance(a, Mapping)
+        ]
+        dm_sig = hashlib.blake2b(
+            json.dumps(schema_attrs, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8"),
+            digest_size=16,
+        ).digest()
+        if not healed_model and dev.info.did in self._profiles and self._last_dm_sig.get(dev.info.did) == dm_sig:
+            return
+        prof = profile_from_digital_model(dev.cfg.model, dev.info.name or dev.cfg.model, schema_attrs)
         cached_fn = getattr(self._spec_loader, "cached", None)
         cached_spec = cached_fn(prof.urn) if callable(cached_fn) else None
         cached_prop_cnt = (
@@ -796,16 +860,18 @@ class HaierLanTransport(Transport):
         schema_changed = (
             prev_prof.attrs != prof.attrs
             or prev_prof.actions != prof.actions
-            or cached_prop_cnt != len(prof.attrs)
+            or (cached_spec is not None and cached_prop_cnt != len(prof.attrs))
         )
         if (
             not healed_model
             and dev.info.did in self._profiles
             and not schema_changed
         ):
+            self._last_dm_sig[dev.info.did] = dm_sig
             return
         register_profile(prof)
         self._profiles[dev.info.did] = prof
+        self._last_dm_sig[dev.info.did] = dm_sig
         if dev.session is not None:
             dev.session.model = dev.cfg.model
             dev.session.category = prof.category
@@ -829,7 +895,7 @@ class HaierLanTransport(Transport):
                     "did": dev.info.did,
                     "model": dev.cfg.model,
                     "title": dev.info.name or dev.cfg.model,
-                    "attrs": raw_attrs,
+                    "attrs": schema_attrs,
                     "schema_changed": schema_changed,
                 },
             )
@@ -901,12 +967,19 @@ class HaierLanTransport(Transport):
 
     def hot_update_key(self, device_id_or_host: str, key: str, version: int | None = None) -> bool:
         """Apply a fresh ``localKey`` to a matching live Haier device session immediately."""
-        want = _clean_haier_id(str(device_id_or_host or ""))
+        raw_want = str(device_id_or_host or "").strip().upper()
+        want_id = norm_mac_compact(raw_want)
         for dev in self._devs.values():
-            mac_u = _clean_haier_id(dev.cfg.mac or "")
-            if want in (mac_u, dev.cfg.host.strip().upper(), dev.info.did.upper()):
+            mac_u = norm_mac_compact(dev.cfg.mac or "")
+            if (want_id and want_id == mac_u) or raw_want in (
+                dev.cfg.host.strip().upper(),
+                dev.info.did.upper(),
+            ):
                 dev.cfg.key = key
                 dev.cfg.localkey_version = version
+                if dev.json_client is not None:
+                    dev.json_client.cfg.key = key
+                    dev.json_client._aes_key = derive_aes_key(key)
                 if dev.session is not None:
                     key_changed = key != dev.session.local_key or version != dev.session.expected_version
                     dev.session.local_key = key
@@ -928,14 +1001,13 @@ class HaierLanTransport(Transport):
         dev = self._devs.get(did)
         if dev is None:
             raise NotSupported(f"haier: unknown device {did}")
-        prof = self._profile_for_dev(dev)
-        by_key = {a.key: idx for idx, a in enumerate(prof.attrs, 1)}
+        by_key = profile_key_index(self._profile_for_dev(dev))
         pairs: list[tuple[PropKey, Any]] = []
         for k, v in attrs.items():
-            idx = by_key.get(str(k))
-            if idx is None:
+            hit = by_key.get(str(k))
+            if hit is None:
                 raise NotSupported(f"haier attribute not mapped: {k}")
-            pairs.append((PropKey(did, 2, idx), v))
+            pairs.append((PropKey(did, 2, hit[0]), v))
         return await self.set_props(pairs)
 
     async def start(self) -> None:
@@ -996,11 +1068,16 @@ class HaierLanTransport(Transport):
             await stop_fn()
         self._cloud_online.clear()
         self._last_op_rtt_ms.clear()
+        self._last_dm_sig.clear()
         for dev in self._devs.values():
             if dev.timer is not None:
                 dev.timer.cancel()
                 dev.timer = None
             dev.pending.clear()
+            if dev.json_client is not None:
+                with contextlib.suppress(Exception):
+                    await dev.json_client.close()
+                dev.json_client = None
             if dev.session is not None:
                 await dev.session.stop()
                 dev.session = None
@@ -1056,15 +1133,22 @@ class HaierLanTransport(Transport):
                 by_did[did] = merged
                 continue
             async with dev.lock:
-                client = _client_for_dev(dev)
+                client: HaierLanClient | None = None
+                reusable = False
                 try:
                     t0 = self._clock()
-                    await client.connect()
-                    attrs = await client.get_status()
-                    if client._proto:
-                        dev.resolved_proto = client._proto
-                    if client._resolved_mac and not dev.cfg.mac:
-                        dev.cfg.mac = client._resolved_mac
+                    was_cached = dev.json_client is not None and dev.json_client._writer is not None
+                    client, reusable = await self._acquire_lan_client_locked(dev)
+                    try:
+                        attrs = await client.get_status()
+                    except Exception:
+                        if not (reusable and was_cached):
+                            raise
+                        await self._drop_json_client_locked(dev)
+                        t0 = self._clock()
+                        client, reusable = await self._acquire_lan_client_locked(dev)
+                        attrs = await client.get_status()
+                    self._note_resolved_client(dev, client)
                     wire_ms = max(0.0, (self._clock() - t0) * 1000.0)
                     self._last_op_rtt_ms[did] = wire_ms
                     self._record_rtt(
@@ -1073,17 +1157,20 @@ class HaierLanTransport(Transport):
                         preserve_existing=False,
                         clock=self._clock,
                     )
-                    if any(a.key == "dual_heater_lock" for a in self._profile_for_dev(dev).attrs):
+                    if "dual_heater_lock" in profile_key_index(self._profile_for_dev(dev)):
                         dev.attrs["dual_heater_lock"] = bool(dev.cfg.dual_heater_lock)
                     self._apply_attr_updates(dev, attrs, now=self._clock(), publish=False)
                     by_did[did] = dict(dev.attrs)
                     self._set_dev_online(dev, True)
                 except Exception as err:
+                    if reusable:
+                        await self._drop_json_client_locked(dev)
                     self._set_dev_online(dev, False)
                     self._record_error(err)
                     raise TransportError(str(err)) from err
                 finally:
-                    await client.close()
+                    if client is not None and not reusable:
+                        await client.close()
 
         out: list[PropValue] = []
         for k in keys_list:
@@ -1102,9 +1189,10 @@ class HaierLanTransport(Transport):
     ) -> PropValue | None:
         if spec.key == "dual_heater_lock":
             lock_on = bool(value)
+            changed_lock = dev.cfg.dual_heater_lock != lock_on
             dev.cfg.dual_heater_lock = lock_on
             dev.attrs["dual_heater_lock"] = lock_on
-            if callable(self._persist):
+            if changed_lock and callable(self._persist):
                 res = self._persist("haier_locks", {dev.info.did: lock_on})
                 if inspect.isawaitable(res):
                     await res
@@ -1156,26 +1244,17 @@ class HaierLanTransport(Transport):
                         )
         cmd_args: dict[str, Any] = {spec.cloud_key: encode_cloud_value(spec, norm_val)}
         mirrored_spec: HaierAttrSpec | None = None
-        mirror_ckey = {
-            "windSpeedL": "windSpeedR",
-            "windDirectionVerticalL": "windDirectionVerticalR",
-            "windDirectionHorizontalL": "windDirectionHorizontalR",
-        }.get(spec.cloud_key)
-        mirror_key = {
-            "wind_speed_l": "wind_speed_r",
-            "wind_direction_vertical_l": "wind_direction_vertical_r",
-            "wind_direction_horizontal_l": "wind_direction_horizontal_r",
-        }.get(spec.key)
+        mirror_ckey = _MIRROR_CLOUD_KEYS.get(spec.cloud_key)
+        mirror_key = _MIRROR_ATTR_KEYS.get(spec.key)
         if mirror_ckey or mirror_key:
             prof = self._profile_for_dev(dev)
             by_cloud = cloud_attr_index(prof)
             if mirror_ckey and mirror_ckey in by_cloud:
                 mirrored_spec = by_cloud[mirror_ckey][0]
             elif mirror_key:
-                mirrored_spec = next(
-                    (a for a in prof.attrs if a.key == mirror_key and a.cloud_key),
-                    None,
-                )
+                hit = profile_key_index(prof).get(mirror_key)
+                if hit is not None and hit[1].cloud_key:
+                    mirrored_spec = hit[1]
             if mirrored_spec is not None and mirrored_spec.writable and mirrored_spec.cloud_key:
                 cmd_args[mirrored_spec.cloud_key] = encode_cloud_value(mirrored_spec, norm_val)
         if delay_s > 0 and (
@@ -1213,13 +1292,7 @@ class HaierLanTransport(Transport):
             spec = prof.attrs[idx]
             if not spec.writable:
                 raise NotSupported(f"haier attribute not writable: {spec.key}")
-            if not isinstance(value, bool) and isinstance(value, (int, float)):
-                fval = float(value)
-                if spec.min_value is not None:
-                    fval = max(spec.min_value, fval)
-                if spec.max_value is not None:
-                    fval = min(spec.max_value, fval)
-                value = fval
+            value = _clamp_spec_value(spec, value)
             parsed.append((key, value, dev, spec))
 
         by_did: dict[str, list[tuple[PropKey, Any, _HaierDev, Any]]] = {}
@@ -1370,16 +1443,26 @@ class HaierLanTransport(Transport):
                 if not lan_items:
                     continue
 
-                client = _client_for_dev(dev)
+                client: HaierLanClient | None = None
+                reusable = False
                 try:
-                    await client.connect()
-                    if client._proto:
-                        dev.resolved_proto = client._proto
-                    if client._resolved_mac and not dev.cfg.mac:
-                        dev.cfg.mac = client._resolved_mac
-                    for key, value, attr_name, norm_val in lan_items:
+                    was_cached = dev.json_client is not None and dev.json_client._writer is not None
+                    client, reusable = await self._acquire_lan_client_locked(dev)
+                    self._note_resolved_client(dev, client)
+                    for idx_item, (key, value, attr_name, norm_val) in enumerate(lan_items):
                         t_cmd = self._clock()
-                        rsp = await client.set_property(attr_name, value)
+                        try:
+                            rsp = await client.set_property(attr_name, value)
+                        except NotSupported:
+                            raise
+                        except Exception:
+                            if not (reusable and was_cached and idx_item == 0):
+                                raise
+                            await self._drop_json_client_locked(dev)
+                            t_cmd = self._clock()
+                            client, reusable = await self._acquire_lan_client_locked(dev)
+                            self._note_resolved_client(dev, client)
+                            rsp = await client.set_property(attr_name, value)
                         self._last_op_rtt_ms[did] = max(0.0, (self._clock() - t_cmd) * 1000.0)
                         if isinstance(rsp, dict):
                             rc = rsp.get("code")
@@ -1404,11 +1487,14 @@ class HaierLanTransport(Transport):
                 except NotSupported:
                     raise
                 except Exception as err:
+                    if reusable:
+                        await self._drop_json_client_locked(dev)
                     self._set_dev_online(dev, False)
                     self._record_error(err)
                     raise TransportError(str(err)) from err
                 finally:
-                    await client.close()
+                    if client is not None and not reusable:
+                        await client.close()
         return [results[key] for key, _, _, _ in parsed]
 
     async def call_action(self, call: ActionCall) -> Any:

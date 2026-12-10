@@ -406,6 +406,16 @@ def _match_entities_for_devices(
                         seen_eids.add(te.entity_id)
         dev_to_targets[td_id] = pool
 
+    # Pre-index target devices by TARGET_DOMAIN did and normalized MAC for O(M + D) fallback lookup.
+    td_by_did: dict[str, DeviceSnapshot] = {}
+    td_by_mac: dict[str, DeviceSnapshot] = {}
+    for td in target_devices_by_id.values():
+        for dom, val in td.identifiers:
+            if dom == TARGET_DOMAIN and val not in td_by_did:
+                td_by_did[val] = td
+        for mac in extract_device_keys(td)["macs"]:
+            td_by_mac.setdefault(mac, td)
+
     # Score all candidate pairs
     candidates: list[tuple[float, EntitySnapshot, EntitySnapshot, str, DeviceSnapshot, str]] = []
     no_device_sources: list[EntitySnapshot] = []
@@ -413,6 +423,7 @@ def _match_entities_for_devices(
 
     for se in source_entities:
         dm = device_matches.get(se.device_id or "")
+        sp: dict[str, Any] | None = None
         if dm is None:
             # Fallback: try matching by did_or_mac embedded in unique_id
             sp = parse_source_unique_id(se.platform, se.unique_id, se.domain)
@@ -421,15 +432,13 @@ def _match_entities_for_devices(
             matched_td: DeviceSnapshot | None = None
             matched_by = ""
             if hint and hint in target_by_did:
-                for td in target_devices_by_id.values():
-                    if any(dom == TARGET_DOMAIN and val == hint for dom, val in td.identifiers):
-                        matched_td, matched_by = td, "unique_id_did"
-                        break
+                matched_td = td_by_did.get(hint)
+                if matched_td is not None:
+                    matched_by = "unique_id_did"
             elif hint_mac:
-                for td in target_devices_by_id.values():
-                    if hint_mac in extract_device_keys(td)["macs"]:
-                        matched_td, matched_by = td, "unique_id_mac"
-                        break
+                matched_td = td_by_mac.get(hint_mac)
+                if matched_td is not None:
+                    matched_by = "unique_id_mac"
             if matched_td is None:
                 no_device_sources.append(se)
                 continue
@@ -438,7 +447,8 @@ def _match_entities_for_devices(
             td, match_by, _ = dm
 
         device_matched_sources.append((se, td, match_by))
-        sp = parse_source_unique_id(se.platform, se.unique_id, se.domain)
+        if sp is None:
+            sp = parse_source_unique_id(se.platform, se.unique_id, se.domain)
         pool = dev_to_targets.get(td.id, [])
         for te in pool:
             res = _score_entity_pair(se, sp, te, tgt_parsed_map[te.entity_id])

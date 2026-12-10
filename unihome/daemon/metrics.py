@@ -12,7 +12,11 @@ Labels = tuple[tuple[str, str], ...]
 
 
 def _lbl(labels: dict[str, str] | None) -> Labels:
-    return tuple(sorted((labels or {}).items()))
+    if not labels:
+        return ()
+    if len(labels) == 1:
+        return tuple(labels.items())
+    return tuple(sorted(labels.items()))
 
 
 def _esc(v: str) -> str:
@@ -46,7 +50,9 @@ class Metrics:
     def inc(self, name: str, labels: dict[str, str] | None = None, by: float = 1.0) -> None:
         if not math.isfinite(by):
             return
-        d = self._counters.setdefault(name, {})
+        d = self._counters.get(name)
+        if d is None:
+            d = self._counters[name] = {}
         k = _lbl(labels)
         d[k] = d.get(k, 0.0) + by
 
@@ -54,9 +60,13 @@ class Metrics:
         if not math.isfinite(seconds):
             return
         val = max(0.0, float(seconds))
-        d = self._hists.setdefault(name, {})
+        d = self._hists.get(name)
+        if d is None:
+            d = self._hists[name] = {}
         k = _lbl(labels)
-        row = d.setdefault(k, [0.0] * (len(LATENCY_BUCKETS) + 2))  # buckets, +Inf count, sum
+        row = d.get(k)
+        if row is None:
+            row = d[k] = [0.0] * (len(LATENCY_BUCKETS) + 2)  # buckets, +Inf count, sum
         row[bisect.bisect_left(LATENCY_BUCKETS, val)] += 1
         row[-1] += val
 

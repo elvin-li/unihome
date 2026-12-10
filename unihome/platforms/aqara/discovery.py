@@ -38,6 +38,8 @@ def _hub_sort_key(hub: DiscoveredHub) -> tuple[str, int, str, str]:
 
 
 class ZeroconfDiscovery:
+    __slots__ = ("catalog", "service_types")
+
     name = "zeroconf"
     active = False
 
@@ -73,6 +75,8 @@ class ZeroconfDiscovery:
 
 
 class ConfiguredDiscovery:
+    __slots__ = ("catalog",)
+
     name = "configured"
     active = False
 
@@ -103,6 +107,8 @@ SocketFactory = Callable[[], "LanSocket"]
 
 
 class LanWhoisDiscovery:
+    __slots__ = ("catalog",)
+
     name = "lan_whois"
     active = True
 

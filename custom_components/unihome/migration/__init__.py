@@ -14,12 +14,18 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from homeassistant.config_entries import ConfigEntryDisabler
+from homeassistant.helpers.entity_registry import RegistryEntryDisabler, RegistryEntryHider
+
 from .._bootstrap import ensure_core_importable
 from .._util import (
     device_config_entry_ids,
+    enum_str,
     get_entity_entry,
+    iter_area_entries,
     iter_device_entries,
     iter_entity_entries,
+    iter_pairs,
     run_blocking as _run_blocking,
 )
 
@@ -131,29 +137,15 @@ def _config_dir_of(hass_or_dir: Any) -> Path:
 
 
 def _enum_str(val: Any) -> str | None:
-    if val is None:
-        return None
-    if hasattr(val, "value"):
-        return str(val.value)
-    return str(val)
+    return None if val is None else enum_str(val)
 
 
 def _registry_disabler_user() -> Any:
-    try:
-        from homeassistant.helpers.entity_registry import RegistryEntryDisabler
-
-        return RegistryEntryDisabler.USER
-    except Exception:
-        return "user"
+    return RegistryEntryDisabler.USER
 
 
 def _config_disabler_user() -> Any:
-    try:
-        from homeassistant.config_entries import ConfigEntryDisabler
-
-        return ConfigEntryDisabler.USER
-    except Exception:
-        return "user"
+    return ConfigEntryDisabler.USER
 
 
 def _coerce_enum_cls(cls: type[Any], val: Any) -> Any:
@@ -171,26 +163,14 @@ def _coerce_enum_cls(cls: type[Any], val: Any) -> Any:
 
 
 def _entity_disabler(val: Any) -> Any:
-    try:
-        from homeassistant.helpers.entity_registry import RegistryEntryDisabler
-    except ImportError:
-        return str(val) if val is not None else None
     return _coerce_enum_cls(RegistryEntryDisabler, val)
 
 
 def _entity_hider(val: Any) -> Any:
-    try:
-        from homeassistant.helpers.entity_registry import RegistryEntryHider
-    except ImportError:
-        return str(val) if val is not None else None
     return _coerce_enum_cls(RegistryEntryHider, val)
 
 
 def _entry_disabler(val: Any) -> Any:
-    try:
-        from homeassistant.config_entries import ConfigEntryDisabler
-    except ImportError:
-        return str(val) if val is not None else None
     return _coerce_enum_cls(ConfigEntryDisabler, val)
 
 
@@ -290,8 +270,8 @@ def _snapshot_hass_state(
     ent_snap_cls = _m("EntitySnapshot")
 
     for dev in iter_device_entries(dev_reg):
-        idents = [(str(p[0]), str(p[1])) for p in (getattr(dev, "identifiers", None) or ()) if len(p) >= 2]
-        conns = [(str(p[0]), str(p[1])) for p in (getattr(dev, "connections", None) or ()) if len(p) >= 2]
+        idents = list(iter_pairs(getattr(dev, "identifiers", None)))
+        conns = list(iter_pairs(getattr(dev, "connections", None)))
         cfg_ids = device_config_entry_ids(dev)
         extra_dids: list[str] = []
         extra_macs: list[str] = []
@@ -374,7 +354,7 @@ def _snapshot_hass_state(
 
     areas = {
         str(a.id): str(a.name)
-        for a in (getattr(area_reg, "areas", None) or {}).values()
+        for a in iter_area_entries(area_reg)
     }
     labels = _label_registry_map(hass)
     floors = _floor_registry_map(hass)
@@ -451,11 +431,12 @@ def _find_live_entity(
         return None
     domain = entity_id.split(".", 1)[0] if "." in str(entity_id) else ""
     entry = None
-    if domain and hasattr(ent_reg, "async_get_entity_id"):
-        eid = ent_reg.async_get_entity_id(domain, platform, unique_id)
+    get_eid = getattr(ent_reg, "async_get_entity_id", None)
+    if domain and callable(get_eid):
+        eid = get_eid(domain, platform, unique_id)
         if eid is not None:
             entry = get_entity_entry(ent_reg, eid)
-    if entry is None:
+    else:
         for cand in iter_entity_entries(ent_reg):
             cand_dom = getattr(cand, "domain", None) or str(cand.entity_id).split(".", 1)[0]
             if (
@@ -478,8 +459,10 @@ def _sync_entity_options(ent_reg: Any, entity_id: str, target_options: Mapping[s
     all_domains = set(cur_opts) | set(target_options)
     for opt_dom in sorted(all_domains):
         if opt_dom in target_options and isinstance(target_options[opt_dom], Mapping):
-            ent_reg.async_update_entity_options(entity_id, opt_dom, dict(target_options[opt_dom]))
-        else:
+            new_dom_opts = dict(target_options[opt_dom])
+            if cur_opts.get(opt_dom) != new_dom_opts:
+                ent_reg.async_update_entity_options(entity_id, opt_dom, new_dom_opts)
+        elif opt_dom in cur_opts:
             ent_reg.async_update_entity_options(entity_id, opt_dom, None)
 
 
@@ -641,9 +624,14 @@ async def async_apply_migration(
             if disable_source_entities:
                 ent_reg.async_update_entity(orig_src_eid, disabled_by=disabler_user)
                 disabled_entities.append(orig_src_eid)
-        for opt_dom, opt_val in src_opts.items():
-            if isinstance(opt_val, Mapping):
-                ent_reg.async_update_entity_options(final_tgt_eid, opt_dom, dict(opt_val))
+        if src_opts:
+            cur_tgt = get_entity_entry(ent_reg, final_tgt_eid)
+            cur_tgt_opts = getattr(cur_tgt, "options", None) or {}
+            for opt_dom, opt_val in src_opts.items():
+                if isinstance(opt_val, Mapping):
+                    new_dom_opts = dict(opt_val)
+                    if cur_tgt_opts.get(opt_dom) != new_dom_opts:
+                        ent_reg.async_update_entity_options(final_tgt_eid, opt_dom, new_dom_opts)
 
     if copy_metadata and classified:
         for dm in plan.get("device_matches") or []:
@@ -656,8 +644,9 @@ async def async_apply_migration(
                 dev_kw["area_id"] = sd.area_id
             if getattr(sd, "name_by_user", None) and not getattr(td, "name_by_user", None):
                 dev_kw["name_by_user"] = sd.name_by_user
-            merged_labels = set(getattr(td, "labels", None) or ()) | set(getattr(sd, "labels", None) or ())
-            if merged_labels:
+            td_labels = set(getattr(td, "labels", None) or ())
+            merged_labels = td_labels | set(getattr(sd, "labels", None) or ())
+            if merged_labels != td_labels:
                 dev_kw["labels"] = merged_labels
             _safe_update_device(dev_reg, td.id, **dev_kw)
 
@@ -716,15 +705,21 @@ async def async_restore_backup(hass: Any, backup_id: str) -> dict[str, Any]:
         if entry is None:
             continue
         cur_eid = entry.entity_id
-        upd: dict[str, Any] = {
-            "name": s.get("name"),
-            "icon": s.get("icon"),
-            "area_id": s.get("area_id"),
-            "labels": set(s.get("labels") or ()),
-            "aliases": set(s.get("aliases") or ()),
-            "disabled_by": _entity_disabler(s.get("disabled_by")),
-            "hidden_by": _entity_hider(s.get("hidden_by")),
-        }
+        upd: dict[str, Any] = {}
+        for fld in ("name", "icon", "area_id"):
+            tgt_val = s.get(fld)
+            if getattr(entry, fld, None) != tgt_val:
+                upd[fld] = tgt_val
+        for set_fld in ("labels", "aliases"):
+            tgt_set = set(s.get(set_fld) or ())
+            if set(getattr(entry, set_fld, None) or ()) != tgt_set:
+                upd[set_fld] = tgt_set
+        tgt_dis = _entity_disabler(s.get("disabled_by"))
+        if _enum_str(getattr(entry, "disabled_by", None)) != _enum_str(tgt_dis):
+            upd["disabled_by"] = tgt_dis
+        tgt_hid = _entity_hider(s.get("hidden_by"))
+        if _enum_str(getattr(entry, "hidden_by", None)) != _enum_str(tgt_hid):
+            upd["hidden_by"] = tgt_hid
         if cur_eid != orig_eid:
             occupant = get_entity_entry(ent_reg, orig_eid)
             if occupant is not None and occupant is not entry:
@@ -738,29 +733,41 @@ async def async_restore_backup(hass: Any, backup_id: str) -> dict[str, Any]:
                     occ_upd["disabled_by"] = disabler_user
                 ent_reg.async_update_entity(orig_eid, **occ_upd)
             upd["new_entity_id"] = orig_eid
-        ent_reg.async_update_entity(cur_eid, **upd)
+        if upd:
+            ent_reg.async_update_entity(cur_eid, **upd)
         _sync_entity_options(ent_reg, orig_eid, s.get("options") or {})
         restored_entities.append(orig_eid)
 
     restored_devices: list[str] = []
     for ds in dev_snaps:
         did = str(ds.get("id") or "")
-        if did and dev_reg.async_get(did) is not None:
-            _safe_update_device(
-                dev_reg,
-                did,
-                area_id=ds.get("area_id"),
-                name_by_user=ds.get("name_by_user"),
-                labels=set(ds.get("labels") or ()),
-            )
-            restored_devices.append(did)
+        dev = dev_reg.async_get(did) if did else None
+        if dev is None:
+            continue
+        dev_upd: dict[str, Any] = {}
+        if getattr(dev, "area_id", None) != ds.get("area_id"):
+            dev_upd["area_id"] = ds.get("area_id")
+        if getattr(dev, "name_by_user", None) != ds.get("name_by_user"):
+            dev_upd["name_by_user"] = ds.get("name_by_user")
+        tgt_labels = set(ds.get("labels") or ())
+        if set(getattr(dev, "labels", None) or ()) != tgt_labels:
+            dev_upd["labels"] = tgt_labels
+        if dev_upd:
+            _safe_update_device(dev_reg, did, **dev_upd)
+        restored_devices.append(did)
 
     restored_entries: list[str] = []
+    cfg_entries = getattr(hass, "config_entries", None)
+    get_entry = getattr(cfg_entries, "async_get_entry", None) if cfg_entries is not None else None
     for cs in cfg_snaps:
         cid = str(cs.get("entry_id") or "")
-        if cid:
-            await _set_config_entry_disabled_by(hass, cid, _entry_disabler(cs.get("disabled_by")))
-            restored_entries.append(cid)
+        if not cid:
+            continue
+        tgt_ce_dis = _entry_disabler(cs.get("disabled_by"))
+        live_ce = get_entry(cid) if callable(get_entry) else None
+        if live_ce is None or _enum_str(getattr(live_ce, "disabled_by", None)) != _enum_str(tgt_ce_dis):
+            await _set_config_entry_disabled_by(hass, cid, tgt_ce_dis)
+        restored_entries.append(cid)
 
     return _m("build_restore_result")(
         backup_id=payload["backup_id"],

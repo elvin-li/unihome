@@ -14,7 +14,7 @@ except ImportError:
 
 from unihome.core.types import Event, PropKey, PropValue, TransportKind
 
-from .mibeacon import is_mac, normalize_mac
+from .mibeacon import mac_str_from_be, resolve_mac_be
 
 BTHOME_V2_UUID16 = 0xFCD2
 BTHOME_V2_UUID128 = "0000fcd2-0000-1000-8000-00805f9b34fb"
@@ -29,7 +29,8 @@ BTHOME_UUID128_TO_16: dict[str, int] = {
     BTHOME_V1_ENC_UUID128: BTHOME_V1_ENC_UUID16,
 }
 
-_NONCE_V2 = struct.Struct("<HB")
+_NONCE_V2_FULL = struct.Struct("<6sHBI")
+_NONCE_V1_FULL = struct.Struct("<6sHI")
 _U16_LE = struct.Struct("<H")
 _I16_LE = struct.Struct("<h")
 _U32_LE = struct.Struct("<I")
@@ -39,7 +40,6 @@ _F32_LE = struct.Struct("<f")
 _F16_LE = struct.Struct("<e")
 
 _CCM_CACHE: dict[bytes, Any] = {}
-_MAC_CACHE: dict[str, tuple[str, bytes]] = {}
 
 SIID_NUMERIC = 100
 SIID_BINARY = 101
@@ -216,32 +216,17 @@ def _decrypt_ccm(nonce: bytes, ciphertext_and_tag: bytes, key: bytes) -> bytes:
         raise BTHomeError("BTHome decryption failed") from exc
 
 
-def _resolve_mac(mac: str) -> tuple[str, bytes]:
-    if not mac:
-        return "", b""
-    cached = _MAC_CACHE.get(mac)
-    if cached is not None:
-        return cached
-    if not is_mac(mac):
-        return "", b""
-    norm = normalize_mac(mac)
-    mac_be = bytes.fromhex(norm.replace(":", ""))
-    if len(_MAC_CACHE) >= 512:
-        _MAC_CACHE.pop(next(iter(_MAC_CACHE)))
-    _MAC_CACHE[mac] = (norm, mac_be)
-    return norm, mac_be
-
-
 def _mac_bytes_be(mac: str) -> bytes:
-    _, mac_be = _resolve_mac(mac)
+    _, mac_be = resolve_mac_be(mac)
     if not mac_be:
         raise BTHomeError("BTHome encrypted frame requires a valid MAC address")
     return mac_be
 
 
-def _decode_v2_objects(buf: bytes) -> list[BTHomeMeasurement]:
+def _decode_v2_objects(buf: bytes) -> tuple[tuple[BTHomeMeasurement, ...], int | None]:
     out: list[BTHomeMeasurement] = []
     append = out.append
+    pkt_id: int | None = None
     pos, n = 0, len(buf)
     while pos < n:
         oid = buf[pos]
@@ -295,16 +280,19 @@ def _decode_v2_objects(buf: bytes) -> list[BTHomeMeasurement]:
                 raw_int = int.from_bytes(buf[pos:pos + sz], "little", signed=signed)
             pos += sz
             val_num: float | int = round(raw_int * factor, 6) if factor != 1.0 else raw_int
+            if pkt_id is None and oid == 0x00 and isinstance(val_num, int):
+                pkt_id = val_num
             append(BTHomeMeasurement(oid, name, "sensor", val_num, unit=unit))
         else:
             # Unknown fixed-length object prevents framing further fields safely.
             break
-    return out
+    return tuple(out), pkt_id
 
 
-def _decode_v1_objects(buf: bytes) -> list[BTHomeMeasurement]:
+def _decode_v1_objects(buf: bytes) -> tuple[tuple[BTHomeMeasurement, ...], int | None]:
     out: list[BTHomeMeasurement] = []
     append = out.append
+    pkt_id: int | None = None
     pos, n = 0, len(buf)
     while pos < n:
         ctrl = buf[pos]
@@ -342,10 +330,14 @@ def _decode_v1_objects(buf: bytes) -> list[BTHomeMeasurement]:
         if nspec is not None and isinstance(raw_v, (int, float)):
             name, _sz, _signed, factor, unit = nspec
             scaled = round(raw_v * factor, 6) if factor != 1.0 else raw_v
+            if pkt_id is None and oid == 0x00 and isinstance(scaled, int):
+                pkt_id = scaled
             append(BTHomeMeasurement(oid, name, "sensor", scaled, unit=unit))
         else:
+            if pkt_id is None and oid == 0x00 and isinstance(raw_v, int):
+                pkt_id = raw_v
             append(BTHomeMeasurement(oid, f"obj_{oid:02x}", "sensor", raw_v))
-    return out
+    return tuple(out), pkt_id
 
 
 def parse_bthome(
@@ -358,7 +350,7 @@ def parse_bthome(
     """Parse a BTHome v1 (`0x181C`/`0x181E`) or v2 (`0xFCD2`) service data payload."""
     if len(payload) < 2:
         raise BTHomeError("empty BTHome payload")
-    clean_mac, mac_be = _resolve_mac(mac)
+    clean_mac, mac_be = resolve_mac_be(mac)
 
     if uuid16 == BTHOME_V2_UUID16:
         dev_info = payload[0]
@@ -373,7 +365,7 @@ def parse_bthome(
             if len(payload) < 7:
                 raise BTHomeError("truncated BTHome MAC")
             mac_be = payload[1:7][::-1]
-            clean_mac = mac_be.hex(":").upper()
+            clean_mac = mac_str_from_be(mac_be)
             idx = 7
         counter: int | None = None
         if encrypted:
@@ -383,16 +375,12 @@ def parse_bthome(
                 raise BTHomeError(f"BTHome encrypted frame requires a valid MAC address: {clean_mac!r}")
             if len(payload) - idx < 9:
                 raise BTHomeError("truncated encrypted BTHome v2 payload")
-            ciphertext = payload[idx:-8]
-            cnt_bytes = payload[-8:-4]
-            mic = payload[-4:]
-            counter = _U32_LE.unpack_from(cnt_bytes, 0)[0]
-            nonce = mac_be + _NONCE_V2.pack(BTHOME_V2_UUID16, dev_info) + cnt_bytes
-            obj_bytes = _decrypt_ccm(nonce, ciphertext + mic, bindkey)
+            counter = _U32_LE.unpack_from(payload, len(payload) - 8)[0]
+            nonce = _NONCE_V2_FULL.pack(mac_be, BTHOME_V2_UUID16, dev_info, counter)
+            obj_bytes = _decrypt_ccm(nonce, payload[idx:-8] + payload[-4:], bindkey)
         else:
             obj_bytes = payload[idx:]
-        meas = tuple(_decode_v2_objects(obj_bytes))
-        pkt_id = next((int(m.value) for m in meas if m.obj_id == 0x00 and isinstance(m.value, int)), None)
+        meas, pkt_id = _decode_v2_objects(obj_bytes)
         return BTHomeFrame(2, clean_mac, encrypted, trigger_based, pkt_id, counter, meas)
 
     if uuid16 in (BTHOME_V1_UUID16, BTHOME_V1_ENC_UUID16):
@@ -405,16 +393,12 @@ def parse_bthome(
                 raise BTHomeError(f"BTHome encrypted frame requires a valid MAC address: {clean_mac!r}")
             if len(payload) < 9:
                 raise BTHomeError("truncated encrypted BTHome v1 payload")
-            ciphertext = payload[:-8]
-            cnt_bytes = payload[-8:-4]
-            mic = payload[-4:]
-            counter = _U32_LE.unpack_from(cnt_bytes, 0)[0]
-            nonce = mac_be + _U16_LE.pack(uuid16) + cnt_bytes
-            obj_bytes = _decrypt_ccm(nonce, ciphertext + mic, bindkey)
+            counter = _U32_LE.unpack_from(payload, len(payload) - 8)[0]
+            nonce = _NONCE_V1_FULL.pack(mac_be, uuid16, counter)
+            obj_bytes = _decrypt_ccm(nonce, payload[:-8] + payload[-4:], bindkey)
         else:
             obj_bytes = payload
-        meas = tuple(_decode_v1_objects(obj_bytes))
-        pkt_id = next((int(m.value) for m in meas if m.obj_id == 0x00 and isinstance(m.value, int)), None)
+        meas, pkt_id = _decode_v1_objects(obj_bytes)
         return BTHomeFrame(1, clean_mac, encrypted, False, pkt_id, counter, meas)
 
     raise BTHomeError(f"unknown BTHome service UUID 0x{uuid16:04x}")

@@ -27,6 +27,7 @@ import ipaddress
 import logging
 import os
 import ssl
+import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from typing import Any
 
@@ -110,16 +111,21 @@ class AccountProviders:
         room_of = getattr(snap, "room_of", None)
         home_list = list(getattr(snap, "homes", None) or ())
         homes = {h.id: h.name for h in home_list}
-        home_of_did = {
-            did: h.name
-            for h in home_list
-            if getattr(h, "name", None)
-            for did in (getattr(h, "dids", None) or ())
-        }
+        home_of_did: dict[str, str] = {}
+        room_by_did: dict[str, Any] = {}
+        for h in home_list:
+            hname = getattr(h, "name", None)
+            if hname:
+                for did in (getattr(h, "dids", None) or ()):
+                    home_of_did[did] = hname
+            for r in (getattr(h, "rooms", None) or ()):
+                for did in (getattr(r, "dids", None) or ()):
+                    room_by_did.setdefault(did, r)
+        use_room_fn = not room_by_did and callable(room_of)
         out = []
         for d in getattr(snap, "devices", None) or ():
             extra = dict(d.extra or {})
-            room = room_of(d.did) if callable(room_of) else None
+            room = room_of(d.did) if use_room_fn else room_by_did.get(d.did)
             if room is not None:
                 extra.setdefault("room", room.name)
                 if homes.get(room.home_id):
@@ -189,14 +195,26 @@ def fingerprint(pem: bytes) -> str:
     return hashlib.sha256(der).hexdigest()
 
 
+_FETCH_CTX_CACHE: tuple[tuple[Any, Any], ssl.SSLContext] | None = None
+
+
 def _client_ctx_for_fetch(bundle: Any) -> ssl.SSLContext:
     # Reads the hub certificate for pinning; only the TLS handshake runs
     # before closing. The real connection verifies against the pin.
+    global _FETCH_CTX_CACHE
+    cert_pem = getattr(bundle, "cert_pem", b"") if bundle is not None else b""
+    key_pem = getattr(bundle, "key_pem", b"") if bundle is not None else b""
+    if cert_pem and key_pem:
+        key = (cert_pem, key_pem)
+        cached = _FETCH_CTX_CACHE
+        if cached is not None and cached[0] == key:
+            return cached[1]
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
-    if bundle is not None and getattr(bundle, "cert_pem", b"") and getattr(bundle, "key_pem", b""):
-        load_cert_chain_pem(ctx, bundle.cert_pem, bundle.key_pem, prefix="unihome-pin-")
+    if cert_pem and key_pem:
+        load_cert_chain_pem(ctx, cert_pem, key_pem, prefix="unihome-pin-")
+        _FETCH_CTX_CACHE = (key, ctx)
     return ctx
 
 
@@ -219,7 +237,8 @@ async def fetch_peer_ca(host: str, port: int, bundle: Any, timeout: float = 5.0)
     from unihome.transports.central_mips.certs import is_ca_cert
 
     ctx = await asyncio.to_thread(_client_ctx_for_fetch, bundle)
-    _r, w = await asyncio.wait_for(asyncio.open_connection(host, port, ssl=ctx), timeout)
+    async with asyncio.timeout(timeout):
+        _r, w = await asyncio.open_connection(host, port, ssl=ctx)
     try:
         sslobj = w.get_extra_info("ssl_object")
         chain_fn = getattr(sslobj, "get_unverified_chain", None)    # Python 3.13+
@@ -341,6 +360,8 @@ class PinningCertProvider:
         self._fetch = fetch or fetch_peer_ca
         self._timeout = timeout
         self._lock = asyncio.Lock()
+        self._known_ca: bytes | None = None
+        self._root_miss_until: float = 0.0
 
     async def _bundle(self) -> Any:
         from unihome.transports.central_mips import CertsUnavailable
@@ -361,6 +382,8 @@ class PinningCertProvider:
         bundle = await self._bundle()
         ca = self._ca or _b(getattr(bundle, "ca_pem", b""))
         if not ca:
+            ca = self._known_ca or b""
+        if not ca:
             ca = await self._known_root()
         if not ca:
             ca = await self._pinned_ca(bundle)
@@ -371,6 +394,13 @@ class PinningCertProvider:
 
     async def _known_root(self) -> bytes:
         """The pinned Mijia CA bundle from a local file (e.g. the official integration's copy)."""
+        if self._known_ca:
+            return self._known_ca
+        if not self._root_paths:
+            return b""
+        now = time.monotonic()
+        if now < self._root_miss_until:
+            return b""
         for path in self._root_paths:
             try:
                 data = await asyncio.to_thread(_read_small, path)
@@ -379,7 +409,10 @@ class PinningCertProvider:
             pem = mijia_ca_bundle_from(data)
             if pem:
                 _LOG.info("central hub CA: Mijia Root found in a local file")
+                self._known_ca = pem
+                self._root_miss_until = 0.0
                 return pem
+        self._root_miss_until = now + 60.0
         return b""
 
     def _lookup_pin(self, hub: Mapping[str, Any]) -> tuple[str | None, Mapping[str, Any] | None]:
@@ -436,7 +469,7 @@ class PinningCertProvider:
     async def _persist_pins(self) -> None:
         if self._persist is not None:
             res = self._persist("central_pins", dict(self.pins))
-            if inspect.isawaitable(res):
+            if res is not None and inspect.isawaitable(res):
                 await res
 
     async def _fetch_hub_pem(self, hub: Mapping[str, Any], bundle: Any) -> tuple[bytes, int]:
@@ -476,6 +509,7 @@ class PinningCertProvider:
                     continue
                 root = mijia_ca_bundle_from(pem)
                 if root:   # the hub sent the known root: no trust-on-first-use needed
+                    self._known_ca = root
                     return root
                 hub_with_port = {**hub, "port": actual_port} if actual_port else dict(hub)
                 rec = self._record_pin(hub_with_port, pem)
@@ -522,6 +556,7 @@ class PinningCertProvider:
                     hub_dict["port"] = actual_port
             root = mijia_ca_bundle_from(pem)
             if root:
+                self._known_ca = root
                 return root
             actual_fp = fingerprint(pem)
             key = _hub_key(hub_dict)
@@ -541,6 +576,8 @@ class PinningCertProvider:
 
     def retrust(self, hub_key: str | None = None) -> bool:
         """Explicitly clear stored pin(s) so the hub can be re-pinned on next contact."""
+        self._known_ca = None
+        self._root_miss_until = 0.0
         removed = False
         if hub_key is not None:
             target = str(hub_key).strip()
@@ -561,7 +598,7 @@ class PinningCertProvider:
             removed = True
         if removed and self._persist is not None:
             res = self._persist("central_pins", dict(self.pins))
-            if inspect.isawaitable(res):
+            if res is not None and inspect.isawaitable(res):
                 try:
                     asyncio.get_running_loop().create_task(res)
                 except RuntimeError:

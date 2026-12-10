@@ -9,7 +9,11 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit
 
-from unihome.platforms._lan_common import build_discovery_targets, norm_mac_compact
+from unihome.platforms._lan_common import (
+    SimpleDatagramProtocol,
+    build_discovery_targets,
+    norm_mac_compact,
+)
 
 DEFAULT_PORT = 55443
 SSDP_ADDR = "239.255.255.250"
@@ -142,20 +146,6 @@ def parse_ssdp_response(raw: bytes | str, sender_ip: str = "") -> YeelightDiscov
     )
 
 
-class _SsdpDiscoveryProtocol(asyncio.DatagramProtocol):
-    """Collect incoming SSDP UDP responses."""
-
-    def __init__(self) -> None:
-        self.transport: asyncio.DatagramTransport | None = None
-        self.replies: list[tuple[bytes, tuple[str, int]]] = []
-
-    def connection_made(self, transport: asyncio.BaseTransport) -> None:
-        self.transport = transport  # type: ignore[assignment]
-
-    def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
-        self.replies.append((data, addr))
-
-
 async def async_discover_yeelight(
     hosts: Iterable[str] = (),
     timeout: float = 1.5,
@@ -169,7 +159,7 @@ async def async_discover_yeelight(
 
     endpoint_fn = create_datagram_endpoint or asyncio.get_running_loop().create_datagram_endpoint
     transport, proto = await endpoint_fn(
-        _SsdpDiscoveryProtocol,
+        SimpleDatagramProtocol,
         local_addr=("0.0.0.0", 0),
         allow_broadcast=True,
     )

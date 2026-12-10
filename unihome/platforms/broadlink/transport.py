@@ -1,8 +1,9 @@
 """UniHome transport for Broadlink / AUX local LAN devices (UDP port 80)."""
 from __future__ import annotations
 
-import time
 from collections.abc import Callable, Sequence
+import contextlib
+import time
 from typing import Any
 
 from unihome.core.bus import EventBus
@@ -49,8 +50,8 @@ class BroadlinkTransport(BaseLanPlatformTransport):
             poll_interval=first.poll_interval if first is not None else 4.0,
             clock=clock,
         )
-        self._ac_converter = C.BroadlinkAcConverter()
-        self._plug_converter = C.BroadlinkPlugConverter()
+        self._ac_converter = C.CONVERTER_AC
+        self._plug_converter = C.CONVERTER_PLUG
         self._register_specs()
 
         for cfg in cfg_list:
@@ -75,12 +76,25 @@ class BroadlinkTransport(BaseLanPlatformTransport):
             )
 
     def _register_specs(self) -> None:
-        self._register_spec(C.URN_AC, C.SPEC_DOC_AC, C.MODEL_AC)
-        self._register_spec(C.URN_PLUG, C.SPEC_DOC_PLUG, C.MODEL_PLUG)
+        self._register_spec(C.URN_AC, C._build_spec_doc_ac, C.MODEL_AC)
+        self._register_spec(C.URN_PLUG, C._build_spec_doc_plug, C.MODEL_PLUG)
 
     async def start(self) -> None:
         self._register_specs()
         await super().start()
+
+    async def stop(self) -> None:
+        await super().stop()
+        for dev in self._devices.values():
+            client: BroadlinkLanClient | None = dev.meta.get("client")
+            if client is not None:
+                with contextlib.suppress(Exception):
+                    await client.close()
+
+    async def _on_device_offline(self, dev: ManagedLanDevice) -> None:
+        client: BroadlinkLanClient | None = dev.meta.get("client")
+        if client is not None:
+            await client.close()
 
     async def _poll_device(self, dev: ManagedLanDevice) -> None:
         client: BroadlinkLanClient = dev.meta["client"]

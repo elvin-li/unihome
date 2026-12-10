@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
 from unihome.net.engine import kill_process, safe_close_writer, validate_host
+from unihome.transports._common import coerce_int, is_valid_port
 
 _LOG = logging.getLogger(__name__)
 
@@ -109,6 +110,21 @@ class TelnetShell:
     the sentinel, so a single long-lived session can run many commands.
     """
 
+    __slots__ = (
+        "_buf",
+        "_connect_timeout",
+        "_login_prompt",
+        "_password",
+        "_password_prompt",
+        "_pending",
+        "_reader",
+        "_shell_prompt",
+        "_writer",
+        "host",
+        "port",
+        "username",
+    )
+
     def __init__(
         self,
         host: str,
@@ -122,9 +138,10 @@ class TelnetShell:
         connect_timeout: float = 5.0,
     ) -> None:
         self.host = validate_host(host)
-        port_i = int(port)
-        if not 0 < port_i < 65536:
+        port_i = coerce_int(port)
+        if not is_valid_port(port_i):
             raise ValueError("bad port")
+        assert port_i is not None
         self.port = port_i
         if not isinstance(username, str) or any(ch in username for ch in ("\r", "\n", "\x00")):
             raise ValueError("bad username")
@@ -327,6 +344,8 @@ class SshShell:
     commands during rooting, so per-command exec keeps the code simple and safe.
     """
 
+    __slots__ = ("host", "options", "port", "ssh_path", "username")
+
     def __init__(
         self,
         host: str,
@@ -351,8 +370,8 @@ class SshShell:
     async def run(self, command: str, *, timeout: float = 15.0) -> ShellResult:
         host = validate_host(self.host)
         user = validate_username(self.username)
-        port = int(self.port)
-        if not 0 < port < 65536:
+        port = coerce_int(self.port)
+        if not is_valid_port(port):
             raise ValueError("bad port")
         dest = f"{user}@{host}"
         argv = [

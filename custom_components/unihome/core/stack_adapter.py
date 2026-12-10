@@ -201,7 +201,7 @@ def to_stack_options(options: Mapping[str, Any], *, config_dir: str | None = Non
         "gateways": gateways,
         "central": {"pins": central_pins},
         "ble": ble_opts,
-        "router": router_overrides(dict(options)),
+        "router": router_overrides(options),
         "platforms": platforms,
     }
 
@@ -341,10 +341,14 @@ def _preload_sync_resources(options: Mapping[str, Any] | None = None) -> None:
         "unihome.core.hub",
         "unihome.ble",
         "unihome.platforms",
+        "unihome.core.customizes.apply",
         "unihome.core.customizes.converters",
+        "unihome.core.customizes.hints",
         "unihome.core.customizes.spec_patch",
         "unihome.core.customizes.store",
+        "unihome.transports.gateway_root.converters.catalog",
         "unihome.transports.xiaomihub",
+        "unihome.transports.xiaomihub.link",
         "unihome.transports.central_mips",
         "unihome.transports.miio_lan",
         "unihome.transports.cloud",
@@ -411,11 +415,32 @@ def _preload_sync_resources(options: Mapping[str, Any] | None = None) -> None:
             core_mods.append("unihome.platforms.sgcc")
         if zh_on:
             core_mods.append("unihome.platforms.zhonghong")
+        lb_cfg = (eco.get("lan_brands") if isinstance(eco, Mapping) else None) or options.get("lan_brands")
+        if isinstance(lb_cfg, Mapping):
+            for brand_key, item in lb_cfg.items():
+                brand = str(item.get("brand") if isinstance(item, Mapping) else brand_key).strip().lower()
+                if brand.isidentifier() and (not isinstance(item, Mapping) or item.get("enabled", True)):
+                    core_mods.append(f"unihome.platforms.{brand}")
+        elif isinstance(lb_cfg, list):
+            for item in lb_cfg:
+                if isinstance(item, Mapping) and item.get("enabled", True):
+                    brand = str(item.get("brand") or "").strip().lower()
+                    if brand.isidentifier():
+                        core_mods.append(f"unihome.platforms.{brand}")
         load_esphome_api = esp_on
 
     for mod in core_mods:
         with contextlib.suppress(Exception):
-            importlib.import_module(mod)
+            loaded = importlib.import_module(mod)
+            lazy = getattr(loaded, "_LAZY_EXPORTS", None)
+            if isinstance(lazy, Mapping):
+                seen_subs: set[str] = set()
+                for target in lazy.values():
+                    sub = target[0] if isinstance(target, tuple) else target
+                    if isinstance(sub, str) and sub not in seen_subs:
+                        seen_subs.add(sub)
+                        with contextlib.suppress(Exception):
+                            importlib.import_module(sub, mod)
     if load_esphome_api:
         with contextlib.suppress(ImportError):
             importlib.import_module("aioesphomeapi")
@@ -523,10 +548,14 @@ def make_providers(*, account: Any, options: Mapping[str, Any], spec_loader: Any
                 if isinstance(value, Mapping)
                 else {}
             )
+            existing_opts = getattr(entry, "options", None) or {}
+            cur_pins = existing_opts.get("central_pins")
+            if (isinstance(cur_pins, Mapping) and dict(cur_pins) == pins_copy) or (cur_pins is None and not pins_copy):
+                return
             if rt is not None and isinstance(getattr(rt, "applied_options", None), dict):
                 rt.applied_options["central_pins"] = dict(pins_copy)
             if callable(upd):
-                upd(entry, options={**dict(getattr(entry, "options", None) or {}), "central_pins": pins_copy})
+                upd(entry, options={**dict(existing_opts), "central_pins": pins_copy})
         elif key == "haier_locks":
             existing_opts = dict(getattr(entry, "options", None) or {})
             raw_cur = existing_opts.get("haier_locks")
@@ -538,6 +567,8 @@ def make_providers(*, account: Any, options: Mapping[str, Any], spec_loader: Any
             if isinstance(value, Mapping):
                 for k, v in value.items():
                     merged_locks[str(k)] = bool(v)
+            if (isinstance(raw_cur, Mapping) and dict(raw_cur) == merged_locks) or (not raw_cur and not merged_locks):
+                return
             if rt is not None and isinstance(getattr(rt, "applied_options", None), dict):
                 rt.applied_options["haier_locks"] = dict(merged_locks)
             if callable(upd):
@@ -628,6 +659,8 @@ async def build(factory: Callable[..., Any], options: Mapping[str, Any], bus: An
 # ------------------------------------------------------------------ status
 
 def kind_str(kind: Any) -> str:
+    if type(kind) is str:
+        return kind
     return getattr(kind, "value", None) or str(kind)
 
 
@@ -653,8 +686,11 @@ def health_rows(stack: Any) -> list[dict[str, Any]]:
             live[k] = item
         else:
             prev["connected"] = prev["connected"] or item["connected"]
-            rtts = [r for r in (prev["rtt_ms"], item["rtt_ms"]) if r is not None]
-            prev["rtt_ms"] = min(rtts) if rtts else None
+            p_rtt, i_rtt = prev["rtt_ms"], item["rtt_ms"]
+            if p_rtt is None:
+                prev["rtt_ms"] = i_rtt
+            elif i_rtt is not None and i_rtt < p_rtt:
+                prev["rtt_ms"] = i_rtt
             prev["errors"] += item["errors"]
             prev["push"] = prev["push"] or item["push"]
             if not prev["last_error"] and item["last_error"]:

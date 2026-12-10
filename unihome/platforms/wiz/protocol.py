@@ -61,20 +61,26 @@ def build_request(
     req_id: int | None = None,
 ) -> bytes:
     """Serialize one compact WiZ UDP JSON request datagram."""
+    if not params:
+        if req_id is None:
+            if method == "getPilot":
+                return GET_PILOT_PAYLOAD
+            if method == "getSystemConfig":
+                return GET_SYSTEM_CONFIG_PAYLOAD
+        m_json = f'"{method}"' if method.isalnum() else json.dumps(method)
+        if req_id is None:
+            return f'{{"method":{m_json},"params":{{}}}}'.encode()
+        return f'{{"id":{int(req_id)},"method":{m_json},"params":{{}}}}'.encode()
     body: dict[str, Any] = {}
     if req_id is not None:
         body["id"] = int(req_id)
     body["method"] = method
-    body["params"] = dict(params) if params is not None else {}
+    body["params"] = dict(params)
     return json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
 
-def parse_response(
-    raw: bytes | str,
-    *,
-    expected_method: str | None = None,
-) -> dict[str, Any]:
-    """Decode a WiZ UDP JSON response and raise :class:`WizProtocolError` on errors."""
+def decode_json_message(raw: bytes | str) -> dict[str, Any]:
+    """Decode a WiZ UDP JSON frame into a dict, raising :class:`WizProtocolError` on error."""
     text = raw.decode("utf-8", errors="replace") if isinstance(raw, (bytes, bytearray)) else str(raw)
     if not text.strip():
         raise WizProtocolError("empty WiZ UDP response")
@@ -84,6 +90,15 @@ def parse_response(
         raise WizProtocolError(f"invalid WiZ JSON response: {exc}") from exc
     if not isinstance(msg, dict):
         raise WizProtocolError(f"expected WiZ JSON object, got {type(msg).__name__}")
+    return msg
+
+
+def validate_response(
+    msg: Mapping[str, Any],
+    *,
+    expected_method: str | None = None,
+) -> dict[str, Any]:
+    """Validate a decoded WiZ JSON response dict and raise :class:`WizProtocolError` on errors."""
     err = msg.get("error")
     if isinstance(err, Mapping):
         code = err.get("code")
@@ -96,7 +111,17 @@ def parse_response(
         raise WizProtocolError(
             f"unexpected WiZ method {method!r}, expected {expected_method!r}"
         )
-    return msg
+    return msg if isinstance(msg, dict) else dict(msg)
+
+
+def parse_response(
+    raw: bytes | str | Mapping[str, Any],
+    *,
+    expected_method: str | None = None,
+) -> dict[str, Any]:
+    """Decode a WiZ UDP JSON response and raise :class:`WizProtocolError` on errors."""
+    msg = raw if isinstance(raw, Mapping) else decode_json_message(raw)
+    return validate_response(msg, expected_method=expected_method)
 
 
 def _apply_reply(info: WizDiscoveryInfo, method: str, result: Mapping[str, Any]) -> None:

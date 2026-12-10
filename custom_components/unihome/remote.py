@@ -53,14 +53,43 @@ class IrCodeStore:
     def get(self, did: str, device: str, command: str) -> dict[str, Any] | None:
         return (self._data.get(did) or {}).get(device, {}).get(command)
 
-    async def async_put(self, did: str, device: str, command: str, code: str, freq: int = DEFAULT_IR_FREQ) -> None:
+    async def async_put(
+        self,
+        did: str,
+        device: str,
+        command: str,
+        code: str,
+        freq: int = DEFAULT_IR_FREQ,
+        *,
+        save: bool = True,
+        delay_save: bool = False,
+    ) -> bool:
         await self.async_load()
+        raw_freq = int(freq)
+        entry = {
+            "code": str(code)[:_MAX_CODE_LEN],
+            "freq": raw_freq if raw_freq > 0 else DEFAULT_IR_FREQ,
+        }
         async with self._lock:
-            self._data.setdefault(did, {}).setdefault(device, {})[command] = {
-                "code": str(code)[:_MAX_CODE_LEN],
-                "freq": int(freq) if int(freq) > 0 else DEFAULT_IR_FREQ,
-            }
-            await self._store.async_save(self._data)
+            dev_map = self._data.setdefault(did, {}).setdefault(device, {})
+            if dev_map.get(command) == entry:
+                return False
+            dev_map[command] = entry
+            if save:
+                await self._persist(delay=delay_save)
+            return True
+
+    async def _persist(self, *, delay: bool = False) -> None:
+        if delay:
+            delay_fn = getattr(self._store, "async_delay_save", None)
+            if callable(delay_fn):
+                delay_fn(lambda: self._data, 1.0)
+                return
+        await self._store.async_save(self._data)
+
+    async def async_flush(self, *, delay: bool = True) -> None:
+        async with self._lock:
+            await self._persist(delay=delay)
 
     async def async_delete(self, did: str, device: str, commands: Iterable[str]) -> int:
         await self.async_load()
@@ -222,32 +251,39 @@ class UniHomeRemote(UniHomeEntity, RemoteEntity):
             raise HomeAssistantError("command name is required to learn an IR code")
         timeout = max(0.1, float(kwargs.get("timeout") or 20.0))
 
-        for cmd in cmds:
-            name = str(cmd).strip()
-            key = str(int(time.time() * 1000) % 900_000_000 + 100_000_000)
-            await self._miio_rpc("miIO.ir_learn", {"key": key})
-            deadline = time.monotonic() + timeout
-            learned: tuple[str, int] | None = None
-            while time.monotonic() < deadline:
-                try:
-                    _via, res = await self._miio_rpc("miIO.ir_read", {"key": key})
-                except HomeAssistantError:
-                    res = None
-                learned = _extract_learned_code(res)
-                if learned is not None:
-                    break
-                await asyncio.sleep(min(self._poll_interval, max(0.0, deadline - time.monotonic())))
-            if learned is None:
-                raise HomeAssistantError(f"IR learn timed out for {device}/{name}")
-            code, freq = learned
-            await self._store.async_put(self.did, device, name, code, freq)
-        self.async_write_ha_state()
+        dirty = False
+        try:
+            for cmd in cmds:
+                name = str(cmd).strip()
+                key = str(int(time.time() * 1000) % 900_000_000 + 100_000_000)
+                await self._miio_rpc("miIO.ir_learn", {"key": key})
+                deadline = time.monotonic() + timeout
+                learned: tuple[str, int] | None = None
+                while time.monotonic() < deadline:
+                    try:
+                        _via, res = await self._miio_rpc("miIO.ir_read", {"key": key})
+                    except HomeAssistantError:
+                        res = None
+                    learned = _extract_learned_code(res)
+                    if learned is not None:
+                        break
+                    await asyncio.sleep(min(self._poll_interval, max(0.0, deadline - time.monotonic())))
+                if learned is None:
+                    raise HomeAssistantError(f"IR learn timed out for {device}/{name}")
+                code, freq = learned
+                if await self._store.async_put(self.did, device, name, code, freq, save=False):
+                    dirty = True
+        finally:
+            if dirty:
+                await self._store.async_flush(delay=len(cmds) > 1)
+                self.async_write_ha_state()
 
     async def async_delete_command(self, command: Iterable[str], **kwargs: Any) -> None:
         cmds = [command] if isinstance(command, str) else list(command or ())
         device = str(kwargs.get("device") or _DEFAULT_DEVICE).strip() or _DEFAULT_DEVICE
-        await self._store.async_delete(self.did, device, [str(c).strip() for c in cmds if str(c).strip()])
-        self.async_write_ha_state()
+        removed = await self._store.async_delete(self.did, device, [str(c).strip() for c in cmds if str(c).strip()])
+        if removed > 0:
+            self.async_write_ha_state()
 
 
 async_setup_entry = make_platform_setup("remote", UniHomeRemote)

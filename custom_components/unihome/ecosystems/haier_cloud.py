@@ -194,9 +194,12 @@ class HaierAccountManager:
         self._cache_bucket()[eid] = creds
         self._creds = creds
         self._loaded = True
+        new_store = creds.to_store()
         raw = await self._store.async_load()
         data = dict(raw) if isinstance(raw, Mapping) and "access_token" not in raw else {}
-        data[eid] = creds.to_store()
+        if data.get(eid) == new_store:
+            return
+        data[eid] = new_store
         await self._store.async_save(data)
 
     async def async_save_digital_model(
@@ -209,12 +212,15 @@ class HaierAccountManager:
         attrs_list = [dict(a) for a in raw_attrs if isinstance(a, Mapping)]
         if not attrs_list:
             return
+        new_rec = {"title": str(title or m), "attrs": attrs_list}
         lock = self._locks.setdefault("_store_dm", asyncio.Lock())
         async with lock:
             raw = await self._store.async_load()
             data = dict(raw) if isinstance(raw, Mapping) and "access_token" not in raw else {}
             dms = dict(data.get("_digital_models") or {}) if isinstance(data.get("_digital_models"), Mapping) else {}
-            dms[m] = {"title": str(title or m), "attrs": attrs_list}
+            if dms.get(m) == new_rec:
+                return
+            dms[m] = new_rec
             data["_digital_models"] = dms
             await self._store.async_save(data)
 
@@ -231,7 +237,8 @@ class HaierAccountManager:
                 attrs = rec.get("attrs")
                 if not m or m == "LHPA200-1.0HU1" or not isinstance(attrs, list) or not attrs:
                     continue
-                register_profile(profile_from_digital_model(m, str(rec.get("title") or m), attrs))
+                if m not in HAIER_PROFILES:
+                    register_profile(profile_from_digital_model(m, str(rec.get("title") or m), attrs))
                 loaded += 1
 
         haier_opts = (self.entry.options or {}).get("haier") if hasattr(self.entry, "options") else None
@@ -259,15 +266,13 @@ class HaierAccountManager:
                     eff_m = m or str(ext_dev.get("product_name") or "").strip()
                     eff_title = str(d.get("name") or ext_dev.get("name") or eff_m).strip()
                     if eff_m and eff_m != "LHPA200-1.0HU1":
-                        register_profile(profile_from_digital_model(eff_m, eff_title or eff_m, attrs))
-                        await self.async_save_digital_model(eff_m, eff_title or eff_m, attrs)
+                        if eff_m not in HAIER_PROFILES:
+                            register_profile(profile_from_digital_model(eff_m, eff_title or eff_m, attrs))
+                        if not isinstance(dms, Mapping) or eff_m not in dms:
+                            await self.async_save_digital_model(eff_m, eff_title or eff_m, attrs)
                         loaded += 1
                     break
         return loaded
-
-    async def async_load_digital_models(self) -> int:
-        """Backward-compatible alias for :meth:`async_preload_profiles`."""
-        return await self.async_preload_profiles()
 
     async def async_status(self) -> dict[str, Any]:
         creds = await self.async_load()
@@ -330,22 +335,30 @@ class HaierAccountManager:
         want = _norm_did(did)
         cur = dict((self.entry.options or {}).get("haier") or {})
         devs = [dict(d) for d in (cur.get("devices") or ()) if isinstance(d, Mapping)]
-        changed = False
+        matched = False
+        key_changed = False
         for d in devs:
             if want in (_norm_did(d.get("mac")), _norm_did(d.get("host"))):
-                d["key"] = new_key
-                if new_vers is not None:
+                matched = True
+                if d.get("key") != new_key:
+                    d["key"] = new_key
+                    key_changed = True
+                if new_vers is not None and d.get("localkey_version") != int(new_vers):
                     d["localkey_version"] = int(new_vers)
-                changed = True
-        if not changed:
+                    key_changed = True
+        if not matched:
             return
         new_haier = {"enabled": bool(cur.get("enabled", True)), "devices": devs}
         rt = getattr(self.entry, "runtime_data", None)
+        applied_synced = False
         if rt is not None and isinstance(getattr(rt, "applied_options", None), dict):
-            # Sync applied_options so key rotation does not force a full integration reload.
-            rt.applied_options["haier"] = new_haier
-        update_entry_options(self.hass, self.entry, haier=new_haier)
-        if rt is not None:
+            if rt.applied_options.get("haier") != new_haier:
+                # Sync applied_options so key rotation does not force a full integration reload.
+                rt.applied_options["haier"] = new_haier
+                applied_synced = True
+        if new_haier != cur:
+            update_entry_options(self.hass, self.entry, haier=new_haier)
+        if rt is not None and (key_changed or applied_synced):
             for tr in getattr(getattr(rt, "stack", None), "transports", None) or ():
                 upd = getattr(tr, "hot_update_key", None)
                 if callable(upd):
@@ -426,15 +439,18 @@ class HaierAccountManager:
 
         cur = dict((self.entry.options or {}).get("haier") or {})
         devs = [dict(d) for d in (cur.get("devices") or ()) if isinstance(d, Mapping)]
+        prev_keys: dict[str, tuple[str, Any]] = {}
         by_mac: dict[str, dict[str, Any]] = {}
         by_host: dict[str, dict[str, Any]] = {}
         for d in devs:
             m = _norm_did(d.get("mac"))
             if m:
                 by_mac[m] = d
+                prev_keys[m] = (str(d.get("key") or ""), d.get("localkey_version"))
             h = str(d.get("host") or "").strip()
             if h:
                 by_host[h] = d
+                prev_keys.setdefault(_norm_did(h), (str(d.get("key") or ""), d.get("localkey_version")))
 
         cloud_by_id = {_norm_did(c.device_id): c for c in cloud_devs}
         lan_by_id = {_norm_did(i.device_id): i for i in lan_found if i.device_id}
@@ -501,13 +517,21 @@ class HaierAccountManager:
 
         saved = {"enabled": bool(cur.get("enabled", False) or devs), "devices": devs}
         if rt_obj is not None:
+            transports = getattr(getattr(rt_obj, "stack", None), "transports", None) or ()
             for d in devs:
-                if d.get("key"):
-                    for tr in getattr(getattr(rt_obj, "stack", None), "transports", None) or ():
-                        upd = getattr(tr, "hot_update_key", None)
-                        if callable(upd):
-                            upd(str(d.get("mac") or d.get("host") or ""), str(d["key"]), d.get("localkey_version"))
-        update_entry_options(self.hass, self.entry, haier=saved)
+                key_val = str(d.get("key") or "")
+                if not key_val:
+                    continue
+                ident = str(d.get("mac") or d.get("host") or "")
+                vers_val = d.get("localkey_version")
+                if prev_keys.get(_norm_did(ident)) == (key_val, vers_val):
+                    continue
+                for tr in transports:
+                    upd = getattr(tr, "hot_update_key", None)
+                    if callable(upd):
+                        upd(ident, key_val, vers_val)
+        if saved != cur and (cur or devs):
+            update_entry_options(self.hass, self.entry, haier=saved)
         return {
             "ok": True,
             "haier_account": creds.to_public_dict(),

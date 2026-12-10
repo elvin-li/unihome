@@ -5,6 +5,7 @@ import contextlib
 import json
 import os
 import secrets
+import stat
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,35 @@ def _close_quietly(fd: int | None) -> None:
     if fd is not None and fd >= 0:
         with contextlib.suppress(OSError):
             os.close(fd)
+
+
+def _read_exact_nofollow(path: Path, expected_len: int) -> bytes | None:
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+    )
+    fd: int | None = None
+    try:
+        fd = os.open(path, flags)
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size != expected_len:
+            return None
+        chunks: list[bytes] = []
+        rem = expected_len
+        while rem > 0:
+            part = os.read(fd, rem)
+            if not part:
+                break
+            chunks.append(part)
+            rem -= len(part)
+        if rem != 0:
+            return None
+        return chunks[0] if len(chunks) == 1 else b"".join(chunks)
+    except OSError:
+        return None
+    finally:
+        _close_quietly(fd)
 
 
 def atomic_write_json(
@@ -29,7 +59,11 @@ def atomic_write_json(
 ) -> Path:
     """Atomically serialize *data* as UTF-8 JSON and replace *path*, cleaning temp files on error."""
     target = Path(path)
-    if target.is_symlink():
+    try:
+        st = os.lstat(target)
+    except FileNotFoundError:
+        st = None
+    if st is not None and stat.S_ISLNK(st.st_mode):
         raise OSError(f"refusing to overwrite symlink: {target}")
     text = json.dumps(
         data,
@@ -41,7 +75,15 @@ def atomic_write_json(
     if trailing_newline:
         text += "\n"
     raw = text.encode("utf-8")
-    target.parent.mkdir(parents=True, exist_ok=True)
+    if st is not None and stat.S_ISREG(st.st_mode) and st.st_size == len(raw):
+        existing = _read_exact_nofollow(target, len(raw))
+        if existing == raw:
+            if (st.st_mode & 0o777) != (mode & 0o777):
+                with contextlib.suppress(OSError, AttributeError):
+                    os.chmod(target, mode)
+            return target
+    if st is None:
+        target.parent.mkdir(parents=True, exist_ok=True)
     flags = (
         os.O_WRONLY
         | os.O_CREAT
@@ -61,21 +103,27 @@ def atomic_write_json(
             continue
     if fd is None:
         raise FileExistsError(f"could not allocate unique temp file for {target}")
-    fd_owned = True
     try:
         with contextlib.suppress(OSError, AttributeError):
             os.fchmod(fd, mode)
-        fh = os.fdopen(fd, "wb")
-        fd_owned = False
-        with fh:
-            fh.write(raw)
-            fh.flush()
-            if fsync:
-                os.fsync(fh.fileno())
+        mv = memoryview(raw)
+        try:
+            written = 0
+            total = len(raw)
+            while written < total:
+                n = os.write(fd, mv[written:])
+                if n <= 0:
+                    raise OSError(f"short write on {tmp}")
+                written += n
+        finally:
+            mv.release()
+        if fsync:
+            os.fsync(fd)
+        _close_quietly(fd)
+        fd = None
         os.replace(tmp, target)
     except BaseException:
-        if fd_owned:
-            _close_quietly(fd)
+        _close_quietly(fd)
         with contextlib.suppress(OSError):
             os.unlink(tmp)
         raise

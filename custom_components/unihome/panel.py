@@ -1,7 +1,6 @@
 """Sidebar panel: the single UniHome UI (vanilla web component, no build step)."""
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import hashlib
 import logging
@@ -9,6 +8,7 @@ from pathlib import Path
 
 from homeassistant.core import HomeAssistant
 
+from . import _util
 from .const import DOMAIN, PANEL_ELEMENT, PANEL_ICON, PANEL_STATIC_URL, PANEL_TITLE, PANEL_URL_PATH
 from .runtime import integration_version, reset_integration_version
 
@@ -49,13 +49,7 @@ def _version() -> str:
 
 async def async_register_panel(hass: HomeAssistant) -> None:
     data = hass.data.setdefault(DOMAIN, {})
-    exec_job = getattr(hass, "async_add_executor_job", None)
-    if _VERSION is not None:
-        ver = _VERSION
-    elif callable(exec_job):
-        ver = await exec_job(_version)
-    else:
-        ver = await asyncio.to_thread(_version)
+    ver = _VERSION if _VERSION is not None else await _util.run_blocking(hass, _version)
     static_paths: set[str] = data.setdefault("static_paths", set())
     if data.get("static_registered"):
         static_paths.add(PANEL_STATIC_URL)

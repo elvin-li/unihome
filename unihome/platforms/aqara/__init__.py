@@ -21,6 +21,7 @@ from typing import Any
 
 from unihome.core.bus import EventBus
 from unihome.core.types import DeviceInfo, TransportKind
+from unihome.platforms._lan_common import make_platform_getattr
 from unihome.platforms.base import DeviceCatalog, Platform, TransportSpec
 from unihome.transports.base import Transport
 
@@ -72,19 +73,21 @@ def _devices(raw: Any, parent: str | None) -> list[DeviceInfo]:
 
 
 class AqaraPlatform(Platform):
+    __slots__ = ("_catalog", "_converters", "_discovery", "_lan_models", "_specs")
+
     name = "aqara"
     title = "Aqara"
     version = "1"
 
     def __init__(self) -> None:
         from .catalog import build_catalog, lan_model_index
-        from .converters import LumiLanConverter, LumiZigbeeConverter
+        from .converters import ZIGBEE_CONVERTER, LumiLanConverter
         from .discovery import ConfiguredDiscovery, LanWhoisDiscovery, ZeroconfDiscovery
 
         self._catalog = build_catalog()
         self._lan_models = lan_model_index(self._catalog)
         self._converters = {
-            "lumi_zigbee": LumiZigbeeConverter(),
+            "lumi_zigbee": ZIGBEE_CONVERTER,
             "lumi_lan": LumiLanConverter(self._lan_models),
         }
         self._specs = (
@@ -162,26 +165,11 @@ class AqaraPlatform(Platform):
         return AqaraCloudTransport(bus, api, res_maps=opts.get("res_maps"))
 
 
-def __getattr__(name: str) -> Any:
-    if name == "platform":
-        val = AqaraPlatform()
-        globals()["platform"] = val
-        return val
-    target = _EXPORTS.get(name)
-    if target is None:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    sub = target[0]
-    if sub == ".cloud":
-        from . import cloud as mod
-    elif sub == ".converters":
-        from . import converters as mod
-    elif sub == ".lan":
-        from . import lan as mod
-    else:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    val = getattr(mod, target[1])
-    globals()[name] = val
-    return val
+def _platform_cls() -> type[Platform]:
+    return AqaraPlatform
+
+
+__getattr__ = make_platform_getattr(__name__, globals(), _EXPORTS, _platform_cls)
 
 
 def __dir__() -> list[str]:

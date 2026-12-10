@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
@@ -34,17 +33,24 @@ class _WizUdpProtocol(asyncio.DatagramProtocol):
     __slots__ = ("inbox",)
 
     def __init__(self) -> None:
-        self.inbox: asyncio.Queue[bytes | Exception] = asyncio.Queue()
+        self.inbox: asyncio.Queue[bytes | Exception] = asyncio.Queue(maxsize=32)
+
+    def _enqueue(self, item: bytes | Exception) -> None:
+        if self.inbox.full():
+            with contextlib.suppress(asyncio.QueueEmpty):
+                self.inbox.get_nowait()
+        with contextlib.suppress(asyncio.QueueFull):
+            self.inbox.put_nowait(item)
 
     def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
         del addr
-        self.inbox.put_nowait(data)
+        self._enqueue(data)
 
     def error_received(self, exc: Exception) -> None:
-        self.inbox.put_nowait(exc)
+        self._enqueue(exc)
 
     def connection_lost(self, exc: Exception | None) -> None:
-        self.inbox.put_nowait(exc or ConnectionError("WiZ UDP socket closed"))
+        self._enqueue(exc or ConnectionError("WiZ UDP socket closed"))
 
 
 class WizLanClient:
@@ -83,7 +89,7 @@ class WizLanClient:
         self._req_id = 0
 
     def _next_id(self) -> int:
-        self._req_id += 1
+        self._req_id = (self._req_id % 0x7FFFFFFF) + 1
         return self._req_id
 
     async def _ensure_endpoint(self) -> tuple[asyncio.DatagramTransport, _WizUdpProtocol]:
@@ -145,27 +151,18 @@ class WizLanClient:
                 if isinstance(item, Exception):
                     self._reset_endpoint()
                     raise item
-                try:
-                    raw_text = (
-                        item.decode("utf-8", errors="replace")
-                        if isinstance(item, (bytes, bytearray))
-                        else str(item)
-                    )
-                    parsed = json.loads(raw_text) if raw_text.strip() else None
-                except json.JSONDecodeError:
-                    parsed = None
-                if isinstance(parsed, Mapping):
-                    resp_method = parsed.get("method")
-                    if resp_method is not None and resp_method != method:
-                        continue
-                    resp_id = parsed.get("id")
-                    if resp_id is not None and resp_id != req_id:
-                        continue
-                msg = P.parse_response(item)
+                msg = P.decode_json_message(item)
+                resp_method = msg.get("method")
+                if resp_method is not None and resp_method != method:
+                    continue
+                resp_id = msg.get("id")
+                if resp_id is not None and resp_id != req_id:
+                    continue
+                P.validate_response(msg)
                 result = msg.get("result")
                 if not isinstance(result, Mapping):
                     raise P.WizProtocolError(f"WiZ {method} response missing 'result' object")
-                return dict(result)
+                return result if isinstance(result, dict) else dict(result)
 
     async def get_pilot(self) -> dict[str, Any]:
         """Fetch live bulb state via ``getPilot``."""

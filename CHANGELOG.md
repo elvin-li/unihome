@@ -5,6 +5,20 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow publishes the section
 that matches the tag as the GitHub release notes.
 
+## [0.3.2] - 2026-12-11
+
+### Performance & Memory
+- **20-Slice Full-Codebase Optimization (`unihome/core/`, `unihome/net/engine.py`, `unihome/platforms/_lan_common.py`, `custom_components/unihome/_util.py`, `frontend/view-utils.js`)**: Consolidate shared I/O, type/value coercion, network engine, LAN transport, HA helper, and frontend utilities across 20 subsystems.
+- **XG3 Catalog & Runtime Footprint (`unihome/transports/gateway_root/converters/catalog.py`, `custom_components/unihome/runtime.py`, `bridges/xiaoai.py`, `core/stack_adapter.py`)**: Reduce XG3 catalog memory footprint by `49.3%` (`1538.6 KiB -> 779.7 KiB`), keep `AiManager` lazy (`_AI_UNSET` sentinel + `attached_ai`) and `xiaoai` boot attach lazy when disabled (`lazy_when_disabled=True`), trim cached product names to active devices only, short-circuit panel push formatting when there are zero subscribers, and use a `sys.modules` lazy-export fast path with off-loop submodule preloading.
+- **Release Packaging Compaction (`scripts/build_release_zip.py`)**: Fix token compaction edge cases for backslash line continuations and PEP 701 f-string braces so compact packaging succeeds cleanly across all modules.
+
+### Disk-Wear Reduction
+- **Deduplicated & Coalesced Persistence (`unihome/core/_io.py`, `custom_components/unihome/core/cloud.py`, `core/latency_store.py`, SGCC/Haier/LAN-brand/token stores, `sensor.py`, `central_mips`)**: Short-circuit byte-identical file writes in `_io.py`, deduplicate cloud snapshots by `blake2b` digest with `async_delay_save` batching, skip negligible latency-seed churn via a `±0.5 ms / 10%` epsilon guard, batch SGCC/Haier/LAN-brand/token writes, coalesce `2.0 s` numeric sensor updates (with post-rounding dedup) and `5.0 s` link-stat writes (flushing offline/online transitions immediately), set `_unrecorded_attributes` on high-churn entities, and prefer `/dev/shm` for transient central MIPS cert files.
+
+### Fixed
+- **Bosch / Siemens Home Connect LAN Resolution & Dedup (`unihome/platforms/homeconnect/`, `custom_components/unihome/ecosystems/lan_brands.py`)**: Use `ThreadedResolver` for `.local` hosts, surface concise connection errors, deduplicate `ha_id`/`device_id`/`mac` preferring concrete IPv4 over `.local`, and sanitize stored LAN brands via `sanitize_stored_lan_brands` on startup.
+- **HA `2026.12` Entity Slots & Event-Loop Safety (`custom_components/unihome/*.py`, `unihome/platforms/haier/uss.py`, `unihome/platforms/_lan_common.py`, `tests/tests4/test_ha_floor.py`)**: Remove `_attr_*` from HA entity `__slots__` across 28 entity classes (preventing `AttributeError` on class defaults) guarded by `test_no_entity_attr_in_slots`, offload cold Haier TLS `load_verify_locations` via `asyncio.to_thread`, eliminate event-loop `importlib.import_module` blocking warnings, and drop the deprecated `aiohttp` `enable_cleanup_closed` argument.
+
 ## [0.3.1] - 2026-12-10
 
 ### Added

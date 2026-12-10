@@ -151,13 +151,26 @@ _WORDS: dict[str, dict[str, tuple[str, str]]] = {
 }
 
 
+_LANG_MAP: dict[str, str] = {
+    "en": "en",
+    "zh": "zh-Hans",
+    "zh-cn": "zh-Hans",
+    "zh-hans": "zh-Hans",
+    "zh-sg": "zh-Hans",
+    "zh-hant": "zh-Hant",
+    "zh-tw": "zh-Hant",
+    "zh-hk": "zh-Hant",
+}
+
+
 def _lang(lang: str | None) -> str:
-    low = (lang or "en").lower()
-    if low in ("zh-hant", "zh-tw", "zh-hk"):
-        return "zh-Hant"
-    if low.startswith("zh"):
-        return "zh-Hans"
-    return "en"
+    if not lang:
+        return "en"
+    low = lang.lower()
+    mapped = _LANG_MAP.get(low)
+    if mapped is not None:
+        return mapped
+    return "zh-Hans" if low.startswith("zh") else "en"
 
 
 def words(device_class: str | None, lang: str | None) -> tuple[str, str]:

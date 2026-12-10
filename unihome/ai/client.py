@@ -48,18 +48,22 @@ _DATA_URI_RE: re.Pattern[str] | None = None
 class AiError(Exception):
     """Base of every AI client error. ``code`` is a short machine word for the panel."""
 
+    __slots__ = ()
     code = "ai_error"
 
 
 class AiConfigError(AiError):
+    __slots__ = ()
     code = "ai_config"
 
 
 class AiTimeout(AiError):
+    __slots__ = ()
     code = "ai_timeout"
 
 
 class AiHttpError(AiError):
+    __slots__ = ("status",)
     code = "ai_http"
 
     def __init__(self, status: int, message: str = "") -> None:
@@ -68,16 +72,19 @@ class AiHttpError(AiError):
 
 
 class AiAuthError(AiHttpError):
+    __slots__ = ()
     code = "ai_auth"
 
 
 class AiRateLimited(AiHttpError):
+    __slots__ = ()
     code = "ai_rate_limited"
 
 
 class AiReplyError(AiError):
     """The reply was too big, not JSON, or not the shape we asked for."""
 
+    __slots__ = ()
     code = "ai_bad_reply"
 
 
@@ -283,6 +290,58 @@ def _to_ollama_messages(messages: Sequence[Mapping[str, Any]]) -> list[dict[str,
     return out
 
 
+def ollama_root(base_url: str) -> str:
+    """Strip Ollama API suffixes from *base_url*."""
+    u = base_url.rstrip("/")
+    for suffix in ("/api/chat", "/api/tags", "/api", "/v1"):
+        if u.endswith(suffix):
+            return u[: -len(suffix)]
+    return u
+
+
+async def request_bytes(
+    session: Any,
+    method: str,
+    url: str,
+    *,
+    timeout: float,
+    headers: dict[str, str],
+    max_bytes: int,
+    service_name: str = "AI",
+    **request_kw: Any,
+) -> tuple[bytes, str]:
+    """Perform one HTTP request with timeout, status, and reply-size checks."""
+    import aiohttp
+
+    try:
+        async with asyncio.timeout(timeout):
+            async with session.request(
+                method,
+                url,
+                headers=headers,
+                allow_redirects=False,
+                timeout=aiohttp.ClientTimeout(total=timeout),
+                **request_kw,
+            ) as resp:
+                raw = await resp.content.read(max_bytes + 1)
+                status = resp.status
+                ctype = str(resp.headers.get("Content-Type") or "")
+    except TimeoutError:
+        raise AiTimeout(f"{service_name} service did not answer in time") from None
+    except aiohttp.ClientError as e:
+        prefix = "cannot reach the AI service" if service_name == "AI" else f"cannot reach {service_name} service"
+        raise AiError(f"{prefix}: {type(e).__name__}") from None
+    if status in (401, 403):
+        raise AiAuthError(status, "AI service refused the API key")
+    if status == 429:
+        raise AiRateLimited(status, "AI service is rate limiting")
+    if status >= 400:
+        raise AiHttpError(status)
+    if len(raw) > max_bytes:
+        raise AiReplyError(f"{service_name} reply is too big")
+    return raw, ctype
+
+
 class ChatClient:
     """One configured AI endpoint. ``session`` is owned by the caller (HA's shared session)."""
 
@@ -368,11 +427,7 @@ class ChatClient:
         return u
 
     def _ollama_root(self) -> str:
-        u = self.base_url
-        for suffix in ("/api/chat", "/api/tags", "/api", "/v1"):
-            if u.endswith(suffix):
-                return u[: -len(suffix)]
-        return u
+        return ollama_root(self.base_url)
 
     def _url_for(self, path: str) -> str:
         if self.protocol == "anthropic":
@@ -405,31 +460,16 @@ class ChatClient:
     async def _once_bytes(self, method: str, url: str, body: dict[str, Any] | None,
                           timeout: float, max_bytes: int, headers: dict[str, str] | None = None
                           ) -> tuple[bytes, str]:
-        import aiohttp
-
         req_headers = headers if headers is not None else self._headers()
-        try:
-            async with asyncio.timeout(timeout):
-                async with self._session.request(
-                    method, url, json=body, headers=req_headers, allow_redirects=False,
-                    timeout=aiohttp.ClientTimeout(total=timeout),
-                ) as resp:
-                    raw = await resp.content.read(max_bytes + 1)
-                    status = resp.status
-                    ctype = str(resp.headers.get("Content-Type") or "")
-        except TimeoutError:
-            raise AiTimeout("AI service did not answer in time") from None
-        except aiohttp.ClientError as e:
-            raise AiError(f"cannot reach the AI service: {type(e).__name__}") from None
-        if status in (401, 403):
-            raise AiAuthError(status, "AI service refused the API key")
-        if status == 429:
-            raise AiRateLimited(status, "AI service is rate limiting")
-        if status >= 400:
-            raise AiHttpError(status)
-        if len(raw) > max_bytes:
-            raise AiReplyError("AI reply is too big")
-        return raw, ctype
+        return await request_bytes(
+            self._session,
+            method,
+            url,
+            timeout=timeout,
+            headers=req_headers,
+            max_bytes=max_bytes,
+            json=body,
+        )
 
     async def _once(self, method: str, url: str, body: dict[str, Any] | None, timeout: float) -> Any:
         raw, _ctype = await self._once_bytes(method, url, body, timeout, self.max_reply_bytes)
@@ -668,6 +708,8 @@ __all__ = [
     "extract_json",
     "is_loopback_url",
     "normalize_base_url",
+    "ollama_root",
+    "request_bytes",
     "strip_emoji",
     "strip_thinking",
 ]

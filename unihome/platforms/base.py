@@ -135,6 +135,8 @@ class DeviceModel:
 class DeviceCatalog:
     """Case-insensitive lookup by model id, alias or family name."""
 
+    __slots__ = ("_by_id", "_models")
+
     def __init__(self, models: Iterable[DeviceModel] = ()) -> None:
         self._models: list[DeviceModel] = []
         self._by_id: dict[str, DeviceModel] = {}
@@ -190,6 +192,8 @@ class Converter(Protocol):
 
 class Platform(abc.ABC):
     """Base class for a device ecosystem. Subclasses are cheap to construct (no I/O)."""
+
+    __slots__ = ()
 
     #: registry key, lower-case, ``[a-z0-9_]+``
     name: str = ""

@@ -395,7 +395,7 @@ def encode_set(did: str, values: Iterable[PropValue], *, model: str | None = Non
             mi_spec.append({"siid": v.key.siid, "piid": v.key.piid, "value": val_out})
             continue
         value = v.value
-        convs = prof.by_mi(res_name) if prof is not None else []
+        convs = prof.by_mi(res_name) if prof is not None else ()
         if convs:
             value = _sem.encode(convs[0], value)
         elif isinstance(value, bool):

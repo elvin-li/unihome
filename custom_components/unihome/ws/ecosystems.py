@@ -9,7 +9,19 @@ import voluptuous as vol
 from homeassistant.core import HomeAssistant
 
 from .._util import accepts_kw, maybe_await, update_entry_options
-from .common import _fail, _is_valid_port, _LOG, _resolve_masked_secret, make_ws_cmd
+from .common import _answer, _fail, _is_valid_port, _LOG, _resolve_masked_secret, make_ws_cmd
+
+
+async def _ble_self_heal_result(rt: Any) -> dict[str, Any]:
+    fn = getattr(rt, "async_self_heal_ble_mesh", None)
+    res = await fn(force=True) if callable(fn) else {
+        "ok": True,
+        "scanned_unprovisioned": 0,
+        "healed_count": 0,
+        "healed": [],
+        "history": [],
+    }
+    return {"ok": True, **(res if isinstance(res, dict) else {})}
 
 
 @make_ws_cmd("unihome/ecosystems", pass_rt=True)
@@ -18,17 +30,14 @@ async def ws_ecosystems(hass: HomeAssistant, connection: Any, msg: dict, rt: Any
     from ..ecosystems import async_build_ecosystems_payload
 
     built = list(getattr(getattr(rt, "stack", None), "platforms", None) or [])
-    try:
-        payload = await async_build_ecosystems_payload(
+    await _answer(
+        connection,
+        msg,
+        lambda: async_build_ecosystems_payload(
             hass, rt.esphome, rt.options, built_platforms=built, entry=getattr(rt, "entry", None), runtime=rt
-        )
-    except (ValueError, TypeError) as err:
-        connection.send_error(msg["id"], "invalid_args", str(err))
-        return
-    except Exception as err:
-        _fail(connection, msg, err)
-        return
-    connection.send_result(msg["id"], payload)
+        ),
+        ((ValueError, "invalid_args"), (TypeError, "invalid_args")),
+    )
 
 
 @make_ws_cmd("unihome/ecosystem_action", {
@@ -108,15 +117,7 @@ async def ws_ecosystem_action(hass: HomeAssistant, connection: Any, msg: dict, r
     rt_opts = cur_opts if isinstance(cur_opts, dict) else {}
 
     if protocol in ("ble", "esphome") and action == "ble_self_heal":
-        fn = getattr(rt, "async_self_heal_ble_mesh", None)
-        res = await fn(force=True) if callable(fn) else {
-            "ok": True,
-            "scanned_unprovisioned": 0,
-            "healed_count": 0,
-            "healed": [],
-            "history": [],
-        }
-        connection.send_result(msg["id"], {"ok": True, **(res if isinstance(res, dict) else {})})
+        connection.send_result(msg["id"], await _ble_self_heal_result(rt))
         return
 
     if protocol == "video":
@@ -124,26 +125,23 @@ async def ws_ecosystem_action(hass: HomeAssistant, connection: Any, msg: dict, r
         if video is None:
             connection.send_error(msg["id"], "not_supported", "video subsystem is not initialized")
             return
-        try:
-            connection.send_result(msg["id"], await video.async_handle_ws_action(action, msg))
-        except ValueError as err:
-            connection.send_error(msg["id"], "invalid_args", str(err))
-        except Exception as err:
-            _fail(connection, msg, err)
+        await _answer(
+            connection,
+            msg,
+            lambda: video.async_handle_ws_action(action, msg),
+            ((ValueError, "invalid_args"),),
+        )
         return
 
     if protocol == "lan_brands":
         from ..ecosystems.lan_brands import async_handle_lan_brands_action
 
-        try:
-            connection.send_result(
-                msg["id"],
-                await async_handle_lan_brands_action(hass, rt.entry, rt, action, msg),
-            )
-        except ValueError as err:
-            connection.send_error(msg["id"], "invalid_args", str(err))
-        except Exception as err:
-            _fail(connection, msg, err)
+        await _answer(
+            connection,
+            msg,
+            lambda: async_handle_lan_brands_action(hass, rt.entry, rt, action, msg),
+            ((ValueError, "invalid_args"),),
+        )
         return
 
     if protocol == "matter_bridge":
@@ -242,16 +240,17 @@ async def ws_ecosystem_action(hass: HomeAssistant, connection: Any, msg: dict, r
                 enabled_override=msg.get("enabled"),
                 has_enabled_override=("enabled" in msg),
             )
-            next_opts = {**rt.entry.options, "aqara": next_aq}
-            hass.config_entries.async_update_entry(rt.entry, options=next_opts)
+            next_opts = update_entry_options(hass, rt.entry, aqara=next_aq)
         else:
             if "enabled" in msg and msg["enabled"] is not None:
                 raw_cfg["enabled"] = bool(msg["enabled"])
             validated = validate_protocol_config(protocol, raw_cfg, rt_opts)
             eco_all = dict(rt.option("ecosystems") or {})
-            eco_all[protocol] = validated
-            next_opts = {**rt.entry.options, "ecosystems": eco_all}
-            hass.config_entries.async_update_entry(rt.entry, options=next_opts)
+            if eco_all.get(protocol) != validated:
+                eco_all[protocol] = validated
+                next_opts = update_entry_options(hass, rt.entry, ecosystems=eco_all)
+            else:
+                next_opts = dict(rt.entry.options)
     except (ValueError, TypeError) as err:
         connection.send_error(msg["id"], "invalid_args", str(err))
         return
@@ -432,8 +431,9 @@ async def _handle_esphome_proxy_or_mesh(
                 if str(p.get("proxy_id") or p.get("node_id") or p.get("host") or "") != pid
                 and (not host or str(p.get("host") or "") != host)
             ]
-            esp_opt["proxies"] = next_proxies
-            update_entry_options(hass, rt.entry, esphome=esp_opt)
+            if len(next_proxies) != len(proxies_cfg):
+                esp_opt["proxies"] = next_proxies
+                update_entry_options(hass, rt.entry, esphome=esp_opt)
             rm_fn = getattr(pool, "remove_proxy", None) or getattr(pool, "async_remove_proxy", None)
             if callable(rm_fn):
                 with_id = pid or host
@@ -625,15 +625,7 @@ async def _handle_esphome_proxy_or_mesh(
         return True
 
     if action == "ble_self_heal":
-        fn = getattr(rt, "async_self_heal_ble_mesh", None)
-        res = await fn(force=True) if callable(fn) else {
-            "ok": True,
-            "scanned_unprovisioned": 0,
-            "healed_count": 0,
-            "healed": [],
-            "history": [],
-        }
-        connection.send_result(msg["id"], {"ok": True, **(res if isinstance(res, dict) else {})})
+        connection.send_result(msg["id"], await _ble_self_heal_result(rt))
         return True
 
     if action == "mesh_rotate_addr":
@@ -855,12 +847,7 @@ async def ws_esphome_action(hass: HomeAssistant, connection: Any, msg: dict, rt:
 @make_ws_cmd("unihome/sgcc_status", pass_rt=True)
 async def ws_sgcc_status(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Return redacted State Grid (95598) status, budget, and cached Energy summaries."""
-    try:
-        status = await rt.sgcc.async_status_payload()
-    except Exception as err:
-        _fail(connection, msg, err)
-        return
-    connection.send_result(msg["id"], status)
+    await _answer(connection, msg, rt.sgcc.async_status_payload)
 
 
 @make_ws_cmd("unihome/sgcc_save", {
@@ -911,8 +898,9 @@ async def ws_sgcc_save(hass: HomeAssistant, connection: Any, msg: dict, rt: Any)
         "fresh_hours": max(1, min(48, raw_fresh)),
     }
     try:
-        update_entry_options(hass, rt.entry, sgcc=saved)
-        rt.sgcc.start()
+        if saved != stored:
+            update_entry_options(hass, rt.entry, sgcc=saved)
+            rt.sgcc.start()
         status = await rt.sgcc.async_status_payload()
     except (ValueError, TypeError) as err:
         connection.send_error(msg["id"], "invalid_args", str(err))
@@ -926,12 +914,12 @@ async def ws_sgcc_save(hass: HomeAssistant, connection: Any, msg: dict, rt: Any)
 @make_ws_cmd("unihome/sgcc_sync", {vol.Optional("force", default=False): bool}, pass_rt=True)
 async def ws_sgcc_sync(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Trigger an in-process State Grid / CSG sync and import HA Energy statistics."""
-    try:
-        res = await rt.sgcc.async_sync(force=bool(msg.get("force", False)))
-    except Exception as err:
-        connection.send_error(msg["id"], "sgcc_sync_failed", str(err))
-        return
-    connection.send_result(msg["id"], res)
+    await _answer(
+        connection,
+        msg,
+        lambda: rt.sgcc.async_sync(force=bool(msg.get("force", False))),
+        ((Exception, "sgcc_sync_failed"),),
+    )
 
 
 def _save_csg_token(hass: HomeAssistant, rt: Any, token: str) -> None:
@@ -947,12 +935,12 @@ def _save_csg_token(hass: HomeAssistant, rt: Any, token: str) -> None:
 }, pass_rt=True)
 async def ws_csg_qr_start(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Start China Southern Power Grid QR login flow."""
-    try:
-        res = await rt.sgcc.async_csg_qr_start(str(msg.get("channel") or "app"))
-    except Exception as err:
-        connection.send_error(msg["id"], "csg_auth_failed", str(err))
-        return
-    connection.send_result(msg["id"], res)
+    await _answer(
+        connection,
+        msg,
+        lambda: rt.sgcc.async_csg_qr_start(str(msg.get("channel") or "app")),
+        ((Exception, "csg_auth_failed"),),
+    )
 
 
 @make_ws_cmd("unihome/csg_qr_poll", {vol.Required("login_id"): str}, pass_rt=True)
@@ -978,12 +966,10 @@ async def ws_csg_qr_poll(hass: HomeAssistant, connection: Any, msg: dict, rt: An
 @make_ws_cmd("unihome/csg_sms_send", {vol.Required("phone"): str}, pass_rt=True)
 async def ws_csg_sms_send(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Send CSG SMS verification code."""
-    try:
-        ok = await rt.sgcc.async_csg_sms_send(str(msg["phone"]))
-    except Exception as err:
-        connection.send_error(msg["id"], "csg_auth_failed", str(err))
-        return
-    connection.send_result(msg["id"], {"ok": bool(ok)})
+    async def _work() -> dict[str, Any]:
+        return {"ok": bool(await rt.sgcc.async_csg_sms_send(str(msg["phone"])))}
+
+    await _answer(connection, msg, _work, ((Exception, "csg_auth_failed"),))
 
 
 @make_ws_cmd("unihome/csg_sms_login", {
@@ -1019,10 +1005,7 @@ async def ws_bridge_overview(hass: HomeAssistant, connection: Any, msg: dict, rt
     """Return unified HomeKit Bridges, Matter Bridge, HA exposure, and cross-bridge overlaps."""
     from ..ecosystems.bridges import async_bridge_overview
 
-    try:
-        connection.send_result(msg["id"], await async_bridge_overview(hass, rt.entry))
-    except Exception as err:
-        _fail(connection, msg, err)
+    await _answer(connection, msg, lambda: async_bridge_overview(hass, rt.entry))
 
 
 @make_ws_cmd("unihome/homekit_action", {
@@ -1034,18 +1017,17 @@ async def ws_homekit_action(hass: HomeAssistant, connection: Any, msg: dict, _rt
     """Run an Apple HomeKit bridge helper action (reset_accessory or setup_sheet)."""
     from ..ecosystems.bridges import async_homekit_action
 
-    try:
-        res = await async_homekit_action(
+    await _answer(
+        connection,
+        msg,
+        lambda: async_homekit_action(
             hass,
             str(msg["action"]),
             entry_id=str(msg.get("entry_id") or ""),
             entity_ids=msg.get("entity_ids"),
-        )
-        connection.send_result(msg["id"], res)
-    except ValueError as err:
-        connection.send_error(msg["id"], "invalid_args", str(err))
-    except Exception as err:
-        _fail(connection, msg, err)
+        ),
+        ((ValueError, "invalid_args"),),
+    )
 
 
 @make_ws_cmd("unihome/expose_apply", {
@@ -1058,19 +1040,18 @@ async def ws_expose_apply(hass: HomeAssistant, connection: Any, msg: dict, _rt: 
     """Apply safe assistant exposure preset without auto-exposing locks/alarms/config."""
     from ..ecosystems.bridges import async_apply_exposure_preset
 
-    try:
-        res = await async_apply_exposure_preset(
+    await _answer(
+        connection,
+        msg,
+        lambda: async_apply_exposure_preset(
             hass,
             preset=str(msg.get("preset") or "unihome_primary_safe"),
             assistants=msg.get("assistants"),
             entry_id=msg.get("entry_id"),
             dry_run=bool(msg.get("dry_run", False)),
-        )
-        connection.send_result(msg["id"], res)
-    except ValueError as err:
-        connection.send_error(msg["id"], "invalid_args", str(err))
-    except Exception as err:
-        _fail(connection, msg, err)
+        ),
+        ((ValueError, "invalid_args"),),
+    )
 
 
 BRIDGE_COMMANDS = (ws_bridge_overview, ws_homekit_action, ws_expose_apply)
@@ -1127,8 +1108,6 @@ async def ws_haier_probe(hass: HomeAssistant, connection: Any, msg: dict, rt: An
 
     from unihome.platforms.haier import probe_haier_lan
 
-    from ..core.redact import MASK
-
     host = str(msg.get("host") or "").strip()
     if not host:
         connection.send_error(msg["id"], "invalid_args", "host is required")
@@ -1137,24 +1116,26 @@ async def ws_haier_probe(hass: HomeAssistant, connection: Any, msg: dict, rt: An
     if not _is_valid_port(port):
         connection.send_error(msg["id"], "invalid_args", "port must be 1..65535")
         return
-    raw_key = str(msg.get("key") or "")
-    if raw_key == MASK or not raw_key:
-        for d in (rt.option("haier") or {}).get("devices") or []:
-            if isinstance(d, dict) and d.get("host") == host and d.get("key"):
-                raw_key = str(d["key"])
-                break
-    try:
-        res = await probe_haier_lan(
+    stored_key = next(
+        (
+            d.get("key")
+            for d in (rt.option("haier") or {}).get("devices") or []
+            if isinstance(d, dict) and d.get("host") == host and d.get("key")
+        ),
+        "",
+    )
+    raw_key = _resolve_masked_secret(msg.get("key"), stored_key, keep=True)
+    await _answer(
+        connection,
+        msg,
+        lambda: probe_haier_lan(
             host=host,
             port=port,
             mac=str(msg.get("mac") or "").strip(),
             key=raw_key,
             model=str(msg.get("model") or "LHPA200-1.0HU1").strip(),
-        )
-    except Exception as err:
-        _fail(connection, msg, err)
-        return
-    connection.send_result(msg["id"], res)
+        ),
+    )
 
 
 @make_ws_cmd("unihome/haier_save", {
@@ -1177,10 +1158,11 @@ def ws_haier_save(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> N
     cur = dict(rt.option("haier") or {})
     devs = [dict(d) for d in (cur.get("devices") or []) if isinstance(d, dict)]
     if del_host:
-        devs = [d for d in devs if d.get("host") != del_host]
-        saved = {"enabled": bool(devs) and bool(cur.get("enabled", True)), "devices": devs}
-        update_entry_options(hass, rt.entry, haier=saved)
-        connection.send_result(msg["id"], {"ok": True, "haier_lan": redact_haier_devices(devs)})
+        next_devs = [d for d in devs if d.get("host") != del_host]
+        saved = {"enabled": bool(next_devs) and bool(cur.get("enabled", True)), "devices": next_devs}
+        if saved != cur:
+            update_entry_options(hass, rt.entry, haier=saved)
+        connection.send_result(msg["id"], {"ok": True, "haier_lan": redact_haier_devices(next_devs)})
         return
 
     host = str(msg.get("host") or "").strip()
@@ -1216,5 +1198,6 @@ def ws_haier_save(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> N
     else:
         devs.append(rec)
     saved = {"enabled": bool(cur.get("enabled", False) or rec["enabled"]), "devices": devs}
-    update_entry_options(hass, rt.entry, haier=saved)
+    if saved != cur:
+        update_entry_options(hass, rt.entry, haier=saved)
     connection.send_result(msg["id"], {"ok": True, "haier_lan": redact_haier_devices(devs)})

@@ -14,8 +14,7 @@ from homeassistant.exceptions import HomeAssistantError
 
 from unihome.core.values import safe_bool
 
-from ._platform_helpers import const_role_method, make_platform_setup
-from .const import DOMAIN
+from ._platform_helpers import const_role_method, make_platform_setup, video_device_info
 from .entity import UniHomeEntity, role_ref
 
 _LOG = logging.getLogger(__name__)
@@ -90,6 +89,24 @@ def _is_xiaomi_p2p_capable(ent: UniHomeCamera) -> bool:
 
 class UniHomeCamera(UniHomeEntity, Camera):
     """Home Assistant ``camera`` entity backed by MIoT ``camera-control`` / ``video-doorbell`` / ``p2p-stream``."""
+
+    __slots__ = (
+        "_dev_info",
+        "_p2p_capable",
+        "_supports_native_async_webrtc",
+    )
+
+    _unrecorded_attributes = getattr(Camera, "_unrecorded_attributes", frozenset()) | frozenset(
+        {
+            "night_shot",
+            "recording_mode",
+            "motion_detection",
+            "battery_level",
+            "video_mode",
+            "zero_wake_idle",
+            "p2p_auth_ready",
+        }
+    )
 
     use_stream_for_stills = False
     async_turn_on = const_role_method("on", True)
@@ -310,9 +327,20 @@ class UniHomeCamera(UniHomeEntity, Camera):
 class UniHomeDirectCamera(Camera):
     """Zero-polling HA camera entity for Aqara G2H RAM RTSP, G2H Pro :8554, and LAN RTSP/ONVIF cameras."""
 
+    __slots__ = (
+        "_cfg",
+        "_disabled",
+        "_supports_native_async_webrtc",
+        "rt",
+        "source_id",
+    )
+
     _attr_has_entity_name = True
     _attr_name = None
     _attr_should_poll = False
+    _unrecorded_attributes = getattr(Camera, "_unrecorded_attributes", frozenset()) | frozenset(
+        {"source_id", "video_kind", "video_mode", "host", "port"}
+    )
     use_stream_for_stills = False
 
     def __init__(self, rt: Any, source_id: str, cfg: Mapping[str, Any]) -> None:
@@ -326,10 +354,21 @@ class UniHomeDirectCamera(Camera):
         self._attr_unique_id = f"unihome_video_{source_id}"
         self._attr_supported_features = CameraEntityFeature.STREAM
         self._supports_native_async_webrtc = True
+        self._attr_extra_state_attributes = self._build_attrs()
+
+    def _build_attrs(self) -> dict[str, Any]:
+        return {
+            "source_id": self.source_id,
+            "video_kind": str(self._cfg.get("kind") or "rtsp"),
+            "video_mode": "webrtc_passthrough",
+            "host": str(self._cfg.get("host") or ""),
+            "port": int(self._cfg.get("port") or 554),
+        }
 
     def update_source_config(self, cfg: Mapping[str, Any]) -> None:
         self._cfg = dict(cfg)
         self._disabled = False
+        self._attr_extra_state_attributes = self._build_attrs()
         if getattr(self, "hass", None) is not None:
             self.async_write_ha_state()
 
@@ -343,34 +382,15 @@ class UniHomeDirectCamera(Camera):
         return not self._disabled and bool(self._cfg.get("enabled", True)) and bool(self._cfg.get("host"))
 
     @property
-    def device_info(self) -> dict[str, Any]:
-        did = str(self._cfg.get("did") or "").strip()
-        mac = str(self._cfg.get("mac") or "").strip()
-        hub_devs = getattr(getattr(self.rt, "hub", None), "devices", None) or {}
-        if did and did in hub_devs:
-            return {"identifiers": {(DOMAIN, did)}}
-        info: dict[str, Any] = {
-            "identifiers": {(DOMAIN, f"video_{self.source_id}")},
-            "name": str(self._cfg.get("name") or self.source_id),
-            "manufacturer": str(self._cfg.get("brand") or "UniHome Video"),
-            "model": str(self._cfg.get("model") or self._cfg.get("kind") or "RTSP"),
-        }
-        if mac:
-            info["connections"] = {("mac", mac.lower())}
-        room = str(self._cfg.get("room") or "").strip()
-        if room:
-            info["suggested_area"] = room
-        return info
-
-    @property
-    def extra_state_attributes(self) -> dict[str, Any]:
-        return {
-            "source_id": self.source_id,
-            "video_kind": str(self._cfg.get("kind") or "rtsp"),
-            "video_mode": "webrtc_passthrough",
-            "host": str(self._cfg.get("host") or ""),
-            "port": int(self._cfg.get("port") or 554),
-        }
+    def device_info(self) -> Any:
+        return video_device_info(
+            self.rt,
+            self.source_id,
+            self._cfg,
+            default_manufacturer="UniHome Video",
+            default_model="RTSP",
+            use_kind_for_model=True,
+        )
 
     async def stream_source(self) -> str | None:
         if not self.available:

@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
+from homeassistant.components import sensor as ha_sensor
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
 from homeassistant.core import callback
 from homeassistant.helpers.device_registry import DeviceInfo
@@ -15,25 +17,85 @@ from ..entity import coerce_device_class
 
 _LOG = logging.getLogger(__name__)
 
-# Metric fields: metric, name, unit, device_class_name, state_class_attr, icon.
-_SGCC_METRICS: tuple[tuple[str, str, str | None, str | None, str | None, str], ...] = (
-    ("balance", "Electricity Balance", "CNY", "monetary", None, "mdi:cash"),
-    ("last_day_usage", "Last Day Usage", "kWh", "energy", "TOTAL", "mdi:flash"),
-    ("month_usage", "Monthly Usage", "kWh", "energy", "TOTAL", "mdi:lightning-bolt"),
-    ("month_cost", "Monthly Cost", "CNY", "monetary", "TOTAL", "mdi:currency-cny"),
-    ("month_estimate", "Estimated Monthly Bill", "CNY", "monetary", None, "mdi:calculator"),
-    ("tier", "Current Tariff Tier", None, None, None, "mdi:stairs"),
+_HASensorDesc = getattr(ha_sensor, "SensorEntityDescription", None)
+if _HASensorDesc is not None:
+    SensorEntityDescription = _HASensorDesc
+else:
+    @dataclass(frozen=True)
+    class SensorEntityDescription:  # type: ignore[no-redef]
+        """Minimal SensorEntityDescription fallback for lightweight HA test stubs."""
+
+        key: str
+        translation_key: str | None = None
+        icon: str | None = None
+        native_unit_of_measurement: str | None = None
+        device_class: SensorDeviceClass | None = None
+        state_class: SensorStateClass | None = None
+
+
+_PRICE_BREAKDOWN_KEYS: tuple[tuple[str, str], ...] = (
+    ("尖", "tip_price"),
+    ("峰", "peak_price"),
+    ("平", "flat_price"),
+    ("谷", "valley_price"),
+)
+
+_SGCC_METRICS: tuple[SensorEntityDescription, ...] = (
+    SensorEntityDescription(
+        key="balance",
+        translation_key="sgcc_balance",
+        native_unit_of_measurement="CNY",
+        device_class=coerce_device_class(SensorDeviceClass, "monetary"),
+        icon="mdi:cash",
+    ),
+    SensorEntityDescription(
+        key="last_day_usage",
+        translation_key="sgcc_last_day_usage",
+        native_unit_of_measurement="kWh",
+        device_class=coerce_device_class(SensorDeviceClass, "energy"),
+        state_class=SensorStateClass.TOTAL,
+        icon="mdi:flash",
+    ),
+    SensorEntityDescription(
+        key="month_usage",
+        translation_key="sgcc_month_usage",
+        native_unit_of_measurement="kWh",
+        device_class=coerce_device_class(SensorDeviceClass, "energy"),
+        state_class=SensorStateClass.TOTAL,
+        icon="mdi:lightning-bolt",
+    ),
+    SensorEntityDescription(
+        key="month_cost",
+        translation_key="sgcc_month_cost",
+        native_unit_of_measurement="CNY",
+        device_class=coerce_device_class(SensorDeviceClass, "monetary"),
+        state_class=SensorStateClass.TOTAL,
+        icon="mdi:currency-cny",
+    ),
+    SensorEntityDescription(
+        key="month_estimate",
+        translation_key="sgcc_month_estimate",
+        native_unit_of_measurement="CNY",
+        device_class=coerce_device_class(SensorDeviceClass, "monetary"),
+        icon="mdi:calculator",
+    ),
+    SensorEntityDescription(
+        key="tier",
+        translation_key="sgcc_tier",
+        icon="mdi:stairs",
+    ),
 )
 
 
 class UniHomeSgccSensor(SensorEntity):
     """One State Grid (SGCC) metric exposed as a native HA sensor entity."""
 
-    __slots__ = ("_bridge", "_last_snap", "_metric", "_uid")
+    __slots__ = ("_bridge", "_last_snap", "_metric", "_uid", "entity_description")
 
     _attr_has_entity_name = True
     _attr_should_poll = False
     _unrecorded_attributes = frozenset({
+        "annual_tier",
         "monthly_history",
         "monthly_usage",
         "monthly_cost",
@@ -41,29 +103,28 @@ class UniHomeSgccSensor(SensorEntity):
         "statistic_usage_id",
         "statistic_cost_id",
         "synced_at",
+        "tariff",
+        "tier_limit",
+        *(en for _, en in _PRICE_BREAKDOWN_KEYS),
     })
 
     def __init__(
         self,
         bridge: SgccSensorBridge,
         uid: str,
-        metric: str,
-        label: str,
-        unit: str | None,
-        device_class_name: str | None,
-        state_class_attr: str | None,
-        icon: str,
+        desc: SensorEntityDescription,
     ) -> None:
         self._bridge = bridge
         self._uid = uid
-        self._metric = metric
-        self._last_snap = None
-        self._attr_unique_id = f"sgcc_{uid}_{metric}"
-        self._attr_translation_key = f"sgcc_{metric}"
-        self._attr_icon = icon
-        self._attr_native_unit_of_measurement = unit
-        self._attr_device_class = coerce_device_class(SensorDeviceClass, device_class_name) if device_class_name else None
-        self._attr_state_class = getattr(SensorStateClass, state_class_attr, None) if state_class_attr else None
+        self._metric = desc.key
+        self.entity_description = desc
+        self._last_snap: tuple[bool, Any, dict[str, Any] | None] | None = None
+        self._attr_unique_id = f"sgcc_{uid}_{desc.key}"
+        self._attr_translation_key = desc.translation_key
+        self._attr_icon = desc.icon
+        self._attr_native_unit_of_measurement = desc.native_unit_of_measurement
+        self._attr_device_class = desc.device_class
+        self._attr_state_class = desc.state_class
 
     @property
     def device_info(self) -> DeviceInfo:
@@ -172,17 +233,27 @@ class UniHomeSgccSensor(SensorEntity):
                 if month.get(k) is not None
             }
             prices = month.get("prices") or {}
-            for cn, en in (("尖", "tip_price"), ("峰", "peak_price"), ("平", "flat_price"), ("谷", "valley_price")):
+            for cn, en in _PRICE_BREAKDOWN_KEYS:
                 if prices.get(cn) is not None:
                     attrs[en] = prices[cn]
             return attrs
         return None
 
+    def _comparable_snap(self) -> tuple[bool, Any, dict[str, Any] | None]:
+        attrs = self.extra_state_attributes
+        if isinstance(attrs, dict) and "synced_at" in attrs:
+            attrs = {k: v for k, v in attrs.items() if k != "synced_at"}
+        return (self.available, self.native_value, attrs)
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self._last_snap = self._comparable_snap()
+
     @callback
     def notify_state(self) -> None:
         if getattr(self, "hass", None) is None:
             return
-        snap = (self.available, self.native_value, self.extra_state_attributes)
+        snap = self._comparable_snap()
         if snap == getattr(self, "_last_snap", None):
             return
         self._last_snap = snap
@@ -214,8 +285,8 @@ class SgccSensorBridge:
             if uid in self._entities:
                 continue
             ents = [
-                UniHomeSgccSensor(self, uid, metric, label, unit, dc, sc, icon)
-                for metric, label, unit, dc, sc, icon in _SGCC_METRICS
+                UniHomeSgccSensor(self, uid, desc)
+                for desc in _SGCC_METRICS
             ]
             self._entities[uid] = ents
             to_add.extend(ents)

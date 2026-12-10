@@ -43,6 +43,14 @@ _LABEL_TRAILING_EXTRA_RE = re.compile(
     r"，0表示关闭.*|-0恢复默认.*|\s+0-1分钟\s+1-3分钟.*|\s*1:电量低于.*|：?\s*0:普通状态.*)$"
 )
 _LABEL_SPACES_RE = re.compile(r"\s{2,}")
+_LABEL_ZERO_ENUM_PREFIX_RE = re.compile(r"^0\s*[:：]")
+_LABEL_REMOTE_CMD_RE = re.compile(r"遥控cmd\b", re.IGNORECASE)
+_LABEL_PPC_FILTER_RE = re.compile(r"PPC复合滤芯\s+\d+滤芯剩余寿命")
+_LABEL_RO_FILTER_RE = re.compile(r"RO反渗透滤芯\s+\d+滤芯剩余寿命")
+
+
+def _ref(p: SpecProperty) -> tuple[int, int]:
+    return (p.siid, p.piid)
 
 __all__ = [
     "action_names",
@@ -111,7 +119,7 @@ def clean_spec_label(text: str) -> str:
         s = prefix or fault_m.group(2).strip()
     else:
         s = _LABEL_TRAILING_ENUM_RE.sub("", s).strip()
-        if re.match(r"^0\s*[:：]", s):
+        if s.startswith("0") and _LABEL_ZERO_ENUM_PREFIX_RE.match(s):
             pairs = _LABEL_ENUM_PAIR_RE.findall(s)
             if len(pairs) >= 2:
                 labels = [lbl.strip() for _, lbl in pairs if lbl.strip()]
@@ -120,9 +128,12 @@ def clean_spec_label(text: str) -> str:
                 else:
                     s = ""
     s = _LABEL_SPACES_RE.sub(" ", s).strip()
-    s = re.sub(r"遥控cmd\b", "遥控指令", s, flags=re.IGNORECASE)
-    s = re.sub(r"PPC复合滤芯\s+\d+滤芯剩余寿命", "PPC复合滤芯剩余寿命", s)
-    s = re.sub(r"RO反渗透滤芯\s+\d+滤芯剩余寿命", "RO反渗透滤芯剩余寿命", s)
+    if "遥控" in s:
+        s = _LABEL_REMOTE_CMD_RE.sub("遥控指令", s)
+    if "PPC复合滤芯" in s:
+        s = _LABEL_PPC_FILTER_RE.sub("PPC复合滤芯剩余寿命", s)
+    if "RO反渗透滤芯" in s:
+        s = _LABEL_RO_FILTER_RE.sub("RO反渗透滤芯剩余寿命", s)
     if s != orig:
         s = s.strip(" \t\r\n:：,，;；")
     return s
@@ -134,8 +145,13 @@ def fmt(name: str) -> str:
 
 
 def _desc(text: str) -> str:
-    text = clean_spec_label(text or "")
-    return fmt(text) if text and text.isascii() else ""
+    if not text:
+        return ""
+    s = text.strip()
+    if not s or (not s[0].isascii() and s[0] != "（"):
+        return ""
+    cleaned = clean_spec_label(s)
+    return fmt(cleaned) if cleaned and cleaned.isascii() else ""
 
 
 # The name sets depend only on a few strings and ids, and the same specs are matched against
@@ -265,6 +281,8 @@ def _hit(names: Iterable[str], patterns: Iterable[str]) -> bool:
 
 
 def _only_exclude(prop: SpecProperty, only_s: set[str] | None, excl_s: set[str] | None) -> bool:
+    if only_s is None and excl_s is None:
+        return True
     kinds = {prop.format}
     if prop.value_list:
         kinds.add("list")

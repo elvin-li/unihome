@@ -20,7 +20,9 @@ DEFAULT_TIMEOUT_FLOOR: dict[TransportKind, float] = {
     K.CLOUD_MQTT: 2.0,
     K.CLOUD_HTTP: 2.0,
 }
-_CLOUD = frozenset({K.CLOUD_HTTP, K.CLOUD_MQTT})
+_CLOUD_HTTP = K.CLOUD_HTTP
+_CLOUD_MQTT = K.CLOUD_MQTT
+_CLOUD = frozenset({_CLOUD_HTTP, _CLOUD_MQTT})
 
 
 @dataclass(slots=True)
@@ -134,4 +136,4 @@ class RouterConfig:
 
 
 def is_cloud(kind: TransportKind) -> bool:
-    return kind in _CLOUD
+    return kind is _CLOUD_HTTP or kind is _CLOUD_MQTT or (type(kind) is not K and kind in _CLOUD)

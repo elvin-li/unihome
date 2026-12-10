@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import functools
 import hmac
 import io
 import json
 import os
+import re
 import socket
 import ssl
 import struct
@@ -17,11 +19,7 @@ from typing import Any
 from xml.etree import ElementTree as ET
 
 from unihome.platforms._lan_common import (
-    MDNS_ADDR as MDNS_ADDR,
-    MDNS_PORT as MDNS_PORT,
-    build_mdns_ptr_query,
     decode_dns_name,
-    encode_dns_name,
     mdns_browse_ptr,
     norm_mac_colon,
 )
@@ -175,6 +173,7 @@ def decode_b64_key(raw: str) -> bytes:
     raise HomeConnectAuthError("invalid base64/hex Home Connect key")
 
 
+@functools.lru_cache(maxsize=16)
 def build_psk_ssl_context(psk: bytes) -> ssl.SSLContext:
     """Create a TLS 1.2 PSK client SSLContext supported on Python 3.13+ / OpenSSL."""
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
@@ -241,18 +240,35 @@ class HCAesCipher:
 # ------------------------------------------------------------------ XML / profile parsing
 
 
+_UNSAFE_XML_RE = re.compile(r"<!(?:doctype|entity)", re.IGNORECASE)
+_KIND_TAGS = frozenset(
+    {
+        "status",
+        "setting",
+        "option",
+        "command",
+        "program",
+        "event",
+        "activeProgram",
+        "selectedProgram",
+    }
+)
+_DNS_HDR = struct.Struct("!HHHHHH")
+_DNS_RR = struct.Struct("!HHIH")
+_DNS_SRV = struct.Struct("!HHH")
+
+
+def _xml_local_tag(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1] if "}" in tag else tag
+
+
 def _safe_xml_root(xml_text: str) -> ET.Element:
-    low = xml_text.lower()
-    if "<!doctype" in low or "<!entity" in low:
+    if _UNSAFE_XML_RE.search(xml_text):
         raise HomeConnectProtocolError("unsafe XML DOCTYPE/ENTITY declaration rejected")
     try:
-        root = ET.fromstring(xml_text)
+        return ET.fromstring(xml_text)
     except ET.ParseError as exc:
         raise HomeConnectProtocolError(f"invalid profile XML: {exc}") from exc
-    for el in root.iter():
-        if "}" in el.tag:
-            el.tag = el.tag.rsplit("}", 1)[-1]
-    return root
 
 
 def parse_feature_and_description_xml(
@@ -266,59 +282,63 @@ def parse_feature_and_description_xml(
     uid_names: dict[int, str] = {}
     enums: dict[int, dict[str, str]] = {}
 
-    for el in feat_root.findall(".//featureDescription/feature"):
-        ref_uid = el.attrib.get("refUID")
-        name = (el.text or "").strip()
-        if ref_uid and name:
-            with contextlib.suppress(ValueError):
-                uid_names[int(ref_uid, 16)] = name
-
-    for el in feat_root.findall(".//enumDescriptionList/enumDescription"):
-        ref_enid = el.attrib.get("refENID")
-        if not ref_enid:
-            continue
-        with contextlib.suppress(ValueError):
-            enid = int(ref_enid, 16)
-            members: dict[str, str] = {}
-            for m in el.findall("enumMember"):
-                rv = m.attrib.get("refValue")
-                txt = (m.text or "").strip()
-                if rv is not None and txt:
-                    members[str(int(rv))] = txt
-            if members:
-                enums[enid] = members
-
-    # Some BSH profiles declare subset enums inside DeviceDescription.
-    for el in desc_root.findall(".//enumerationTypeList/enumerationType"):
-        enid_raw = el.attrib.get("enid")
-        sub_raw = el.attrib.get("subsetOf")
-        if not enid_raw or not sub_raw:
-            continue
-        with contextlib.suppress(ValueError):
-            enid = int(enid_raw, 16)
-            parent = enums.get(int(sub_raw, 16), {})
-            sub_map: dict[str, str] = {}
-            for m in el.findall("enumeration"):
-                val_s = m.attrib.get("value")
-                if val_s is not None:
-                    iv = str(int(val_s))
-                    sub_map[iv] = (m.text or "").strip() or parent.get(iv, iv)
-            if sub_map:
-                enums[enid] = sub_map
+    for el in feat_root.iter():
+        tag = _xml_local_tag(el.tag)
+        if tag == "featureDescription":
+            for child in el:
+                if _xml_local_tag(child.tag) != "feature":
+                    continue
+                ref_uid = child.attrib.get("refUID")
+                name = (child.text or "").strip()
+                if ref_uid and name:
+                    with contextlib.suppress(ValueError):
+                        uid_names[int(ref_uid, 16)] = name
+        elif tag == "enumDescriptionList":
+            for child in el:
+                if _xml_local_tag(child.tag) != "enumDescription":
+                    continue
+                ref_enid = child.attrib.get("refENID")
+                if not ref_enid:
+                    continue
+                with contextlib.suppress(ValueError):
+                    enid = int(ref_enid, 16)
+                    members: dict[str, str] = {}
+                    for m in child:
+                        if _xml_local_tag(m.tag) != "enumMember":
+                            continue
+                        rv = m.attrib.get("refValue")
+                        txt = (m.text or "").strip()
+                        if rv is not None and txt:
+                            members[str(int(rv))] = txt
+                    if members:
+                        enums[enid] = members
 
     features: dict[str, dict[str, Any]] = {}
-    kind_tags = (
-        ("status", "status"),
-        ("setting", "setting"),
-        ("option", "option"),
-        ("command", "command"),
-        ("program", "program"),
-        ("event", "event"),
-        ("activeProgram", "activeProgram"),
-        ("selectedProgram", "selectedProgram"),
-    )
-    for tag, kind in kind_tags:
-        for el in desc_root.findall(f".//{tag}"):
+    pending_enums: list[tuple[dict[str, Any], int]] = []
+    for el in desc_root.iter():
+        tag = _xml_local_tag(el.tag)
+        if tag == "enumerationTypeList":
+            for child in el:
+                if _xml_local_tag(child.tag) != "enumerationType":
+                    continue
+                enid_raw = child.attrib.get("enid")
+                sub_raw = child.attrib.get("subsetOf")
+                if not enid_raw or not sub_raw:
+                    continue
+                with contextlib.suppress(ValueError):
+                    enid = int(enid_raw, 16)
+                    parent = enums.get(int(sub_raw, 16), {})
+                    sub_map: dict[str, str] = {}
+                    for m in child:
+                        if _xml_local_tag(m.tag) != "enumeration":
+                            continue
+                        val_s = m.attrib.get("value")
+                        if val_s is not None:
+                            iv = str(int(val_s))
+                            sub_map[iv] = (m.text or "").strip() or parent.get(iv, iv)
+                    if sub_map:
+                        enums[enid] = sub_map
+        elif tag in _KIND_TAGS:
             uid_raw = el.attrib.get("uid")
             if not uid_raw:
                 continue
@@ -327,24 +347,37 @@ def parse_feature_and_description_xml(
             except ValueError:
                 continue
             name = uid_names.get(uid_int) or DEFAULT_BSH_FEATURES.get(uid_int, {}).get("name") or f"uid_{uid_int}"
-            entry: dict[str, Any] = {"name": name, "kind": kind}
+            entry: dict[str, Any] = {"name": name, "kind": tag}
             acc = (el.attrib.get("access") or "").strip().lower()
             if acc:
                 entry["access"] = acc
             en_ref = el.attrib.get("enumerationType")
             if en_ref:
                 with contextlib.suppress(ValueError):
-                    ev = enums.get(int(en_ref, 16))
+                    en_id = int(en_ref, 16)
+                    ev = enums.get(en_id)
                     if ev:
                         entry["values"] = ev
+                    else:
+                        pending_enums.append((entry, en_id))
             features[str(uid_int)] = entry
 
+    for entry, en_id in pending_enums:
+        ev = enums.get(en_id)
+        if ev:
+            entry["values"] = ev
+
     info: dict[str, Any] = {}
-    desc_el = desc_root.find("./description")
-    if desc_el is not None:
-        for child in desc_el:
-            if child.tag != "pairableDeviceTypes" and child.text:
-                info[child.tag] = child.text.strip()
+    for child in desc_root:
+        if _xml_local_tag(child.tag) == "description":
+            for sub in child:
+                stag = _xml_local_tag(sub.tag)
+                if stag != "pairableDeviceTypes" and sub.text:
+                    info[stag] = sub.text.strip()
+            break
+
+    feat_root.clear()
+    desc_root.clear()
     return {"info": info, "features": features}
 
 
@@ -454,38 +487,35 @@ def parse_profile_upload(raw_bytes: bytes, filename: str = "") -> list[dict[str,
         return out
 
     # 2) ZIP archive from homeconnect-profile-downloader
-    try:
-        zf = zipfile.ZipFile(io.BytesIO(raw_bytes))
-    except zipfile.BadZipFile as exc:
-        raise HomeConnectProtocolError("file must be a valid .zip or .json profile") from exc
-
-    total_uncomp = 0
-    names = zf.namelist()
     json_profiles: dict[str, dict[str, Any]] = {}
     feature_xmls: dict[str, str] = {}
     desc_xmls: dict[str, str] = {}
-
-    for name in names:
-        info = zf.getinfo(name)
-        total_uncomp += info.file_size
-        if total_uncomp > MAX_PROFILE_UPLOAD_BYTES * 4:
-            raise HomeConnectProtocolError("zip archive uncompressed size exceeds limit")
-        base = os.path.basename(name)
-        if not base or name.endswith("/"):
-            continue
-        raw_entry = zf.read(name).decode("utf-8", errors="replace")
-        if base.endswith(".json"):
-            with contextlib.suppress(json.JSONDecodeError):
-                obj = json.loads(raw_entry)
-                if isinstance(obj, Mapping):
-                    hid = str(obj.get("haId") or base.removesuffix(".json")).strip()
-                    json_profiles[hid] = dict(obj)
-        elif base.endswith("_FeatureMapping.xml"):
-            hid = base.removesuffix("_FeatureMapping.xml")
-            feature_xmls[hid] = raw_entry
-        elif base.endswith("_DeviceDescription.xml"):
-            hid = base.removesuffix("_DeviceDescription.xml")
-            desc_xmls[hid] = raw_entry
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
+            total_uncomp = 0
+            for info in zf.infolist():
+                total_uncomp += info.file_size
+                if total_uncomp > MAX_PROFILE_UPLOAD_BYTES * 4:
+                    raise HomeConnectProtocolError("zip archive uncompressed size exceeds limit")
+                name = info.filename
+                base = os.path.basename(name)
+                if not base or name.endswith("/"):
+                    continue
+                if base.endswith(".json"):
+                    raw_entry = zf.read(info).decode("utf-8", errors="replace")
+                    with contextlib.suppress(json.JSONDecodeError):
+                        obj = json.loads(raw_entry)
+                        if isinstance(obj, Mapping):
+                            hid = str(obj.get("haId") or base.removesuffix(".json")).strip()
+                            json_profiles[hid] = dict(obj)
+                elif base.endswith("_FeatureMapping.xml"):
+                    hid = base.removesuffix("_FeatureMapping.xml")
+                    feature_xmls[hid] = zf.read(info).decode("utf-8", errors="replace")
+                elif base.endswith("_DeviceDescription.xml"):
+                    hid = base.removesuffix("_DeviceDescription.xml")
+                    desc_xmls[hid] = zf.read(info).decode("utf-8", errors="replace")
+    except zipfile.BadZipFile as exc:
+        raise HomeConnectProtocolError("file must be a valid .zip or .json profile") from exc
 
     out_recs: list[dict[str, Any]] = []
     for hid, pobj in json_profiles.items():
@@ -507,14 +537,6 @@ def parse_profile_upload(raw_bytes: bytes, filename: str = "") -> list[dict[str,
 # ------------------------------------------------------------------ mDNS DNS-SD discovery
 
 
-_encode_dns_name = encode_dns_name
-_decode_dns_name = decode_dns_name
-
-
-def _build_mdns_ptr_query(service_type: str = SERVICE_TYPE) -> bytes:
-    return build_mdns_ptr_query(service_type)
-
-
 def parse_mdns_homeconnect_packet(
     pkt: bytes,
     sender_ip: str = "",
@@ -522,14 +544,14 @@ def parse_mdns_homeconnect_packet(
     """Parse one mDNS response packet and return any ``_homeconnect._tcp`` records."""
     if len(pkt) < 12:
         return []
-    _, flags, qdcount, ancount, nscount, arcount = struct.unpack("!HHHHHH", pkt[:12])
+    _, flags, qdcount, ancount, nscount, arcount = _DNS_HDR.unpack_from(pkt, 0)
     if (flags & 0x8000) == 0:
         return []
 
     off = 12
     try:
         for _ in range(qdcount):
-            _, off = _decode_dns_name(pkt, off)
+            _, off = decode_dns_name(pkt, off)
             off += 4
             if off > len(pkt):
                 return []
@@ -542,10 +564,10 @@ def parse_mdns_homeconnect_packet(
         for _ in range(ancount + nscount + arcount):
             if off >= len(pkt):
                 break
-            rname, off = _decode_dns_name(pkt, off)
+            rname, off = decode_dns_name(pkt, off)
             if off + 10 > len(pkt):
                 break
-            rtype, _rclass, _ttl, rdlen = struct.unpack("!HHIH", pkt[off : off + 10])
+            rtype, _rclass, _ttl, rdlen = _DNS_RR.unpack_from(pkt, off)
             off += 10
             rend = off + rdlen
             if rend > len(pkt):
@@ -553,13 +575,13 @@ def parse_mdns_homeconnect_packet(
 
             low_name = rname.lower()
             if rtype == 12 and low_name == SERVICE_TYPE.lower():  # PTR
-                target, _ = _decode_dns_name(pkt, off)
+                target, _ = decode_dns_name(pkt, off)
                 if target not in ptr_insts:
                     ptr_insts.append(target)
             elif rtype == 33:  # SRV
                 if rdlen >= 6:
-                    _prio, _w, port = struct.unpack("!HHH", pkt[off : off + 6])
-                    target_host, _ = _decode_dns_name(pkt, off + 6)
+                    _prio, _w, port = _DNS_SRV.unpack_from(pkt, off)
+                    target_host, _ = decode_dns_name(pkt, off + 6)
                     srv_by_inst[low_name] = (target_host, int(port))
             elif rtype == 16:  # TXT
                 pos = off

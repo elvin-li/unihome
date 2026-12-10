@@ -1,8 +1,33 @@
 """miio LAN transport (UDP 54321)."""
-from .discovery import Found, discover
-from .polling import AdaptivePoller
-from .protocol import Codec, FrameError, HelloReply
-from .transport import BATCH, MiioError, MiioLanTransport
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from unihome.net.engine import make_lazy_getattr
+
+if TYPE_CHECKING:
+    from .discovery import Found, discover
+    from .polling import AdaptivePoller
+    from .protocol import Codec, FrameError, HelloReply
+    from .transport import BATCH, MiioError, MiioLanTransport
+
+_LAZY_EXPORTS: dict[str, tuple[str, str]] = {
+    "BATCH": (".transport", "BATCH"),
+    "AdaptivePoller": (".polling", "AdaptivePoller"),
+    "Codec": (".protocol", "Codec"),
+    "Found": (".discovery", "Found"),
+    "FrameError": (".protocol", "FrameError"),
+    "HelloReply": (".protocol", "HelloReply"),
+    "MiioError": (".transport", "MiioError"),
+    "MiioLanTransport": (".transport", "MiioLanTransport"),
+    "discover": (".discovery", "discover"),
+}
+
+__getattr__ = make_lazy_getattr(__name__, globals(), _LAZY_EXPORTS)
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(__all__))
 
 __all__ = [
     "BATCH",
@@ -40,6 +65,8 @@ def create_transport(kind, bus, options=None, providers=None):
     ``MiioLanTransport`` keyword arguments."""
     from unihome.core.types import DeviceInfo, TransportKind
     from unihome.stack import _is_token_only_miio_candidate, _miio_lan_subdevices
+
+    from .transport import MiioLanTransport
 
     if TransportKind(kind) is not TransportKind.MIIO_LAN:
         raise ValueError(f"miio_lan cannot build {kind}")

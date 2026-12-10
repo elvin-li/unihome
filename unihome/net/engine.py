@@ -15,6 +15,7 @@ import os
 import re
 import socket
 import stat
+import sys
 import time
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
 from typing import Any, TypeVar
@@ -63,13 +64,17 @@ def record_rtt(
 ) -> float:
     """Update *health* with an EWMA RTT sample and optional liveness/state flags."""
     ms = max(0.0, float(rtt_ms))
+    mono: float | None = None
     if not (preserve_existing and health.rtt_ms_ewma is not None):
         old = health.rtt_ms_ewma
         health.rtt_ms_ewma = ms if old is None else (1.0 - alpha) * old + alpha * ms
-        with contextlib.suppress(AttributeError):
-            health.last_rtt_mono = time.monotonic()
+        mono = time.monotonic()
+        try:
+            health.last_rtt_mono = mono
+        except AttributeError:
+            pass
     if clock is not None:
-        health.last_ok = clock()
+        health.last_ok = mono if (mono is not None and clock is time.monotonic) else clock()
     if update_state:
         health.connected = True
         health.state = "connected"
@@ -136,14 +141,16 @@ async def safe_close_writer(writer: asyncio.StreamWriter | None, *, timeout: flo
     with contextlib.suppress(Exception):
         writer.close()
     with contextlib.suppress(Exception):
-        await asyncio.wait_for(writer.wait_closed(), timeout)
+        async with asyncio.timeout(timeout):
+            await writer.wait_closed()
 
 
 async def tcp_probe(host: str, port: int, *, timeout: float = 0.5) -> float | None:
     """Attempt a single non-blocking TCP connect; return RTT in ms or None on failure."""
     t0 = time.monotonic()
     try:
-        _reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port), timeout)
+        async with asyncio.timeout(timeout):
+            _reader, writer = await asyncio.open_connection(host, port)
     except (OSError, TimeoutError, RuntimeError):
         return None
     rtt_ms = (time.monotonic() - t0) * 1000.0
@@ -241,7 +248,7 @@ _HOSTNAME_RE = re.compile(
 
 async def maybe_await(value: Any) -> Any:
     """Await *value* if awaitable, otherwise return it directly."""
-    if inspect.isawaitable(value):
+    if value is not None and inspect.isawaitable(value):
         return await value
     return value
 
@@ -291,7 +298,10 @@ def make_lazy_getattr(
         if spec is None:
             raise AttributeError(f"module {pkg_name!r} has no attribute {name!r}")
         mod_name, attr_name = spec
-        mod = importlib.import_module(mod_name, pkg_name)
+        full_name = f"{pkg_name}{mod_name}" if mod_name.startswith(".") else mod_name
+        mod = sys.modules.get(full_name)
+        if mod is None:
+            mod = importlib.import_module(mod_name, pkg_name)
         val = getattr(mod, attr_name)
         pkg_globals[name] = val
         return val

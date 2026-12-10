@@ -159,10 +159,19 @@ def _save_gateway_entry(hass: HomeAssistant, rt: Any, saved_host: str, row: dict
     update_entry_options(hass, rt.entry, gateways=gws)
 
 
-def _resolve_rt(fn: Callable[..., Any], hass: HomeAssistant, connection: Any, msg: dict) -> Any:
+def _resolve_rt(
+    fn: Callable[..., Any],
+    hass: HomeAssistant,
+    connection: Any,
+    msg: dict,
+    *,
+    attr: str | None = None,
+) -> Any:
     mod = sys.modules.get(fn.__module__)
     need_rt = getattr(mod, "_need_rt", _need_rt) if mod is not None else _need_rt
-    return need_rt(hass, connection, msg)
+    if attr is None:
+        return need_rt(hass, connection, msg)
+    return need_rt(hass, connection, msg, attr=attr)
 
 
 def make_ws_cmd(
@@ -171,6 +180,7 @@ def make_ws_cmd(
     *,
     is_async: bool | None = None,
     pass_rt: bool = False,
+    attr: str | None = None,
 ) -> Callable[[Callable[..., Any]], Any]:
     """Declarative admin-only HA WebSocket command decorator (async or ``@callback``)."""
     import voluptuous as vol
@@ -183,18 +193,18 @@ def make_ws_cmd(
 
     def _decorator(fn: Callable[..., Any]) -> Any:
         use_async = inspect.iscoroutinefunction(fn) if is_async is None else is_async
-        if pass_rt:
+        if pass_rt or attr is not None:
             if use_async:
 
                 async def _wrapped(hass: HomeAssistant, connection: Any, msg: dict) -> None:
-                    rt = _resolve_rt(fn, hass, connection, msg)
+                    rt = _resolve_rt(fn, hass, connection, msg, attr=attr)
                     if rt is not None:
                         await fn(hass, connection, msg, rt)
 
             else:
 
                 def _wrapped(hass: HomeAssistant, connection: Any, msg: dict) -> None:
-                    rt = _resolve_rt(fn, hass, connection, msg)
+                    rt = _resolve_rt(fn, hass, connection, msg, attr=attr)
                     if rt is not None:
                         fn(hass, connection, msg, rt)
 

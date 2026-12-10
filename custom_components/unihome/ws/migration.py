@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import weakref
 from collections.abc import Mapping
 from typing import Any
 
@@ -12,22 +11,20 @@ from homeassistant.core import HomeAssistant
 
 from .._util import run_blocking as _run_blocking
 from .._util import update_entry_options
+from ..const import DOMAIN
 from .common import _answer, make_ws_cmd
-
-_APPLY_LOCKS: weakref.WeakKeyDictionary[Any, asyncio.Lock] = weakref.WeakKeyDictionary()
-_FALLBACK_APPLY_LOCKS: dict[int, asyncio.Lock] = {}
 
 
 def _apply_lock(hass: Any) -> asyncio.Lock:
-    try:
-        lock = _APPLY_LOCKS.get(hass)
+    data = getattr(hass, "data", None)
+    if isinstance(data, dict):
+        bucket = data.setdefault(DOMAIN, {})
+        lock = bucket.get("migration_apply_lock")
         if lock is None:
             lock = asyncio.Lock()
-            _APPLY_LOCKS[hass] = lock
+            bucket["migration_apply_lock"] = lock
         return lock
-    except TypeError:
-        key = id(hass)
-        return _FALLBACK_APPLY_LOCKS.setdefault(key, asyncio.Lock())
+    return asyncio.Lock()
 
 
 @make_ws_cmd("unihome/migration_scan", {

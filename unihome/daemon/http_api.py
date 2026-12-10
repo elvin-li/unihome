@@ -87,6 +87,8 @@ def is_loopback(host: str | None) -> bool:
 
 
 class HttpApi:
+    __slots__ = ("__dict__", "_app", "_auth_header", "_health", "_runner", "cfg", "hub", "metrics", "port")
+
     def __init__(self, cfg: HttpConfig, hub: HubLike, metrics: Metrics,
                  health: Callable[[], dict[str, Any]] | None = None) -> None:
         self.cfg, self.hub, self.metrics = cfg, hub, metrics
@@ -94,6 +96,7 @@ class HttpApi:
         self._runner: Any = None
         self.port: int = cfg.port
         self._app: Any = None
+        self._auth_header: bytes | None = f"Bearer {cfg.token}".encode() if cfg.token else None
 
     @property
     def app(self) -> web.Application:
@@ -146,10 +149,9 @@ class HttpApi:
                           handler: Callable[[web.Request], Awaitable[web.StreamResponse]]) -> web.StreamResponse:
         t0 = time.monotonic()
         try:
-            if self.cfg.token and request.path != "/healthz":
+            if self._auth_header is not None and request.path != "/healthz":
                 supplied = request.headers.get("Authorization", "")
-                expected = f"Bearer {self.cfg.token}"
-                if not hmac.compare_digest(supplied.encode(), expected.encode()):
+                if not hmac.compare_digest(supplied.encode(), self._auth_header):
                     raise ApiError(401, "unauthorized")
             resp = await asyncio.wait_for(handler(request), REQUEST_TIMEOUT)
             status = resp.status

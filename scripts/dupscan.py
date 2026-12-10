@@ -91,7 +91,7 @@ def owner_of(rel: str) -> str:
     return "-"
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Site:
     path: str
     start: int
@@ -531,7 +531,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     if ns.json:
         def enc(gs: list[list[Site]]) -> list[list[dict[str, object]]]:
             return [
-                [{**s.__dict__, "owner": owner_of(s.path)} for s in g] for g in gs
+                [
+                    {
+                        "path": s.path,
+                        "start": s.start,
+                        "end": s.end,
+                        "name": s.name,
+                        "owner": owner_of(s.path),
+                    }
+                    for s in g
+                ]
+                for g in gs
             ]
         json.dump({"functions": enc(funcs), "windows": enc(wins), "tables": enc(tables)}, sys.stdout, indent=1)
         print()

@@ -4,6 +4,7 @@ import {
   COMMON_STATE_ZH,
   copyText,
   esc as _esc,
+  fmtFloat,
   fmtIsoFinishTime,
   fmtOptionLabel,
   fmtUnit,
@@ -11,6 +12,7 @@ import {
   isZhLang,
   lazyDraft,
   loadingMarkup,
+  NO_AUTO,
   openMoreInfo,
   opt,
   pickLocale,
@@ -778,7 +780,6 @@ const PROTO_ICONS = {
 };
 
 const PROTO_ORDER = ["thread", "zigbee", "aqara", "matter", "homekit", "ble", "lan_iot"];
-const NO_AUTO = 'autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false"';
 
 function ecoBanner(icon, kind, html, { style = "", cls = "", title = "", size = 16, ic = "" } = {}) {
   const iconName = ic || (kind === "ok" ? "check" : kind === "err" ? "alert-circle-outline" : kind === "warn" ? "alert-outline" : "information-outline");
@@ -800,7 +801,7 @@ export function fmtEcoState(val, isZh, extraLabels = null, stateLabel = "") {
   if (iso) return iso;
   if (/^-?\d+\.\d{5,}$/.test(s.trim())) {
     const n = Number(s);
-    if (Number.isFinite(n)) return String(Number(n.toFixed(3)));
+    if (Number.isFinite(n)) return String(fmtFloat(n));
   }
   const merged = stateLabel ? { ...(extraLabels || {}), [s.trim()]: stateLabel } : extraLabels;
   const optLbl = fmtOptionLabel(s, isZh, merged);

@@ -135,6 +135,7 @@ class XiaomiHubTransport(Transport):
         self._devices_handle: asyncio.TimerHandle | None = None
         self._inflight: dict[tuple[str, int, int], list[_PendingWrite]] = {}
         self._last_op_rtt_ms: dict[str, float] = {}
+        self._ssl_ctx_cache: dict[tuple[str, bool], ssl.SSLContext] = {}
         self._unsub: Any = None
 
     def pop_op_rtt_ms(self, did: str) -> float | None:
@@ -156,7 +157,8 @@ class XiaomiHubTransport(Transport):
         if self.cfg.http_ports:
             self._tasks.append(asyncio.create_task(self._http_loop(), name="xhub-http"))
         try:  # first sweep is bounded; the transport keeps searching in the background
-            await asyncio.wait_for(self._first_sweep.wait(), 15.0)
+            async with asyncio.timeout(15.0):
+                await self._first_sweep.wait()
         except TimeoutError:
             pass
         except asyncio.CancelledError:
@@ -367,13 +369,19 @@ class XiaomiHubTransport(Transport):
         topics = P.Topics(cand.topic_prefix, cand.discovery_prefix)
         ctx = None
         if cand.tls:
-            try:
-                ctx = await asyncio.to_thread(ssl.create_default_context, cafile=self.cfg.ca_file or None)
-            except (OSError, ssl.SSLError):
-                return None
-            if not self.cfg.tls_verify:
-                ctx.check_hostname = False
-                ctx.verify_mode = ssl.CERT_NONE
+            ca_file = self.cfg.ca_file or ""
+            tls_verify = bool(self.cfg.tls_verify)
+            ssl_key = (ca_file, tls_verify)
+            ctx = self._ssl_ctx_cache.get(ssl_key)
+            if ctx is None:
+                try:
+                    ctx = await asyncio.to_thread(ssl.create_default_context, cafile=ca_file or None)
+                except (OSError, ssl.SSLError):
+                    return None
+                if not tls_verify:
+                    ctx.check_hostname = False
+                    ctx.verify_mode = ssl.CERT_NONE
+                self._ssl_ctx_cache[ssl_key] = ctx
         timeout = self.cfg.probe_connect_timeout_s if cand.loopback else self.cfg.connect_timeout_s
         cid = self.cfg.client_id or f"unihome_xhub_{secrets.token_hex(4)}"
         evidence = asyncio.Event()
@@ -404,7 +412,8 @@ class XiaomiHubTransport(Transport):
                                    timeout=timeout)
             if not cand.trusted:
                 try:
-                    await asyncio.wait_for(evidence.wait(), self.cfg.probe_window_s)
+                    async with asyncio.timeout(self.cfg.probe_window_s):
+                        await evidence.wait()
                 except TimeoutError:
                     return None
             ok = True
@@ -471,7 +480,10 @@ class XiaomiHubTransport(Transport):
                                     "model": str(row.get("model") or ""), "mac": str(row.get("mac") or "")}
         if learned:
             meta_changed = any(self._info_by_did.get(d) != v for d, v in learned.items())
-            self._info_by_did.update(learned)
+            for d, v in learned.items():
+                if d not in self._info_by_did and len(self._info_by_did) >= 4096:
+                    self._info_by_did.pop(next(iter(self._info_by_did)), None)
+                self._info_by_did[d] = v
             self.register_dids(learned)
             if meta_changed:
                 self._schedule_devices()
@@ -552,12 +564,16 @@ class XiaomiHubTransport(Transport):
             if not retain:
                 self._on_state(nid, payload)
             return
-        if t.parse_discovery_topic(topic):
-            self._on_discovery(topic, payload)
+        parsed_disc = t.parse_discovery_topic(topic)
+        if parsed_disc is not None:
+            self._on_discovery(topic, payload, parsed=parsed_disc)
 
-    def _on_discovery(self, topic: str, payload: bytes) -> None:
+    def _on_discovery(
+        self, topic: str, payload: bytes, *, parsed: tuple[str, str, str] | None = None
+    ) -> None:
         if not payload:  # HA convention: empty retained payload removes the entity
-            parsed = self._topics.parse_discovery_topic(topic)
+            if parsed is None:
+                parsed = self._topics.parse_discovery_topic(topic)
             node = self._nodes.get(parsed[1]) if parsed else None
             if node and parsed:
                 node.keys.discard(parsed[2])
@@ -565,7 +581,7 @@ class XiaomiHubTransport(Transport):
                     del self._nodes[node.nid]
                 self._schedule_devices()
             return
-        entry = P.parse_discovery(self._topics, topic, payload)
+        entry = P.parse_discovery(self._topics, topic, payload, parsed=parsed)
         if entry is None:
             return
         try:

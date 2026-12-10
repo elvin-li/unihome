@@ -57,6 +57,24 @@ class CertRenewer:
       transports so they reconnect now instead of at their next cert check.
     """
 
+    __slots__ = (
+        "_clock",
+        "_current",
+        "_forced",
+        "_issue",
+        "_kick",
+        "_last_cert_pem",
+        "_last_expires_at",
+        "_last_forced",
+        "_lock",
+        "_on_renewed",
+        "_sleep",
+        "_task",
+        "last_error",
+        "margin",
+        "renewals",
+    )
+
     def __init__(self, *, current: Callable[[], bytes | str | None],
                  issue: Callable[[str], Awaitable[bool]],
                  on_renewed: Callable[[], Any] | None = None,
@@ -74,13 +92,25 @@ class CertRenewer:
         self._lock = asyncio.Lock()
         self._last_forced = -1e18
         self._forced = False
+        self._last_cert_pem: bytes | str | None = None
+        self._last_expires_at: float | None = None
         self.last_error = ""
         self.renewals = 0
 
     # ---------------------------------------------------------------- status
     @property
     def expires_at(self) -> float | None:
-        return cert_not_after(self._current())
+        pem = self._current()
+        if not pem:
+            self._last_cert_pem = None
+            self._last_expires_at = None
+            return None
+        if pem == self._last_cert_pem:
+            return self._last_expires_at
+        exp = cert_not_after(pem)
+        self._last_cert_pem = pem
+        self._last_expires_at = exp
+        return exp
 
     def seconds_left(self) -> float | None:
         exp = self.expires_at

@@ -4,7 +4,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
-import json
 import math
 import secrets
 import time
@@ -13,6 +12,8 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode
 
 from unihome.core.types import DeviceInfo
+from unihome.net import jsonwire
+from unihome.net.jsonwire import dumps_compact
 
 if TYPE_CHECKING:
     import aiohttp
@@ -40,6 +41,8 @@ def _expires_in(v: Any) -> float:
 
 async def _json_body(r: Any, what: str) -> Any:
     try:
+        if type(r).__module__.startswith("aiohttp"):
+            return jsonwire.loads(await r.read())
         return await r.json(content_type=None)
     except ValueError as e:   # JSONDecodeError, UnicodeDecodeError
         raise CloudError(f"{what}: reply is not JSON") from e
@@ -50,6 +53,7 @@ async def _json_body(r: Any, what: str) -> Any:
 class _SessionOwner:
     #: ``kind`` of the stored token this client owns; :meth:`_load` ignores any other kind.
     _TOKEN_KIND = ""
+    __slots__ = ("_own", "_session")
 
     def __init__(self, session: aiohttp.ClientSession | None) -> None:
         self._session = session
@@ -71,6 +75,7 @@ class _SessionOwner:
             # default, so every poll would pay DNS + TCP + TLS again; keep it for the poll interval.
             self._session = aiohttp.ClientSession(
                 timeout=aiohttp.ClientTimeout(total=15),
+                json_serialize=dumps_compact,
                 connector=aiohttp.TCPConnector(keepalive_timeout=KEEPALIVE_S, ttl_dns_cache=300))
             self._own = True
         return self._session
@@ -163,7 +168,7 @@ class OAuthClient(_SessionOwner):
         }
         try:
             async with self.session().get(
-                url, params={"data": json.dumps(data)}, headers=headers,
+                url, params={"data": dumps_compact(data)}, headers=headers,
             ) as r:
                 if r.status in (401, 403):
                     raise AuthError("token endpoint rejected the grant", status=r.status)
@@ -243,16 +248,18 @@ class OAuthApi(CloudApi):
             "X-Client-BizId": "haapi",
             "X-Client-AppId": auth.client_id,
         }
+        self._auth_headers: tuple[str, dict[str, str]] | None = None
 
     async def close(self) -> None:
         await self.auth.close()
 
-    def account_uid(self) -> str:
-        tok = getattr(self.auth, "_token", None) or {}
-        return str(tok.get("user_id") or "")
-
     async def _post(self, path: str, payload: dict[str, Any], token: str):
-        headers = {**self._base_headers, "Authorization": f"Bearer{token}"}
+        cached = self._auth_headers
+        if cached is None or cached[0] != token:
+            headers = {**self._base_headers, "Authorization": f"Bearer{token}"}
+            self._auth_headers = (token, headers)
+        else:
+            headers = cached[1]
         url = self.auth.endpoints.oauth_api_base + path
         async with self.auth.session().post(url, json=payload, headers=headers) as r:
             if r.status == 401:

@@ -7,13 +7,13 @@ import json
 import os
 import secrets
 import stat
-import tempfile
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from unihome.ble.mibeacon import normalize_mac
+from unihome.core._io import atomic_write_json
 
 CONTROLLER_RPL_DEFAULT = 0x7E88
 STARTUP_SEQ_STRIDE = 64
@@ -75,44 +75,23 @@ def _read_json_capped(path: Path) -> dict[str, Any] | None:
     return doc if isinstance(doc, dict) else None
 
 
-def _atomic_write_0600(path: Path, payload: dict[str, Any], *, fsync: bool = True) -> None:
-    if path.is_symlink():
-        raise OSError(f"refusing to write symlink: {path.name}")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    raw = (json.dumps(payload, indent=2, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
-    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}-", suffix=".tmp", dir=str(path.parent))
-    fd_owned = True
-    try:
-        os.fchmod(fd, 0o600)
-        fd_owned = False
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(raw)
-            fh.flush()
-            if fsync:
-                os.fsync(fh.fileno())
-        os.replace(tmp, path)
-    except BaseException:
-        if fd_owned:
-            with contextlib.suppress(OSError):
-                os.close(fd)
-        with contextlib.suppress(OSError):
-            os.unlink(tmp)
-        raise
-
-
 class MeshStateStore:
     """Thread-safe persistent Mesh state with ``0x7E88`` RPL isolation and ``+64`` startup stride."""
 
     __slots__ = (
+        "_addr_cache",
         "_dirty",
         "_io_lock",
+        "_last_raw",
         "_lock",
         "_persisted_iv",
         "_persisted_seq",
+        "_rev",
         "_save_debounce_s",
         "_save_handle",
         "_save_task",
         "_tid",
+        "_unfsynced",
         "app_key",
         "devices",
         "iv_index",
@@ -146,10 +125,14 @@ class MeshStateStore:
         self.seq = max(1, int(seq) & 0xFFFFFF)
         self.devices: dict[str, MeshDeviceSpec] = dict(devices or {})
         self.proxy_health_seeds: dict[str, dict[str, float]] = {}
+        self._addr_cache: dict[int, tuple[MeshDeviceSpec, int]] = {}
         self._tid = 1
+        self._rev = 0
         self._persisted_seq = self.seq
         self._persisted_iv = self.iv_index
         self._dirty = False
+        self._last_raw: bytes | None = None
+        self._unfsynced = False
         self._save_debounce_s = 10.0
         self._save_handle: asyncio.TimerHandle | None = None
         self._save_task: asyncio.Task[None] | None = None
@@ -174,7 +157,7 @@ class MeshStateStore:
                 used.update(range(dev.pri_address, min(0x8000, dev.pri_address + span)))
         return used
 
-    def ensure_rpl_isolation(self, *, extra_used: set[int] | None = None) -> int:
+    def ensure_rpl_isolation(self, *, extra_used: set[int] | None = None, persist: bool = True) -> int:
         """Rotate controller address away from ``0x0001`` or colliding addresses onto ``0x7E88``."""
         with self._lock:
             used = self._used_unicast_locked(extra_used)
@@ -200,10 +183,12 @@ class MeshStateStore:
                     chosen = 0x7EFE
             self.unicast_address = chosen
             self.seq = 1
-            self.save()
+            self._dirty = True
+            if persist:
+                self.save()
             return chosen
 
-    def apply_startup_stride(self, stride: int = STARTUP_SEQ_STRIDE) -> int:
+    def apply_startup_stride(self, stride: int = STARTUP_SEQ_STRIDE, *, persist: bool = True) -> int:
         """Advance SEQ by ``+stride`` at startup so unclean restarts never trigger node RPL drops."""
         with self._lock:
             if not self.keys_ready:
@@ -213,7 +198,9 @@ class MeshStateStore:
             if bumped == 0:
                 bumped = 1
             self.seq = bumped
-            self.save()
+            self._dirty = True
+            if persist:
+                self.save()
             return bumped
 
     def next_seq(self, count: int = 1) -> int:
@@ -236,7 +223,7 @@ class MeshStateStore:
             self._tid = (val + 1) & 0xFF or 1
             return val
 
-    def update_iv_index(self, iv_index: int, *, iv_update: bool = False) -> None:
+    def update_iv_index(self, iv_index: int, *, iv_update: bool = False, persist: bool = True) -> None:
         with self._lock:
             new_iv = int(iv_index) & 0xFFFFFFFF
             if new_iv < self.iv_index or new_iv > self.iv_index + 42:
@@ -246,11 +233,17 @@ class MeshStateStore:
                 self.iv_update_in_progress = iv_update
                 if not iv_update:
                     self.seq = 1
-                self._schedule_urgent_save()
+                if persist:
+                    self._schedule_urgent_save()
+                else:
+                    self._dirty = True
             elif self.iv_update_in_progress and not iv_update:
                 self.iv_update_in_progress = False
                 self.seq = 1
-                self._schedule_urgent_save()
+                if persist:
+                    self._schedule_urgent_save()
+                else:
+                    self._dirty = True
             elif iv_update and not self.iv_update_in_progress:
                 self.iv_update_in_progress = True
 
@@ -274,14 +267,28 @@ class MeshStateStore:
                 with contextlib.suppress(ValueError):
                     spec.mac = normalize_mac(spec.mac)
             self.devices[spec.did] = spec
+            self._addr_cache.clear()
+            self._rev += 1
 
     def device_by_address(self, addr: int) -> tuple[MeshDeviceSpec, int] | None:
         with self._lock:
+            cached = self._addr_cache.get(addr)
+            if cached is not None:
+                dev, elem_idx = cached
+                if self.devices.get(dev.did) is dev and dev.pri_address > 0:
+                    span = max(1, min(16, dev.ele_num))
+                    if dev.pri_address <= addr < dev.pri_address + span and (addr - dev.pri_address) == elem_idx:
+                        return cached
+                self._addr_cache.pop(addr, None)
             for dev in self.devices.values():
                 if dev.pri_address > 0:
                     span = max(1, min(16, dev.ele_num))
                     if dev.pri_address <= addr < dev.pri_address + span:
-                        return dev, addr - dev.pri_address
+                        res = (dev, addr - dev.pri_address)
+                        if len(self._addr_cache) >= 4096:
+                            self._addr_cache.clear()
+                        self._addr_cache[addr] = res
+                        return res
             return None
 
     def _build_payload_locked(self) -> dict[str, Any]:
@@ -326,8 +333,21 @@ class MeshStateStore:
             return
         with self._lock:
             payload = self._build_payload_locked()
+        raw = (json.dumps(payload, indent=2, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
         with self._io_lock:
-            _atomic_write_0600(self.path, payload, fsync=fsync)
+            if raw == self._last_raw and not (fsync and self._unfsynced):
+                return
+            atomic_write_json(
+                self.path,
+                payload,
+                mode=0o600,
+                indent=2,
+                ensure_ascii=False,
+                sort_keys=True,
+                fsync=fsync,
+            )
+            self._last_raw = raw
+            self._unfsynced = not fsync
 
     def _schedule_debounced_save(self) -> None:
         if self.path is None:
@@ -404,7 +424,7 @@ class MeshStateStore:
         if prev is not None and not prev.done():
             with contextlib.suppress(BaseException):
                 await prev
-        if self.path is not None and (self._dirty or fsync):
+        if self.path is not None and (self._dirty or (fsync and self._unfsynced)):
             await asyncio.to_thread(self.save, fsync=fsync)
 
     def load(self) -> None:
@@ -472,5 +492,12 @@ class MeshStateStore:
                         learned_rules=rules,
                         formats=formats,
                     )
+            self._addr_cache.clear()
+            self._rev += 1
             self._persisted_seq = self.seq
             self._persisted_iv = self.iv_index
+            self._dirty = False
+            self._unfsynced = False
+            self._last_raw = (
+                json.dumps(self._build_payload_locked(), indent=2, ensure_ascii=False, sort_keys=True) + "\n"
+            ).encode("utf-8")

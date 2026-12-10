@@ -108,23 +108,29 @@ class Codec:
         "_eh",
         "_el",
         "_enc",
-        "_iv",
         "_iv_h",
         "_iv_l",
-        "_key",
         "_token",
     )
 
     def __init__(self, token: str | bytes) -> None:
         self._token = token_bytes(token)
-        self._key = _md5(self._token)
-        self._iv = _md5(self._key + self._token)
-        self._iv_h, self._iv_l = _QQ.unpack(self._iv)
-        cipher = Cipher(algorithms.AES(self._key), modes.CBC(self._iv))
+        key = _md5(self._token)
+        iv = _md5(key + self._token)
+        self._iv_h, self._iv_l = _QQ.unpack(iv)
+        cipher = Cipher(algorithms.AES(key), modes.CBC(iv))
         self._enc = cipher.encryptor()
         self._eh, self._el = self._iv_h, self._iv_l
         self._dec = cipher.decryptor()
         self._dh, self._dl = self._iv_h, self._iv_l
+
+    @property
+    def _key(self) -> bytes:
+        return _md5(self._token)
+
+    @property
+    def _iv(self) -> bytes:
+        return _QQ.pack(self._iv_h, self._iv_l)
 
     def __repr__(self) -> str:
         return "Codec(<redacted>)"
@@ -152,16 +158,25 @@ class Codec:
             raise FrameError("ciphertext not block aligned")
         dh, dl = self._dh, self._dl
         iv_h, iv_l = self._iv_h, self._iv_l
-        out = bytearray(self._dec.update(cipher))
+        raw = self._dec.update(cipher)
         # Update decryptor chaining state immediately before padding validation.
         self._dh, self._dl = _QQ.unpack_from(cipher, clen - 16)
         if dh != iv_h or dl != iv_l:
-            o0, o1 = _QQ.unpack_from(out, 0)
-            _QQ.pack_into(out, 0, o0 ^ dh ^ iv_h, o1 ^ dl ^ iv_l)
-        pad_len = out[-1]
-        if pad_len < 1 or pad_len > 16 or out[-pad_len:] != _PAD_BYTES[pad_len]:
+            o0, o1 = _QQ.unpack_from(raw, 0)
+            b0 = _QQ.pack(o0 ^ dh ^ iv_h, o1 ^ dl ^ iv_l)
+            if clen == 16:
+                pad_len = b0[-1]
+                if pad_len < 1 or pad_len > 16 or b0[-pad_len:] != _PAD_BYTES[pad_len]:
+                    raise FrameError("bad padding")
+                return b0[:-pad_len]
+            pad_len = raw[-1]
+            if pad_len < 1 or pad_len > 16 or raw[-pad_len:] != _PAD_BYTES[pad_len]:
+                raise FrameError("bad padding")
+            return b0 + raw[16:-pad_len]
+        pad_len = raw[-1]
+        if pad_len < 1 or pad_len > 16 or raw[-pad_len:] != _PAD_BYTES[pad_len]:
             raise FrameError("bad padding")
-        return bytes(out[:-pad_len])
+        return raw[:-pad_len]
 
     def pack(self, did: int, stamp: int, plain: bytes) -> bytes:
         payload = self.encrypt(plain)
@@ -173,7 +188,7 @@ class Codec:
         h.update(payload)
         return head16 + h.digest() + payload
 
-    def unpack(self, frame: bytes) -> tuple[int, int, bytes]:
+    def unpack(self, frame: bytes | bytearray | memoryview) -> tuple[int, int, bytes]:
         """Return (did, stamp, plaintext). Raises FrameError on any defect."""
         flen = len(frame)
         if flen < HEADER_LEN or frame[0] != 0x21 or frame[1] != 0x31:
@@ -183,28 +198,18 @@ class Codec:
             raise FrameError("length mismatch")
         if length == HEADER_LEN:
             raise FrameError("empty payload")
-        if type(frame) is bytes:
-            payload = frame[HEADER_LEN:]
-            h = _md5_new(frame[:16])
-            h.update(self._token)
-            h.update(payload)
-            if not hmac.compare_digest(h.digest(), frame[16:32]):
-                raise FrameError("checksum mismatch")
-            return did, stamp, self.decrypt(payload)
         mv = memoryview(frame)
         payload = mv[HEADER_LEN:]
-        h = _md5_new(mv[:16])
-        h.update(self._token)
-        h.update(payload)
-        if not hmac.compare_digest(h.digest(), mv[16:32]):
-            del payload
-            del mv
-            raise FrameError("checksum mismatch")
         try:
+            h = _md5_new(mv[:16])
+            h.update(self._token)
+            h.update(payload)
+            if not hmac.compare_digest(h.digest(), mv[16:32]):
+                raise FrameError("checksum mismatch")
             return did, stamp, self.decrypt(payload)
         finally:
             del payload
-            del mv
+            mv.release()
 
 
 def encode_request(msg_id: int, method: str, params: Any) -> bytes:

@@ -6,6 +6,7 @@ import heapq
 import itertools
 import json
 import logging
+import sys
 import threading
 from collections.abc import Iterable, Mapping
 from functools import lru_cache
@@ -22,7 +23,7 @@ _INDEX_LOCK = threading.RLock()
 def _load_market_index_cached() -> tuple[dict[str, str], dict[str, Any]]:
     """Load the compressed released MIoT model index from disk (empty on missing/corrupt)."""
     try:
-        with gzip.open(MARKET_INDEX_FILE, "rt", encoding="utf-8") as f:
+        with gzip.open(MARKET_INDEX_FILE, "rb") as f:
             doc = json.load(f)
     except FileNotFoundError:
         return {}, {}
@@ -72,36 +73,77 @@ load_market_index.cache_info = _load_market_index_cached.cache_info  # type: ign
 load_market_index.cache_clear = _load_market_index_cached.cache_clear  # type: ignore[attr-defined]
 
 
+@lru_cache(maxsize=4)
+def _load_market_summary_cached(path: str, mtime_ns: int) -> tuple[int, dict[str, Any]]:
+    """Read summary metadata and model count from the market index without hydrating URNs."""
+    del mtime_ns
+    try:
+        with gzip.open(path, "rb") as f:
+            doc = json.load(f)
+    except FileNotFoundError:
+        return 0, {}
+    except (OSError, ValueError) as exc:
+        _LOG.warning("unreadable bundled market index %s: %s", Path(path).name, type(exc).__name__)
+        return 0, {}
+    if not isinstance(doc, dict):
+        return 0, {}
+    raw_meta = doc.get("meta")
+    meta = dict(raw_meta) if isinstance(raw_meta, dict) else {}
+    mc = meta.get("model_count")
+    if isinstance(mc, int) and not isinstance(mc, bool) and mc >= 0:
+        return mc, meta
+    keys: set[str] = set()
+    raw_models = doc.get("models")
+    if isinstance(raw_models, dict):
+        keys.update(k for k, v in raw_models.items() if isinstance(k, str) and isinstance(v, str))
+    raw_grouped = doc.get("t")
+    if isinstance(raw_grouped, dict):
+        for dt, bucket in raw_grouped.items():
+            if isinstance(dt, str) and isinstance(bucket, dict):
+                keys.update(m for m, v in bucket.items() if isinstance(m, str) and isinstance(v, str))
+    raw_other = doc.get("o")
+    if isinstance(raw_other, dict):
+        keys.update(k for k, v in raw_other.items() if isinstance(k, str) and isinstance(v, str))
+    return len(keys), meta
+
+
 def clear_market_index_cache() -> None:
     """Release the cached bundled market index to reclaim memory when idle."""
     with _INDEX_LOCK:
         _load_market_index_cached.cache_clear()
+        _load_market_summary_cached.cache_clear()
         _market_search_rows.cache_clear()
 
 
 clear_market_cache = clear_market_index_cache
 
 
+def _pn_lower(zh_name: str, en_name: str) -> str:
+    if not zh_name and not en_name:
+        return ""
+    zh_low = zh_name if not zh_name or zh_name.islower() else zh_name.lower()
+    en_low = en_name if not en_name or en_name.islower() else en_name.lower()
+    if zh_low and en_low and en_low != zh_low:
+        return f"{zh_low} {en_low}"
+    return zh_low or en_low
+
+
 @lru_cache(maxsize=1)
 def _market_search_rows() -> tuple[tuple[str, str, str, str, str, str], ...]:
-    """Precompute lowercase search fields ``(model, m_low, urn, cat, hay_base, pname)``."""
+    """Precompute lowercase search fields ``(model, m_low, urn, cat, pn_low, pname)``."""
     from .product_names import load_product_names
 
     market_models, _ = load_market_index()
     zh_map, en_map = load_product_names()
     rows: list[tuple[str, str, str, str, str, str]] = []
     for model, urn in market_models.items():
-        m_low = model.lower()
+        m_low = model if model.islower() else model.lower()
         cat = _category_from_urn(urn)
         pn_zh = zh_map.get(model) or ""
         pn_en = en_map.get(model) or ""
         pname = pn_zh or pn_en
-        parts = [m_low, cat.lower()]
-        if pn_zh:
-            parts.append(pn_zh.lower())
-        if pn_en and pn_en.lower() != pn_zh.lower():
-            parts.append(pn_en.lower())
-        rows.append((model, m_low, urn, cat, " ".join(parts), pname))
+        pn_low = _pn_lower(pn_zh, pn_en)
+        rows.append((model, m_low, urn, cat, pn_low, pname))
     return tuple(rows)
 
 
@@ -115,19 +157,41 @@ def bundled_model_urn(model: str) -> str | None:
 
 def market_catalog_summary() -> dict[str, Any]:
     """Return compact metadata for the bundled market catalog."""
-    models, meta = load_market_index()
-    return {
-        "model_count": len(models),
-        "meta": dict(meta),
-    }
+    with _INDEX_LOCK:
+        if _load_market_index_cached.cache_info().currsize > 0:
+            models, meta = _load_market_index_cached()
+            return {
+                "model_count": len(models),
+                "meta": dict(meta),
+            }
+        try:
+            st = MARKET_INDEX_FILE.stat()
+        except FileNotFoundError:
+            return {"model_count": 0, "meta": {}}
+        except OSError as exc:
+            _LOG.warning("unreadable bundled market index %s: %s", MARKET_INDEX_FILE.name, type(exc).__name__)
+            return {"model_count": 0, "meta": {}}
+        model_count, meta = _load_market_summary_cached(str(MARKET_INDEX_FILE), st.st_mtime_ns)
+        return {
+            "model_count": model_count,
+            "meta": dict(meta),
+        }
 
 
 def _category_from_urn(urn: str) -> str:
     """Extract the device category slot from ``urn:miot-spec-v2:device:<category>:...``."""
-    parts = urn.split(":")
-    if len(parts) >= 4 and parts[2] == "device":
-        return parts[3]
-    return ""
+    i1 = urn.find(":")
+    if i1 < 0:
+        return ""
+    i2 = urn.find(":", i1 + 1)
+    if i2 < 0:
+        return ""
+    i3 = urn.find(":", i2 + 1)
+    if i3 < 0 or urn[i2 + 1 : i3] != "device":
+        return ""
+    i4 = urn.find(":", i3 + 1)
+    cat = urn[i3 + 1 :] if i4 < 0 else urn[i3 + 1 : i4]
+    return sys.intern(cat) if cat else ""
 
 
 def search_market_models(
@@ -160,25 +224,27 @@ def search_market_models(
 
     if extras:
         zh_map, en_map = load_product_names()
-        extra_rows = tuple(
-            (
-                m,
-                m.lower(),
-                "",
-                "",
-                " ".join(
-                    p for p in (m.lower(), (zh_map.get(m) or "").lower(), (en_map.get(m) or "").lower()) if p
-                ),
-                zh_map.get(m) or en_map.get(m) or "",
+        extra_rows_list: list[tuple[str, str, str, str, str, str]] = []
+        for m in extras:
+            pn_zh = zh_map.get(m) or ""
+            pn_en = en_map.get(m) or ""
+            extra_rows_list.append(
+                (
+                    m,
+                    m if m.islower() else m.lower(),
+                    "",
+                    "",
+                    _pn_lower(pn_zh, pn_en),
+                    pn_zh or pn_en,
+                )
             )
-            for m in extras
-        )
+        extra_rows: tuple[tuple[str, str, str, str, str, str], ...] = tuple(extra_rows_list)
     else:
         extra_rows = ()
     candidates: list[
         tuple[int, str, str, str, str, bool, bool, int, str]
     ] = []
-    for model, m_low, urn, cat, hay_base, pname in itertools.chain(_market_search_rows(), extra_rows):
+    for model, m_low, urn, cat, pn_low, pname in itertools.chain(_market_search_rows(), extra_rows):
         loc = get_loaded(model) if get_loaded is not None else None
         if loc:
             loaded_count = int(loc.get("count") or 0)
@@ -188,14 +254,25 @@ def search_market_models(
             loaded_name = pname
 
         if tokens:
-            hay = f"{hay_base} {loaded_name.lower()}" if loaded_name and loaded_name != pname else hay_base
+            cat_low = cat if (not cat or cat.islower()) else cat.lower()
+            extra_low = loaded_name.lower() if loaded_name and loaded_name != pname else ""
             if single_tok is not None:
-                if single_tok not in hay:
+                if (
+                    single_tok not in m_low
+                    and (not cat_low or single_tok not in cat_low)
+                    and (not pn_low or single_tok not in pn_low)
+                    and (not extra_low or single_tok not in extra_low)
+                ):
                     continue
             else:
                 matched = True
                 for tok in tokens:
-                    if tok not in hay:
+                    if (
+                        tok not in m_low
+                        and (not cat_low or tok not in cat_low)
+                        and (not pn_low or tok not in pn_low)
+                        and (not extra_low or tok not in extra_low)
+                    ):
                         matched = False
                         break
                 if not matched:

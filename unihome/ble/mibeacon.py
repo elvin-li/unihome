@@ -43,13 +43,17 @@ _MAX_MAC_CACHE = 512
 _HDR_STRUCT = struct.Struct("<HHB")
 _U16_LE = struct.Struct("<H")
 _OBJ_STRUCT = struct.Struct("<HB")
+_NONCE_V4 = struct.Struct("<6sH4B")
+_NONCE_V2 = struct.Struct("<HHB3B5s")
 
 # the 4 bytes Xiaomi inserts when a 12 byte token is expanded to a legacy beacon key
 _LEGACY_KEY_PAD = bytes.fromhex("8d3d3c97")
 _CCM_CACHE: dict[bytes, AESCCM] = {}
 _AES_ALG_CACHE: dict[bytes, Any] = {}
 _MAC_LE_TO_STR: dict[bytes, str] = {}
+_MAC_BE_TO_STR: dict[bytes, str] = {}
 _MAC_STR_CACHE: dict[str, tuple[str, bytes]] = {}
+_MAC_BE_CACHE: dict[str, tuple[str, bytes]] = {}
 _PLACEHOLDER_BYTES = frozenset({b"\x00" * 12, b"\xff" * 12, b"\x00" * 16, b"\xff" * 16})
 _PLACEHOLDER_STRS = frozenset({"0" * 24, "f" * 24, "0" * 32, "f" * 32})
 _CIPHER_CLS: Any = None
@@ -140,7 +144,8 @@ class MiBeaconObject:
 
 
 @lru_cache(maxsize=512)
-def normalize_mac(mac: str) -> str:
+def try_normalize_mac(mac: str) -> str:
+    """Return normalized upper-case colon MAC or ``""`` if invalid (propagates ``AttributeError`` on non-``str``)."""
     m = mac.strip()
     if _MAC_RE.fullmatch(m):
         return m.replace("-", ":").upper()
@@ -149,10 +154,17 @@ def normalize_mac(mac: str) -> str:
         try:
             int(clean, 16)
         except ValueError:
-            pass
-        else:
-            return ":".join(clean[i:i + 2] for i in range(0, 12, 2)).upper()
-    raise ValueError("invalid MAC address")
+            return ""
+        return ":".join(clean[i:i + 2] for i in range(0, 12, 2)).upper()
+    return ""
+
+
+@lru_cache(maxsize=512)
+def normalize_mac(mac: str) -> str:
+    norm = try_normalize_mac(mac)
+    if not norm:
+        raise ValueError("invalid MAC address")
+    return norm
 
 
 def is_mac(value: str) -> bool:
@@ -161,6 +173,47 @@ def is_mac(value: str) -> bool:
 
 def mac_to_bytes(mac: str) -> bytes:
     return bytes.fromhex(normalize_mac(mac).replace(":", ""))
+
+
+def mac_str_from_le(raw6: bytes) -> str:
+    """Convert 6 little-endian MAC bytes into ``"AA:BB:CC:DD:EE:FF"`` using a bounded cache."""
+    mac = _MAC_LE_TO_STR.get(raw6)
+    if mac is None:
+        key = bytes(raw6)
+        mac = key[::-1].hex(":").upper()
+        if len(_MAC_LE_TO_STR) >= _MAX_MAC_CACHE:
+            _MAC_LE_TO_STR.pop(next(iter(_MAC_LE_TO_STR)))
+        _MAC_LE_TO_STR[key] = mac
+    return mac
+
+
+def mac_str_from_be(raw6: bytes) -> str:
+    """Convert 6 big-endian MAC bytes into ``"AA:BB:CC:DD:EE:FF"`` using a bounded cache."""
+    mac = _MAC_BE_TO_STR.get(raw6)
+    if mac is None:
+        key = bytes(raw6)
+        mac = key.hex(":").upper()
+        if len(_MAC_BE_TO_STR) >= _MAX_MAC_CACHE:
+            _MAC_BE_TO_STR.pop(next(iter(_MAC_BE_TO_STR)))
+        _MAC_BE_TO_STR[key] = mac
+    return mac
+
+
+def resolve_mac_be(mac: str) -> tuple[str, bytes]:
+    """Return ``(normalized_mac, big_endian_6_bytes)`` or ``("", b"")`` if invalid."""
+    if not mac:
+        return "", b""
+    cached = _MAC_BE_CACHE.get(mac)
+    if cached is not None:
+        return cached
+    norm = try_normalize_mac(mac)
+    if not norm:
+        return "", b""
+    mac_be = bytes.fromhex(norm.replace(":", ""))
+    if len(_MAC_BE_CACHE) >= _MAX_MAC_CACHE:
+        _MAC_BE_CACHE.pop(next(iter(_MAC_BE_CACHE)))
+    _MAC_BE_CACHE[mac] = (norm, mac_be)
+    return norm, mac_be
 
 
 def _mac_str_and_le(fallback_mac: str) -> tuple[str, bytes]:
@@ -193,12 +246,7 @@ def parse_frame(raw: bytes, fallback_mac: str = "") -> MiBeaconFrame:
         if len(raw) < pos + 6:
             raise MiBeaconError("truncated mac")
         mac_le = raw[pos:pos + 6]
-        mac = _MAC_LE_TO_STR.get(mac_le)
-        if mac is None:
-            mac = mac_le[::-1].hex(":").upper()
-            if len(_MAC_LE_TO_STR) >= _MAX_MAC_CACHE:
-                _MAC_LE_TO_STR.pop(next(iter(_MAC_LE_TO_STR)))
-            _MAC_LE_TO_STR[mac_le] = mac
+        mac = mac_str_from_le(mac_le)
         pos += 6
     elif fallback_mac:
         try:
@@ -294,8 +342,8 @@ def decrypt_payload(frame: MiBeaconFrame, bindkey: bytes) -> tuple[bytes, int]:
             raise MiBeaconError("v4/v5 bindkey must be 16 bytes")
         if len(p) < 8:
             raise MiBeaconError("encrypted payload too short")
-        ext = p[-7:-4]
-        nonce = frame.mac_le + frame.raw[2:5] + ext
+        e0, e1, e2 = p[-7], p[-6], p[-5]
+        nonce = _NONCE_V4.pack(frame.mac_le, frame.product_id, frame.frame_cnt, e0, e1, e2)
         try:
             plain = _get_ccm(bindkey).decrypt(nonce, p[:-7] + p[-4:], b"\x11")
         except Exception as exc:  # InvalidTag
@@ -304,8 +352,8 @@ def decrypt_payload(frame: MiBeaconFrame, bindkey: bytes) -> tuple[bytes, int]:
         key = expand_legacy_key(bindkey)
         if len(p) < 5:
             raise MiBeaconError("encrypted payload too short")
-        ext = p[-4:-1]
-        nonce = frame.raw[0:5] + ext + frame.mac_le[:5]
+        e0, e1, e2 = p[-4], p[-3], p[-2]
+        nonce = _NONCE_V2.pack(frame.frame_ctrl, frame.product_id, frame.frame_cnt, e0, e1, e2, frame.mac_le)
         plain = _ccm_keystream_xor(key, nonce, p[:-4])
         pos, objs_ok, n_plain = 0, 0, len(plain)
         unpack_obj = _OBJ_STRUCT.unpack_from
@@ -319,7 +367,7 @@ def decrypt_payload(frame: MiBeaconFrame, bindkey: bytes) -> tuple[bytes, int]:
             objs_ok += 1
         if pos != n_plain or objs_ok == 0:
             raise MiBeaconError("v2/v3 decrypted payload failed TLV boundary check")
-    full = frame.frame_cnt | (ext[0] << 8) | (ext[1] << 16) | (ext[2] << 24)
+    full = frame.frame_cnt | (e0 << 8) | (e1 << 16) | (e2 << 24)
     return plain, full
 
 
@@ -331,12 +379,10 @@ def frame_counter(frame: MiBeaconFrame) -> int | None:
     if frame.version >= 4:
         if len(p) < 8:
             return None
-        ext = p[-7:-4]
-    else:
-        if len(p) < 5:
-            return None
-        ext = p[-4:-1]
-    return frame.frame_cnt | (ext[0] << 8) | (ext[1] << 16) | (ext[2] << 24)
+        return frame.frame_cnt | (p[-7] << 8) | (p[-6] << 16) | (p[-5] << 24)
+    if len(p) < 5:
+        return None
+    return frame.frame_cnt | (p[-4] << 8) | (p[-3] << 16) | (p[-2] << 24)
 
 
 def parse_objects(plain: bytes) -> list[MiBeaconObject]:

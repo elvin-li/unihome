@@ -62,9 +62,18 @@ def _safe_text(value: Any) -> str:
     s = str(value or "").strip()
     if not s:
         return ""
+    # Fast-exit on clean short strings (<7 chars without ASCII letters or without any separator).
+    if len(s) < 5 or (len(s) < 24 and s.replace("_", "").isalnum()):
+        return s
+    if len(s) < 7 and not any("a" <= c <= "z" or "A" <= c <= "Z" for c in s):
+        return s
 
-    s = _IPV4_CANDIDATE_RE.sub(lambda m: mask_ip(m.group(0)), s)
-    s = _MAC_RE.sub(REDACTED, scrub(s))
+    if "." in s and len(s) >= 7:
+        s = _IPV4_CANDIDATE_RE.sub(lambda m: mask_ip(m.group(0)), s)
+    if len(s) >= 24 or any(not c.isalnum() and c != "_" for c in s):
+        s = scrub(s)
+    if (":" in s or "-" in s) and len(s) >= 17:
+        s = _MAC_RE.sub(REDACTED, s)
     return s
 
 
@@ -156,9 +165,21 @@ def _resolve_name_and_room(
     dev_reg: Any = None,
     area_reg: Any = None,
     entry_id: str | None = None,
+    rt: Any = None,
 ) -> tuple[str, str]:
     raw_name = str(_field(info, "name", "") or "").strip()
     model = str(_field(info, "model", "") or "").strip()
+    reg_fn = getattr(rt, "_reg_name_and_room", None) if rt is not None else None
+    if callable(reg_fn) and not isinstance(info, Mapping):
+        try:
+            rn, rr = reg_fn(did, info, _dev_reg=dev_reg, _area_reg=area_reg)
+            name = str(rn or "").strip()
+            if name == did and not raw_name and not model:
+                name = ""
+            return name, str(rr).strip() if rr else ""
+        except Exception:
+            pass
+
     name = raw_name or model
     extra = _field(info, "extra", None)
     raw_room = _field(info, "room", None)
@@ -168,9 +189,18 @@ def _resolve_name_and_room(
 
     if dev_reg is not None and did:
         try:
-            from ..runtime import get_device_by_did
+            get_dev = getattr(dev_reg, "async_get_device", None)
+            if callable(get_dev):
+                try:
+                    ha_dev = get_dev(identifiers={(DOMAIN, did)})
+                except TypeError:
+                    ha_dev = None
+            else:
+                ha_dev = None
+            if ha_dev is None and not callable(get_dev):
+                from ..runtime import get_device_by_did
 
-            ha_dev = get_device_by_did(dev_reg, did, entry_id)
+                ha_dev = get_device_by_did(dev_reg, did, entry_id)
             if ha_dev is not None:
                 custom = str(getattr(ha_dev, "name_by_user", None) or "").strip()
                 if custom:
@@ -265,7 +295,9 @@ def audit_voice_readiness(rt: Any, *, include_entities: bool = False) -> dict[st
             continue
         total_devs += 1
 
-        raw_name, raw_room = _resolve_name_and_room(did, info, dev_reg=dev_reg, area_reg=area_reg)
+        raw_name, raw_room = _resolve_name_and_room(
+            did, info, dev_reg=dev_reg, area_reg=area_reg, rt=rt
+        )
         raw_model = str(_field(info, "model", "") or "").strip()
 
         safe_name = _safe_text(raw_name)
@@ -291,19 +323,23 @@ def audit_voice_readiness(rt: Any, *, include_entities: bool = False) -> dict[st
         primary_aliases: list[str] = []
 
         for desc in _device_descs(descs_map, did):
+            if _field(desc, "disabled", False):
+                continue
+            is_primary = bool(_field(desc, "primary", False))
+            opts = _field(desc, "options", None) or {}
+            cat = opts.get("entity_category") if isinstance(opts, Mapping) else None
+            if not is_primary and cat in ("config", "diagnostic"):
+                continue
             disabled, platform, label, reg_eid, aliases = _entity_info(
                 objects, did, desc, ent_reg=ent_reg
             )
             if disabled:
                 continue
-            is_primary = bool(_field(desc, "primary", False))
             if is_primary:
                 prim_count += 1
                 if primary_eid is None and reg_eid:
                     primary_eid = reg_eid
                     primary_aliases = aliases
-            opts = _field(desc, "options", None) or {}
-            cat = opts.get("entity_category") if isinstance(opts, Mapping) else None
             if cat in ("config", "diagnostic"):
                 continue
             if include_entities and reg_eid and len(entity_rows) < 200:
@@ -383,15 +419,18 @@ def apply_voice_alias_fixes(
     hass: Any,
     rt: Any,
     items: Iterable[Mapping[str, Any]] | None = None,
+    *,
+    pre_audit: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Write short voice aliases onto HA entity registry entries for UniHome entities."""
     from homeassistant.helpers import entity_registry as er
 
     reg = er.async_get(hass)
     if items is None:
-        raw_items: Iterable[Mapping[str, Any]] = audit_voice_readiness(
-            rt, include_entities=True
-        ).get("alias_fixes", ())
+        audit = pre_audit if pre_audit is not None else audit_voice_readiness(rt, include_entities=True)
+        raw_items: Iterable[Mapping[str, Any]] = (
+            it for it in audit.get("alias_fixes", ()) if not it.get("already_aliased")
+        )
     else:
         raw_items = items
 
@@ -412,8 +451,10 @@ def apply_voice_alias_fixes(
             skipped.append({"entity_id": eid, "reason": "not_unihome"})
             continue
         merged = list(getattr(entry, "aliases", None) or ())
-        if not any(a == alias for a in merged if isinstance(a, str)):
-            merged.append(alias)
+        if any(a == alias for a in merged if isinstance(a, str)):
+            skipped.append({"entity_id": eid, "reason": "already_aliased"})
+            continue
+        merged.append(alias)
         reg.async_update_entity(eid, aliases=merged)
         updated.append({
             "entity_id": eid,

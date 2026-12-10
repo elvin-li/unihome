@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any
 
 _BASE38_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-."
@@ -190,9 +191,9 @@ _QR_SPECS = (
 _ECC_MODE_BITS = {1: 0b01, 0: 0b00, 3: 0b10, 2: 0b11}  # L=01, M=00, Q=11, H=10 (here 1->L, 0->M)
 
 
-def _gf_tables() -> tuple[list[int], list[int]]:
-    exp = [0] * 512
-    log = [0] * 256
+def _gf_tables() -> tuple[bytes, bytes]:
+    exp = bytearray(512)
+    log = bytearray(256)
     x = 1
     for i in range(255):
         exp[i] = x
@@ -200,15 +201,15 @@ def _gf_tables() -> tuple[list[int], list[int]]:
         x <<= 1
         if x & 0x100:
             x ^= 0x11D
-    for i in range(255, 512):
-        exp[i] = exp[i - 255]
-    return exp, log
+    exp[255:510] = exp[:255]
+    exp[510:512] = exp[:2]
+    return bytes(exp), bytes(log)
 
 
-_GF_TABLES: tuple[list[int], list[int]] | None = None
+_GF_TABLES: tuple[bytes, bytes] | None = None
 
 
-def _get_gf_tables() -> tuple[list[int], list[int]]:
+def _get_gf_tables() -> tuple[bytes, bytes]:
     global _GF_TABLES
     if _GF_TABLES is None:
         _GF_TABLES = _gf_tables()
@@ -222,17 +223,18 @@ def _gf_mul(a: int, b: int) -> int:
     return gf_exp[gf_log[a] + gf_log[b]]
 
 
-def _rs_generator(degree: int) -> list[int]:
+@lru_cache(maxsize=8)
+def _rs_generator(degree: int) -> tuple[int, ...]:
     gf_exp, _ = _get_gf_tables()
     poly = [1]
     for i in range(degree):
-        factor = [1, gf_exp[i]]
+        factor = (1, gf_exp[i])
         nxt = [0] * (len(poly) + 1)
         for j, pv in enumerate(poly):
             nxt[j] ^= _gf_mul(pv, factor[0])
             nxt[j + 1] ^= _gf_mul(pv, factor[1])
         poly = nxt
-    return poly
+    return tuple(poly)
 
 
 def _rs_remainder(data: list[int], ecc_len: int) -> list[int]:
@@ -466,6 +468,7 @@ def encode_qr_matrix(payload: str) -> list[list[int]]:
     return best_grid
 
 
+@lru_cache(maxsize=16)
 def render_qr_svg(payload: str, *, margin: int = 2, box_size: int = 6) -> str:
     """Render *payload* as a compact inline SVG QR code with crisp edges."""
     matrix = encode_qr_matrix(payload)

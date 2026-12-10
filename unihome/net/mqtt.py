@@ -145,7 +145,7 @@ def mqtt_string(s: str | bytes) -> bytes:
     raw = s.encode("utf-8") if isinstance(s, str) else bytes(s)
     if len(raw) > 0xFFFF:
         raise MqttEncodeError("string too long")
-    return struct.pack(">H", len(raw)) + raw
+    return _U16.pack(len(raw)) + raw
 
 
 def packet(header: int, body: bytes) -> bytes:
@@ -173,7 +173,7 @@ def build_connect(client_id: str, keepalive: int, username: str | None = None,
         if password is not None:
             flags |= 0x40
             payload += mqtt_string(password)
-    var = mqtt_string("MQTT") + bytes((version, flags)) + struct.pack(">H", keepalive)
+    var = mqtt_string("MQTT") + bytes((version, flags)) + _U16.pack(keepalive)
     if version == 5:
         var += NO_PROPS
     return packet(CONNECT, var + payload)
@@ -192,32 +192,15 @@ def build_publish(topic: str, payload: bytes, qos: int = 0, packet_id: int = 0,
         raise MqttEncodeError("string too long")
     header = PUBLISH | (0x08 if dup else 0) | (qos << 1) | (1 if retain else 0)
     rem_len = 2 + tlen + (2 if qos else 0) + (1 if version == 5 else 0) + len(payload)
-    if rem_len < 128:
-        out = bytearray(2 + rem_len)
-        out[0] = header
-        out[1] = rem_len
-        pos = 2
-    else:
-        rl = encode_remaining_length(rem_len)
-        rl_len = len(rl)
-        out = bytearray(1 + rl_len + rem_len)
-        out[0] = header
-        pos = 1 + rl_len
-        out[1:pos] = rl
-    out[pos] = tlen >> 8
-    out[pos + 1] = tlen & 0xFF
-    pos += 2
-    out[pos:pos + tlen] = topic_b
-    pos += tlen
+    rl = _B1[rem_len] if rem_len < 128 else encode_remaining_length(rem_len)
+    parts = [bytes((header,)), rl, _U16.pack(tlen), topic_b]
     if qos:
-        _U16.pack_into(out, pos, packet_id)
-        pos += 2
+        parts.append(_U16.pack(packet_id))
     if version == 5:
-        out[pos] = 0
-        pos += 1
+        parts.append(NO_PROPS)
     if payload:
-        out[pos:] = payload
-    return bytes(out)
+        parts.append(payload)
+    return b"".join(parts)
 
 
 def valid_publish_topic(topic: str) -> bool:
@@ -231,7 +214,7 @@ def build_ack(kind: int, packet_id: int) -> bytes:
 
 
 def build_subscribe(packet_id: int, filters: list[tuple[str, int]], version: int = 4) -> bytes:
-    parts = [struct.pack(">H", packet_id)]
+    parts = [_U16.pack(packet_id)]
     if version == 5:
         parts.append(NO_PROPS)
     for tf, qos in filters:
@@ -243,7 +226,7 @@ def build_subscribe(packet_id: int, filters: list[tuple[str, int]], version: int
 
 
 def build_unsubscribe(packet_id: int, filters: list[str], version: int = 4) -> bytes:
-    body = (struct.pack(">H", packet_id) + (NO_PROPS if version == 5 else b"")
+    body = (_U16.pack(packet_id) + (NO_PROPS if version == 5 else b"")
             + b"".join(mqtt_string(f) for f in filters))
     return packet(UNSUBSCRIBE | 0x02, body)
 
@@ -272,7 +255,7 @@ _UTF8_CONNACK_PROPS = frozenset({0x12, 0x15, 0x1A, 0x1C, 0x1F})
 def _read_u16_slice(buf: bytes, idx: int) -> tuple[bytes, int] | None:
     if idx + 2 > len(buf):
         return None
-    end = idx + 2 + struct.unpack_from(">H", buf, idx)[0]
+    end = idx + 2 + _U16.unpack_from(buf, idx)[0]
     return (buf[idx + 2 : end], end) if end <= len(buf) else None
 
 
@@ -354,6 +337,45 @@ def parse_publish(header: int, body: bytes, version: int = 4) -> Publish:
 async def read_packet(reader: asyncio.StreamReader,
                       max_size: int = MAX_PACKET) -> tuple[int, bytes]:
     """(header byte, body). The size is checked before the body is read."""
+    buf = getattr(reader, "_buffer", None)
+    if (
+        type(buf) is bytearray
+        and getattr(reader, "_exception", None) is None
+        and not getattr(reader, "_paused", False)
+    ):
+        blen = len(buf)
+        if blen >= 2:
+            b = buf[1]
+            if not (b & 0x80):
+                length = b
+                off = 2
+            else:
+                length = b & 0x7F
+                mult = 128
+                off = 2
+                for _ in range(3):
+                    if off >= blen:
+                        off = -1
+                        break
+                    b = buf[off]
+                    off += 1
+                    length += (b & 0x7F) * mult
+                    if not (b & 0x80):
+                        break
+                    mult *= 128
+                else:
+                    raise MqttError("malformed remaining length")
+            if off > 0:
+                if length > max_size:
+                    raise MqttError("packet too large")
+                end = off + length
+                if blen >= end:
+                    hdr = buf[0]
+                    body = bytes(buf[off:end]) if length else b""
+                    del buf[:end]
+                    if not buf and buf.__sizeof__() > 65536:
+                        reader._buffer = bytearray()  # type: ignore[attr-defined]
+                    return hdr, body
     head = await reader.readexactly(2)       # header + first length byte in one read
     b = head[1]
     length = b & 0x7F
@@ -377,6 +399,10 @@ async def read_packet(reader: asyncio.StreamReader,
 
 
 def topic_matches(flt: str, topic: str) -> bool:
+    if flt == "#":
+        return True
+    if "+" not in flt and "#" not in flt:
+        return flt == topic
     fp, tp = flt.split("/"), topic.split("/")
     for i, part in enumerate(fp):
         if part == "#":
@@ -406,7 +432,7 @@ async def call_maybe_async(
     """Call a hook that may be sync or async; log and swallow its errors."""
     try:
         r = fn(*args)
-        if inspect.isawaitable(r):
+        if r is not None and inspect.isawaitable(r):
             await r
     except Exception:
         if debug_only:
@@ -518,7 +544,7 @@ class MqttSession:
         self._ping_sent: float | None = None
         self._ping_busy = 0.0           # reader time spent in handlers while a ping is out
         self.receive_maximum: int = 65535
-        self._pub_sem: asyncio.Semaphore = asyncio.Semaphore(65535)
+        self._pub_sem: asyncio.Semaphore | None = None
 
     # -- state
     @property
@@ -553,52 +579,47 @@ class MqttSession:
         self.peer_cert = None
         self.peer_cert_der = None
 
-        def _rem() -> float:
-            r = deadline - loop.time()
-            if r <= 0.0:
-                raise TimeoutError("mqtt connect timeout")
-            return r
-
         try:
-            self.reader, self.writer = await asyncio.wait_for(
-                asyncio.open_connection(host, port, ssl=ssl,
-                                        server_hostname=server_hostname if ssl else None),
-                _rem())
-            configure_tcp_socket(self.writer)
-            ssl_obj = self.writer.get_extra_info("ssl_object")
-            if ssl_obj is not None:
-                self.peer_cert = ssl_obj.getpeercert()
-                self.peer_cert_der = ssl_obj.getpeercert(binary_form=True)
-                if expected_peer_sha256:
-                    import hashlib
+            async with asyncio.timeout_at(deadline):
+                self.reader, self.writer = await asyncio.open_connection(
+                    host, port, ssl=ssl, server_hostname=server_hostname if ssl else None,
+                )
+                configure_tcp_socket(self.writer)
+                ssl_obj = self.writer.get_extra_info("ssl_object")
+                if ssl_obj is not None:
+                    self.peer_cert = ssl_obj.getpeercert()
+                    self.peer_cert_der = ssl_obj.getpeercert(binary_form=True)
+                    if expected_peer_sha256:
+                        import hashlib
 
-                    allowed = (
-                        {expected_peer_sha256.lower()}
-                        if isinstance(expected_peer_sha256, str)
-                        else {p.lower() for p in expected_peer_sha256 if p}
-                    )
-                    actual = (
-                        hashlib.sha256(self.peer_cert_der).hexdigest().lower()
-                        if self.peer_cert_der
-                        else ""
-                    )
-                    if not actual or actual not in allowed:
-                        raise _ssl.SSLCertVerificationError(1, "pinned peer certificate fingerprint mismatch")
-            self.writer.write(build_connect(self.client_id, self.keepalive, username, password,
-                                            clean=self.clean, version=self.version, will=self.will))
-            await asyncio.wait_for(self.writer.drain(), _rem())
-            self.last_tx = loop.time()
-            hdr, body = await asyncio.wait_for(read_packet(self.reader, self.max_packet), _rem())
+                        allowed = (
+                            {expected_peer_sha256.lower()}
+                            if isinstance(expected_peer_sha256, str)
+                            else {p.lower() for p in expected_peer_sha256 if p}
+                        )
+                        actual = (
+                            hashlib.sha256(self.peer_cert_der).hexdigest().lower()
+                            if self.peer_cert_der
+                            else ""
+                        )
+                        if not actual or actual not in allowed:
+                            raise _ssl.SSLCertVerificationError(1, "pinned peer certificate fingerprint mismatch")
+                self.writer.write(build_connect(self.client_id, self.keepalive, username, password,
+                                                clean=self.clean, version=self.version, will=self.will))
+                await self.writer.drain()
+                self.last_tx = loop.time()
+                hdr, body = await read_packet(self.reader, self.max_packet)
             if hdr & 0xF0 != CONNACK or len(body) < 2 or (self.version == 4 and len(body) != 2):
                 raise MqttError(f"unexpected packet 0x{hdr:02x} instead of CONNACK")
             if body[1] != 0:
                 raise ConnectRefused(body[1], self.version)
             props = parse_connack_props(body, self.version)
             rmax = props.get(0x21)
-            self.receive_maximum = (
+            rmax_val = (
                 rmax if isinstance(rmax, int) and not isinstance(rmax, bool) and rmax > 0 else 65535
             )
-            self._pub_sem = asyncio.Semaphore(self.receive_maximum)
+            self.receive_maximum = rmax_val
+            self._pub_sem = asyncio.Semaphore(rmax_val) if rmax_val < 65535 else None
         except BaseException:
             await self._teardown()
             raise
@@ -617,7 +638,8 @@ class MqttSession:
     async def _close(self, send_disconnect: bool) -> None:
         if not self._closed and send_disconnect:
             with contextlib.suppress(TimeoutError, MqttError):
-                await asyncio.wait_for(self.send(_DISCONNECT_PKT), 1.0)
+                async with asyncio.timeout(1.0):
+                    await self.send(_DISCONNECT_PKT)
         self._closed = True
         await self._teardown()
 
@@ -682,7 +704,8 @@ class MqttSession:
                 if on_write is not None:
                     on_write()
                 self.writer.write(data)
-                await asyncio.wait_for(self.writer.drain(), self.write_timeout)
+                async with asyncio.timeout(self.write_timeout):
+                    await self.writer.drain()
             except (OSError, RuntimeError, TimeoutError) as exc:
                 self._lost(exc)
                 raise MqttError(f"send failed: {type(exc).__name__}") from exc
@@ -696,12 +719,27 @@ class MqttSession:
         self._busy_pids.add(pid)
         try:
             await self.send(data)
-            return await asyncio.wait_for(fut, self.ack_timeout if timeout is None else timeout)
+            async with asyncio.timeout(self.ack_timeout if timeout is None else timeout):
+                return await fut
         except TimeoutError as exc:
             raise MqttError(f"ack timeout for packet {pid}") from exc
         finally:
             self._pending.pop((kind, pid), None)
             self._busy_pids.discard(pid)
+
+    async def _publish_once(self, topic: str, payload: bytes, qos: int, retain: bool,
+                            version: int, check_topic: bool) -> int:
+        pid = self.next_pid()
+        data = build_publish(topic, payload, qos, pid, retain, version=version,
+                             check_topic=check_topic)
+        if qos == 1:
+            body = await self.request(PUBACK, pid, data)
+            return ack_reason(body)
+        body = await self.request(PUBREC, pid, data)
+        rc = ack_reason(body)
+        if rc < 0x80:
+            await self.request(PUBCOMP, pid, build_ack(PUBREL, pid))
+        return rc
 
     async def publish(self, topic: str, payload: bytes, qos: int = 0, *, retain: bool = False,
                       check_topic: bool = False) -> None:
@@ -712,21 +750,14 @@ class MqttSession:
             return
         delays = (0.05, 0.15, 0.35)
         for attempt in range(len(delays) + 1):
-            async with self._pub_sem:
-                pid = self.next_pid()
-                data = build_publish(topic, payload, qos, pid, retain, version=v,
-                                     check_topic=check_topic)
-                if qos == 1:
-                    body = await self.request(PUBACK, pid, data)
-                    rc = ack_reason(body)
-                    if rc < 0x80:
-                        return
-                else:
-                    body = await self.request(PUBREC, pid, data)
-                    rc = ack_reason(body)
-                    if rc < 0x80:
-                        await self.request(PUBCOMP, pid, build_ack(PUBREL, pid))
-                        return
+            sem = self._pub_sem
+            if sem is not None:
+                async with sem:
+                    rc = await self._publish_once(topic, payload, qos, retain, v, check_topic)
+            else:
+                rc = await self._publish_once(topic, payload, qos, retain, v, check_topic)
+            if rc < 0x80:
+                return
             if rc == RC_QUOTA_EXCEEDED and attempt < len(delays):
                 await asyncio.sleep(delays[attempt])
                 continue
@@ -745,12 +776,14 @@ class MqttSession:
             raise MqttError("not connected")
         loop = asyncio.get_running_loop()
         if self._ping_wait is not None and not self._ping_wait.done():
-            return await asyncio.wait_for(asyncio.shield(self._ping_wait), timeout)
+            async with asyncio.timeout(timeout):
+                return await asyncio.shield(self._ping_wait)
         fut: asyncio.Future[float] = loop.create_future()
         self._ping_wait = fut
         try:
             await self.send(_PINGREQ_PKT, on_write=self._stamp_ping)
-            return await asyncio.wait_for(fut, timeout)
+            async with asyncio.timeout(timeout):
+                return await fut
         finally:
             if self._ping_wait is fut:
                 self._ping_wait = None
@@ -765,13 +798,14 @@ class MqttSession:
         reader = self.reader
         assert reader is not None
         loop = asyncio.get_running_loop()
-        proc_start = read_start = loop.time()
+        proc_start = loop.time()
         try:
             while True:
-                read_start = loop.time()
+                ping_sent = self._ping_sent
+                read_start = loop.time() if ping_sent is not None else 0.0
                 hdr, body = await read_packet(reader, self.max_packet)
                 self.last_rx = loop.time()
-                if self._ping_sent is not None:
+                if self._ping_sent is not None and ping_sent is not None:
                     # time this task spent in the previous packet's handlers after the ping
                     # went out: the reply could not be read before that was done
                     self._ping_busy += max(0.0, read_start - max(proc_start, self._ping_sent))
@@ -943,7 +977,8 @@ class MqttClient:
         return self._connected.is_set()
 
     async def wait_connected(self, timeout: float | None = None) -> None:
-        await asyncio.wait_for(self._connected.wait(), timeout)
+        async with asyncio.timeout(timeout):
+            await self._connected.wait()
 
     def set_credentials(self, username: str | None, password: str | None) -> None:
         self._username, self._password = username, password
@@ -1054,7 +1089,8 @@ class MqttClient:
             if self.connected:
                 with contextlib.suppress(OSError, MqttError):  # resent on reconnect
                     await self.send(build_publish(topic, data, 1, pid, retain, version=self.version))
-            await asyncio.wait_for(asyncio.shield(fut), self.ack_timeout if timeout is None else timeout)
+            async with asyncio.timeout(self.ack_timeout if timeout is None else timeout):
+                await asyncio.shield(fut)
         finally:
             self._acks.pop(pid, None)
             self._inflight.pop(pid, None)

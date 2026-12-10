@@ -19,11 +19,11 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from .catalog import Catalog, clean_text
+from .catalog import Catalog, clean_text, is_zh
 from .client import AiError, ChatClient, strip_emoji
 from .executor import Executor
 from .fast import FastPlan, fast_plan
-from .plan import Plan, PlanError, Step, validate_plan
+from .plan import PlanError, Step, validate_plan
 
 TEXT_LEN = 500
 PENDING_TTL = 600.0
@@ -50,10 +50,6 @@ Rules:
 DEVICES: {devices}"""
 
 _LANG = {"zh": "Write reply in Simplified Chinese.", "en": "Write reply in English."}
-
-
-def is_zh(lang: str | None) -> bool:
-    return str(lang or "").lower().startswith("zh")
 
 
 def lang_line(lang: str | None) -> str:
@@ -150,6 +146,7 @@ class ConversationMemory:
 
 
 class AiDisabled(AiError):
+    __slots__ = ()
     code = "ai_disabled"
 
 
@@ -260,10 +257,6 @@ class AiService:
             build_messages(text, cat, lang, system, history=history, context_note=context_note)
         )
         return obj, cat
-
-    async def plan(self, text: str, lang: str | None = "en") -> Plan:
-        obj, cat = await self.ask(text, lang)
-        return validate_plan(obj, cat)
 
     def try_fast(self, text: str, *, system: str = SYSTEM_PROMPT, source: str = "") -> FastPlan | None:
         """A plan for a simple on/off/brightness/temperature command, without the model.

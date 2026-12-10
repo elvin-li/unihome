@@ -6,7 +6,11 @@ from typing import Any
 
 from unihome.core.bus import EventBus
 from unihome.core.types import TransportKind
-from unihome.platforms._lan_common import extract_spec_loader, normalize_lan_platform_options
+from unihome.platforms._lan_common import (
+    extract_spec_loader,
+    normalize_lan_platform_options,
+    resolve_lazy_export,
+)
 from unihome.platforms.base import (
     DeviceCatalog,
     DeviceModel,
@@ -75,6 +79,8 @@ _ALIAS_KEYS = (
 
 class HomeConnectMdnsDiscovery:
     """Browse-only mDNS ``_homeconnect._tcp.local.`` discovery."""
+
+    __slots__ = ()
 
     name = "mdns"
     active = True
@@ -222,20 +228,71 @@ def _normalize_device_entry(raw: Mapping[str, Any]) -> dict[str, Any] | None:
     return entry
 
 
+def _is_mdns_local(host: str) -> bool:
+    return host.strip().lower().rstrip(".").endswith(".local")
+
+
+def _hc_entry_identity(entry: Mapping[str, Any]) -> tuple[str, str]:
+    uid = str(entry.get("ha_id") or entry.get("device_id") or "").strip().lower()
+    mac = "".join(ch for ch in str(entry.get("mac") or "").lower() if ch in "0123456789abcdef")
+    mac = mac if len(mac) == 12 else ""
+    uid_hex = "".join(ch for ch in uid if ch in "0123456789abcdef") if (":" in uid or "-" in uid or len(uid) == 12) else ""
+    if uid_hex and len(uid_hex) == 12 and (not mac or uid_hex == mac):
+        mac = mac or uid_hex
+        if not str(entry.get("ha_id") or "").strip():
+            uid = ""
+    return uid, mac
+
+
+def _same_hc_entry(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
+    uid_a, mac_a = _hc_entry_identity(a)
+    uid_b, mac_b = _hc_entry_identity(b)
+    if uid_a and uid_b:
+        return uid_a == uid_b
+    if mac_a and mac_b:
+        return mac_a == mac_b
+    host_a = str(a.get("host") or "").strip().lower()
+    host_b = str(b.get("host") or "").strip().lower()
+    return bool(host_a and host_b and host_a == host_b)
+
+
+def _merge_hc_entry(dst: dict[str, Any], src: Mapping[str, Any]) -> None:
+    dst_host = str(dst.get("host") or "").strip()
+    src_host = str(src.get("host") or "").strip()
+    if src_host and (not dst_host or (_is_mdns_local(dst_host) and not _is_mdns_local(src_host))):
+        dst["host"] = src_host
+        if src.get("port"):
+            dst["port"] = int(src["port"])
+    for k, v in src.items():
+        if k in ("host", "port") or v in (None, "", {}, []):
+            continue
+        if k == "features" and isinstance(v, Mapping):
+            merged_f = dict(dst.get("features") or {}) if isinstance(dst.get("features"), Mapping) else {}
+            merged_f.update(v)
+            if merged_f:
+                dst["features"] = merged_f
+        elif k not in dst or dst[k] in (None, "") or k in ("psk", "iv", "tls", "ha_id", "vib", "brand_name", "appliance_type"):
+            dst[k] = v
+
+
 def entry_platform_options(options: Mapping[str, Any]) -> dict[str, Any] | None:
     """Convert ``options["homeconnect"]`` into ``platforms["homeconnect"]`` or ``None``."""
-    return normalize_lan_platform_options(options, "homeconnect", _normalize_device_entry)
+    res = normalize_lan_platform_options(options, "homeconnect", _normalize_device_entry)
+    if res is None:
+        return None
+    raw_entries = res["transports"]["lan"]
+    deduped: list[dict[str, Any]] = []
+    for entry in raw_entries:
+        prev = next((item for item in deduped if _same_hc_entry(item, entry)), None)
+        if prev is None:
+            deduped.append(entry)
+        else:
+            _merge_hc_entry(prev, entry)
+    res["transports"]["lan"] = deduped
+    return res
 
 
-def __getattr__(name: str) -> Any:
-    if name == "platform":
-        val = HomeConnectPlatform()
-        globals()["platform"] = val
-        return val
-    target = _EXPORTS.get(name)
-    if target is None:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    sub = target[0]
+def _import_sub(sub: str) -> Any:
     if sub == ".client":
         from . import client as mod
     elif sub == ".cloud":
@@ -247,10 +304,14 @@ def __getattr__(name: str) -> Any:
     elif sub == ".transport":
         from . import transport as mod
     else:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    val = getattr(mod, target[1])
-    globals()[name] = val
-    return val
+        raise AttributeError(f"module {__name__!r} has no attribute {sub!r}")
+    return mod
+
+
+def __getattr__(name: str) -> Any:
+    return resolve_lazy_export(
+        __name__, globals(), name, _EXPORTS, lambda: HomeConnectPlatform, _import_sub
+    )
 
 
 def __dir__() -> list[str]:

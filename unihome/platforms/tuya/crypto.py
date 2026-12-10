@@ -26,6 +26,11 @@ def _aes_algorithm(key: bytes) -> algorithms.AES:
     return algorithms.AES(key)
 
 
+@functools.lru_cache(maxsize=64)
+def _aes_ecb_cipher(key: bytes) -> Cipher[modes.ECB]:
+    return Cipher(_aes_algorithm(key), modes.ECB())
+
+
 def coerce_local_key(key: str | bytes | bytearray) -> bytes:
     """Normalize a 16-byte Tuya local key from bytes or string."""
     if isinstance(key, (bytes, bytearray)):
@@ -67,7 +72,7 @@ def aes_ecb_encrypt(key: bytes, plain: bytes, *, pad: bool = True) -> bytes:
     data = pkcs7_pad(plain) if pad else plain
     if len(data) % AES_BLOCK_SIZE != 0:
         raise TuyaCryptoError(f"unpadded ECB input must be a multiple of 16 bytes, got {len(data)}")
-    enc = Cipher(_aes_algorithm(key), modes.ECB()).encryptor()
+    enc = _aes_ecb_cipher(key).encryptor()
     return enc.update(data) + enc.finalize()
 
 
@@ -77,7 +82,7 @@ def aes_ecb_decrypt(key: bytes, ciphertext: bytes, *, unpad: bool = True) -> byt
         raise TuyaCryptoError(f"AES key must be 16 bytes, got {len(key)}")
     if not ciphertext or len(ciphertext) % AES_BLOCK_SIZE != 0:
         raise TuyaCryptoError(f"invalid AES-ECB ciphertext length: {len(ciphertext)}")
-    dec = Cipher(_aes_algorithm(key), modes.ECB()).decryptor()
+    dec = _aes_ecb_cipher(key).decryptor()
     plain = dec.update(ciphertext) + dec.finalize()
     return pkcs7_unpad(plain) if unpad else plain
 
@@ -103,11 +108,11 @@ def aes_gcm_encrypt(
 
 def aes_gcm_decrypt(
     key: bytes,
-    ciphertext: bytes,
-    iv: bytes,
+    ciphertext: bytes | bytearray | memoryview,
+    iv: bytes | bytearray | memoryview,
     tag: bytes,
     *,
-    aad: bytes = b"",
+    aad: bytes | bytearray | memoryview = b"",
 ) -> bytes:
     """Decrypt *ciphertext* with AES-128-GCM and verify *tag* and *aad*."""
     if len(key) != AES_BLOCK_SIZE:
@@ -125,21 +130,24 @@ def aes_gcm_decrypt(
         raise TuyaCryptoError("AES-GCM authentication failed") from exc
 
 
-def hmac_sha256(key: bytes, data: bytes) -> bytes:
+def hmac_sha256(key: bytes, data: bytes | bytearray | memoryview) -> bytes:
     """Compute 32-byte HMAC-SHA256 digest."""
-    return hmac.new(key, data, hashlib.sha256).digest()
+    return hmac.digest(key, data, "sha256")
 
 
-def crc32_u32(data: bytes) -> int:
+def crc32_u32(data: bytes | bytearray | memoryview) -> int:
     """Compute unsigned 32-bit CRC-32 checksum."""
     return zlib.crc32(data) & 0xFFFFFFFF
 
 
 def xor_bytes(a: bytes, b: bytes) -> bytes:
     """XOR two equal-length byte sequences."""
-    if len(a) != len(b):
-        raise TuyaCryptoError(f"XOR length mismatch: {len(a)} != {len(b)}")
-    return bytes(x ^ y for x, y in zip(a, b, strict=True))
+    n = len(a)
+    if n != len(b):
+        raise TuyaCryptoError(f"XOR length mismatch: {n} != {len(b)}")
+    if n == 0:
+        return b""
+    return (int.from_bytes(a, "big") ^ int.from_bytes(b, "big")).to_bytes(n, "big")
 
 
 def derive_session_key(

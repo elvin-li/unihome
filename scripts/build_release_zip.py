@@ -28,16 +28,21 @@ CORE_PKG = ROOT / "unihome"
 CORE_REQUIREMENTS = ("cryptography>=41", "aiohttp>=3.9")
 _SKIP_DIRS = {"__pycache__", ".pytest_cache", "_lib"}
 _SKIP_SUFFIXES = {".pyc", ".pyo"}
-_SKIP_NAMES = {".DS_Store", "demo.html"}
+_SKIP_NAMES = {".DS_Store", "demo.html", "strings.json"}
 _SKIP_CORE_NAMES = {".DS_Store", "README.md"}
 _SKIP_CORE_TOP_DIRS = {"daemon"}
-_SKIP_CORE_RELS = {"cli/main.py", "cli/__main__.py"}
+_SKIP_CORE_RELS = {
+    "cli/main.py",
+    "cli/__main__.py",
+    "cli/migrate_cli.py",
+    "core/customizes/importer.py",
+}
 _GZ_CONVERT_JSON = frozenset({
     "_lib/unihome/core/customizes/data/miot_customizes.json",
     "_lib/unihome/core/customizes/data/miio2miot.json",
     "_lib/unihome/core/customizes/data/spec_patches.json",
 })
-_KEEP_DOC_PY = frozenset({"_lib/unihome/core/customizes/importer.py"})
+_KEEP_DOC_PY: frozenset[str] = frozenset()
 _FIXED_TIME = (2020, 1, 1, 0, 0, 0)  # same bytes for the same input
 _LEGAL_FILES: tuple[tuple[Path, str], ...] = (
     (ROOT / "LICENSE", "LICENSE"),
@@ -54,8 +59,8 @@ _REGEX_AFTER = frozenset("=(:,[!&|?{};~^+-*%<>")
 _REGEX_WORDS = frozenset({
     "return", "case", "throw", "in", "of", "typeof", "void", "delete", "new", "else", "do", "yield", "await",
 })
-_NO_SPACE_BEFORE = frozenset(".,;:)]}?&|+-*/%=<>!^~")
-_NO_SPACE_AFTER = frozenset(".,;:([{?&|+-*/%=<>!^~")
+_NO_SPACE_BEFORE = frozenset(".,;:([{)]}?&|+-*/%=<>!^~")
+_NO_SPACE_AFTER = frozenset(".,;:([{)]}?&|+-*/%=<>!^~")
 
 
 def _fix_calc_spaces(css: str) -> str:
@@ -91,6 +96,12 @@ def _minify_css(css: str) -> str:
 
 
 def _minify_html_static(chunk: str) -> str:
+    chunk = re.sub(
+        r"<style\b([^>]*)>(.*?)</style>",
+        lambda m: f"<style{m.group(1)}>{_minify_css(m.group(2))}</style>",
+        chunk,
+        flags=re.S | re.I,
+    )
     chunk = re.sub(r">\s+<", "><", chunk)
     return re.sub(r"\s*\n[ \t]*", " ", chunk)
 
@@ -132,7 +143,11 @@ def _minify_html_tpl(tok: str) -> str:
                 elif c == "}":
                     depth -= 1
                 i += 1
-            out.append(inner[expr_start:i])
+            if depth == 0:
+                minified = minify_js(inner[expr_start + 2 : i - 1]).rstrip("\n")
+                out.append(f"${{{minified}}}" if minified else inner[expr_start:i])
+            else:
+                out.append(inner[expr_start:i])
             seg_start = i
             continue
         i += 1
@@ -329,7 +344,7 @@ def minify_js(src: str) -> str:
             if is_css and "${" not in tok:
                 tok = "`" + _minify_css(tok[1:-1]) + "`"
             elif "\n" in tok and "<" in tok and not any(
-                tag in tok.lower() for tag in ("<pre", "<code", "<textarea")
+                tag in tok.lower() for tag in ("<pre", "<textarea")
             ):
                 tok = _minify_html_tpl(tok)
             out.append(tok)
@@ -376,7 +391,9 @@ def minify_js(src: str) -> str:
             j = i + 1
             while j < n and src[j] in " \t\r\n":
                 j += 1
-            if out and out[-1] != "\n" and not (last_sig in ("{", ";", ",") and out[-1] in ("{", ";", ",")):
+            last_tok = out[-1] if out else ""
+            skip_nl = last_sig in ("(", "[", "=", "?", ":", "&", "|", "!", ",", ";", "{") or last_tok.endswith("=>")
+            if out and out[-1] != "\n" and not skip_nl:
                 out.append("\n")
             i = j
             continue
@@ -493,82 +510,118 @@ def _strip_fn_annotations(
                             cuts.append((offs[tok.start[0] - 1] + tok.start[1], k_off, ""))
                             break
     if not has_annotations_ref:
-        def _walk_ann(stmts: list[ast.stmt], in_dc: bool = False) -> None:
+        def _walk_ann(stmts: list[ast.stmt], in_dc: bool = False, in_cls: bool = False) -> None:
             for stmt in stmts:
                 if isinstance(stmt, ast.ClassDef):
-                    _walk_ann(stmt.body, in_dc or id(stmt) in dc_classes)
+                    _walk_ann(stmt.body, in_dc or id(stmt) in dc_classes, True)
                 elif isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    _walk_ann(stmt.body, False)
-                elif isinstance(stmt, ast.AnnAssign) and not in_dc and stmt.value is not None:
-                    if (
-                        stmt.target.end_lineno is not None
-                        and stmt.target.end_col_offset is not None
+                    _walk_ann(stmt.body, False, False)
+                elif isinstance(stmt, ast.AnnAssign):
+                    if not in_dc and stmt.value is not None:
+                        if (
+                            stmt.target.end_lineno is not None
+                            and stmt.target.end_col_offset is not None
+                        ):
+                            s = _ast_col_char(lines, offs, stmt.target.end_lineno, stmt.target.end_col_offset)
+                            e = _ast_col_char(lines, offs, stmt.value.lineno, stmt.value.col_offset)
+                            if e > s:
+                                cuts.append((s, e, "="))
+                    elif (
+                        not in_dc
+                        and stmt.value is None
+                        and stmt.end_lineno is not None
+                        and stmt.end_col_offset is not None
                     ):
-                        s = _ast_col_char(lines, offs, stmt.target.end_lineno, stmt.target.end_col_offset)
-                        e = _ast_col_char(lines, offs, stmt.value.lineno, stmt.value.col_offset)
+                        s = _ast_col_char(lines, offs, stmt.lineno, stmt.col_offset)
+                        e = _ast_col_char(lines, offs, stmt.end_lineno, stmt.end_col_offset)
                         if e > s:
-                            cuts.append((s, e, "="))
+                            cuts.append((s, e, "pass" if len(stmts) == 1 else ""))
                 for child_list_name in ("body", "orelse", "finalbody"):
                     child = getattr(stmt, child_list_name, None)
                     if isinstance(child, list) and not isinstance(stmt, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
-                        _walk_ann(child, in_dc)
+                        _walk_ann(child, in_dc, in_cls)
+                if isinstance(stmt, ast.Try):
+                    for h in stmt.handlers:
+                        _walk_ann(h.body, in_dc, in_cls)
 
         if isinstance(tree, ast.Module):
             _walk_ann(tree.body)
     return cuts
 
 
-def _compact_py_tokens(src: str, expected_dump: str) -> str:
-    """Drop redundant intra-line spaces between Python tokens while verifying AST & warning equivalence."""
+def _compact_py_tokens(src: str, expected_dump: str, *, reindent: bool = False) -> str:
+    """Drop redundant whitespace and optionally 1-space indent Python while verifying AST & warning equivalence."""
+    lines = src.splitlines(keepends=True)
+    offs = [0]
+    for ln in lines:
+        offs.append(offs[-1] + len(ln))
     toks = list(tokenize.generate_tokens(io.StringIO(src).readline))
     out: list[str] = []
+    depth = 0
     fdepth = 0
     prev: tokenize.TokenInfo | None = None
+    at_sol = True
     for t in toks:
         tt = t.type
         if tt in (tokenize.ENCODING, tokenize.ENDMARKER):
             continue
-        if tt == _FSTRING_START:
-            if prev is not None and prev.end[0] == t.start[0] and t.start[1] > prev.end[1]:
-                ps, cs = prev.string, t.string
-                if (ps[-1].isalnum() or ps[-1] in "_\"'") and (cs[0].isalnum() or cs[0] in "_\"'"):
-                    out.append(" ")
-            fdepth += 1
-            out.append(t.string)
-            prev = t
+        if tt == tokenize.INDENT:
+            depth += 1
+            if not reindent:
+                prev = t
             continue
-        if fdepth > 0:
-            if prev is not None and prev.end != t.start and prev.end[0] == t.start[0]:
-                out.append(" " * (t.start[1] - prev.end[1]))
-            out.append(t.string)
-            if tt == _FSTRING_END:
-                fdepth -= 1
-            prev = t
+        if tt == tokenize.DEDENT:
+            depth = max(0, depth - 1)
+            if not reindent:
+                prev = t
             continue
         if tt in (tokenize.NEWLINE, tokenize.NL):
             out.append("\n")
+            at_sol = True
             prev = t
             continue
-        if tt in (tokenize.INDENT, tokenize.DEDENT):
-            prev = t
-            continue
-        if prev is None or prev.type in (tokenize.NEWLINE, tokenize.NL, tokenize.INDENT, tokenize.DEDENT):
-            out.append(" " * t.start[1])
-        elif prev.end[0] == t.start[0]:
-            ps, cs = prev.string, t.string
-            p_word = ps[-1].isalnum() or ps[-1] == "_"
-            c_word = cs[0].isalnum() or cs[0] == "_"
-            p_quote = ps[-1] in "\"'"
-            c_quote = cs[0] in "\"'"
-            if (
-                (p_word and (c_word or c_quote))
-                or (p_quote and (c_word or c_quote))
-                or (prev.type == tokenize.NUMBER and (c_word or cs.startswith(".")))
-                or (ps == "." and tt == tokenize.NUMBER)
-                or (ps[-1] in "+-" and cs[0] in "+-")
-            ):
-                out.append(" ")
-        out.append(t.string)
+        tok_txt = (
+            src[offs[t.start[0] - 1] + t.start[1] : offs[t.end[0] - 1] + t.end[1]]
+            if tt == _FSTRING_MIDDLE
+            else t.string
+        )
+        if at_sol:
+            if fdepth == 0:
+                out.append(" " * depth if reindent else " " * t.start[1])
+            at_sol = False
+        elif prev is not None and prev.type not in (
+            tokenize.NEWLINE,
+            tokenize.NL,
+            tokenize.INDENT,
+            tokenize.DEDENT,
+        ):
+            if fdepth > 0:
+                if prev.end[0] != t.start[0]:
+                    out.append(" \\\n" + " " * t.start[1])
+                elif t.start[1] > prev.end[1]:
+                    out.append(" " * (t.start[1] - prev.end[1]))
+            else:
+                ps, cs = prev.string, tok_txt
+                if prev.end[0] != t.start[0] or prev.end[1] < t.start[1]:
+                    p_word = ps[-1].isalnum() or ps[-1] == "_"
+                    c_word = bool(cs) and (cs[0].isalnum() or cs[0] == "_")
+                    p_quote = ps[-1] in "\"'"
+                    c_quote = bool(cs) and cs[0] in "\"'"
+                    if (
+                        (p_word and (c_word or c_quote))
+                        or (p_quote and (c_word or c_quote))
+                        or (prev.type == tokenize.NUMBER and (c_word or cs.startswith(".")))
+                        or (ps == "." and tt == tokenize.NUMBER)
+                        or (ps[-1] in "+-" and cs[:1] in "+-")
+                        or (ps == "=" and cs[:1] == "=")
+                        or (ps in ("!", "<", ">", "*", "/", "%", "&", "|", "^", "~") and cs[:1] == "=")
+                    ):
+                        out.append(" ")
+        if tt == _FSTRING_START:
+            fdepth += 1
+        elif tt == _FSTRING_END:
+            fdepth = max(0, fdepth - 1)
+        out.append(tok_txt)
         prev = t
     cand = "".join(out)
     if not cand.endswith("\n"):
@@ -598,18 +651,35 @@ def _apply_cuts(src: str, cuts: list[tuple[int, int, str]]) -> str:
 
 
 def _prune_unused_type_imports(src: str) -> str:
-    """Drop top-level ``typing`` / ``collections.abc`` / ``__future__`` imports left unused after stripping annotations."""
+    """Drop top-level ``typing`` / ``collections.abc`` / ``types`` / ``__future__`` imports left unused after stripping annotations."""
     try:
         tree = ast.parse(src)
     except SyntaxError:
         return src
+    exported: set[str] = set()
     for n in ast.walk(tree):
-        if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "__all__" for t in n.targets):
+        if (
+            isinstance(n, ast.Assign)
+            and any(isinstance(t, ast.Name) and t.id == "__all__" for t in n.targets)
+        ) or (
+            isinstance(n, ast.AnnAssign)
+            and isinstance(n.target, ast.Name)
+            and n.target.id == "__all__"
+        ):
+            val = n.value
+            if (
+                isinstance(val, (ast.List, ast.Tuple, ast.Set))
+                and all(isinstance(e, ast.Constant) and isinstance(e.value, str) for e in val.elts)
+            ):
+                exported.update(e.value for e in val.elts)  # type: ignore[misc]
+            else:
+                return src
+        elif isinstance(n, ast.AugAssign) and isinstance(n.target, ast.Name) and n.target.id == "__all__":
             return src
     loaded = {
         n.id for n in ast.walk(tree)
         if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)
-    }
+    } | exported
     has_any_ann = any(
         (isinstance(n, ast.arg) and n.annotation is not None)
         or (isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.returns is not None)
@@ -624,7 +694,7 @@ def _prune_unused_type_imports(src: str) -> str:
         if (
             isinstance(stmt, ast.ImportFrom)
             and stmt.level == 0
-            and stmt.module in ("typing", "collections.abc", "__future__")
+            and stmt.module in ("typing", "collections.abc", "types", "__future__")
             and stmt.end_lineno is not None
         ):
             if stmt.module == "__future__":
@@ -674,24 +744,20 @@ def strip_python(src: str, *, prune_imports: bool = True) -> str:
         offs.append(offs[-1] + len(ln))
 
     cuts: list[tuple[int, int, str]] = []
-    doc_nodes: set[tuple[int, int, int, int]] = set()
+    doc_nodes: dict[tuple[int, int, int, int], str] = {}
     stripped_tc_nodes: set[int] = set()
     for node in ast.walk(tree):
         if (
             isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
-            and len(node.body) > 1
+            and node.body
             and isinstance(node.body[0], ast.Expr)
         ):
             val = node.body[0].value
             if isinstance(val, ast.Constant) and isinstance(val.value, str):
                 sc = _ast_col_char(lines, offs, node.body[0].lineno, node.body[0].col_offset) - offs[node.body[0].lineno - 1]
                 ec = _ast_col_char(lines, offs, node.body[0].end_lineno, node.body[0].end_col_offset) - offs[node.body[0].end_lineno - 1]
-                doc_nodes.add((
-                    node.body[0].lineno,
-                    sc,
-                    node.body[0].end_lineno,
-                    ec,
-                ))
+                repl = "pass" if len(node.body) == 1 and not isinstance(node, ast.Module) else ""
+                doc_nodes[(node.body[0].lineno, sc, node.body[0].end_lineno, ec)] = repl
         if (
             has_future_annotations
             and isinstance(node, ast.If)
@@ -739,9 +805,9 @@ def strip_python(src: str, *, prune_imports: bool = True) -> str:
                 continue
             cuts.append((offs[tok.start[0] - 1] + tok.start[1], offs[tok.end[0] - 1] + tok.end[1], ""))
         elif tok.type == tokenize.STRING and (
-            tok.start[0], tok.start[1], tok.end[0], tok.end[1]
-        ) in doc_nodes:
-            cuts.append((offs[tok.start[0] - 1] + tok.start[1], offs[tok.end[0] - 1] + tok.end[1], ""))
+            doc_repl := doc_nodes.get((tok.start[0], tok.start[1], tok.end[0], tok.end[1]))
+        ) is not None:
+            cuts.append((offs[tok.start[0] - 1] + tok.start[1], offs[tok.end[0] - 1] + tok.end[1], doc_repl))
 
     ann_cuts = _strip_fn_annotations(tree, lines, offs, tokens) if has_future_annotations else []
     cleaned = _apply_cuts(src, cuts + ann_cuts) if ann_cuts else _apply_cuts(src, cuts)
@@ -827,10 +893,10 @@ def strip_python(src: str, *, prune_imports: bool = True) -> str:
         ) + "\n"
         try:
             if ast.dump(ast.parse(compact)) == res_dump:
-                return _compact_py_tokens(compact, res_dump)
+                return _compact_py_tokens(compact, res_dump, reindent=True)
         except SyntaxError:
             pass
-    return _compact_py_tokens(res, res_dump)
+    return _compact_py_tokens(res, res_dump, reindent=True)
 
 
 def manifest_version() -> str:
@@ -948,7 +1014,7 @@ def _transform_entry(
             return name, packed.encode("utf-8"), zipfile.ZIP_DEFLATED
         return name, minify_js(text).encode("utf-8"), zipfile.ZIP_DEFLATED
     if name.endswith(".py") and name not in _KEEP_DOC_PY:
-        return name, strip_python(data.decode("utf-8"), prune_imports=not name.endswith("__init__.py")).encode("utf-8"), zipfile.ZIP_DEFLATED
+        return name, strip_python(data.decode("utf-8"), prune_imports=True).encode("utf-8"), zipfile.ZIP_DEFLATED
     return name, data, zipfile.ZIP_DEFLATED
 
 

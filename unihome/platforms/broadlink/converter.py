@@ -128,93 +128,108 @@ _SWING_H_ALIASES: dict[str, P.HvacSwHoriz] = {
     "off": P.HvacSwHoriz.OFF,
 }
 
-SPEC_DOC_AC: dict[str, Any] = climate_spec_doc(
-    urn=URN_AC,
-    vendor_tag=_VENDOR_AC,
-    description="AUX / Broadlink Wi-Fi Air Conditioner",
-    modes=_AC_MODES,
-    fans=_AC_FANS,
-    temp_min=P.TEMP_MIN,
-    temp_max=P.TEMP_MAX,
-    temp_step=P.TEMP_STEP,
-    extra_ac_props=(
-        spec_prop(
-            4,
-            "preset",
-            "00000030",
-            "uint8",
-            RW,
-            _VENDOR_AC,
-            description="Preset",
-            **{"value-list": [{"value": v, "description": t} for v, t in _AC_PRESETS]},
+def _build_spec_doc_ac() -> dict[str, Any]:
+    return climate_spec_doc(
+        urn=URN_AC,
+        vendor_tag=_VENDOR_AC,
+        description="AUX / Broadlink Wi-Fi Air Conditioner",
+        modes=_AC_MODES,
+        fans=_AC_FANS,
+        temp_min=P.TEMP_MIN,
+        temp_max=P.TEMP_MAX,
+        temp_step=P.TEMP_STEP,
+        extra_ac_props=(
+            spec_prop(
+                4,
+                "preset",
+                "00000030",
+                "uint8",
+                RW,
+                _VENDOR_AC,
+                description="Preset",
+                **{"value-list": [{"value": v, "description": t} for v, t in _AC_PRESETS]},
+            ),
+            spec_prop(5, "sleep", "00000031", "bool", RW, _VENDOR_AC, description="Sleep Mode"),
+            spec_prop(6, "health", "00000032", "bool", RW, _VENDOR_AC, description="Health Mode"),
+            spec_prop(7, "clean", "00000033", "bool", RW, _VENDOR_AC, description="Self Clean"),
+            spec_prop(8, "screen-on", "00000034", "bool", RW, _VENDOR_AC, description="Display"),
         ),
-        spec_prop(5, "sleep", "00000031", "bool", RW, _VENDOR_AC, description="Sleep Mode"),
-        spec_prop(6, "health", "00000032", "bool", RW, _VENDOR_AC, description="Health Mode"),
-        spec_prop(7, "clean", "00000033", "bool", RW, _VENDOR_AC, description="Self Clean"),
-        spec_prop(8, "screen-on", "00000034", "bool", RW, _VENDOR_AC, description="Display"),
-    ),
-    extra_fan_props=(
-        spec_prop(
-            2,
-            "vertical-swing",
-            "00000018",
-            "uint8",
-            RW,
-            _VENDOR_AC,
-            description="Vertical Swing",
-            **{"value-list": [{"value": v, "description": t} for v, t in _AC_SWING_V]},
+        extra_fan_props=(
+            spec_prop(
+                2,
+                "vertical-swing",
+                "00000018",
+                "uint8",
+                RW,
+                _VENDOR_AC,
+                description="Vertical Swing",
+                **{"value-list": [{"value": v, "description": t} for v, t in _AC_SWING_V]},
+            ),
+            spec_prop(
+                3,
+                "horizontal-swing",
+                "00000019",
+                "uint8",
+                RW,
+                _VENDOR_AC,
+                description="Horizontal Swing",
+                **{"value-list": [{"value": v, "description": t} for v, t in _AC_SWING_H]},
+            ),
         ),
-        spec_prop(
-            3,
-            "horizontal-swing",
-            "00000019",
-            "uint8",
-            RW,
-            _VENDOR_AC,
-            description="Horizontal Swing",
-            **{"value-list": [{"value": v, "description": t} for v, t in _AC_SWING_H]},
-        ),
-    ),
-)
+    )
 
-SPEC_DOC_PLUG: dict[str, Any] = {
-    "type": URN_PLUG,
-    "description": "Broadlink Smart Plug",
-    "services": [
-        {
-            "iid": 1,
-            "type": f"urn:miot-spec-v2:service:device-information:00007801:{_VENDOR_PLUG}:1",
-            "description": "Device Information",
-            "properties": [],
-        },
-        {
-            "iid": 2,
-            "type": f"urn:miot-spec-v2:service:outlet:0000780A:{_VENDOR_PLUG}:1",
-            "description": "Outlet",
-            "properties": [
-                spec_prop(1, "on", "00000006", "bool", RW, _VENDOR_PLUG, description="Switch Status"),
-            ],
-        },
-        {
-            "iid": 3,
-            "type": f"urn:miot-spec-v2:service:power-consumption:0000780E:{_VENDOR_PLUG}:1",
-            "description": "Power Consumption",
-            "properties": [
-                spec_prop(
-                    1,
-                    "electric-power",
-                    "00000004",
-                    "float",
-                    RO,
-                    _VENDOR_PLUG,
-                    description="Power",
-                    unit="watt",
-                    **{"value-range": [0, 10000, 0.01]},
-                ),
-            ],
-        },
-    ],
-}
+
+def _build_spec_doc_plug() -> dict[str, Any]:
+    return {
+        "type": URN_PLUG,
+        "description": "Broadlink Smart Plug",
+        "services": [
+            {
+                "iid": 1,
+                "type": f"urn:miot-spec-v2:service:device-information:00007801:{_VENDOR_PLUG}:1",
+                "description": "Device Information",
+                "properties": [],
+            },
+            {
+                "iid": 2,
+                "type": f"urn:miot-spec-v2:service:outlet:0000780A:{_VENDOR_PLUG}:1",
+                "description": "Outlet",
+                "properties": [
+                    spec_prop(1, "on", "00000006", "bool", RW, _VENDOR_PLUG, description="Switch Status"),
+                ],
+            },
+            {
+                "iid": 3,
+                "type": f"urn:miot-spec-v2:service:power-consumption:0000780E:{_VENDOR_PLUG}:1",
+                "description": "Power Consumption",
+                "properties": [
+                    spec_prop(
+                        1,
+                        "electric-power",
+                        "00000004",
+                        "float",
+                        RO,
+                        _VENDOR_PLUG,
+                        description="Power",
+                        unit="watt",
+                        **{"value-range": [0, 10000, 0.01]},
+                    ),
+                ],
+            },
+        ],
+    }
+
+
+def __getattr__(name: str) -> Any:
+    if name == "SPEC_DOC_AC":
+        val = _build_spec_doc_ac()
+        globals()["SPEC_DOC_AC"] = val
+        return val
+    if name == "SPEC_DOC_PLUG":
+        val = _build_spec_doc_plug()
+        globals()["SPEC_DOC_PLUG"] = val
+        return val
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def make_did(identifier: str | bytes | bytearray) -> str:
@@ -519,3 +534,7 @@ class BroadlinkPlugConverter(_BaseBroadlinkConverter):
 
     def encode_action(self, call: ActionCall, *, device: DeviceInfo | None = None) -> Any:
         raise ValueError("Broadlink smart plugs have no actions")
+
+
+CONVERTER_AC = BroadlinkAcConverter()
+CONVERTER_PLUG = BroadlinkPlugConverter()

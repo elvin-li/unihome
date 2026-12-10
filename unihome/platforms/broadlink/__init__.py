@@ -6,7 +6,12 @@ from typing import Any
 
 from unihome.core.bus import EventBus
 from unihome.core.types import TransportKind
-from unihome.platforms._lan_common import extract_spec_loader, normalize_lan_platform_options
+from unihome.platforms._lan_common import (
+    extract_spec_loader,
+    make_platform_getattr,
+    normalize_lan_device_entry,
+    normalize_lan_platform_options,
+)
 from unihome.platforms.base import (
     DeviceCatalog,
     DeviceModel,
@@ -61,6 +66,8 @@ __all__ = [
     "probe_broadlink_lan",
 ]
 
+_DEFAULT_PORT = 80
+
 _PASSTHROUGH_KEYS = (
     "mac",
     "name",
@@ -84,6 +91,8 @@ def _parse_devtype(raw: Any, default: int = 0x4E2A) -> int:
 class BroadlinkUdpDiscovery:
     """Active UDP port 80 discovery for Broadlink / AUX LAN devices."""
 
+    __slots__ = ()
+
     name = "udp"
     active = True
 
@@ -91,6 +100,8 @@ class BroadlinkUdpDiscovery:
         from .client import async_discover_broadlink
         from .converter import make_did
 
+        if not ctx.allow_active:
+            return []
         hosts = [str(h.get("host") or "").strip() for h in ctx.hosts if h.get("host")]
         found = await async_discover_broadlink(hosts=hosts, timeout=ctx.timeout)
         return [
@@ -117,20 +128,17 @@ class BroadlinkUdpDiscovery:
 class BroadlinkPlatform(Platform):
     """UniHome platform plugin for AUX / Broadlink LAN devices."""
 
+    __slots__ = ("_ac_converter", "_catalog", "_discovery", "_plug_converter", "_specs")
+
     name = "broadlink"
     title = "AUX / Broadlink"
     version = "1"
 
     def __init__(self) -> None:
-        from .converter import (
-            MODEL_AC,
-            MODEL_PLUG,
-            BroadlinkAcConverter,
-            BroadlinkPlugConverter,
-        )
+        from .converter import CONVERTER_AC, CONVERTER_PLUG, MODEL_AC, MODEL_PLUG
 
-        self._ac_converter = BroadlinkAcConverter()
-        self._plug_converter = BroadlinkPlugConverter()
+        self._ac_converter = CONVERTER_AC
+        self._plug_converter = CONVERTER_PLUG
         self._specs = (
             TransportSpec(
                 "lan",
@@ -210,22 +218,13 @@ class BroadlinkPlatform(Platform):
 
 
 def _normalize_device_entry(raw: Mapping[str, Any]) -> dict[str, Any] | None:
-    from . import protocol as P
-
-    if raw.get("enabled") is False:
-        return None
-    host = str(raw.get("host") or "").strip()
-    if not host:
-        return None
-    entry: dict[str, Any] = {
-        "host": host,
-        "port": int(raw.get("port") or P.BROADLINK_PORT),
-    }
-    if raw.get("devtype") not in (None, ""):
+    entry = normalize_lan_device_entry(
+        raw,
+        default_port=_DEFAULT_PORT,
+        passthrough_keys=_PASSTHROUGH_KEYS,
+    )
+    if entry is not None and raw.get("devtype") not in (None, ""):
         entry["devtype"] = _parse_devtype(raw.get("devtype"))
-    for key in _PASSTHROUGH_KEYS:
-        if key in raw and raw[key] not in (None, ""):
-            entry[key] = raw[key]
     return entry
 
 
@@ -234,28 +233,11 @@ def entry_platform_options(options: Mapping[str, Any]) -> dict[str, Any] | None:
     return normalize_lan_platform_options(options, "broadlink", _normalize_device_entry)
 
 
-def __getattr__(name: str) -> Any:
-    if name == "platform":
-        val = BroadlinkPlatform()
-        globals()["platform"] = val
-        return val
-    target = _EXPORTS.get(name)
-    if target is None:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    sub = target[0]
-    if sub == ".client":
-        from . import client as mod
-    elif sub == ".converter":
-        from . import converter as mod
-    elif sub == ".protocol":
-        from . import protocol as mod
-    elif sub == ".transport":
-        from . import transport as mod
-    else:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    val = getattr(mod, target[1])
-    globals()[name] = val
-    return val
+def _platform_cls() -> type[Platform]:
+    return BroadlinkPlatform
+
+
+__getattr__ = make_platform_getattr(__name__, globals(), _EXPORTS, _platform_cls)
 
 
 def __dir__() -> list[str]:

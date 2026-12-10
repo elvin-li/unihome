@@ -236,10 +236,21 @@ def _pem_cert_blocks(data: bytes | str) -> list[bytes]:
     return out
 
 
+def _shm_dir() -> str | None:
+    """Return '/dev/shm' when available as a writable/executable RAM tmpfs, else None."""
+    return "/dev/shm" if os.path.isdir("/dev/shm") and os.access("/dev/shm", os.W_OK | os.X_OK) else None
+
+
 def load_cert_chain_pem(ctx: ssl.SSLContext, cert_pem: bytes | str, key_pem: bytes | str, *, prefix: str) -> None:
     """``ctx.load_cert_chain`` from PEM bytes: written to a private temp dir (0700, files 0600)
     that is removed again whatever happens (ssl only loads a chain from files)."""
-    tmp = tempfile.mkdtemp(prefix=prefix)
+    shm = _shm_dir()
+    try:
+        tmp = tempfile.mkdtemp(prefix=prefix, dir=shm)
+    except OSError:
+        if shm is None:
+            raise
+        tmp = tempfile.mkdtemp(prefix=prefix)
     try:
         os.chmod(tmp, 0o700)
         cpath, kpath = os.path.join(tmp, "c.pem"), os.path.join(tmp, "k.pem")
@@ -293,10 +304,11 @@ def _is_usable_ca_block(block: bytes, *, der: bytes | None = None) -> bool:
     return _openssl_accepts_ca(block)
 
 
-def _classify_cert_blocks(pem: bytes | str) -> tuple[list[bytes], list[bytes]]:
-    """Partition valid PEM certificate blocks into (ca_blocks, leaf_blocks)."""
+def _classify_cert_blocks(pem: bytes | str) -> tuple[list[bytes], list[bytes], list[bytes]]:
+    """Partition valid PEM certificate blocks into ``(ca_blocks, leaf_blocks, leaf_ders)``."""
     ca_blocks: list[bytes] = []
     leaf_blocks: list[bytes] = []
+    leaf_ders: list[bytes] = []
     for block in _pem_cert_blocks(pem):
         try:
             der = ssl.PEM_cert_to_DER_cert(block.decode("ascii"))
@@ -306,12 +318,13 @@ def _classify_cert_blocks(pem: bytes | str) -> tuple[list[bytes], list[bytes]]:
             ca_blocks.append(block)
         else:
             leaf_blocks.append(block)
-    return ca_blocks, leaf_blocks
+            leaf_ders.append(der)
+    return ca_blocks, leaf_blocks, leaf_ders
 
 
 def is_ca_cert(pem: bytes | str) -> bool:
     """Return True when *pem* contains a usable CA certificate."""
-    ca_blocks, _ = _classify_cert_blocks(pem)
+    ca_blocks, _, _ = _classify_cert_blocks(pem)
     return bool(ca_blocks)
 
 
@@ -329,9 +342,9 @@ def cert_der_sha256_all(pem: bytes | str) -> tuple[str, ...]:
 
 def cert_pins_for_bundle(bundle: CertBundle) -> frozenset[str]:
     """Return all acceptable leaf SHA-256 pins when *bundle.ca_pem* uses leaf pinning."""
-    ca_blocks, leaf_blocks = _classify_cert_blocks(bundle.ca_pem)
-    if leaf_blocks:
-        return frozenset(cert_der_sha256_all(b"".join(leaf_blocks)))
+    ca_blocks, _leaf_blocks, leaf_ders = _classify_cert_blocks(bundle.ca_pem)
+    if leaf_ders:
+        return frozenset(hashlib.sha256(der).hexdigest() for der in leaf_ders)
     if not ca_blocks:
         return frozenset(cert_der_sha256_all(bundle.ca_pem))
     return frozenset()
@@ -360,15 +373,14 @@ def build_ssl_context_with_pin(bundle: CertBundle) -> tuple[ssl.SSLContext, str 
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     ctx.check_hostname = False
     pin_sha256: str | None = None
-    ca_blocks, leaf_blocks = _classify_cert_blocks(bundle.ca_pem)
+    ca_blocks, leaf_blocks, leaf_ders = _classify_cert_blocks(bundle.ca_pem)
     if ca_blocks and not leaf_blocks:
         ctx.verify_mode = ssl.CERT_REQUIRED
         ctx.verify_flags |= getattr(ssl, "VERIFY_X509_PARTIAL_CHAIN", 0)
         cadata = b"".join(ca_blocks).decode("ascii")
         ctx.load_verify_locations(cadata=cadata)
     else:
-        target = leaf_blocks[0] if leaf_blocks else bundle.ca_pem
-        pin_sha256 = cert_der_sha256(target)
+        pin_sha256 = hashlib.sha256(leaf_ders[0]).hexdigest() if leaf_ders else cert_der_sha256(bundle.ca_pem)
         ctx.verify_mode = ssl.CERT_NONE
     load_cert_chain_pem(ctx, bundle.cert_pem, bundle.key_pem, prefix="unihome-mips-")
     return ctx, pin_sha256
