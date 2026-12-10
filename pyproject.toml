@@ -1,7 +1,7 @@
 [project]
 name = "unihome"
 version = "0.3.0"
-description = "Local-first multi-ecosystem smart home control: Xiaomi/MIoT, Gree, Midea, Daikin, AUX/Broadlink, Tuya, Aqara, Haier, ZhongHong VRF, Home Connect, TP-Link, Shelly, Yeelight, WiZ, and Philips Hue"
+description = "Local-first multi-ecosystem smart home control: Xiaomi/MIoT, Gree, Midea, Daikin, AUX/Broadlink, Tuya, Aqara, Haier, ZhongHong VRF, Home Connect, TP-Link, Shelly, Yeelight, WiZ, Philips Hue, and lossless WebRTC video"
 requires-python = ">=3.11"
 license = { file = "LICENSE" }
 dependencies = ["cryptography>=41", "aiohttp>=3.9"]
