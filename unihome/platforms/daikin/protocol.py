@@ -22,10 +22,27 @@ PATH_REGISTER_TERMINAL = "/common/register_terminal"
 
 # Daikin firmware rejects partial /aircon/set_control_info queries; every write must carry all six keys.
 CONTROL_FIELDS: tuple[str, ...] = ("pow", "mode", "stemp", "shum", "f_rate", "f_dir")
+_CONTROL_FIELD_SET = frozenset(CONTROL_FIELDS)
 
 MIN_ONECTA_LOCAL_API_VERSION = (2, 8)
 
 _NUMERIC_SENTINELS = frozenset({"", "-", "--", "M", "AUTO"})
+_DEFAULT_AIRBASE_STATE: dict[str, str] = {
+    "pow": "0",
+    "mode": "3",
+    "stemp": "24",
+    "shum": "0",
+    "f_rate": "0",
+    "f_dir": "0",
+}
+_DEFAULT_BRP069_STATE: dict[str, str] = {
+    "pow": "0",
+    "mode": "0",
+    "stemp": "24.0",
+    "shum": "0",
+    "f_rate": "A",
+    "f_dir": "0",
+}
 
 
 class DaikinProtocolError(ValueError):
@@ -126,23 +143,7 @@ def is_onecta_unsupported(basic_info: Mapping[str, str]) -> bool:
 
 def default_control_state(variant: str = VARIANT_BRP069) -> dict[str, str]:
     """Return baseline ``set_control_info`` sibling defaults for *variant*."""
-    if variant == VARIANT_AIRBASE:
-        return {
-            "pow": "0",
-            "mode": "3",
-            "stemp": "24",
-            "shum": "0",
-            "f_rate": "0",
-            "f_dir": "0",
-        }
-    return {
-        "pow": "0",
-        "mode": "0",
-        "stemp": "24.0",
-        "shum": "0",
-        "f_rate": "A",
-        "f_dir": "0",
-    }
+    return dict(_DEFAULT_AIRBASE_STATE if variant == VARIANT_AIRBASE else _DEFAULT_BRP069_STATE)
 
 
 def _needs_numeric_stemp(mode_wire: str, variant: str) -> bool:
@@ -158,19 +159,19 @@ def build_set_control_params(
     variant: str = VARIANT_BRP069,
 ) -> dict[str, str]:
     """Merge *updates* over *last_state* preserving all six required sibling fields."""
-    defaults = default_control_state(variant)
+    defaults = _DEFAULT_AIRBASE_STATE if variant == VARIANT_AIRBASE else _DEFAULT_BRP069_STATE
     merged: dict[str, str] = {}
     state = last_state or {}
     for field in CONTROL_FIELDS:
+        upd = updates.get(field)
+        if upd is not None:
+            merged[field] = str(upd)
+            continue
         raw = state.get(field)
         if raw is not None and str(raw) != "":
             merged[field] = str(raw)
         else:
             merged[field] = defaults[field]
-
-    for field in CONTROL_FIELDS:
-        if field in updates and updates[field] is not None:
-            merged[field] = str(updates[field])
 
     if (
         "stemp" not in updates
@@ -179,14 +180,14 @@ def build_set_control_params(
     ):
         fallback = state.get("b_stemp") or state.get("dt1") or defaults["stemp"]
         merged["stemp"] = defaults["stemp"] if fallback in _NUMERIC_SENTINELS else str(fallback)
-    return {field: merged[field] for field in CONTROL_FIELDS}
+    return merged
 
 
 def encode_set_control_path(params: Mapping[str, str], *, variant: str = VARIANT_BRP069) -> str:
     """Build the full ``set_control_info`` request path and query string."""
     ordered = [(field, str(params[field])) for field in CONTROL_FIELDS if field in params]
     for k, v in params.items():
-        if k not in CONTROL_FIELDS:
+        if k not in _CONTROL_FIELD_SET:
             ordered.append((k, str(v)))
     return f"{endpoint_paths(variant).set_control_info}?{urlencode(ordered)}"
 

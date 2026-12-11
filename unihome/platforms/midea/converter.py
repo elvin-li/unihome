@@ -263,23 +263,7 @@ def cc_state_to_props(state: P.CCState) -> dict[tuple[int, int], Any]:
     }
 
 
-def _merged_ac_kwargs(
-    base: Mapping[tuple[int, int], Any],
-    updates: Mapping[tuple[int, int], Any],
-) -> dict[str, Any]:
-    merged = {**base, **updates}
-    return {
-        "power_on": _to_bool(merged.get(ON, False)),
-        "mode": int(merged.get(MODE) or P.ACMode.COOL),
-        "target_temperature": float(merged.get(TARGET_TEMP) or 25.0),
-        "fan_speed": int(merged.get(FAN_LEVEL) or P.ACFanSpeed.AUTO),
-        "swing_vertical": _to_bool(merged.get(SWING_V, False)),
-        "swing_horizontal": _to_bool(merged.get(SWING_H, False)),
-        "eco": _to_bool(merged.get(ECO, False)),
-        "turbo": _to_bool(merged.get(TURBO, False)),
-        "sleep": _to_bool(merged.get(SLEEP, False)),
-        "aux_heat": _to_bool(merged.get(AUX_HEAT, False)),
-    }
+_EMPTY_MAP: Mapping[tuple[int, int], Any] = {}
 
 
 def encode_ac_set(
@@ -288,9 +272,27 @@ def encode_ac_set(
     current: Mapping[tuple[int, int], Any] | P.ACState | None = None,
 ) -> bytes:
     """Encode property updates into an 0xAC 0x40 UART control frame."""
-    base = ac_state_to_props(current) if isinstance(current, P.ACState) else dict(current or {})
-    kwargs = _merged_ac_kwargs(base, updates)
-    return P.build_ac_set(**kwargs)
+    base: Mapping[tuple[int, int], Any] = (
+        ac_state_to_props(current) if isinstance(current, P.ACState) else (current or _EMPTY_MAP)
+    )
+
+    def _val(prop: tuple[int, int], default: Any = False) -> Any:
+        if prop in updates:
+            return updates[prop]
+        return base.get(prop, default)
+
+    return P.build_ac_set(
+        power_on=_to_bool(_val(ON, False)),
+        mode=int(_val(MODE) or P.ACMode.COOL),
+        target_temperature=float(_val(TARGET_TEMP) or 25.0),
+        fan_speed=int(_val(FAN_LEVEL) or P.ACFanSpeed.AUTO),
+        swing_vertical=_to_bool(_val(SWING_V, False)),
+        swing_horizontal=_to_bool(_val(SWING_H, False)),
+        eco=_to_bool(_val(ECO, False)),
+        turbo=_to_bool(_val(TURBO, False)),
+        sleep=_to_bool(_val(SLEEP, False)),
+        aux_heat=_to_bool(_val(AUX_HEAT, False)),
+    )
 
 
 def encode_cc_set(
@@ -301,10 +303,10 @@ def encode_cc_set(
 ) -> bytes:
     """Encode property updates into either an 0xFE TLV frame or legacy 0xC3 frame."""
     if isinstance(current, P.CCState):
-        base = cc_state_to_props(current)
+        base: Mapping[tuple[int, int], Any] = cc_state_to_props(current)
         is_fe = current.is_fe_format or is_fe
     else:
-        base = dict(current or {})
+        base = current or _EMPTY_MAP
 
     if is_fe:
         controls: list[tuple[P.CCControlId, int]] = []
@@ -329,16 +331,20 @@ def encode_cc_set(
             raise ValueError("No writable 0xFE CC properties in update")
         return P.build_cc_fe_set(controls)
 
-    merged = {**base, **updates}
-    fan_lvl = int(merged.get(FAN_LEVEL) or 8)
+    def _val(prop: tuple[int, int], default: Any = False) -> Any:
+        if prop in updates:
+            return updates[prop]
+        return base.get(prop, default)
+
+    fan_lvl = int(_val(FAN_LEVEL) or 8)
     return P.build_cc_legacy_set(
-        power=_to_bool(merged.get(ON, False)),
-        mode=int(merged.get(MODE) or P.CCMode.COOL),
+        power=_to_bool(_val(ON, False)),
+        mode=int(_val(MODE) or P.CCMode.COOL),
         fan_speed=P.cc_fan_level_to_legacy(fan_lvl),
-        target_temperature=float(merged.get(TARGET_TEMP) or 26.0),
-        eco=_to_bool(merged.get(ECO, False)),
-        sleep=_to_bool(merged.get(SLEEP, False)),
-        swing=_to_bool(merged.get(SWING_V, False)),
+        target_temperature=float(_val(TARGET_TEMP) or 26.0),
+        eco=_to_bool(_val(ECO, False)),
+        sleep=_to_bool(_val(SLEEP, False)),
+        swing=_to_bool(_val(SWING_V, False)),
     )
 
 

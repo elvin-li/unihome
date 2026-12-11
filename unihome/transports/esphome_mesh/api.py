@@ -386,13 +386,11 @@ class NoiseNNpsk0Handshake:
 # ---- GATT & device info schemas --------------------------------------------
 
 def _decode_esphome_uuid(parts: list[int], short_uuid: int) -> str:
-    if short_uuid:
-        return f"{short_uuid:08x}-0000-1000-8000-00805f9b34fb"
+    if short_uuid or len(parts) == 1:
+        return f"{(short_uuid or parts[0]):08x}-0000-1000-8000-00805f9b34fb"
     if len(parts) == 2:
         h = f"{parts[0]:016x}{parts[1]:016x}"
         return f"{h[0:8]}-{h[8:12]}-{h[12:16]}-{h[16:20]}-{h[20:32]}"
-    if len(parts) == 1:
-        return f"{parts[0]:08x}-0000-1000-8000-00805f9b34fb"
     return ""
 
 
@@ -531,6 +529,9 @@ def _spawn_bg_task(tasks: set[asyncio.Task[Any]], coro: Any, *, name: str = "") 
 def _to_i32(val: int) -> int:
     v = val & 0xFFFFFFFF
     return v - 0x100000000 if v >= 0x80000000 else v
+
+
+_BLE_SUB_RAW_PAYLOAD = pb_field_varint(1, BLE_ADV_FLAG_RAW)
 
 
 class EspHomeApiError(Exception):
@@ -1008,7 +1009,7 @@ class EspHomeProxyClient:
                     )
                 try:
                     await self._write_and_drain(
-                        [(MSG_BLE_SUB_ADV_REQ, pb_field_varint(1, BLE_ADV_FLAG_RAW))],
+                        [(MSG_BLE_SUB_ADV_REQ, _BLE_SUB_RAW_PAYLOAD)],
                         timeout=5.0,
                     )
                 except EspHomeApiError as exc:
@@ -1020,30 +1021,25 @@ class EspHomeProxyClient:
         except asyncio.CancelledError:
             return
 
-    async def subscribe_ble_adv(self) -> None:
-        """Subscribe to raw BLE advertisements (`flags=1`) and arm stale-slot watchdog when supported."""
+    async def _subscribe_ble_packets(self, packets: list[tuple[int, bytes]]) -> None:
         self._cancel_subscription_watchdog()
         self.subscription_confirmed = False
         self.subscription_conflict = False
-        await self._write_and_drain(
-            [(MSG_BLE_SUB_ADV_REQ, pb_field_varint(1, BLE_ADV_FLAG_RAW))],
-            timeout=10.0,
-        )
+        await self._write_and_drain(packets, timeout=10.0)
         self._arm_subscription_watchdog()
+
+    async def subscribe_ble_adv(self) -> None:
+        """Subscribe to raw BLE advertisements (`flags=1`) and arm stale-slot watchdog when supported."""
+        await self._subscribe_ble_packets([(MSG_BLE_SUB_ADV_REQ, _BLE_SUB_RAW_PAYLOAD)])
 
     async def subscribe_bluetooth(self) -> None:
         """Subscribe to raw BLE advertisements (``flags=1``) and connection slot counts."""
-        self._cancel_subscription_watchdog()
-        self.subscription_confirmed = False
-        self.subscription_conflict = False
-        await self._write_and_drain(
+        await self._subscribe_ble_packets(
             [
                 (MSG_BLE_CONN_FREE_SUB_REQ, b""),
-                (MSG_BLE_SUB_ADV_REQ, pb_field_varint(1, BLE_ADV_FLAG_RAW)),
-            ],
-            timeout=10.0,
+                (MSG_BLE_SUB_ADV_REQ, _BLE_SUB_RAW_PAYLOAD),
+            ]
         )
-        self._arm_subscription_watchdog()
 
     async def ble_connect(
         self,
@@ -1159,9 +1155,9 @@ class EspHomeProxyClient:
         if svc is None or not self._connected:
             return False
         if isinstance(net_pdu, (bytes, bytearray)):
-            pdu_list: Sequence[bytes] = (bytes(net_pdu),)
+            pdu_list: Sequence[bytes] = (net_pdu if type(net_pdu) is bytes else bytes(net_pdu),)
         else:
-            pdu_list = [bytes(p) for p in net_pdu]
+            pdu_list = [p if type(p) is bytes else bytes(p) for p in net_pdu]
         if not pdu_list:
             return False
         svc_hdr = pb_field_fixed32(1, svc.key, force=True)
@@ -1180,22 +1176,23 @@ class EspHomeProxyClient:
         if svc.name == "send_mesh_pdu" and data:
             pdus = data.get("net_pdus")
             if isinstance(pdus, Sequence) and not isinstance(pdus, (bytes, bytearray, str)):
-                return await self.send_adv_mesh_pdu([bytes(p) for p in pdus])
+                return await self.send_adv_mesh_pdu(pdus)
             pdu = data.get("net_pdu")
             if isinstance(pdu, (bytes, bytearray)):
-                return await self.send_adv_mesh_pdu(bytes(pdu))
+                return await self.send_adv_mesh_pdu(pdu)
             pdu_hex = str(data.get("pdu_hex") or "")
             if pdu_hex:
                 return await self.send_adv_mesh_pdu(bytes.fromhex(pdu_hex))
-        args_pb = b""
-        for val in (data or {}).values():
-            if isinstance(val, bool):
-                args_pb += pb_field_bytes(2, pb_field_varint(2, 1 if val else 0, force=True))
-            elif isinstance(val, int):
-                args_pb += pb_field_bytes(2, pb_field_varint(3, val, force=True))
-            elif isinstance(val, str):
-                args_pb += pb_field_bytes(2, pb_field_str(4, val, force=True))
-        req_pb = pb_field_fixed32(1, svc.key, force=True) + args_pb
+        parts: list[bytes] = [pb_field_fixed32(1, svc.key, force=True)]
+        if data:
+            for val in data.values():
+                if isinstance(val, bool):
+                    parts.append(pb_field_bytes(2, pb_field_varint(2, 1 if val else 0, force=True)))
+                elif isinstance(val, int):
+                    parts.append(pb_field_bytes(2, pb_field_varint(3, val, force=True)))
+                elif isinstance(val, str):
+                    parts.append(pb_field_bytes(2, pb_field_str(4, val, force=True)))
+        req_pb = parts[0] if len(parts) == 1 else b"".join(parts)
         await self._write_and_drain([(MSG_EXECUTE_SERVICE_REQ, req_pb)], timeout=5.0)
         return True
 
@@ -1480,9 +1477,10 @@ class EspHomeProxyClient:
                 elif fnum == 2 and wtype == 0:
                     self.connections_limit = int(val)  # type: ignore[arg-type]
             self.connections_reported = True
-            for cb in list(self._conn_free_listeners):
-                with contextlib.suppress(Exception):
-                    cb(self.connections_free, self.connections_limit)
+            if self._conn_free_listeners:
+                for cb in tuple(self._conn_free_listeners):
+                    with contextlib.suppress(Exception):
+                        cb(self.connections_free, self.connections_limit)
             return
         if msg_type == MSG_BLE_DEVICE_CONN_RESP:
             addr, conn, mtu, err = 0, False, 23, 0
@@ -1574,6 +1572,8 @@ class EspHomeProxyClient:
         if svc_entry is not None and not svc_entry[1].done():
             svc_entry[1].set_exception(exc)
         for mapping in (self._pending_write, self._pending_notify):
+            if not mapping:
+                continue
             for key in [k for k in mapping if k[0] == addr]:
                 fut = mapping.pop(key, None)
                 if fut is not None and not fut.done():
@@ -1581,14 +1581,17 @@ class EspHomeProxyClient:
 
     def _fail_pending(self, exc: Exception) -> None:
         for d in (self._pending_one, self._pending_conn, self._pending_write, self._pending_notify):
+            if not d:
+                continue
             for fut in list(d.values()):
                 if not fut.done():
                     fut.set_exception(exc)
             d.clear()
-        for _svcs, fut in list(self._pending_services.values()):
-            if not fut.done():
-                fut.set_exception(exc)
-        self._pending_services.clear()
+        if self._pending_services:
+            for _svcs, fut in list(self._pending_services.values()):
+                if not fut.done():
+                    fut.set_exception(exc)
+            self._pending_services.clear()
         if self._pending_list_services is not None and not self._pending_list_services.done():
             self._pending_list_services.set_exception(exc)
 

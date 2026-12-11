@@ -424,7 +424,7 @@ def _post(spec: DeviceSpec, plan: _Plan, ents: list[EntityDesc]) -> list[EntityD
                         ent.options["humidity_range"] = rng
     if plan.repoints:
         moved = {ref for _, _, ref in plan.repoints}
-        ents = [e for e in ents if e.primary or not (_entity_refs(e) & moved)]
+        ents = [e for e in ents if e.primary or _entity_refs(e).isdisjoint(moved)]
     for platform, role in plan.drop_roles:
         for ent in ents:
             if ent.primary and ent.platform is platform:
@@ -444,7 +444,8 @@ def _post(spec: DeviceSpec, plan: _Plan, ents: list[EntityDesc]) -> list[EntityD
 
     # categories, descriptions, and enabling curated/forced vendor properties
     disabled_keys = set(plan.core.get("disabled") or ())
-    refs_list = [_entity_refs(ent) for ent in ents]
+    need_refs = bool(plan.categories or plan.descs or plan.curated or plan.entity_opts)
+    refs_list = [_entity_refs(ent) for ent in ents] if need_refs else [set() for _ in ents]
     for ent, refs in zip(ents, refs_list, strict=True):
         if plan.categories and (
             not ent.primary or ent.props.get("value") is not None or set(ent.props) <= {"on", "value"}
@@ -456,9 +457,9 @@ def _post(spec: DeviceSpec, plan: _Plan, ents: list[EntityDesc]) -> list[EntityD
         cat = plan.service_categories.get(ent.siid)
         if cat and (ent.primary or ent.platform not in (Platform.SENSOR, Platform.BINARY_SENSOR)):
             ent.options.setdefault("entity_category", cat)
-        if plan.descs and ent.platform is Platform.SENSOR and (refs & plan.descs):
+        if plan.descs and ent.platform is Platform.SENSOR and not refs.isdisjoint(plan.descs):
             ent.options["desc"] = True
-        if not ent.primary and ent.disabled and ent.key not in disabled_keys and plan.curated and (refs & plan.curated):
+        if not ent.primary and ent.disabled and ent.key not in disabled_keys and plan.curated and not refs.isdisjoint(plan.curated):
             ent.disabled = False
 
     # per entity options (unit, device_class, ratio, ...)
@@ -467,7 +468,7 @@ def _post(spec: DeviceSpec, plan: _Plan, ents: list[EntityDesc]) -> list[EntityD
             if ent.primary:
                 continue
             for refs, eopts in plan.entity_opts:
-                if er & refs:
+                if not er.isdisjoint(refs):
                     _apply_entity_options(ent, eopts, spec, ent_refs=er)
 
     return _add_button_actions(plan, ents)
@@ -502,7 +503,7 @@ def _clone_desc(d: EntityDesc) -> EntityDesc:
     if opts:
         opts_copy = dict(opts)
         for k, x in opts_copy.items():
-            if type(x) is dict or type(x) is list or isinstance(x, (dict, list)):
+            if isinstance(x, (dict, list)):
                 opts_copy[k] = _clone(x)
     else:
         opts_copy = {}

@@ -76,6 +76,22 @@ _MESH_GATEWAY_MODEL_TOKENS = (
     ".soundbox.",
     "xiaomi.hub.",
 )
+_BRAND_TRANSPORT_PREFIXES = frozenset({
+    "haier",
+    "zhonghong",
+    "aqara",
+    "gree",
+    "midea",
+    "daikin",
+    "broadlink",
+    "tuya",
+    "homeconnect",
+    "tplink",
+    "shelly",
+    "yeelight",
+    "wiz",
+    "hue",
+})
 
 
 def find_switch_flex_prop(spec: Any, model: str = "") -> tuple[int, int, Any] | None:
@@ -657,14 +673,14 @@ class UniHomeRuntime:
             nids = self.esphome.node_ids()
             for nid in nids:
                 self.esphome_bridge.sync_node_entities(nid, only_domain="update")
-            if self.esphome.persistent:
-                await self.esphome.start_persistent()
-            if nids:
-                self._spawn(self.esphome_bridge.async_refresh_versions())
             if self.mesh_pool is not None and self._mesh_mgr_detach is None:
                 attach = getattr(self.mesh_pool, "attach_esphome_manager", None)
                 if callable(attach):
                     self._mesh_mgr_detach = attach(self.esphome)
+            if self.esphome.persistent:
+                await self.esphome.start_persistent()
+            if nids:
+                self._spawn(self.esphome_bridge.async_refresh_versions())
         except Exception as err:
             _LOG.warning("ESPHome startup failed: %s", err)
 
@@ -2876,7 +2892,9 @@ class UniHomeRuntime:
         if not dids or not self._panel_subs:
             return
         ordered = sorted(dids)
-        live = [d for d in ordered if self.hub.device(d) is not None]
+        hub_dev = self.hub.device
+        live_map = {d: True for d in ordered if hub_dev(d) is not None}
+        live = list(live_map)
         routes = self._routes_batch(live) if live else {}
         transports = self._router_transports() if live else []
         need_full = [d for d in live if d not in state_only]
@@ -2884,7 +2902,7 @@ class UniHomeRuntime:
         dev_reg, area_reg = self._reg_lookups() if need_full else (None, None)
         ent_reg = self._ent_reg_lookup() if live else None
         for did in ordered:
-            if self.hub.device(did) is None:
+            if did not in live_map:
                 self.panel_push("device", {"did": did, "removed": True})
             elif did in state_only:
                 self.panel_push(
@@ -2992,30 +3010,24 @@ class UniHomeRuntime:
         dids = [d for d in self.hub.devices if d not in excluded] if excluded else self.hub.devices
         router_trs = self._router_transports()
         prefix_counts: dict[str, int] = {}
+        tr_prefixes: list[str] = []
         for _, tr in router_trs:
             iid = str(getattr(getattr(tr, "health", None), "instance_id", "") or "")
             pfx = iid.split(":", 1)[0].lower() if ":" in iid else ""
-            if pfx in (
-                "haier", "zhonghong", "aqara", "gree", "midea", "daikin",
-                "broadlink", "tuya", "homeconnect", "tplink", "shelly",
-                "yeelight", "wiz", "hue",
-            ):
+            if pfx in _BRAND_TRANSPORT_PREFIXES:
                 prefix_counts[pfx] = prefix_counts.get(pfx, 0) + 1
+                tr_prefixes.append(pfx)
+            else:
+                tr_prefixes.append("")
         prefix_idx: dict[str, int] = {}
         tr_by_row_name: dict[str, Any] = {}
-        for name, t in router_trs:
+        for (name, t), pfx in zip(router_trs, tr_prefixes):
             tr_by_row_name[name] = t
             kind = sa.kind_str(t.kind)
             seen.add(kind)
             h = getattr(t, "health", None)
             d = decisions.get(kind, {})
-            iid = str(getattr(h, "instance_id", "") or "")
-            pfx = iid.split(":", 1)[0].lower() if ":" in iid else ""
-            if pfx in (
-                "haier", "zhonghong", "aqara", "gree", "midea", "daikin",
-                "broadlink", "tuya", "homeconnect", "tplink", "shelly",
-                "yeelight", "wiz", "hue",
-            ):
+            if pfx:
                 prefix_idx[pfx] = prefix_idx.get(pfx, 0) + 1
                 label = f"{pfx}#{prefix_idx[pfx]}" if prefix_counts.get(pfx, 0) > 1 else pfx
             else:
@@ -3275,13 +3287,19 @@ class UniHomeRuntime:
             central = list(pending_central.values())
         gw_rows = built.get("gateway_root") or []
         gw_by_host = {str(r["host"]): r for r in gw_rows if r.get("host")}
+        raw_gateways = opts.get("gateways") or ()
+        ip_to_model: dict[str, str] = {}
+        if raw_gateways:
+            for d_info in self.hub.devices.values():
+                if d_info.ip and d_info.model and d_info.ip not in ip_to_model:
+                    ip_to_model[d_info.ip] = d_info.model
         gateways = []
-        for g in opts.get("gateways") or []:
+        for g in raw_gateways:
             if not isinstance(g, Mapping):
                 continue
             g_host = g.get("host")
             r = gw_by_host.get(str(g_host), {}) if g_host else {}
-            model = next((d.model for d in self.hub.devices.values() if d.ip == g_host and d.model), "")
+            model = ip_to_model.get(g_host, "") if g_host else ""
             gateways.append({"host": g_host, "name": g.get("model_class") or g_host,
                              "model": model, "rooted": True, "state": r.get("state") or "idle",
                              "devices": r.get("devices")})
@@ -3607,6 +3625,13 @@ class UniHomeRuntime:
         video = getattr(self, "video", None)
         if video is not None:
             bridged.extend(video.collect_panel_device_rows())
+        if self.is_esphome_enabled() and self.esphome_bridge is not None:
+            existing_esp = dev_rows if not bridged else (bridged if not dev_rows else dev_rows + bridged)
+            bridged.extend(
+                self.esphome_bridge.collect_panel_device_rows(
+                    existing_esp, excluded=self.excluded, lang=self.language
+                )
+            )
         self._bridged_ha_cache = {str(r["did"]): r for r in bridged if r.get("did")}
         if bridged:
             dev_rows.extend(bridged)
@@ -3672,6 +3697,7 @@ class UniHomeRuntime:
         *,
         _route: Mapping[str, Any] | None = None,
         _transports: list[tuple[str, Any]] | None = None,
+        _skip_ha_merge: bool = False,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         """Compute live route telemetry, path list, and route badge for *did*."""
         route = dict(_route) if _route is not None else self.route(did)
@@ -3761,9 +3787,13 @@ class UniHomeRuntime:
             else self._badge_explain(did, route)
         )
         state_row["badge"] = bdg.route_badge(state_row, explain, lang=self.language)
-        if getattr(getattr(self, "hass", None), "config_entries", None) is not None and (
-            did.startswith(_APPLIANCE_PREFIXES)
-            or getattr(info, "protocol", "") in _BRIDGED_PROTOCOLS
+        if (
+            not _skip_ha_merge
+            and getattr(getattr(self, "hass", None), "config_entries", None) is not None
+            and (
+                did.startswith(_APPLIANCE_PREFIXES)
+                or getattr(info, "protocol", "") in _BRIDGED_PROTOCOLS
+            )
         ):
             from .ecosystems.appliances import merge_matched_ha_into_row
 
@@ -3824,17 +3854,11 @@ class UniHomeRuntime:
         info = self.hub.device(did)
         if info is None:
             return self._missing_device_payload(did)
-        state_row, _route_dict = self._device_route_state(did, info, _route=_route, _transports=_transports)
+        state_row, _route_dict = self._device_route_state(
+            did, info, _route=_route, _transports=_transports, _skip_ha_merge=True
+        )
         ent_rows = self.manager.entity_rows(did, _ent_reg=_ent_reg)
-        grp_counts = {"control": 0, "sensor": 0, "config": 0, "diagnostic": 0}
-        for er in ent_rows:
-            ec = er.get("entity_category")
-            if ec in ("config", "diagnostic"):
-                grp_counts[ec] += 1
-            elif er.get("platform") in ("sensor", "binary_sensor"):
-                grp_counts["sensor"] += 1
-            else:
-                grp_counts["control"] += 1
+        grp_counts = disp.tally_entity_groups(ent_rows)
         primary = next((er for er in ent_rows if er.get("primary")), ent_rows[0] if ent_rows else None)
         m_low = (info.model or "").lower()
         if ".router." in m_low or "minet" in m_low or "gateway" in m_low or ".hub." in m_low:

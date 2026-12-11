@@ -34,12 +34,12 @@ def test_find_cli_search_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(up, "sys", SimpleNamespace(executable=str(tmp_path / "venv" / "python")))
 
     monkeypatch.setattr(up, "shutil", SimpleNamespace(which=lambda _n: str(on_path)))
+    assert up.find_esphome_cli() == str(venv)
+    venv.unlink()
     assert up.find_esphome_cli() == str(on_path)
     monkeypatch.setattr(up, "shutil", SimpleNamespace(which=lambda _n: None))
     assert up.find_esphome_cli() == str(cand)
     monkeypatch.setattr(up, "_CLI_CANDIDATES", ())
-    assert up.find_esphome_cli() == str(venv)
-    venv.unlink()
     assert up.find_esphome_cli() is None
 
 
@@ -238,7 +238,13 @@ async def test_upgrade_via_pip_variants(monkeypatch: pytest.MonkeyPatch) -> None
                    rcs=[(0, "", ""), (1, "", "api fail")])
     assert (await up.upgrade_esphome_core())["ok"]
     assert env.cmds[0][0] == "/other/python3" and env.cmds[1][0] == sys.executable
-    env = _Upgrade(monkeypatch, cli="/usr/bin/esphome", py="/other/python3", brew=None, rcs=[(1, "", "no")])
+    # If external CLI interpreter upgrade fails, fall back cleanly to active HA interpreter
+    env = _Upgrade(monkeypatch, cli="/usr/bin/esphome", py="/other/python3", brew=None,
+                   rcs=[(1, "", "no"), (0, "", "")])
+    assert (await up.upgrade_esphome_core())["ok"]
+    assert env.cmds[1][0] == sys.executable and env.cmds[1][-2:] == ["esphome", "aioesphomeapi"]
+    env = _Upgrade(monkeypatch, cli="/usr/bin/esphome", py="/other/python3", brew=None,
+                   rcs=[(1, "", "no"), (1, "", "fallback fail")])
     assert (await up.upgrade_esphome_core())["ok"] is False
 
     # no CLI at all: only the API library is upgraded

@@ -70,7 +70,7 @@ __all__ = [
 
 def has_glob(pattern: str) -> bool:
     """True when ``pattern`` contains fnmatch glob wildcards."""
-    return any(c in pattern for c in _GLOB_CHARS)
+    return "*" in pattern or "?" in pattern or "[" in pattern
 
 
 def pattern_specificity(pattern: str, model: str) -> int | None:
@@ -107,27 +107,35 @@ def clean_spec_label(text: str) -> str:
     if not s:
         return ""
     orig = s
-    s = _LABEL_CODE_PREFIX_RE.sub("", s).strip()
-    s = _LABEL_PAREN_RE.sub(lambda m: "" if _is_noisy_paren(m.group(1).strip()) else m.group(0), s).strip()
-    s = _LABEL_BITMASK_RE.sub("", s).strip()
-    s = _LABEL_TRAILING_NOTE_RE.sub("", s).strip()
-    s = _LABEL_TRAILING_EXTRA_RE.sub("", s).strip()
-    s = _LABEL_PRESENCE_ENUM_RE.sub("", s).strip()
-    fault_m = _LABEL_FAULT_ENUM_RE.match(s)
-    if fault_m:
-        prefix = fault_m.group(1).strip(" \t\r\n:：,，;；")
-        s = prefix or fault_m.group(2).strip()
-    else:
-        s = _LABEL_TRAILING_ENUM_RE.sub("", s).strip()
-        if s.startswith("0") and _LABEL_ZERO_ENUM_PREFIX_RE.match(s):
-            pairs = _LABEL_ENUM_PAIR_RE.findall(s)
-            if len(pairs) >= 2:
-                labels = [lbl.strip() for _, lbl in pairs if lbl.strip()]
-                if 2 <= len(labels) <= 3 and sum(len(x) for x in labels) <= 12:
-                    s = "/".join(labels)
-                else:
-                    s = ""
-    s = _LABEL_SPACES_RE.sub(" ", s).strip()
+    if len(s) >= 3 and "A" <= s[0] <= "Z" and s[1].isdigit():
+        s = _LABEL_CODE_PREFIX_RE.sub("", s).strip()
+    if "(" in s or "（" in s:
+        s = _LABEL_PAREN_RE.sub(lambda m: "" if _is_noisy_paren(m.group(1).strip()) else m.group(0), s).strip()
+    if "字节" in s or "bit" in s.lower():
+        s = _LABEL_BITMASK_RE.sub("", s).strip()
+    if "," in s or "，" in s:
+        s = _LABEL_TRAILING_NOTE_RE.sub("", s).strip()
+    if "：" in s or ":" in s or "，" in s or "-" in s:
+        s = _LABEL_TRAILING_EXTRA_RE.sub("", s).strip()
+    if "无人" in s:
+        s = _LABEL_PRESENCE_ENUM_RE.sub("", s).strip()
+    if ":" in s or "：" in s:
+        fault_m = _LABEL_FAULT_ENUM_RE.match(s)
+        if fault_m:
+            prefix = fault_m.group(1).strip(" \t\r\n:：,，;；")
+            s = prefix or fault_m.group(2).strip()
+        else:
+            s = _LABEL_TRAILING_ENUM_RE.sub("", s).strip()
+            if s.startswith("0") and _LABEL_ZERO_ENUM_PREFIX_RE.match(s):
+                pairs = _LABEL_ENUM_PAIR_RE.findall(s)
+                if len(pairs) >= 2:
+                    labels = [lbl.strip() for _, lbl in pairs if lbl.strip()]
+                    if 2 <= len(labels) <= 3 and sum(len(x) for x in labels) <= 12:
+                        s = "/".join(labels)
+                    else:
+                        s = ""
+    if "  " in s or "\t" in s or "\n" in s or "\r" in s:
+        s = _LABEL_SPACES_RE.sub(" ", s).strip()
     if "遥控" in s:
         s = _LABEL_REMOTE_CMD_RE.sub("遥控指令", s)
     if "PPC复合滤芯" in s:
@@ -288,9 +296,9 @@ def _only_exclude(prop: SpecProperty, only_s: set[str] | None, excl_s: set[str] 
         kinds.add("list")
     elif prop.value_range:
         kinds.add("range")
-    if only_s and not (only_s & kinds):
+    if only_s and only_s.isdisjoint(kinds):
         return False
-    return not (excl_s and excl_s & kinds)
+    return not (excl_s and not excl_s.isdisjoint(kinds))
 
 
 def match_services(spec: DeviceSpec, patterns: Iterable[str]) -> list[SpecService]:

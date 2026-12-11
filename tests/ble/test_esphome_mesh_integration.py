@@ -1070,3 +1070,104 @@ async def test_esphome_v09_health_seeds_climate_rgb_and_pacing(tmp_path, monkeyp
     assert len(rgb_pdus) == 1
     dec_rgb = rx_member.ingest_network_pdu(rgb_pdus[0])
     assert dec_rgb and dec_rgb[0].dst == 0xC001 and dec_rgb[0].data["opcode"] == "c48f03"
+
+
+async def test_esphome_yaml_dir_shared_manager_ble_filter_and_pdu_hex_execute_service() -> None:
+    from unihome.platforms.esphome import EspHomeManager, EspHomeNodeSpec
+    from unihome.stack import DEFAULT_OPTIONS, Providers, Stack, StackParts, TransportKind
+
+    # 1. allow_shared_manager enables TransportKind.ESPHOME_MESH when cloud keys exist without static proxies
+    norm = {
+        **DEFAULT_OPTIONS,
+        "transports": {
+            TransportKind.ESPHOME_MESH: {"enabled": None, "options": {"allow_shared_manager": True}},
+        },
+    }
+
+    class _KeyProv:
+        def ble_mesh_keys(self) -> dict[str, Any]:
+            return {"net_key": NET, "app_key": APP}
+
+    stack = Stack(options=norm, bus=EventBus(), providers=Providers(tokens=_KeyProv()), parts=StackParts())
+    found, reason, _extra, _ = await stack._detect(TransportKind.ESPHOME_MESH)
+    assert found is True and "shared BLE Mesh" in reason
+
+    # 2. Non-BLE ESP8266 node excluded from _shared_nodes; BLE/send_mesh_pdu node auto-bound;
+    #    APIClient-style execute_service receives clean {"pdu_hex": ...} without net_pdu/net_pdus keys.
+    class _SvcArg:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+    class _RealStyleApiClient:
+        def __init__(self, nid: str, *, flags: int, with_mesh_svc: bool) -> None:
+            self.nid = nid
+            self.flags = flags
+            self.services = (
+                {"send_mesh_pdu": SimpleNamespace(name="send_mesh_pdu", key=1, args=[_SvcArg("pdu_hex")])}
+                if with_mesh_svc
+                else {}
+            )
+            self.exec_calls: list[dict[str, Any]] = []
+
+        async def connect(self, login: bool = True) -> None:
+            pass
+
+        async def disconnect(self) -> None:
+            pass
+
+        async def device_info(self):
+            return SimpleNamespace(
+                name=self.nid, friendly_name=self.nid, mac_address="AA:BB:CC:00:00:02",
+                esphome_version="2026.7.0", bluetooth_proxy_feature_flags=self.flags,
+            )
+
+        async def list_entities_services(self):
+            return [], list(self.services.values())
+
+        def subscribe_states(self, _cb):
+            return lambda: None
+
+        def subscribe_bluetooth_le_raw_advertisements(self, _cb):
+            return lambda: None
+
+        async def execute_service(self, service: Any, data: dict[str, Any]) -> None:
+            allowed = {a.name for a in service.args}
+            assert set(data) == allowed
+            self.exec_calls.append(dict(data))
+
+    clients: dict[str, _RealStyleApiClient] = {}
+    mgr = EspHomeManager(
+        client_factory=lambda s: clients.setdefault(
+            s.node_id,
+            _RealStyleApiClient(
+                s.node_id,
+                flags=0x07 if s.node_id == "aq_ble" else 0,
+                with_mesh_svc=s.node_id == "aq_ble",
+            ),
+        )
+    )
+    mgr.set_specs([
+        EspHomeNodeSpec("plug_esp8266", "plug_esp8266", "Strip", "10.0.0.21"),
+        EspHomeNodeSpec("aq_ble", "aq_ble", "Air Monitor", "10.0.0.22"),
+    ])
+    state = MeshStateStore(net_key=NET, app_key=APP)
+    pool = EspHomeProxyPool(BleAdapter(EventBus()), state)
+    detach = pool.attach_esphome_manager(mgr)
+    try:
+        await mgr.connect("plug_esp8266")
+        await mgr.connect("aq_ble")
+        assert set(pool._shared_nodes) == {"aq_ble"}
+        adapter = pool._clients["aq_ble"]
+        assert await adapter.send_adv_mesh_pdu(b"\x01\x02\x03") is True
+        assert await adapter.send_adv_mesh_pdu([b"\xaa\xbb", b"\xcc\xdd"]) is True
+        assert clients["aq_ble"].exec_calls == [
+            {"pdu_hex": "010203"},
+            {"pdu_hex": "aabb ccdd"},
+        ]
+        # Dropped underlying _connection after OTA reboot triggers stale-client cleanup & reconnect
+        clients["aq_ble"]._connection = None
+        assert mgr.is_connected("aq_ble") is False
+        assert mgr.get_client("aq_ble") is None
+    finally:
+        detach()
+        await mgr.async_close()

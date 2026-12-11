@@ -63,8 +63,22 @@ QR_MAX_BYTES = 256 * 1024
 QR_TIMEOUT_S = 10.0
 MAX_ACTIVE_LOGINS = 16
 MAX_DONE_LOGINS = 32
+_MISSING = object()
 
 _DEVICE_FIELDS = ("did", "model", "name", "ip", "token", "mac", "parent_did", "protocol", "urn")
+
+
+def _row_protocol(row: Mapping[str, Any], infer_fn: Callable[..., str]) -> str:
+    raw_extra = row.get("extra")
+    pid = raw_extra.get("pid") if isinstance(raw_extra, Mapping) else row.get("pid")
+    return infer_fn(
+        did=str(row["did"]),
+        urn=str(row.get("urn") or ""),
+        model=str(row.get("model") or ""),
+        explicit=str(row.get("protocol") or ""),
+        ip=row.get("ip") or None,
+        pid=pid,
+    )
 
 
 class LoginError(Exception):
@@ -193,10 +207,9 @@ def snapshot_to_dict(snap: Any) -> dict[str, Any]:
                 row["room"] = room[0]
             if room[1]:
                 row["home"] = room[1]
-        fw = cloud_fw_version(getattr(d, "extra", None))
+        fw = cloud_fw_version(extra_map := getattr(d, "extra", None))
         if fw:
             row["fw_version"] = fw
-        extra_map = getattr(d, "extra", None)
         clean_splits = _clean_split_names(
             extra_map.get("split_names") if isinstance(extra_map, Mapping) else None,
             str_keys=True,
@@ -615,15 +628,33 @@ class CloudAccountManager:
                 elif isinstance(cur_c, dict) and not cur_c.get("ca_pem") and imported_ca:
                     cur_c["ca_pem"] = imported_ca
                 self.data = merged
-        self._devices_cache = None
-        self._cert_exp_cache = None
-        await self._async_save_snapshot()
-        self._refresh_keys()
-        self._cert_renewed()
-        self._auth_restored()
+        await self._commit_snapshot(self.data)
         _LOG.info("imported Xiaomi cloud credentials from existing HA xiaomi_home (%d device(s))",
                   len(self.data.get("devices") or ()))
         return True
+
+    async def _commit_snapshot(
+        self,
+        data: dict[str, Any],
+        *,
+        new_api: Any = _MISSING,
+        allow_session: bool | None = None,
+    ) -> Any:
+        if allow_session is not None:
+            self._allow_session = allow_session
+        self.data = data
+        self._devices_cache = None
+        self._cert_exp_cache = None
+        old = None
+        if new_api is not _MISSING:
+            old, self.api = self.api, new_api
+        await self._async_save_snapshot()
+        if old is not None and old is not new_api:
+            await _close_obj(old)
+        self._refresh_keys()
+        self._cert_renewed()
+        self._auth_restored()
+        return old
 
     def report_auth_error(self, exc: BaseException) -> None:
         """Record a rejected cloud session and notify the auth-error listener."""
@@ -677,17 +708,26 @@ class CloudAccountManager:
     def summary(self) -> dict[str, Any]:
         """Secret-free account summary for the panel / diagnostics."""
         d = self.data
+        devs = d.get("devices") or ()
+        with_token = 0
+        rooms_set: set[str] = set()
+        for x in devs:
+            if x.get("token"):
+                with_token += 1
+            room = x.get("room")
+            if room:
+                rooms_set.add(room)
         return {
             "logged_in": self.logged_in,
             "region": d.get("region"),
             "auth_style": d.get("auth_style"),
-            "devices": len(d.get("devices") or ()),
+            "devices": len(devs),
             "scenes": len(d.get("scenes") or ()),
-            "with_token": sum(1 for x in d.get("devices") or () if x.get("token")),
+            "with_token": with_token,
             "bindkeys": len(d.get("bindkeys") or ()),
             "central_cert": bool(d.get("central")),
             "central_cert_expires": self.central_cert_expires(),
-            "rooms": sorted({x["room"] for x in d.get("devices") or () if x.get("room")}),
+            "rooms": sorted(rooms_set),
             "warnings": list(d.get("warnings") or ()),
             "fetched_at": d.get("fetched_at"),
             "user": mask_user(d.get("user_id")),
@@ -715,7 +755,11 @@ class CloudAccountManager:
         for row in raw_devs:
             if not row.get("did"):
                 continue
-            extra: dict[str, Any] = {k: row[k] for k in ("room", "home") if row.get(k)}
+            extra: dict[str, Any] = {}
+            if row.get("room"):
+                extra["room"] = row["room"]
+            if row.get("home"):
+                extra["home"] = row["home"]
             if row.get("fw_version"):
                 extra["cloud_fw_version"] = str(row["fw_version"])
             splits = _clean_split_names(row.get("split_names"), str_keys=False)
@@ -725,16 +769,7 @@ class CloudAccountManager:
             urn_s = str(row.get("urn") or "")
             model_s = str(row.get("model") or "")
             ip_val = row.get("ip") or None
-            raw_extra = row.get("extra")
-            pid = raw_extra.get("pid") if isinstance(raw_extra, Mapping) else row.get("pid")
-            protocol = infer_device_protocol(
-                did=did_s,
-                urn=urn_s,
-                model=model_s,
-                explicit=str(row.get("protocol") or ""),
-                ip=ip_val,
-                pid=pid,
-            )
+            protocol = _row_protocol(row, infer_device_protocol)
             out.append(DeviceInfo(
                 did=did_s, model=model_s, name=str(row.get("name") or ""),
                 urn=urn_s, token=row.get("token") or None, ip=ip_val,
@@ -925,18 +960,20 @@ class CloudAccountManager:
             if key and is_placeholder_bindkey(str(key)):
                 key = ""
             try:
-                entries[mac.upper()] = BleKeyInfo.from_hex(mac, key or "", did=did,
-                                                           model=row.get("model") or "",
-                                                           name=row.get("name") or "")
+                mac_u = mac.upper()
+                entries[mac_u] = BleKeyInfo.from_hex(mac, key or "", did=did,
+                                                      model=row.get("model") or "",
+                                                      name=row.get("name") or "")
             except ValueError:
                 _LOG.debug("skipping malformed bindkey for one device")
         for mac, key in (self._manual_bindkeys() or {}).items():
             if is_placeholder_bindkey(key):
                 continue
             try:
-                prev = entries.get(mac.upper())
+                mac_u = mac.upper()
+                prev = entries.get(mac_u)
                 kw = {"did": prev.did, "model": prev.model, "name": prev.name} if prev else {}
-                entries[mac.upper()] = BleKeyInfo.from_hex(mac, key, **kw)
+                entries[mac_u] = BleKeyInfo.from_hex(mac, key, **kw)
             except ValueError:
                 _LOG.debug("skipping malformed manual bindkey")
         return list(entries.values())
@@ -1018,35 +1055,35 @@ class CloudAccountManager:
             if isinstance(r, Mapping) and r.get("did")
         }
 
-        def _row_is_mesh(r: Mapping[str, Any]) -> bool:
-            raw_extra = r.get("extra")
-            pid = raw_extra.get("pid") if isinstance(raw_extra, Mapping) else r.get("pid")
-            proto = infer_device_protocol(
-                did=str(r["did"]),
-                urn=str(r.get("urn") or ""),
-                model=str(r.get("model") or ""),
-                explicit=str(r.get("protocol") or ""),
-                ip=r.get("ip") or None,
-                pid=pid,
-            )
-            return proto in ("mesh", "ble_mesh")
+        proto_by_did: dict[str, str] = {}
+
+        def _row_proto(did: str, r: Mapping[str, Any]) -> str:
+            proto = proto_by_did.get(did)
+            if proto is None:
+                proto = _row_protocol(r, infer_device_protocol)
+                proto_by_did[did] = proto
+            return proto
 
         if dids is not None:
             target_dids = [
                 d
                 for d in (str(x).strip() for x in dids)
-                if d and (d not in dev_by_did or _row_is_mesh(dev_by_did[d]))
+                if d and (d not in dev_by_did or _row_proto(d, dev_by_did[d]) in ("mesh", "ble_mesh"))
             ]
         else:
-            target_dids = [did for did, r in dev_by_did.items() if _row_is_mesh(r)]
+            target_dids = [
+                did for did, r in dev_by_did.items() if _row_proto(did, r) in ("mesh", "ble_mesh")
+            ]
 
         if not target_dids and (dids is not None or dev_by_did):
             return {"ok": True, "count": 0, "dids": []}
 
         parsed: dict[str, dict[str, Any]] = {}
+        extra_bindkeys: dict[str, str] = {}
+        primary_err: Exception | None = None
+        ctl_info_fn = getattr(self.api, "blemesh_ctl_info", None)
+        query_dev_fn = getattr(self.api, "blemesh_query_dev", None)
         try:
-            ctl_info_fn = getattr(self.api, "blemesh_ctl_info", None)
-            query_dev_fn = getattr(self.api, "blemesh_query_dev", None)
             if callable(ctl_info_fn) and callable(query_dev_fn):
                 parsed = await self._sync_ble_mesh_keys_v2(
                     target_dids,
@@ -1063,23 +1100,80 @@ class CloudAccountManager:
                 elif callable(getattr(self.api, "_call", None)):
                     payload: dict[str, Any] = {"dids": target_dids} if target_dids else {}
                     raw_body = await self.api._call("/v2/blemesh/get_dev_mesh_ctl_info", payload)
-                elif not (callable(ctl_info_fn) and callable(query_dev_fn)):
-                    return {"ok": False, "reason": "unsupported_api", "count": 0, "dids": []}
                 if raw_body is not None:
                     parsed = _parse_ble_mesh_keys(raw_body)
         except Exception as exc:
-            if is_auth_error(exc):
-                self.report_auth_error(exc)
-            _LOG.debug("cloud blemesh key sync skipped: %s", type(exc).__name__)
-            return {"ok": False, "reason": type(exc).__name__, "count": 0, "dids": []}
+            primary_err = exc
 
-        if parsed:
+        if not parsed:
+            leg_api = await self._open_sibling_legacy_api()
+            if leg_api is not None:
+                try:
+                    l_ctl = getattr(leg_api, "blemesh_ctl_info", None)
+                    l_qdev = getattr(leg_api, "blemesh_query_dev", None)
+                    if callable(l_ctl) and callable(l_qdev):
+                        parsed = await self._sync_ble_mesh_keys_v2(
+                            target_dids,
+                            dev_by_did,
+                            ctl_info_fn=l_ctl,
+                            query_dev_fn=l_qdev,
+                            api_obj=leg_api,
+                        )
+                    l_bk_fn = getattr(leg_api, "ble_bindkey", None)
+                    if callable(l_bk_fn):
+                        from unihome.ble.mibeacon import is_placeholder_bindkey as _is_ph_bk
+
+                        existing_bks = self.data.get("bindkeys") or {}
+                        missing_ble = [
+                            did
+                            for did, r in dev_by_did.items()
+                            if (not existing_bks.get(did) or _is_ph_bk(str(existing_bks.get(did))))
+                            and _row_proto(did, r) == "ble"
+                        ]
+                        if missing_ble:
+                            sem_bk = asyncio.Semaphore(4)
+
+                            async def _get_bk(d: str) -> tuple[str, str | None]:
+                                async with sem_bk:
+                                    try:
+                                        return d, await l_bk_fn(d)
+                                    except Exception:
+                                        return d, None
+
+                            for d, bk_val in await asyncio.gather(*(_get_bk(d) for d in missing_ble)):
+                                if isinstance(bk_val, str) and bk_val and not _is_ph_bk(bk_val):
+                                    extra_bindkeys[d] = bk_val
+                    primary_err = None
+                except Exception as exc:
+                    if primary_err is None:
+                        primary_err = exc
+                finally:
+                    await _close_obj(leg_api)
+            elif (
+                primary_err is None
+                and not (callable(ctl_info_fn) and callable(query_dev_fn))
+                and not callable(getattr(self.api, "ble_mesh_keys", None))
+                and not callable(getattr(self.api, "_call", None))
+            ):
+                return {"ok": False, "reason": "unsupported_api", "count": 0, "dids": []}
+
+        if primary_err is not None and not parsed:
+            if is_auth_error(primary_err):
+                self.report_auth_error(primary_err)
+            _LOG.debug("cloud blemesh key sync skipped: %s", type(primary_err).__name__)
+            return {"ok": False, "reason": type(primary_err).__name__, "count": 0, "dids": []}
+
+        if parsed or extra_bindkeys:
             from unihome.ble.mibeacon import is_placeholder_bindkey
 
             changed = False
             bindkeys = self.data.get("bindkeys")
             if not isinstance(bindkeys, dict):
                 bindkeys = self.data["bindkeys"] = {}
+            for did, bk in extra_bindkeys.items():
+                if not is_placeholder_bindkey(bk) and bindkeys.get(did) != bk:
+                    bindkeys[did] = bk
+                    changed = True
             for did, rec in parsed.items():
                 bk = rec.get("beaconkey")
                 if isinstance(bk, str) and bk and not is_placeholder_bindkey(bk):
@@ -1158,6 +1252,46 @@ class CloudAccountManager:
                 "total_devices": len(self.data.get("devices") or ()),
             }
 
+    async def _open_sibling_legacy_api(self) -> Any | None:
+        """Return a temporary LegacyApi from ``unihome.video_xiaomi_token`` if matching user_id."""
+        import pathlib
+
+        tok_path: pathlib.Path | None = None
+        if self.hass is not None:
+            with contextlib.suppress(Exception):
+                tok_path = pathlib.Path(self.hass.config.path(".storage", "unihome.video_xiaomi_token"))
+        if tok_path is None:
+            snap_path = getattr(getattr(self, "_snap_store", None), "path", None)
+            if snap_path:
+                tok_path = pathlib.Path(str(snap_path)).parent / "unihome.video_xiaomi_token"
+        if tok_path is None:
+            return None
+
+        def _read_tok(p: pathlib.Path) -> str | None:
+            return p.read_text(encoding="utf-8") if p.is_file() else None
+
+        try:
+            raw_txt = await asyncio.to_thread(_read_tok, tok_path)
+            if not raw_txt:
+                return None
+            raw_obj = json.loads(raw_txt)
+        except Exception:
+            return None
+        tok = raw_obj.get("data") if isinstance(raw_obj, Mapping) else None
+        if not isinstance(tok, Mapping) or tok.get("kind") != "legacy":
+            return None
+        cur_uid = str(self.data.get("user_id") or "").strip()
+        tok_uid = str(tok.get("user_id") or tok.get("c_user_id") or "").strip()
+        if cur_uid and tok_uid and tok_uid != cur_uid:
+            return None
+        try:
+            from unihome.transports.cloud import CloudEndpoints, LegacyApi, LegacyAuth, MemoryTokenStore
+
+            region = str(self.data.get("region") or "cn")
+            return LegacyApi(LegacyAuth(CloudEndpoints.for_region(region), MemoryTokenStore(dict(tok))))
+        except Exception:
+            return None
+
     async def _sync_ble_mesh_keys_v2(
         self,
         target_dids: list[str],
@@ -1165,6 +1299,7 @@ class CloudAccountManager:
         *,
         ctl_info_fn: Callable[..., Awaitable[Any]],
         query_dev_fn: Callable[..., Awaitable[Any]],
+        api_obj: Any = None,
     ) -> dict[str, dict[str, Any]]:
         """Resolve family keys, per-device mesh keys, and model element counts via ``/v2/blemesh/*``."""
         from collections import Counter
@@ -1213,7 +1348,7 @@ class CloudAccountManager:
         owned_rows = [
             (did, row)
             for did, row in dev_rows.items()
-            if not (dev_by_did.get(did) or {}).get("owner") and not (dev_by_did.get(did) or {}).get("is_share")
+            if not (drow := dev_by_did.get(did) or {}).get("owner") and not drow.get("is_share")
         ] or list(dev_rows.items())
         votes: Counter[tuple[int | None, int | None]] = Counter()
         for _did, row in owned_rows:
@@ -1224,7 +1359,8 @@ class CloudAccountManager:
         if votes:
             voted_net_id, voted_app_id = votes.most_common(1)[0][0]
 
-        netkey_get_fn = getattr(self.api, "blemesh_ctl_netkey_get", None)
+        api_ref = api_obj if api_obj is not None else self.api
+        netkey_get_fn = getattr(api_ref, "blemesh_ctl_netkey_get", None)
         if callable(netkey_get_fn) and (
             not family_net_key or (voted_net_id is not None and voted_net_id != ctl_net_id)
         ):
@@ -1244,7 +1380,7 @@ class CloudAccountManager:
                     if family_iv_index is None:
                         family_iv_index = _mesh_int(chosen.get("iv_index"))
 
-        appkey_get_fn = getattr(self.api, "blemesh_ctl_appkey_get", None)
+        appkey_get_fn = getattr(api_ref, "blemesh_ctl_appkey_get", None)
         if callable(appkey_get_fn) and (
             not family_app_key or (voted_app_id is not None and voted_app_id != ctl_app_id)
         ):
@@ -1263,7 +1399,7 @@ class CloudAccountManager:
                         family_app_key = ak
 
         ele_by_pdid: dict[int, int] = {}
-        query_model_fn = getattr(self.api, "blemesh_query_model", None)
+        query_model_fn = getattr(api_ref, "blemesh_query_model", None)
         pdids = sorted({
             p
             for row in dev_rows.values()
@@ -1563,17 +1699,7 @@ class CloudAccountManager:
                     and merged.get("central") == old_central
                 ):
                     self.client_id = str(old_central["client_id"])
-            self._allow_session = True
-            self.data = merged
-            self._devices_cache = None
-            self._cert_exp_cache = None
-            old, self.api = self.api, api
-            await self._async_save_snapshot()
-            if old is not None and old is not api:
-                await _close_obj(old)
-            self._refresh_keys()
-            self._cert_renewed()
-            self._auth_restored()
+            await self._commit_snapshot(merged, new_api=api, allow_session=True)
             res = {"flow_id": flow_id, "method": method, "state": "done", "error": ""}
             while len(self._done) >= MAX_DONE_LOGINS:
                 self._done.pop(next(iter(self._done)))
@@ -1664,10 +1790,10 @@ class CloudAccountManager:
                 "state": "error",
                 "error": "authorization code missing (paste the redirected URL containing ?code=...)",
             }
+        flow_obj = getattr(mgr, "_flows", {}).get(flow_id)
+        expected = str(getattr(flow_obj, "oauth_state", "") or "")
         if not st_val:
-            flow_obj = getattr(mgr, "_flows", {}).get(flow_id)
-            st_val = str(getattr(flow_obj, "oauth_state", "") or "")
-        expected = str(getattr(getattr(mgr, "_flows", {}).get(flow_id), "oauth_state", "") or "")
+            st_val = expected
         if expected and not secrets.compare_digest(st_val or "", expected):
             return {
                 "flow_id": flow_id,
@@ -1711,13 +1837,7 @@ class CloudAccountManager:
         same_user = not old_uid or not new_uid or old_uid == new_uid
         if same_user:
             self._merge_same_user(merged, self.data)
-        self.data = merged
-        self._devices_cache = None
-        self._cert_exp_cache = None
-        await self._async_save_snapshot()
-        self._refresh_keys()
-        self._cert_renewed()
-        self._auth_restored()
+        await self._commit_snapshot(merged)
         return self.summary()
 
     async def _run_sync(self, api: Any, region: str, *, want_central_cert: bool = True) -> Any:

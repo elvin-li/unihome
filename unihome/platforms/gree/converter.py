@@ -145,7 +145,8 @@ def make_device_info(
     parent_mac: str | None = None,
 ) -> DeviceInfo:
     """Construct a :class:`DeviceInfo` for a Gree standalone unit or child sub-unit."""
-    did = make_did(mac)
+    compact = norm_mac_compact(mac)
+    did = f"{DID_PREFIX}{compact.lower()}"
     colon_mac = norm_mac_colon(mac)
     extra: dict[str, Any] = {"manufacturer": "Gree"}
     if model_name:
@@ -157,10 +158,10 @@ def make_device_info(
     return DeviceInfo(
         did=did,
         model=MODEL,
-        name=name or f"Gree AC {norm_mac_compact(mac)[-4:].upper()}",
+        name=name or f"Gree AC {compact[-4:].upper()}",
         urn=URN,
         ip=host or None,
-        mac=colon_mac if len(norm_mac_compact(mac)) == 12 else mac,
+        mac=colon_mac if len(compact) == 12 else mac,
         parent_did=make_did(parent_mac) if parent_mac else None,
         protocol="gree",
         extra=extra,
@@ -291,13 +292,13 @@ def encode_commands(
     tem_un: int = 0,
 ) -> tuple[list[str], list[int]]:
     """Pure conversion from UniHome properties to Gree ``(opt, p)`` command lists."""
-    active_set = {str(c) for c in active_cols}
+    active_set = {str(c) for c in active_cols} if active_cols else frozenset()
     cmd: dict[str, int] = {}
 
     pairs = (
         values.items()
         if isinstance(values, Mapping)
-        else [((pv.key.siid, pv.key.piid), pv.value) for pv in values]
+        else (((pv.key.siid, pv.key.piid), pv.value) for pv in values)
     )
 
     for prop, value in pairs:

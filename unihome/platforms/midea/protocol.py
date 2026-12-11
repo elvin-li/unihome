@@ -207,36 +207,14 @@ def _decode_ac_temp(raw: int, dec: int) -> float | None:
     return float(temp)
 
 
+_AC_QUERY_PREFIX = bytes([0x41, 0x81, 0x00, 0xFF, 0x03, 0xFF, 0x00, 0x02, *([0x00] * 12), 0x03])
+_CC_LEGACY_TAIL = b"\x00" * 12
+
+
 def build_ac_query(*, msg_id: int | None = None) -> bytes:
     """Build an 0xAC 0x41 state query frame."""
     mid = _next_msg_id() if msg_id is None else (msg_id & 0xFF)
-    payload = bytes(
-        [
-            0x41,
-            0x81,
-            0x00,
-            0xFF,
-            0x03,
-            0xFF,
-            0x00,
-            0x02,  # indoor temp request
-            0x00,
-            0x00,
-            0x00,
-            0x00,
-            0x00,
-            0x00,
-            0x00,
-            0x00,
-            0x00,
-            0x00,
-            0x00,
-            0x00,
-            0x03,
-            mid,
-        ]
-    )
-    return build_uart_frame(DeviceType.AIR_CONDITIONER, FrameType.QUERY, payload)
+    return build_uart_frame(DeviceType.AIR_CONDITIONER, FrameType.QUERY, _AC_QUERY_PREFIX + bytes([mid]))
 
 
 def build_ac_set(
@@ -483,33 +461,24 @@ def build_cc_legacy_set(
     sleep_bit = 0x10 if sleep else 0
     night_bit = 0x08 if night_light else 0
 
-    body = bytes(
-        [
-            0xC3,
-            pwr_bit | mode_bit,
-            int(fan_speed) & 0xFF,
-            temp_int,
-            0x00,
-            0x00,
-            eco_bit | vent_bit | swing_bit | aux_bit,
-            0xFF,
-            sleep_bit | night_bit,
-            0x00,
-            0x00,
-            temp_dot,
-            0x00,
-            0x00,
-            0x00,
-            0x00,
-            0x00,
-            0x00,
-            0x00,
-            0x00,
-            0x00,
-            0x00,
-            0x00,
-            0x00,
-        ]
+    body = (
+        bytes(
+            [
+                0xC3,
+                pwr_bit | mode_bit,
+                int(fan_speed) & 0xFF,
+                temp_int,
+                0x00,
+                0x00,
+                eco_bit | vent_bit | swing_bit | aux_bit,
+                0xFF,
+                sleep_bit | night_bit,
+                0x00,
+                0x00,
+                temp_dot,
+            ]
+        )
+        + _CC_LEGACY_TAIL
     )
     return build_uart_frame(DeviceType.COMMERCIAL_AC, FrameType.CONTROL, body)
 

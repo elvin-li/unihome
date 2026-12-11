@@ -28,6 +28,99 @@ from .config import (
 from .collect import _collect_ha_ecosystem_data, _dev_mac
 
 
+_UNAVAIL_ESP_STATES = frozenset({"", "unavailable", "unknown"})
+_ESP_AUX_TOKENS = ("led", "指示灯", "threshold", "告警", "阈值", "offset", "补偿", "微调", "校准", "model", "型号")
+
+
+def _sort_esp_card_entities(entities: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Order fallback entities on ESPHome cards with primary non-LED sensors first."""
+    def _key(e: dict[str, Any]) -> tuple[int, str]:
+        name = str(e.get("name") or "").strip()
+        eid = str(e.get("entity_id") or "").strip().lower()
+        kind = str(e.get("kind") or "").strip()
+        domain = eid.split(".", 1)[0] if "." in eid else ""
+        low = f"{name.lower()} {eid}"
+        is_aux = (
+            domain in ("light", "select", "number", "button", "switch")
+            or kind in ("LightInfo", "SelectInfo", "NumberInfo", "ButtonInfo", "SwitchInfo")
+            or any(tok in low for tok in _ESP_AUX_TOKENS)
+        )
+        is_sensor = domain == "sensor" or kind == "SensorInfo"
+        rank = 2 if is_aux else (0 if is_sensor else 1)
+        return (rank, name.lower())
+
+    return sorted(entities, key=_key)
+
+
+class _SpecIndex:
+    """O(1) lookup index over ``by_id`` preserving first-match order of ``_match_spec_id``."""
+
+    __slots__ = ("_count", "_fname", "_host", "_mac", "_name")
+
+    def __init__(self, by_id: Mapping[str, EspHomeNodeSpec]) -> None:
+        self._name: dict[str, tuple[int, str]] = {}
+        self._fname: dict[str, tuple[int, str]] = {}
+        self._host: dict[str, str] = {}
+        self._mac: dict[str, str] = {}
+        self._count = 0
+        for node_id, spec in by_id.items():
+            self.add(node_id, spec)
+
+    def add(self, node_id: str, spec: EspHomeNodeSpec) -> None:
+        idx = self._count
+        self._count = idx + 1
+        for v in _name_variants(node_id, getattr(spec, "name", "")):
+            self._name.setdefault(v, (idx, node_id))
+        for v in _name_variants(getattr(spec, "friendly_name", "")):
+            self._fname.setdefault(v, (idx, node_id))
+        nh = _norm_host(getattr(spec, "host", ""))
+        if nh:
+            self._host.setdefault(nh, node_id)
+        nm = _norm_mac_colon(getattr(spec, "mac", ""))
+        if nm:
+            self._mac.setdefault(nm, node_id)
+
+    def match(self, title: str, host: str, mac: str = "", *, entry_title: str = "") -> str | None:
+        want_names = _name_variants(title, entry_title)
+        if want_names:
+            hits = [self._name[v] for v in want_names if v in self._name]
+            if hits:
+                return min(hits)[1]
+            hits = [self._fname[v] for v in want_names if v in self._fname]
+            if hits:
+                return min(hits)[1]
+        want_host = _norm_host(host)
+        if want_host and want_host in self._host:
+            return self._host[want_host]
+        want_mac = _norm_mac_colon(mac)
+        if want_mac and want_mac in self._mac:
+            return self._mac[want_mac]
+        return None
+
+
+def find_mesh_pool_and_transport(rt: Any) -> tuple[Any, Any]:
+    """Locate optional BLE Mesh proxy pool and ble_mesh transport defensively."""
+    stack = getattr(rt, "stack", None)
+    pool = getattr(rt, "mesh_pool", None) or getattr(stack, "mesh_pool", None)
+    mesh_tr = None
+    transports = getattr(stack, "transports", None)
+    t_iter = transports.values() if isinstance(transports, Mapping) else (transports or ())
+    for tr in t_iter:
+        cand = getattr(tr, "mesh_pool", None) or getattr(tr, "pool", None)
+        kind = str(getattr(getattr(tr, "kind", None), "value", getattr(tr, "kind", "")) or "").lower()
+        if cand is not None:
+            if mesh_tr is None:
+                mesh_tr = tr
+            if pool is None:
+                pool = cand
+            if kind in ("ble_mesh", "esphome_mesh"):
+                mesh_tr = tr
+                break
+        elif kind in ("ble_mesh", "esphome_mesh"):
+            mesh_tr = tr
+    return pool, mesh_tr
+
+
 def sync_esphome_specs(
     hass: Any,
     manager: EspHomeManager,
@@ -60,12 +153,14 @@ def sync_esphome_specs(
         except Exception:
             entries = []
         if entries:
+            parsed_entries: list[tuple[Any, Mapping[str, Any], str, str]] = []
             entry_dev_mac: dict[str, str] = {}
             missing_mac_eids: list[str] = []
             for entry in entries:
-                data = getattr(entry, "data", {}) or {}
+                data = getattr(entry, "data", None) or {}
                 entry_id = str(getattr(entry, "entry_id", "") or "")
                 direct_mac = _norm_mac_colon(str(getattr(entry, "unique_id", "") or data.get("mac") or ""))
+                parsed_entries.append((entry, data, entry_id, direct_mac))
                 if not direct_mac and entry_id:
                     missing_mac_eids.append(entry_id)
             if missing_mac_eids:
@@ -82,30 +177,27 @@ def sync_esphome_specs(
                                     entry_dev_mac[eid] = mac_s
                                     break
                     else:
+                        missing_set = set(missing_mac_eids)
                         for dev in iter_device_entries(dev_reg):
                             mac_s = _norm_mac_colon(_dev_mac(dev))
                             if not mac_s:
                                 continue
                             for eid in device_config_entry_ids(dev):
-                                if eid and eid not in entry_dev_mac:
+                                if eid in missing_set and eid not in entry_dev_mac:
                                     entry_dev_mac[eid] = mac_s
                 except Exception:
                     pass
-            for entry in entries:
-                data = getattr(entry, "data", {}) or {}
+            spec_idx = _SpecIndex(by_id)
+            for entry, data, entry_id, direct_mac in parsed_entries:
                 host = str(data.get("host") or "").strip()
                 port = int(data.get("port") or 6053)
                 noise_psk = data.get("noise_psk") or None
                 password = str(data.get("password") or "")
                 entry_title = str(getattr(entry, "title", "") or "")
                 raw_name = str(data.get("device_name") or entry_title or "")
-                entry_id = str(getattr(entry, "entry_id", "") or "")
-                entry_mac = (
-                    _norm_mac_colon(str(getattr(entry, "unique_id", "") or data.get("mac") or ""))
-                    or entry_dev_mac.get(entry_id, "")
-                )
+                entry_mac = direct_mac or entry_dev_mac.get(entry_id, "")
                 node_id = (
-                    _match_spec_id(by_id, raw_name, host, entry_mac, entry_title=entry_title)
+                    spec_idx.match(raw_name, host, entry_mac, entry_title=entry_title)
                     or (raw_name or entry_id)
                 )
                 official_active = getattr(entry, "disabled_by", None) is None
@@ -123,10 +215,10 @@ def sync_esphome_specs(
                     existing.ha_entry_id = entry_id
                     existing.official_active = official_active
                 elif node_id and host:
-                    by_id[node_id] = EspHomeNodeSpec(
+                    new_spec = EspHomeNodeSpec(
                         node_id=node_id,
                         name=node_id,
-                        friendly_name=str(getattr(entry, "title", "") or node_id),
+                        friendly_name=entry_title or node_id,
                         host=host,
                         port=port,
                         mac=entry_mac,
@@ -135,6 +227,8 @@ def sync_esphome_specs(
                         ha_entry_id=entry_id,
                         official_active=official_active,
                     )
+                    by_id[node_id] = new_spec
+                    spec_idx.add(node_id, new_spec)
 
     specs = sorted(by_id.values(), key=lambda s: ((s.friendly_name or s.node_id).lower(), s.node_id))
     manager.set_specs(specs)
@@ -200,12 +294,12 @@ def _ha_esp_score(rec: Mapping[str, Any] | None) -> tuple[int, int]:
     avail = sum(
         1
         for e in ents
-        if str(e.get("state") or "").strip().lower() not in ("", "unavailable", "unknown")
+        if str(e.get("state") or "").strip().lower() not in _UNAVAIL_ESP_STATES
     )
     return (avail, int(rec.get("entity_count") or len(ents)))
 
 
-def _mesh_pool_status(hass: Any) -> dict[str, Any]:
+def _mesh_pool_status(hass: Any, *, runtime: Any = None) -> dict[str, Any]:
     """Read optional BLE Mesh proxy pool status defensively (zero network I/O)."""
     default: dict[str, Any] = {
         "available": False,
@@ -214,30 +308,20 @@ def _mesh_pool_status(hass: Any) -> dict[str, Any]:
         "proxies": [],
         "active_proxy": "",
     }
-    if hass is None or not hasattr(hass, "config_entries"):
-        return default
-    try:
-        entries = list(hass.config_entries.async_entries("unihome") or ())
-    except Exception:
-        return default
-    for entry in entries:
-        rt = getattr(entry, "runtime_data", None)
-        if rt is None:
-            continue
-        stack = getattr(rt, "stack", None)
-        pool = getattr(rt, "mesh_pool", None) or getattr(stack, "mesh_pool", None)
+    rts: list[Any] = []
+    if runtime is not None:
+        rts.append(runtime)
+    elif hass is not None and hasattr(hass, "config_entries"):
+        try:
+            for entry in hass.config_entries.async_entries("unihome") or ():
+                rt = getattr(entry, "runtime_data", None)
+                if rt is not None:
+                    rts.append(rt)
+        except Exception:
+            return default
+    for rt in rts:
+        pool, mesh_tr = find_mesh_pool_and_transport(rt)
         verify_extra: dict[str, Any] = {}
-        mesh_tr = None
-        if stack is not None:
-            transports = getattr(stack, "transports", None)
-            t_iter = transports.values() if isinstance(transports, Mapping) else (transports or ())
-            for tr in t_iter:
-                cand = getattr(tr, "mesh_pool", None) or getattr(tr, "pool", None)
-                if cand is not None:
-                    mesh_tr = tr
-                    if pool is None:
-                        pool = cand
-                    break
         if callable(getattr(mesh_tr, "verify_stats", None)):
             try:
                 v_info = mesh_tr.verify_stats()
@@ -383,7 +467,28 @@ def build_ecosystems_payload(
                 if prev is None or d_score > prev[0]:
                     ha_esp_by_name[name_k] = (d_score, d)
         nodes = esphome_manager.snapshot_all()
+        manual_nids: set[str] = set()
+        manual_hosts: set[str] = set()
+        for n in esp_cfg.get("nodes") or ():
+            if not isinstance(n, Mapping):
+                continue
+            if n.get("node_id"):
+                manual_nids.add(str(n["node_id"]).strip())
+            if n.get("host"):
+                manual_hosts.add(_norm_host(str(n["host"])))
+        rt_pool = getattr(runtime, "mesh_pool", None) if runtime is not None else None
+        cluster_snap = (
+            rt_pool.cluster_snapshot()
+            if rt_pool is not None and callable(getattr(rt_pool, "cluster_snapshot", None))
+            else {}
+        )
+        cluster_roles = cluster_snap.get("roles") if isinstance(cluster_snap, Mapping) else {}
         for node in nodes:
+            nid = str(node.get("node_id") or "")
+            nhost = _norm_host(str(node.get("host") or ""))
+            node["ble_proxy_capable"] = int(node.get("bluetooth_proxy_feature_flags") or 0) > 0
+            node["mesh_role"] = str((cluster_roles or {}).get(nid) or "")
+            node["removable"] = bool((nid and nid in manual_nids) or (nhost and nhost in manual_hosts))
             hit = (
                 ha_esp_by_mac.get((node.get("mac") or "").upper())
                 or ha_esp_by_name.get((node["friendly_name"] or "").lower())
@@ -392,13 +497,13 @@ def build_ecosystems_payload(
             matched = hit[1] if hit is not None else None
             matched_avail = hit[0][0] if hit is not None else 0
             if matched is not None and matched_avail > 0:
-                node["ha_entities"] = matched["entities"]
+                node["ha_entities"] = _sort_esp_card_entities(list(matched["entities"]))
                 node["ha_entity_count"] = matched["entity_count"]
             elif node.get("live_entities"):
-                node["ha_entities"] = node["live_entities"]
+                node["ha_entities"] = _sort_esp_card_entities(list(node["live_entities"]))
                 node["ha_entity_count"] = max(int(node.get("entity_count") or 0), len(node["live_entities"]))
             elif matched is not None:
-                node["ha_entities"] = matched["entities"]
+                node["ha_entities"] = _sort_esp_card_entities(list(matched["entities"]))
                 node["ha_entity_count"] = matched["entity_count"]
             else:
                 node["ha_entities"] = []
@@ -424,10 +529,20 @@ def build_ecosystems_payload(
         if pid == "aqara":
             rec["hubs"] = aq_hubs
         elif pid == "homekit":
-            inbound_entries = [e for e in ents if homekit_direction(str(e.get("domain") or "")) == "inbound"]
-            outbound_entries = [e for e in ents if homekit_direction(str(e.get("domain") or "")) == "outbound"]
-            inbound_devs = [d for d in devs if homekit_direction(str(d.get("domain") or "")) == "inbound"]
-            outbound_devs = [d for d in devs if homekit_direction(str(d.get("domain") or "")) == "outbound"]
+            inbound_entries: list[dict[str, Any]] = []
+            outbound_entries: list[dict[str, Any]] = []
+            for e in ents:
+                if homekit_direction(str(e.get("domain") or "")) == "inbound":
+                    inbound_entries.append(e)
+                else:
+                    outbound_entries.append(e)
+            inbound_devs: list[dict[str, Any]] = []
+            outbound_devs: list[dict[str, Any]] = []
+            for d in devs:
+                if homekit_direction(str(d.get("domain") or "")) == "inbound":
+                    inbound_devs.append(d)
+                else:
+                    outbound_devs.append(d)
             rec["inbound_entries"] = inbound_entries
             rec["outbound_entries"] = outbound_entries
             rec["inbound_devices"] = inbound_devs[:_MAX_PROTO_DEVICES]
@@ -457,7 +572,7 @@ def build_ecosystems_payload(
         "haier_account": dict(haier_account or {"logged_in": False}),
         "matter_bridge": dict(matter_bridge or {"enabled": False}),
         "bridges_summary": _safe_bridges_summary(hass),
-        "mesh_pool": _mesh_pool_status(hass),
+        "mesh_pool": _mesh_pool_status(hass, runtime=runtime),
         "cameras": ha_groups["cameras"],
         "counts": {
             "esphome": len(nodes),

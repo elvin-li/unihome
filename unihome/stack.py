@@ -676,11 +676,17 @@ class Stack:
                 if callable(mesh_fn):
                     with contextlib.suppress(Exception):
                         has_cloud_keys = bool(mesh_fn())
-            if (proxies and has_cloud_keys) or (topts.get("net_key") and topts.get("app_key")):
+            allow_mgr = bool(topts.get("allow_shared_manager"))
+            if ((proxies or allow_mgr) and has_cloud_keys) or (topts.get("net_key") and topts.get("app_key")):
                 extra_mesh: dict[str, Any] = {"proxies": proxies}
                 if self.ble is not None:
                     extra_mesh["adapter"] = self.ble
-                return True, f"{len(proxies)} ESPHome Mesh proxy/proxies configured", extra_mesh, []
+                msg = (
+                    f"{len(proxies)} ESPHome Mesh proxy/proxies configured"
+                    if proxies
+                    else "ESPHome shared BLE Mesh manager enabled"
+                )
+                return True, msg, extra_mesh, []
             return False, "no ESPHome Mesh proxies or keys configured", {}, []
         return False, "unsupported kind", {}, []
 

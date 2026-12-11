@@ -33,6 +33,8 @@ _DATA_LOCK = threading.RLock()
 _PROP_KEY = re.compile(r"^prop\.(\d+)\.(\d+)$")
 _ACTION_KEY = re.compile(r"^action\.(\d+)\.(\d+)$")
 _DIV_TEMPLATE = re.compile(r"^\{\{\s*value(?:\|default\(0(?:,\s*true)?\))?\s*/\s*([0-9.]+)\s*\}\}$")
+_BOOL_STRS = frozenset({"0", "1", "true", "false"})
+_TRUE_STRS = frozenset({"1", "true"})
 
 
 @dataclass(slots=True)
@@ -71,10 +73,14 @@ class MiioRule:
             if key in self.mapping:
                 return self.mapping[key]
         if self.fmt == "onoff":
-            if isinstance(v, str) and v.lower() in ("on", "off"):
-                return v.lower() == "on"
-        elif self.fmt == "bool" and isinstance(v, (int, str)) and str(v).lower() in ("0", "1", "true", "false"):
-            return str(v).lower() in ("1", "true")
+            if isinstance(v, str):
+                low = v.lower()
+                if low in ("on", "off"):
+                    return low == "on"
+        elif self.fmt == "bool" and isinstance(v, (int, str)):
+            low = str(v).lower()
+            if low in _BOOL_STRS:
+                return low in _TRUE_STRS
         if self.ratio and _finite_num(self.ratio) and _finite_num(v):
             try:
                 scaled = v * self.ratio

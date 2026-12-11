@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import ipaddress
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import Any
 from urllib.parse import urlsplit
 
 from unihome.platforms.esphome import is_fake_ip
 
-from ..core.redact import MASK
+from .._util import device_config_entry_ids, iter_device_entries
+from ..core.redact import resolve_masked_secret
 
 
 ECOSYSTEM_DOMAINS: dict[str, tuple[str, str]] = {
@@ -206,6 +207,44 @@ _MAX_PROTO_DEVICES = 24
 _PROBE_TIMEOUT_S = 2.5
 
 
+def devices_for_config_entries(
+    dev_reg: Any,
+    entry_ids: Iterable[str],
+    dr_mod: Any = None,
+) -> list[Any]:
+    """Return deduplicated DeviceEntry objects belonging to *entry_ids*."""
+    eids = list(entry_ids)
+    if not eids or dev_reg is None:
+        return []
+    if dr_mod is None:
+        try:
+            from homeassistant.helpers import device_registry as dr_mod
+        except Exception:
+            dr_mod = None
+    for_ce = getattr(dr_mod, "async_entries_for_config_entry", None) if dr_mod is not None else None
+    if callable(for_ce):
+        raw_devs: list[Any] = []
+        seen_ids: set[str] = set()
+        try:
+            for eid in eids:
+                for dev in for_ce(dev_reg, eid):
+                    did = str(getattr(dev, "id", "") or "")
+                    if did:
+                        if did in seen_ids:
+                            continue
+                        seen_ids.add(did)
+                    raw_devs.append(dev)
+            return raw_devs
+        except Exception:
+            pass
+    eid_set = set(eids)
+    return [
+        dev
+        for dev in iter_device_entries(dev_reg)
+        if any(eid in eid_set for eid in device_config_entry_ids(dev))
+    ]
+
+
 def _tri_name(val: Any) -> str:
     if val is True or val == "on":
         return "on"
@@ -279,52 +318,56 @@ def _proto_entry(raw: Mapping[str, Any], **extra: Any) -> dict[str, Any]:
     return {"enabled": bool(raw.get("enabled", True)), **extra}
 
 
+def _normalize_one_protocol(
+    protocol: str,
+    eco: Mapping[str, Any],
+    aq: Mapping[str, Any],
+) -> dict[str, Any]:
+    if protocol == "aqara":
+        return {
+            "enabled": _tri_name(aq.get("enabled")),
+            "hosts": split_host_list(list(aq.get("hosts") or [])),
+            "has_password": bool(aq.get("lan_password")),
+        }
+    raw = _submap(eco, protocol)
+    if protocol == "thread":
+        return _proto_entry(
+            raw,
+            otbr_url=str(raw.get("otbr_url") or ""),
+            dataset_name=str(raw.get("dataset_name") or ""),
+        )
+    if protocol == "zigbee":
+        backend = str(raw.get("backend") or "auto").strip().lower()
+        if backend not in _ZIGBEE_BACKENDS:
+            backend = "auto"
+        return _proto_entry(
+            raw,
+            backend=backend,
+            z2m_url=str(raw.get("z2m_url") or ""),
+            mqtt_topic=str(raw.get("mqtt_topic") or "zigbee2mqtt"),
+        )
+    if protocol == "matter":
+        return _proto_entry(raw, server_url=str(raw.get("server_url") or ""))
+    if protocol == "homekit":
+        return _proto_entry(raw, include_bridges=bool(raw.get("include_bridges", True)))
+    if protocol == "ble":
+        return _proto_entry(raw)
+    try:
+        mqtt_port = max(1, min(65535, int(raw.get("mqtt_port") or 1883)))
+    except (TypeError, ValueError):
+        mqtt_port = 1883
+    return _proto_entry(
+        raw,
+        mqtt_host=str(raw.get("mqtt_host") or ""),
+        mqtt_port=mqtt_port,
+    )
+
+
 def normalize_ecosystems_config(options: Mapping[str, Any] | None) -> dict[str, dict[str, Any]]:
     """Return normalized, redacted configuration for every supported protocol."""
     eco = _submap(options, "ecosystems")
     aq = _submap(options, "aqara")
-    raw_by_proto = {p: _submap(eco, p) for p in PROTOCOL_IDS if p != "aqara"}
-    z_raw, l_raw = raw_by_proto["zigbee"], raw_by_proto["lan_iot"]
-    t_raw, m_raw = raw_by_proto["thread"], raw_by_proto["matter"]
-
-    backend = str(z_raw.get("backend") or "auto").strip().lower()
-    if backend not in _ZIGBEE_BACKENDS:
-        backend = "auto"
-
-    try:
-        mqtt_port = max(1, min(65535, int(l_raw.get("mqtt_port") or 1883)))
-    except (TypeError, ValueError):
-        mqtt_port = 1883
-
-    return {
-        "thread": _proto_entry(
-            t_raw,
-            otbr_url=str(t_raw.get("otbr_url") or ""),
-            dataset_name=str(t_raw.get("dataset_name") or ""),
-        ),
-        "zigbee": _proto_entry(
-            z_raw,
-            backend=backend,
-            z2m_url=str(z_raw.get("z2m_url") or ""),
-            mqtt_topic=str(z_raw.get("mqtt_topic") or "zigbee2mqtt"),
-        ),
-        "aqara": {
-            "enabled": _tri_name(aq.get("enabled")),
-            "hosts": split_host_list(list(aq.get("hosts") or [])),
-            "has_password": bool(aq.get("lan_password")),
-        },
-        "matter": _proto_entry(m_raw, server_url=str(m_raw.get("server_url") or "")),
-        "homekit": _proto_entry(
-            raw_by_proto["homekit"],
-            include_bridges=bool(raw_by_proto["homekit"].get("include_bridges", True)),
-        ),
-        "ble": _proto_entry(raw_by_proto["ble"]),
-        "lan_iot": _proto_entry(
-            l_raw,
-            mqtt_host=str(l_raw.get("mqtt_host") or ""),
-            mqtt_port=mqtt_port,
-        ),
-    }
+    return {p: _normalize_one_protocol(p, eco, aq) for p in PROTOCOL_IDS}
 
 
 def validate_protocol_config(
@@ -335,7 +378,7 @@ def validate_protocol_config(
     """Validate and sanitize configuration for non-Aqara ecosystem protocols."""
     if protocol not in PROTOCOL_IDS or protocol == "aqara":
         raise ValueError(f"unsupported protocol {protocol!r}")
-    inp = dict(normalize_ecosystems_config(cur_options).get(protocol, {}))
+    inp = _normalize_one_protocol(protocol, _submap(cur_options, "ecosystems"), {})
     if isinstance(raw, Mapping):
         inp.update(raw)
 
@@ -410,14 +453,15 @@ def apply_aqara_update(
     else:
         next_hosts = split_host_list(list(cur.get("hosts") or []))
 
-    if "lan_password" in inp:
-        pw = str(inp.get("lan_password") or "")
-        if pw == MASK or (not pw and bool(inp.get("keep_password", True))):
-            next_pw = str(cur.get("lan_password") or "")
-        else:
-            next_pw = pw
-    else:
-        next_pw = str(cur.get("lan_password") or "")
+    next_pw = (
+        resolve_masked_secret(
+            inp.get("lan_password"),
+            cur.get("lan_password"),
+            keep=bool(inp.get("keep_password", True)),
+        )
+        if "lan_password" in inp
+        else str(cur.get("lan_password") or "")
+    )
 
     return {
         "enabled": next_enabled,

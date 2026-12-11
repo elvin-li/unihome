@@ -12,277 +12,11 @@ export function pickLocale(table, lang) {
 
 export const fmtMs = (v) => (v == null || v === "" || !Number.isFinite(Number(v)) ? "–" : Number(v) > 0 && Number(v) < 0.1 ? "<0.1" : Number(v) < 10 ? Number(v).toFixed(1) : Math.round(Number(v)));
 
-export const COMMON_STATE_ZH = {
-  on: "开启",
-  off: "关闭",
-  open: "打开",
-  closed: "关闭",
-  opening: "正在打开",
-  closing: "正在关闭",
-  unknown: "未知",
-  unavailable: "不可用",
-  idle: "空闲",
-  standby: "待机",
-  playing: "播放中",
-  paused: "已暂停",
-  cleaning: "清扫中",
-  docked: "回充待命",
-  returning: "返回充电座",
-  error: "异常",
-  charging: "充电中",
-  full: "已充满",
-  otaing: "固件升级中",
-  updating: "更新中",
-  busy: "忙碌",
-  ready: "就绪",
-  normal: "正常",
-  none: "无",
-  home: "在家",
-  not_home: "离家",
-  online: "在线",
-  offline: "离线",
-  streaming: "推流中",
-  recording: "录像中",
-  locked: "已上锁",
-  unlocked: "已解锁",
-  disarmed: "已撤防",
-  armed_home: "在家布防",
-  armed_away: "离家布防",
-  armed_night: "夜间布防",
-  armed_vacation: "度假布防",
-  armed_custom_bypass: "自定义布防",
-  arming: "布防倒计时",
-  pending: "触发缓冲",
-  triggered: "告警触发中",
-  inactive: "关机/待命",
-  delayed_start: "预约延时中",
-  delayedstart: "预约延时中",
-  run: "运行中",
-  running: "运行中",
-  pause: "已暂停",
-  action_required: "需人工干预",
-  actionrequired: "需人工干预",
-  finished: "已完成",
-  aborting: "正在终止",
-  washing: "洗涤中",
-  rinsing: "漂洗中",
-  drying: "烘干中",
-  spinning: "脱水中",
-  cooling: "制冷中",
-  heating: "加热中",
-  preheating: "预热中",
-};
+export const COMMON_STATE_ZH={on:"开启",off:"关闭",open:"打开",closed:"关闭",opening:"正在打开",closing:"正在关闭",unknown:"未知",unavailable:"不可用",idle:"空闲",standby:"待机",playing:"播放中",paused:"已暂停",cleaning:"清扫中",docked:"回充待命",returning:"返回充电座",error:"异常",charging:"充电中",full:"已充满",otaing:"固件升级中",updating:"更新中",busy:"忙碌",ready:"就绪",normal:"正常",none:"无",home:"在家",not_home:"离家",online:"在线",offline:"离线",streaming:"推流中",recording:"录像中",locked:"已上锁",unlocked:"已解锁",disarmed:"已撤防",armed_home:"在家布防",armed_away:"离家布防",armed_night:"夜间布防",armed_vacation:"度假布防",armed_custom_bypass:"自定义布防",arming:"布防倒计时",pending:"触发缓冲",triggered:"告警触发中",inactive:"关机/待命",delayed_start:"预约延时中",delayedstart:"预约延时中",run:"运行中",running:"运行中",pause:"已暂停",action_required:"需人工干预",actionrequired:"需人工干预",finished:"已完成",aborting:"正在终止",washing:"洗涤中",rinsing:"漂洗中",drying:"烘干中",spinning:"脱水中",cooling:"制冷中",heating:"加热中",preheating:"预热中"};
 
-export const APPLIANCE_PROG_ZH = {
-  eco50: "节能洗 50°",
-  auto1: "智能洗 35-45°",
-  auto2: "智能洗 45-65°",
-  auto3: "智能洗 65-75°",
-  auto_half_load: "智能半载",
-  intensiv70: "超净强洗 70°",
-  intensive70: "超净强洗 70°",
-  intensiv45: "强洗 45°",
-  intensive45: "强洗 45°",
-  intensiv_power: "强力洗",
-  kurz60: "超快洗 60°",
-  express60: "超快洗 60°",
-  quick65: "快洗 65°",
-  quick45: "快洗 45°",
-  expresssparkle65: "晶亮快洗 65°",
-  glas40: "晶柔洗 40°",
-  glass40: "晶柔洗 40°",
-  glass_care: "玻璃护理",
-  machine_care: "自清洁 70°",
-  machinecare: "自清洁",
-  pre_rinse: "预冲洗",
-  prerinse: "预冲洗",
-  night_wash: "静音夜洗",
-  nightwash: "静音夜洗",
-  magic_daily: "日常洗",
-  magicdaily: "日常洗",
-  steam_fresh: "蒸汽除菌洗",
-  steamfresh: "蒸汽除菌洗",
-  maximum_cleaning: "超净洗",
-  maximumcleaning: "超净洗",
-  quick_d: "智能快洗",
-  quickd: "智能快洗",
-  "001": "收藏程序",
-  favorite_001: "收藏程序",
-  favorite001: "收藏程序",
-  mixed_load: "混合洗",
-  normal45: "常规洗 45°",
-  normal65: "常规洗 65°",
-  super60: "超级洗 60°",
-  learning_dishwasher: "智能学习洗",
-  cotton: "棉麻洗",
-  synthetics: "化纤洗",
-  mix: "混合洗",
-  delicates_silk: "轻柔洗",
-  delicate: "轻柔洗",
-  wool: "羊毛洗",
-  quick_wash: "快速洗",
-  bedding: "大件/床品",
-  hygiene: "除菌洗",
-  baby_care: "婴童洗",
-  sportswear: "运动服",
-  shirts: "衬衫",
-  towels: "毛巾",
-  duvet: "羽绒/被褥",
-  allergie_plus: "除敏洗",
-  eco_40_60: "节能 40-60°",
-  cupboard_dry: "即穿烘干",
-  cupboard_dry_plus: "超干即穿",
-  extra_dry: "超干",
-  iron_dry: "微潮熨烫",
-  super15: "超快 15 分钟",
-  super30: "超快 30 分钟",
-  rinse: "单漂洗",
-  spin: "单脱水",
-  drain: "排水",
-  hot_air: "热风烘干",
-  dry: "烘干",
-  espresso: "浓缩咖啡",
-  cappuccino: "卡布奇诺",
-  caffe_latte: "拿铁",
-  latte_macchiato: "拿铁玛奇朵",
-  americano: "美式咖啡",
-  ristretto: "精萃浓缩",
-  hot_water: "热水",
-  warm_milk: "温牛奶",
-  milk_froth: "奶泡",
-};
+export const APPLIANCE_PROG_ZH={eco50:"节能洗 50°",auto1:"智能洗 35-45°",auto2:"智能洗 45-65°",auto3:"智能洗 65-75°",auto_half_load:"智能半载",intensiv70:"超净强洗 70°",intensive70:"超净强洗 70°",intensiv45:"强洗 45°",intensive45:"强洗 45°",intensiv_power:"强力洗",kurz60:"超快洗 60°",express60:"超快洗 60°",quick65:"快洗 65°",quick45:"快洗 45°",expresssparkle65:"晶亮快洗 65°",glas40:"晶柔洗 40°",glass40:"晶柔洗 40°",glass_care:"玻璃护理",machine_care:"自清洁 70°",machinecare:"自清洁",pre_rinse:"预冲洗",prerinse:"预冲洗",night_wash:"静音夜洗",nightwash:"静音夜洗",magic_daily:"日常洗",magicdaily:"日常洗",steam_fresh:"蒸汽除菌洗",steamfresh:"蒸汽除菌洗",maximum_cleaning:"超净洗",maximumcleaning:"超净洗",quick_d:"智能快洗",quickd:"智能快洗","001":"收藏程序",favorite_001:"收藏程序",favorite001:"收藏程序",mixed_load:"混合洗",normal45:"常规洗 45°",normal65:"常规洗 65°",super60:"超级洗 60°",learning_dishwasher:"智能学习洗",cotton:"棉麻洗",synthetics:"化纤洗",mix:"混合洗",delicates_silk:"轻柔洗",delicate:"轻柔洗",wool:"羊毛洗",quick_wash:"快速洗",bedding:"大件/床品",hygiene:"除菌洗",baby_care:"婴童洗",sportswear:"运动服",shirts:"衬衫",towels:"毛巾",duvet:"羽绒/被褥",allergie_plus:"除敏洗",eco_40_60:"节能 40-60°",cupboard_dry:"即穿烘干",cupboard_dry_plus:"超干即穿",extra_dry:"超干",iron_dry:"微潮熨烫",super15:"超快 15 分钟",super30:"超快 30 分钟",rinse:"单漂洗",spin:"单脱水",drain:"排水",hot_air:"热风烘干",dry:"烘干",espresso:"浓缩咖啡",cappuccino:"卡布奇诺",caffe_latte:"拿铁",latte_macchiato:"拿铁玛奇朵",americano:"美式咖啡",ristretto:"精萃浓缩",hot_water:"热水",warm_milk:"温牛奶",milk_froth:"奶泡"};
 
-export const COMMON_OPTION_ZH = {
-  wy: "白光",
-  day: "日光",
-  daylight: "日光",
-  night: "夜灯",
-  night_light: "夜灯",
-  warmth: "温馨",
-  warm: "暖光",
-  warm_white: "暖白",
-  cool: "冷光",
-  cool_white: "冷白",
-  tv: "观影",
-  tv_time: "观影",
-  reading: "阅读",
-  computer: "电脑",
-  office: "办公",
-  leisure: "休闲",
-  hospitality: "会客",
-  entertainment: "娱乐",
-  wakeup: "唤醒",
-  wake_up: "唤醒",
-  dusk: "黄昏",
-  sunset: "日落",
-  sleeping: "睡眠",
-  sleep: "睡眠",
-  bedtime: "就寝",
-  flow: "流光",
-  water_grass: "水草",
-  color: "彩光",
-  no: "无",
-  none: "无",
-  close: "关闭",
-  half: "半亮",
-  full: "全亮",
-  fast: "快闪",
-  slow: "慢闪",
-  ocean: "海洋",
-  romance: "浪漫",
-  party: "派对",
-  fireplace: "壁炉",
-  cozy: "温馨",
-  forest: "森林",
-  pastel_colors: "柔和彩光",
-  focus: "专注",
-  relax: "放松",
-  true_colors: "真彩",
-  plantgrowth: "植物生长",
-  spring: "春意",
-  summer: "夏日",
-  fall: "秋意",
-  deepdive: "深海",
-  jungle: "丛林",
-  mojito: "莫吉托",
-  club: "律动",
-  christmas: "圣诞",
-  halloween: "万圣节",
-  candlelight: "烛光",
-  golden_white: "金白",
-  pulse: "呼吸",
-  steampunk: "蒸汽朋克",
-  rhythm: "节律",
-  smart: "智能",
-  clothes_drying: "干衣",
-  continuous: "连续",
-  basic: "标准",
-  full_speed: "强力",
-  silent: "静音",
-  quiet: "静音",
-  gentle: "轻柔",
-  balanced: "均衡",
-  standard: "标准",
-  strong: "强力",
-  turbo: "强力",
-  boost: "强力",
-  max: "最大",
-  max_plus: "超强",
-  mop_only: "仅拖地",
-  vacuum_only: "仅扫地",
-  vacuum_and_mop: "扫拖同时",
-  mop_after_vacuum: "先扫后拖",
-  deep: "深度",
-  deep_plus: "深度+",
-  custom: "自定义",
-  auto: "自动",
-  manual: "手动",
-  eco: "节能",
-  comfort: "舒适",
-  low: "低",
-  medium: "中",
-  mid: "中",
-  high: "高",
-  mute: "静音",
-  abnormal: "异常",
-  normal: "正常",
-  memory: "断电记忆",
-  toggle: "切换",
-  control: "启用",
-  decontrol: "取消",
-  remote_add: "添加遥控器",
-  no_faults: "无故障",
-  no_fault: "无故障",
-  plug_in_pending_reset: "插件待重置",
-  device_pending_reset: "设备待重置",
-  plug_in_and_device_reset_sync_completed: "重置已同步",
-  enabled: "已启用",
-  disabled: "已禁用",
-  left: "左",
-  right: "右",
-  up: "上",
-  down: "下",
-  center: "中",
-  all: "全部",
-  both: "全部",
-  cold: "冷水",
-  hot: "热水",
-  empty: "空",
-  default: "默认",
-  remember: "断电记忆",
-  power_off: "默认关闭",
-  power_on: "默认开启",
-  always_on: "常亮",
-  always_off: "常灭",
-  normal_switch: "普通开关",
-  wireless_switch: "无线开关",
-  flex_switch: "凌动开关",
-  inching_switch: "点动开关",
-  create_backup: "创建备份中",
-  blocked: "已阻塞",
-  receive_backup: "接收备份中",
-  restore_backup: "恢复备份中",
-};
+export const COMMON_OPTION_ZH={wy:"白光",day:"日光",daylight:"日光",night:"夜灯",night_light:"夜灯",warmth:"温馨",warm:"暖光",warm_white:"暖白",cool:"冷光",cool_white:"冷白",tv:"观影",tv_time:"观影",reading:"阅读",computer:"电脑",office:"办公",leisure:"休闲",hospitality:"会客",entertainment:"娱乐",wakeup:"唤醒",wake_up:"唤醒",dusk:"黄昏",sunset:"日落",sleeping:"睡眠",sleep:"睡眠",bedtime:"就寝",flow:"流光",water_grass:"水草",color:"彩光",no:"无",none:"无",close:"关闭",half:"半亮",full:"全亮",fast:"快闪",slow:"慢闪",ocean:"海洋",romance:"浪漫",party:"派对",fireplace:"壁炉",cozy:"温馨",forest:"森林",pastel_colors:"柔和彩光",focus:"专注",relax:"放松",true_colors:"真彩",plantgrowth:"植物生长",spring:"春意",summer:"夏日",fall:"秋意",deepdive:"深海",jungle:"丛林",mojito:"莫吉托",club:"律动",christmas:"圣诞",halloween:"万圣节",candlelight:"烛光",golden_white:"金白",pulse:"呼吸",steampunk:"蒸汽朋克",rhythm:"节律",smart:"智能",clothes_drying:"干衣",continuous:"连续",basic:"标准",full_speed:"强力",silent:"静音",quiet:"静音",gentle:"轻柔",balanced:"均衡",standard:"标准",strong:"强力",turbo:"强力",boost:"强力",max:"最大",max_plus:"超强",mop_only:"仅拖地",vacuum_only:"仅扫地",vacuum_and_mop:"扫拖同时",mop_after_vacuum:"先扫后拖",deep:"深度",deep_plus:"深度+",custom:"自定义",auto:"自动",manual:"手动",eco:"节能",comfort:"舒适",low:"低",medium:"中",mid:"中",high:"高",mute:"静音",abnormal:"异常",normal:"正常",memory:"断电记忆",toggle:"切换",control:"启用",decontrol:"取消",remote_add:"添加遥控器",no_faults:"无故障",no_fault:"无故障",plug_in_pending_reset:"插件待重置",device_pending_reset:"设备待重置",plug_in_and_device_reset_sync_completed:"重置已同步",enabled:"已启用",disabled:"已禁用",left:"左",right:"右",up:"上",down:"下",center:"中",all:"全部",both:"全部",cold:"冷水",hot:"热水",empty:"空",default:"默认",remember:"断电记忆",power_off:"默认关闭",power_on:"默认开启",always_on:"常亮",always_off:"常灭",normal_switch:"普通开关",wireless_switch:"无线开关",flex_switch:"凌动开关",inching_switch:"点动开关",create_backup:"创建备份中",blocked:"已阻塞",receive_backup:"接收备份中",restore_backup:"恢复备份中"};
 
 const _US_PROG_RE = /^(?:dishcare_dishwasher|laundry_?care_washer|laundry_?care_dryer|cooking_oven|cooking_common|consumer_?products_coffee_?maker|consumer_?products_cleaning_?robot|b_?s_?h_common)_program_(?:(?:beverage|cleaning|basic)_)?/i;
 const _US_ENUM_RE = /^(?:b_?s_?h_common|dishcare_dishwasher|laundry_?care_washer|laundry_?care_dryer|consumer_?products_coffee_?maker|consumer_?products_cleaning_?robot)_enum_?type_(?:operation_state|door_state|program_phase|drying_target|spin_speed|temperature|ambient_light_color|bean_amount|cleaning_mode|fan_level|water_hardness|[a-z]+)_/i;
@@ -291,55 +25,43 @@ function _stripEnumPrefix(text) {
   if (text.includes(".") && /^[a-z_][a-z0-9_.]*$/i.test(text)) {
     const parts = text.split(".");
     const rawLeaf = parts[parts.length - 1];
-    const leaf = parts.length >= 2 && parts[parts.length - 2].toLowerCase() === "favorite"
-      ? `favorite_${rawLeaf}`
-      : rawLeaf;
+    const leaf = parts.length >= 2 && parts[parts.length - 2].toLowerCase() === "favorite" ? `favorite_${rawLeaf}` : rawLeaf;
     return { leaf, rawLeaf, hadDot: true, hadUs: false };
   }
   for (const rx of [_US_PROG_RE, _US_ENUM_RE]) {
     const stripped = text.replace(rx, "");
-    if (stripped !== text && stripped) {
-      return { leaf: stripped, rawLeaf: stripped, hadDot: false, hadUs: true };
-    }
+    if (stripped !== text && stripped) return { leaf: stripped, rawLeaf: stripped, hadDot: false, hadUs: true };
   }
   return { leaf: text, rawLeaf: text, hadDot: false, hadUs: false };
 }
 
-function _lookupApplianceZh(leaf) {
+const _normLeaf = (leaf) => {
   const norm = leaf.toLowerCase().replace(/[-\s]+/g, "_");
-  const compact = norm.replace(/_/g, "");
-  return (
-    COMMON_STATE_ZH[norm]
-    || COMMON_STATE_ZH[compact]
-    || APPLIANCE_PROG_ZH[norm]
-    || APPLIANCE_PROG_ZH[compact]
-    || ""
-  );
-}
+  return [norm, norm.replace(/_/g, "")];
+};
+
+const _lookupFrom = (dict, norm, compact) => dict[norm] || dict[compact] || "";
+
+const _PAT_ZH = [
+  [/^(\d+)\s*seconds?$/i, (m) => `${m[1]} 秒`],
+  [/^(\d+)\s*minutes?$/i, (m) => `${m[1]} 分钟`],
+  [/^(\d+)\s*hours?$/i, (m) => `${m[1]} 小时`],
+  [/^level\s*(\d+)$/i, (m) => `${m[1]} 档`],
+  [/^position\s*(\d+)$/i, (m) => `位置 ${m[1]}`],
+  [/^u(\d+)$/i, (m) => `自定义 ${m[1]}`],
+  [/^favorite[_\s]*0*(\d+)$/i, (m) => (Number(m[1]) === 1 ? "收藏程序" : `收藏程序 ${Number(m[1])}`)],
+  [/^map[_\s]*(\d+)$/i, (m) => `地图 ${m[1]}`],
+];
 
 function _fmtPatternZh(leaf) {
-  let m = leaf.match(/^(\d+)\s*seconds?$/i);
-  if (m) return `${m[1]} 秒`;
-  m = leaf.match(/^(\d+)\s*minutes?$/i);
-  if (m) return `${m[1]} 分钟`;
-  m = leaf.match(/^(\d+)\s*hours?$/i);
-  if (m) return `${m[1]} 小时`;
-  m = leaf.match(/^level\s*(\d+)$/i);
-  if (m) return `${m[1]} 档`;
-  m = leaf.match(/^position\s*(\d+)$/i);
-  if (m) return `位置 ${m[1]}`;
-  m = leaf.match(/^u(\d+)$/i);
-  if (m) return `自定义 ${m[1]}`;
-  m = leaf.match(/^favorite[_\s]*0*(\d+)$/i);
-  if (m) return Number(m[1]) === 1 ? "收藏程序" : `收藏程序 ${Number(m[1])}`;
-  m = leaf.match(/^map[_\s]*(\d+)$/i);
-  if (m) return `地图 ${m[1]}`;
+  for (const [rx, fn] of _PAT_ZH) {
+    const m = leaf.match(rx);
+    if (m) return fn(m);
+  }
   return "";
 }
 
-function _titleLeaf(leaf) {
-  return leaf.replace(/_/g, " ").replace(/\b[a-z]/g, (c) => c.toUpperCase());
-}
+const _titleLeaf = (leaf) => leaf.replace(/_/g, " ").replace(/\b[a-z]/g, (c) => c.toUpperCase());
 
 export function fmtApplianceState(raw, isZh) {
   if (raw == null) return "";
@@ -347,11 +69,11 @@ export function fmtApplianceState(raw, isZh) {
   if (!text) return "";
   const { leaf, rawLeaf, hadDot, hadUs } = _stripEnumPrefix(text);
   if (isZh) {
-    const zh = _lookupApplianceZh(leaf);
+    const [n, c] = _normLeaf(leaf);
+    const zh = _lookupFrom(COMMON_STATE_ZH, n, c) || _lookupFrom(APPLIANCE_PROG_ZH, n, c);
     if (zh) return zh;
   }
-  if (hadUs) return _titleLeaf(leaf);
-  return hadDot ? rawLeaf : text;
+  return hadUs ? _titleLeaf(leaf) : (hadDot ? rawLeaf : text);
 }
 
 export function fmtOptionLabel(raw, isZh, extraLabels = null) {
@@ -360,20 +82,12 @@ export function fmtOptionLabel(raw, isZh, extraLabels = null) {
   if (!text) return "";
   const { leaf, rawLeaf, hadDot, hadUs } = _stripEnumPrefix(text);
   if (isZh) {
-    const appZh = _lookupApplianceZh(leaf);
-    if (appZh) return appZh;
-    const norm = leaf.toLowerCase().replace(/[-\s]+/g, "_");
-    const compact = norm.replace(/_/g, "");
-    if (COMMON_OPTION_ZH[norm]) return COMMON_OPTION_ZH[norm];
-    if (COMMON_OPTION_ZH[compact]) return COMMON_OPTION_ZH[compact];
-    const pat = _fmtPatternZh(leaf);
-    if (pat) return pat;
-    if (extraLabels && typeof extraLabels[text] === "string" && extraLabels[text]) {
-      return extraLabels[text];
-    }
+    const [n, c] = _normLeaf(leaf);
+    const zh = _lookupFrom(COMMON_STATE_ZH, n, c) || _lookupFrom(APPLIANCE_PROG_ZH, n, c) || _lookupFrom(COMMON_OPTION_ZH, n, c) || _fmtPatternZh(leaf);
+    if (zh) return zh;
+    if (extraLabels && typeof extraLabels[text] === "string" && extraLabels[text]) return extraLabels[text];
   }
-  if (hadUs) return _titleLeaf(leaf);
-  return hadDot ? rawLeaf : text;
+  return hadUs ? _titleLeaf(leaf) : (hadDot ? rawLeaf : text);
 }
 
 export function haFormatState(panel, eid, raw) {
@@ -414,26 +128,10 @@ export function hasValState(v) {
 
 const UNIT_NORM = { celsius: "°C", fahrenheit: "°F" };
 const UNIT_ZH = {
-  min: "分钟",
-  mins: "分钟",
-  minute: "分钟",
-  minutes: "分钟",
-  s: "秒",
-  sec: "秒",
-  secs: "秒",
-  second: "秒",
-  seconds: "秒",
-  h: "小时",
-  hr: "小时",
-  hrs: "小时",
-  hour: "小时",
-  hours: "小时",
-  d: "天",
-  day: "天",
-  days: "天",
-  celsius: "°C",
-  fahrenheit: "°F",
-  cny: "元",
+  min: "分钟", mins: "分钟", minute: "分钟", minutes: "分钟",
+  s: "秒", sec: "秒", secs: "秒", second: "秒", seconds: "秒",
+  h: "小时", hr: "小时", hrs: "小时", hour: "小时", hours: "小时",
+  d: "天", day: "天", days: "天", celsius: "°C", fahrenheit: "°F", cny: "元",
 };
 
 export function fmtUnit(u, isZh) {
@@ -644,18 +342,14 @@ export function setHaWebRtcMuted(key, muted) {
   const rec = _ACTIVE_RTC.get(key);
   if (!rec || rec.closed) return;
   const nextMuted = !!muted;
-  if (!nextMuted && !rec.hasAudio && rec.panel && rec.entityId) {
+  if (nextMuted === !!rec.hasAudio && rec.panel && rec.entityId) {
     const { panel, entityId, getVideoEl, onState } = rec;
+    if (nextMuted) {
+      const cur = (typeof getVideoEl === "function" ? getVideoEl() : null) || rec.videoEl;
+      if (cur) cur.muted = true;
+    }
     stopHaWebRtc(key, { keepVideoSrc: true });
-    startHaWebRtc(panel, entityId, getVideoEl, onState, key, { muted: false, audio: true });
-    return;
-  }
-  if (nextMuted && rec.hasAudio && rec.panel && rec.entityId) {
-    const { panel, entityId, getVideoEl, onState } = rec;
-    const cur = (typeof getVideoEl === "function" ? getVideoEl() : null) || rec.videoEl;
-    if (cur) cur.muted = true;
-    stopHaWebRtc(key, { keepVideoSrc: true });
-    startHaWebRtc(panel, entityId, getVideoEl, onState, key, { muted: true, audio: false });
+    startHaWebRtc(panel, entityId, getVideoEl, onState, key, { muted: nextMuted, audio: !nextMuted });
     return;
   }
   rec.muted = nextMuted;
@@ -895,4 +589,23 @@ export function fmtFloat(v) {
 
 export function dotPill(txt, cls = "") {
   return `<span class="pill ${cls}"><span class="dot" aria-hidden="true"></span>${txt}</span>`;
+}
+
+export const draftOr = (d, k, fb = "") => (d[k] !== undefined ? d[k] : (fb ?? ""));
+
+export function bannerHtml(icon, kind, html, { style = "", cls = "", title = "", size = 16, ic = "" } = {}) {
+  const iconName = ic || ({ ok: "check", err: "alert-circle-outline", warn: "alert-outline" }[kind] || "information-outline");
+  return `<div class="banner${kind ? ` ${kind}` : ""}"${style ? ` style="${style}"` : ""}>${icon(iconName, size)}<div${cls ? ` class="${cls}"` : ""}${title ? ` title="${title}"` : ""}>${html}</div></div>`;
+}
+
+export function fieldHtml(label, ctrl, cls = "") {
+  return `<label class="field${cls ? ` ${cls}` : ""}"><span>${label}</span>${ctrl}</label>`;
+}
+
+export function detailsBox(cls, bind, open, summaryHtml, bodyHtml, style = "") {
+  return `<details class="${cls}"${style ? ` style="${style}"` : ""}${bind ? ` data-bind="${bind}"` : ""}${open ? " open" : ""}><summary>${summaryHtml}</summary><div class="${cls}-body">${bodyHtml}</div></details>`;
+}
+
+export function detailsCss(cls, extra = "") {
+  return `.${cls}{margin-top:12px;border:1px solid var(--uh-div);border-radius:12px;background:color-mix(in oklab,var(--uh-s2) 28%,var(--uh-s1))${extra}}.${cls}>summary{list-style:none;display:flex;align-items:center;gap:8px;padding:10px 12px;cursor:pointer;font-size:13.5px;font-weight:600}.${cls}>summary::-webkit-details-marker{display:none}.${cls}>summary .chev{transition:rotate .2s}.${cls}[open]>summary .chev{rotate:180deg}.${cls}-body{padding:0 12px 12px;border-top:1px solid var(--uh-div)}details.${cls}::details-content{interpolate-size:allow-keywords;overflow:clip;contain:layout}details.${cls}:not([open])::details-content{block-size:0}@media(prefers-reduced-motion:no-preference){details.${cls}::details-content{transition:block-size,content-visibility,display;transition-duration:.25s;transition-timing-function:ease-in-out;transition-behavior:allow-discrete}}`;
 }

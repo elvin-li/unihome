@@ -637,3 +637,67 @@ def test_merge_specs_fills_gaps_from_yaml_and_skips_junk() -> None:
     assert merged["y2"].noise_psk == "" and merged["y2"].password == ""
     assert merged["solo"].friendly_name == "solo" and "y3" in merged
     assert merge_esphome_specs(None, yaml_specs) == yaml_specs
+
+
+async def test_snapshot_node_filters_aux_switches_and_curates_aq_metrics() -> None:
+    class SwitchInfo(SimpleNamespace):
+        pass
+
+    class SensorInfo(SimpleNamespace):
+        pass
+
+    class SelectInfo(SimpleNamespace):
+        pass
+
+    strip_infos = [
+        SwitchInfo(key=1, name="A1.开关", object_id="a1_switch"),
+        SwitchInfo(key=2, name="A5.按键锁", object_id="a5_lock"),
+        SwitchInfo(key=3, name="P2.节能关机模式", object_id="p2_eco", entity_category=1),
+        SensorInfo(key=4, name="B1.功率", object_id="b1_power", unit_of_measurement="W"),
+    ]
+    strip_client = FakeClient(infos=strip_infos)
+    strip_mgr = EspHomeManager(client_factory=lambda s: strip_client)
+    strip_mgr.set_specs([_spec("strip1")])
+    await strip_mgr.connect("strip1")
+    strip_client.state_cb(Info(key=1, state=True))
+    strip_client.state_cb(Info(key=2, state=False))
+    strip_client.state_cb(Info(key=4, state=12.3))
+    snap_strip = strip_mgr.snapshot_node("strip1")
+    assert [s["name"] for s in snap_strip["switches"]] == ["A1.开关"]
+    # Explicit set_switch still controls A5.按键锁 when called directly
+    await strip_mgr.set_switch("strip1", "A5.按键锁", True)
+    assert ("switch", (2, True)) in strip_client.cmds
+
+    aq_infos = [
+        SelectInfo(key=10, name="LED Mode 指示灯模式", object_id="led_mode"),
+        SwitchInfo(key=11, name="LED 空气质量指示灯", object_id="led_aq"),
+        SensorInfo(key=12, name="CO2", object_id="co2", unit_of_measurement="ppm", device_class="carbon_dioxide"),
+        SensorInfo(key=13, name="PM2.5", object_id="pm2_5", unit_of_measurement="µg/m³", device_class="pm25"),
+        SensorInfo(key=14, name="TVOC", object_id="tvoc", unit_of_measurement="ppb", device_class="volatile_organic_compounds_parts"),
+        SensorInfo(key=15, name="CH2O 甲醛", object_id="ch2o", unit_of_measurement="µg/m³"),
+        SensorInfo(key=16, name="Temperature 温度", object_id="temp", unit_of_measurement="°C", device_class="temperature"),
+        SensorInfo(key=17, name="Humidity 湿度", object_id="hum", unit_of_measurement="%", device_class="humidity"),
+    ]
+    aq_client = FakeClient(infos=aq_infos)
+    aq_mgr = EspHomeManager(client_factory=lambda s: aq_client)
+    aq_mgr.set_specs([_spec("aq1")])
+    await aq_mgr.connect("aq1")
+    aq_client.state_cb(Info(key=10, state="全灭免打扰"))
+    aq_client.state_cb(Info(key=11, state=False))
+    aq_client.state_cb(Info(key=12, state=480.0))
+    aq_client.state_cb(Info(key=13, state=7.0))
+    aq_client.state_cb(Info(key=14, state=180.0))
+    aq_client.state_cb(Info(key=15, state=21.0))
+    aq_client.state_cb(Info(key=16, state=22.4))
+    aq_client.state_cb(Info(key=17, state=45.6))
+    snap_aq = aq_mgr.snapshot_node("aq1")
+    assert snap_aq["switches"] == []
+    assert snap_aq["metrics"]["co2"]["value"] == 480
+    assert snap_aq["metrics"]["pm25"]["value"] == 7
+    assert snap_aq["metrics"]["tvoc"]["value"] == 180
+    assert snap_aq["metrics"]["ch2o"]["value"] == 21
+    assert snap_aq["metrics"]["temperature"]["value"] == 22.4
+    assert snap_aq["metrics"]["humidity"]["value"] == 45.6
+    # Primary sensors sort ahead of LED select/switch entries in fallback live_entities
+    names = [e["name"] for e in snap_aq["live_entities"]]
+    assert names.index("CO2") < names.index("LED Mode 指示灯模式")

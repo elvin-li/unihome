@@ -113,6 +113,7 @@ class DaikinLanClient:
         "_sensor_supported",
         "_session",
         "_ssl_context",
+        "_static_headers",
         "_variant",
         "basic_info",
         "cfg",
@@ -137,6 +138,9 @@ class DaikinLanClient:
         self._registered = False
         self._sensor_supported: bool | None = None
         self._base_url = format_http_base_url(cfg.host, cfg.port, tls=self.use_ssl)
+        self._static_headers: dict[str, str] | None = (
+            {"X-Daikin-uuid": cfg.uuid} if cfg.uuid else None
+        )
         self.basic_info: dict[str, str] = {}
         self.last_control_state: dict[str, str] = {}
         self.last_sensor_state: dict[str, str] = {}
@@ -151,11 +155,8 @@ class DaikinLanClient:
             return bool(self.cfg.use_ssl)
         return self.cfg.port == P.DEFAULT_HTTPS_PORT
 
-    def _headers(self) -> dict[str, str]:
-        headers: dict[str, str] = {}
-        if self.cfg.uuid:
-            headers["X-Daikin-uuid"] = self.cfg.uuid
-        return headers
+    def _headers(self) -> dict[str, str] | None:
+        return self._static_headers
 
     def _ensure_session(self) -> Any:
         if self._session is None or self._session.closed:

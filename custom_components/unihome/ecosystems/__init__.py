@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import re
 import ssl
 import time
 from collections.abc import Iterable, Mapping, Sequence
@@ -460,6 +461,9 @@ async def async_sync_esphome_specs(
     return sync_esphome_specs(hass, manager, yaml_dir=yaml_dir, yaml_specs=yaml_specs, options=options)
 
 
+_ASCII_ALPHA_RE = re.compile(r"[A-Za-z]")
+
+
 async def _async_enrich_ha_translations(hass: Any, payload: dict[str, Any]) -> None:
     """Attach HA integration option_labels / state_label to ecosystem entities when available."""
     if hass is None or not isinstance(payload, Mapping):
@@ -483,7 +487,9 @@ async def _async_enrich_ha_translations(hass: Any, payload: dict[str, Any]) -> N
                 continue
             has_opts = isinstance(e.get("options"), list) and bool(e["options"])
             st_s = str(e.get("state") or "").strip()
-            has_ascii_st = bool(st_s and st_s.lower() not in ("unknown", "unavailable") and any("a" <= c.lower() <= "z" for c in st_s))
+            has_ascii_st = bool(
+                st_s and st_s.lower() not in ("unknown", "unavailable") and _ASCII_ALPHA_RE.search(st_s)
+            )
             if not has_opts and not has_ascii_st:
                 continue
             integ = str(e.get("platform") or dev_dom).strip()
@@ -527,6 +533,8 @@ async def _async_enrich_ha_translations(hass: Any, payload: dict[str, Any]) -> N
                 e["state_label"] = st_lbl
                 hero_updates.setdefault(id(dev), {})[st_key] = st_lbl
 
+    if not hero_updates:
+        return
     for dev in devs:
         hero = dev.get("hero")
         if not isinstance(hero, dict):
@@ -558,6 +566,8 @@ async def async_build_ecosystems_payload(
         from .haier_cloud import haier_manager
         from .matter_bridge import matter_bridge_manager
 
+        if entry is None and runtime is not None:
+            entry = getattr(runtime, "entry", None)
         if entry is None:
             try:
                 u_entries = hass.config_entries.async_entries("unihome")

@@ -33,6 +33,27 @@ _MAX_YAML_BYTES = 512 * 1024
 _UNSET = object()
 
 SWITCH_ALLOWED: tuple[str, ...] = ("A1.开关",)
+_AUX_CARD_SWITCH_TOKENS: tuple[str, ...] = (
+    "按键锁",
+    "童锁",
+    "child_lock",
+    "button_lock",
+    "key_lock",
+    "lock",
+    "led",
+    "指示灯",
+    "indicator",
+    "backlight",
+    "背光",
+    "buzzer",
+    "蜂鸣",
+    "beep",
+    "adaptive",
+    "自适应",
+    "校准",
+    "calibration",
+    "abc",
+)
 _BLOCKED_SWITCH_TOKENS: tuple[str, ...] = (
     "restart",
     "reboot",
@@ -65,6 +86,93 @@ def _is_switch_allowed(entity_name: str, meta: dict[str, Any] | None) -> bool:
     if entity_name in SWITCH_ALLOWED:
         return True
     return meta is not None and meta.get("kind") == "SwitchInfo"
+
+
+def _is_card_power_switch(entity_name: str, meta: dict[str, Any] | None) -> bool:
+    """Return True only for primary power-outlet switches rendered on ESPHome cards."""
+    if entity_name in SWITCH_ALLOWED:
+        return True
+    if not _is_switch_allowed(entity_name, meta):
+        return False
+    low_name = entity_name.strip().lower()
+    low_oid = str((meta or {}).get("object_id") or "").strip().lower()
+    return not any(tok in low_name or tok in low_oid for tok in _AUX_CARD_SWITCH_TOKENS)
+
+
+_METRIC_EXCLUDE_TOKENS: tuple[str, ...] = (
+    "led",
+    "指示灯",
+    "threshold",
+    "告警",
+    "阈值",
+    "offset",
+    "补偿",
+    "微调",
+    "校准",
+    "chip",
+    "芯片",
+    "raw",
+    "model",
+    "型号",
+)
+_CURATED_METRIC_RULES: tuple[tuple[str, str, str, int, tuple[str, ...]], ...] = (
+    ("co2", "carbon_dioxide", "ppm", 0, ("co2",)),
+    ("pm25", "pm25", "µg/m³", 0, ("pm2.5", "pm25")),
+    ("tvoc", "volatile_organic_compounds_parts", "ppb", 0, ("tvoc",)),
+    ("ch2o", "", "µg/m³", 0, ("ch2o", "甲醛", "hcho")),
+    ("temperature", "temperature", "°C", 1, ("temperature", "温度")),
+    ("humidity", "humidity", "%", 1, ("humidity", "湿度")),
+    ("pm10", "pm10", "µg/m³", 0, ("pm10",)),
+    ("aqi", "aqi", "", 0, ("aqi",)),
+    ("rssi", "signal_strength", "dBm", 0, ("rssi",)),
+    ("uptime", "", "s", 0, ("uptime", "运行时间")),
+)
+
+
+def _match_curated_sensor_metric(meta: dict[str, Any]) -> tuple[str, str, int] | None:
+    """Map an ESPHome SensorInfo descriptor to a curated node-card metric key."""
+    if meta.get("kind") != "SensorInfo":
+        return None
+    name = str(meta.get("name") or "").strip()
+    oid = str(meta.get("object_id") or "").strip()
+    low = f"{name} {oid}".lower()
+    if any(tok in low for tok in _METRIC_EXCLUDE_TOKENS):
+        return None
+    dc = str(meta.get("device_class") or "").strip().lower()
+    ecat = meta.get("entity_category")
+    is_cfg_diag = ecat in (1, 2, "config", "diagnostic")
+    for metric_key, expected_dc, default_unit, prec, tokens in _CURATED_METRIC_RULES:
+        if is_cfg_diag and metric_key not in ("rssi", "uptime"):
+            continue
+        if expected_dc and dc == expected_dc:
+            return metric_key, str(meta.get("unit") or default_unit), prec
+        if metric_key == "uptime" and dc == "duration" and any(tok in low for tok in tokens):
+            return metric_key, str(meta.get("unit") or default_unit), prec
+        if any(tok in low for tok in tokens):
+            return metric_key, str(meta.get("unit") or default_unit), prec
+    return None
+
+
+def _entity_card_priority(meta: dict[str, Any]) -> tuple[int, str]:
+    """Sort key keeping primary non-LED sensors ahead of LED/config/diagnostic items."""
+    kind = str(meta.get("kind") or "")
+    name = str(meta.get("name") or meta.get("object_id") or "").strip()
+    low = f"{name} {meta.get('object_id') or ''}".lower()
+    ecat = meta.get("entity_category")
+    is_aux = (
+        ecat in (1, 2, "config", "diagnostic")
+        or kind in ("LightInfo", "SelectInfo", "NumberInfo", "ButtonInfo")
+        or any(tok in low for tok in _METRIC_EXCLUDE_TOKENS)
+    )
+    if is_aux:
+        rank = 3
+    elif kind == "SensorInfo":
+        rank = 0
+    elif kind in ("BinarySensorInfo", "ClimateInfo"):
+        rank = 1
+    else:
+        rank = 2
+    return (rank, name.lower())
 
 ESP_FIELDS: tuple[tuple[str, str, str, int], ...] = (
     ("B1.功率", "power", "W", 1),
@@ -342,6 +450,7 @@ class EspHomeManager:
     ) -> None:
         self._idle_ttl_s = max(10.0, float(idle_ttl_s))
         self._persistent = bool(persistent)
+        self._persistent_started = False
         self._zeroconf_instance = zeroconf_instance
         self._client_factory = client_factory
         self._reconnect_retry_s = max(0.05, float(reconnect_retry_s))
@@ -372,13 +481,16 @@ class EspHomeManager:
     def set_zeroconf_instance(self, instance: Any) -> None:
         self._zeroconf_instance = instance
 
+    def _subscribe_missing_ble_proxies(self) -> None:
+        for node_id, rt in self._nodes.items():
+            if rt.connected and rt.client is not None and rt.ble_unsub is None:
+                self._subscribe_ble_proxy(node_id, rt, rt.client)
+
     def set_ble_adv_callback(self, cb: Callable[[Any], Any] | None) -> None:
         """Set optional callback receiving parsed BLE ``Advertisement`` frames from proxies."""
         self._ble_adv_callback = cb
         if cb is not None:
-            for node_id, rt in list(self._nodes.items()):
-                if rt.connected and rt.client is not None and rt.ble_unsub is None:
-                    self._subscribe_ble_proxy(node_id, rt, rt.client)
+            self._subscribe_missing_ble_proxies()
 
     def set_tracked_addrs(
         self,
@@ -391,9 +503,7 @@ class EspHomeManager:
         """Register an additional listener receiving parsed BLE ``Advertisement`` frames."""
         self._ble_adv_listeners.add(cb)
         self._ble_adv_listeners_snap = tuple(self._ble_adv_listeners)
-        for node_id, rt in list(self._nodes.items()):
-            if rt.connected and rt.client is not None and rt.ble_unsub is None:
-                self._subscribe_ble_proxy(node_id, rt, rt.client)
+        self._subscribe_missing_ble_proxies()
 
         def _unsub() -> None:
             self._ble_adv_listeners.discard(cb)
@@ -478,28 +588,49 @@ class EspHomeManager:
     def set_specs(self, specs: list[EspHomeNodeSpec]) -> None:
         """Replace known specs while keeping any still-valid live connections."""
         seen: set[str] = set()
+        to_start: list[tuple[str, _NodeRuntime]] = []
+        persistent_active = self._persistent and self._persistent_started
         for spec in specs:
             seen.add(spec.node_id)
             cur = self._nodes.get(spec.node_id)
+            can_start = persistent_active and not spec.official_active and not is_fake_ip(spec.host)
             if cur is None:
-                self._nodes[spec.node_id] = _NodeRuntime(spec=spec)
+                cur = _NodeRuntime(spec=spec)
+                self._nodes[spec.node_id] = cur
+                if can_start:
+                    to_start.append((spec.node_id, cur))
             else:
+                endpoint_changed = (
+                    cur.spec.host != spec.host
+                    or cur.spec.port != spec.port
+                    or cur.spec.noise_psk != spec.noise_psk
+                )
                 cur.spec = spec
-        for nid in list(self._nodes):
-            if nid not in seen:
-                cur = self._nodes.pop(nid, None)
-                if cur is None:
-                    continue
-                self._clear_unsubs(cur)
-                rl = cur.reconnect_logic
-                cur.reconnect_logic = None
-                client = cur.client
-                cur.client = None
-                cur.connected = False
-                if rl is not None:
-                    self._spawn_bg(rl.stop(), label=f"esphome stop {nid}")
-                elif client is not None:
-                    self._spawn_bg(client.disconnect(), label=f"esphome disconnect {nid}")
+                if can_start and (endpoint_changed or cur.reconnect_logic is None):
+                    if endpoint_changed and cur.reconnect_logic is not None:
+                        old_rl = cur.reconnect_logic
+                        cur.reconnect_logic = None
+                        cur.connected = False
+                        cur.client = None
+                        self._clear_unsubs(cur)
+                        self._spawn_bg(old_rl.stop(), label=f"esphome stop {spec.node_id}")
+                    to_start.append((spec.node_id, cur))
+        for nid in [k for k in self._nodes if k not in seen]:
+            cur = self._nodes.pop(nid, None)
+            if cur is None:
+                continue
+            self._clear_unsubs(cur)
+            rl = cur.reconnect_logic
+            cur.reconnect_logic = None
+            client = cur.client
+            cur.client = None
+            cur.connected = False
+            if rl is not None:
+                self._spawn_bg(rl.stop(), label=f"esphome stop {nid}")
+            elif client is not None:
+                self._spawn_bg(client.disconnect(), label=f"esphome disconnect {nid}")
+        for nid, rt_item in to_start:
+            self._spawn_bg(self._start_node_persistent(nid, rt_item), label=f"esphome start {nid}")
 
     def node_ids(self) -> list[str]:
         return list(self._nodes)
@@ -523,14 +654,13 @@ class EspHomeManager:
     def get_client(self, node_id: str) -> Any | None:
         """Return the active connected client for *node_id*, or None if disconnected."""
         rt = self._nodes.get(node_id)
-        if rt is None or not rt.connected or rt.client is None:
+        if rt is None or not rt.connected or rt.client is None or getattr(rt.client, "_connection", True) is None:
             return None
         return rt.client
 
     def is_connected(self, node_id: str) -> bool:
         """Return True when *node_id* is connected in O(1) without allocating snapshots."""
-        rt = self._nodes.get(node_id)
-        return bool(rt is not None and rt.connected and rt.client is not None)
+        return self.get_client(node_id) is not None
 
     def node_state(self, node_id: str, key: int | None = None, default: Any = None) -> Any:
         """Return cached state for *key* (or read-only state view) in O(1) without copying."""
@@ -653,18 +783,20 @@ class EspHomeManager:
         if isinstance(client_svcs, dict):
             for sname, svc in client_svcs.items():
                 if sname:
-                    rt.services.setdefault(str(sname), svc)
+                    rt.services.setdefault(sname if type(sname) is str else str(sname), svc)
         rt.supports_mesh_service = "send_mesh_pdu" in rt.services
 
+        rt._by_name.clear()
         for info in infos:
             key = getattr(info, "key", None)
             if key is None:
                 continue
             ikey = int(key)
+            name = str(getattr(info, "name", "") or "")
             rt.raw_infos[ikey] = info
             rt.entities[ikey] = {
                 "key": ikey,
-                "name": str(getattr(info, "name", "") or ""),
+                "name": name,
                 "object_id": str(getattr(info, "object_id", "") or ""),
                 "kind": type(info).__name__,
                 "unit": str(getattr(info, "unit_of_measurement", "") or "").strip(),
@@ -672,7 +804,7 @@ class EspHomeManager:
                 "entity_category": getattr(info, "entity_category", 0),
                 "device_class": str(getattr(info, "device_class", "") or ""),
             }
-        rt._by_name = {meta["name"]: key for key, meta in rt.entities.items()}
+            rt._by_name[name] = ikey
         rt._by_name_keys = set(rt.entities)
 
         def _on_state(state: Any) -> None:
@@ -757,7 +889,7 @@ class EspHomeManager:
             t_raw = self._tracked_addrs
             tracked = t_raw() if callable(t_raw) else t_raw
             raw_advs = getattr(resp, "advertisements", None)
-            advs = raw_advs if raw_advs is not None else (resp if isinstance(resp, (list, tuple)) else [resp])
+            advs = raw_advs if raw_advs is not None else (resp if isinstance(resp, (list, tuple)) else (resp,))
             for item in advs:
                 addr = getattr(item, "address", None)
                 if addr is None:
@@ -776,7 +908,7 @@ class EspHomeManager:
                         adv = parse_ad_structures(
                             mac,
                             rssi,
-                            raw_data if isinstance(raw_data, bytes) else bytes(raw_data),
+                            raw_data if type(raw_data) is bytes else bytes(raw_data),
                             address_type=atype,
                             source_node=node_id,
                             rx_mono=now,
@@ -786,11 +918,11 @@ class EspHomeManager:
                         sdata: dict[int, bytes] = {}
                         for k, v in raw_sdata.items():
                             if isinstance(k, int) and not isinstance(k, bool):
-                                sdata[k] = bytes(v)
+                                sdata[k] = v if type(v) is bytes else bytes(v)
                             elif isinstance(k, str):
                                 u16 = _uuid_to_u16(k)
                                 if u16 is not None:
-                                    sdata[u16] = bytes(v)
+                                    sdata[u16] = v if type(v) is bytes else bytes(v)
                         name = str(getattr(item, "name", "") or "")
                         adv = Advertisement(
                             mac=mac.upper(),
@@ -802,7 +934,9 @@ class EspHomeManager:
                             rx_mono=now,
                         )
                     rt.adv_rx_count += 1
-                    elapsed = max(0.001, now - rt.adv_rx_window_start)
+                    elapsed = now - rt.adv_rx_window_start
+                    if elapsed < 0.001:
+                        elapsed = 0.001
                     rt.adv_rx_per_s = rt.adv_rx_count / elapsed
                     if elapsed >= 5.0:
                         rt.adv_rx_window_start = now
@@ -915,6 +1049,7 @@ class EspHomeManager:
         """Start persistent ReconnectLogic tasks for all configured non-fake nodes."""
         if not self._persistent:
             return []
+        self._persistent_started = True
         started: list[str] = []
         rl_cls = self._resolve_reconnect_logic_cls()
         for node_id, rt in list(self._nodes.items()):
@@ -927,17 +1062,24 @@ class EspHomeManager:
         rt = self._nodes.get(node_id)
         if rt is None:
             raise KeyError(f"unknown_esphome_node:{node_id}")
-        if rt.reconnect_logic is not None:
-            if rt.connected and rt.client is not None:
+        if rt.reconnect_logic is not None or (self._persistent and not rt.spec.official_active):
+            if self.is_connected(node_id):
                 return self.snapshot_node(node_id)
             async with rt.lock:
-                if rt.connected and rt.client is not None:
+                if self.is_connected(node_id):
                     return self.snapshot_node(node_id)
                 rl = rt.reconnect_logic
                 rt.reconnect_logic = None
+                rt.connected = False
                 if rl is not None:
                     await rl.stop()
+                if rt.client is not None:
+                    old_cli = rt.client
+                    rt.client = None
+                    with contextlib.suppress(Exception):
+                        await old_cli.disconnect()
             if self._persistent:
+                self._persistent_started = True
                 rt.connected_event.clear()
                 if (
                     "start_persistent" in self.__dict__
@@ -951,7 +1093,7 @@ class EspHomeManager:
                     with contextlib.suppress(TimeoutError):
                         await asyncio.wait_for(
                             rt.connected_event.wait(),
-                            timeout=min(CONNECT_TIMEOUT_S, 2.0),
+                            timeout=CONNECT_TIMEOUT_S,
                         )
                 return self.snapshot_node(node_id)
 
@@ -1065,11 +1207,11 @@ class EspHomeManager:
             if svc is None:
                 return False
             rt.last_active = time.monotonic()
-            payload = dict(data or {})
+            src_data = data or {}
             if service_name == "send_mesh_pdu" and callable(getattr(rt.client, "send_adv_mesh_pdu", None)):
-                raw_pdus = payload.get("net_pdus")
+                raw_pdus = src_data.get("net_pdus")
                 if isinstance(raw_pdus, (list, tuple)) and raw_pdus:
-                    pdu_list = [bytes(p) for p in raw_pdus]
+                    pdu_list = [p if type(p) is bytes else bytes(p) for p in raw_pdus]
                     try:
                         return bool(await rt.client.send_adv_mesh_pdu(pdu_list))
                     except TypeError:
@@ -1078,14 +1220,44 @@ class EspHomeManager:
                             if await rt.client.send_adv_mesh_pdu(item):
                                 ok_any = True
                         return ok_any
-                pdu_raw = payload.get("net_pdu")
+                pdu_raw = src_data.get("net_pdu")
                 if isinstance(pdu_raw, (bytes, bytearray)):
-                    return bool(await rt.client.send_adv_mesh_pdu(bytes(pdu_raw)))
-                pdu_hex = str(payload.get("pdu_hex") or "")
+                    return bool(
+                        await rt.client.send_adv_mesh_pdu(
+                            pdu_raw if type(pdu_raw) is bytes else bytes(pdu_raw)
+                        )
+                    )
+                pdu_hex = str(src_data.get("pdu_hex") or "")
                 if pdu_hex:
                     return bool(await rt.client.send_adv_mesh_pdu(bytes.fromhex(pdu_hex)))
             exec_fn = getattr(rt.client, "execute_service", None)
             if callable(exec_fn):
+                arg_names = {
+                    str(getattr(a, "name", "") or "")
+                    for a in (getattr(svc, "args", None) or ())
+                }
+                synth_hex: str | None = None
+                if service_name == "send_mesh_pdu" and "pdu_hex" not in src_data:
+                    raw_pdus = src_data.get("net_pdus")
+                    if isinstance(raw_pdus, (list, tuple)) and raw_pdus:
+                        synth_hex = " ".join(
+                            (p if type(p) is bytes else bytes(p)).hex() for p in raw_pdus
+                        )
+                    elif isinstance(src_data.get("net_pdu"), (bytes, bytearray)):
+                        npdu = src_data["net_pdu"]
+                        synth_hex = (npdu if type(npdu) is bytes else bytes(npdu)).hex()
+                if arg_names:
+                    payload = {k: v for k, v in src_data.items() if k in arg_names}
+                    if synth_hex is not None and "pdu_hex" in arg_names:
+                        payload["pdu_hex"] = synth_hex
+                elif service_name == "send_mesh_pdu" and (synth_hex is not None or "pdu_hex" in src_data):
+                    payload = {
+                        k: v for k, v in src_data.items() if k not in ("net_pdu", "net_pdus")
+                    }
+                    if synth_hex is not None:
+                        payload["pdu_hex"] = synth_hex
+                else:
+                    payload = dict(src_data)
                 res = exec_fn(svc, payload)
                 if asyncio.iscoroutine(res):
                     await res
@@ -1162,14 +1334,14 @@ class EspHomeManager:
 
     async def async_close(self) -> None:
         """Stop background reaper, reconnect loops, and disconnect every open ESPHome client."""
+        self._persistent_started = False
         if self._reaper_task is not None and not self._reaper_task.done():
             self._reaper_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await self._reaper_task
         self._reaper_task = None
-        for node_id in list(self._nodes):
-            rt = self._nodes.get(node_id)
-            if rt is not None and (rt.connected or rt.reconnect_logic is not None or rt.client is not None):
+        for node_id, rt in list(self._nodes.items()):
+            if rt.connected or rt.reconnect_logic is not None or rt.client is not None:
                 await self.disconnect(node_id)
         pending = [t for t in self._bg_tasks if not t.done()]
         for task in pending:
@@ -1201,6 +1373,33 @@ class EspHomeManager:
                 val = round(float(val), precision) if precision > 0 else round(float(val))
             metrics[metric_key] = {"name": raw_name, "value": val, "unit": unit}
 
+        _AQ_TRIGGER_METRICS = ("co2", "pm25", "pm10", "tvoc", "ch2o", "aqi")
+        curated_metrics: dict[str, Any] = {}
+        for key, meta in rt.entities.items():
+            if key not in rt.states:
+                continue
+            raw_st = rt.raw_states.get(key)
+            if raw_st is not None and bool(getattr(raw_st, "missing_state", False)):
+                continue
+            matched_metric = _match_curated_sensor_metric(meta)
+            if matched_metric is None:
+                continue
+            metric_key, unit, precision = matched_metric
+            if metric_key in metrics or metric_key in curated_metrics:
+                continue
+            val = rt.states[key]
+            if val is None or (isinstance(val, float) and math.isnan(val)):
+                continue
+            if isinstance(val, (int, float)) and precision >= 0:
+                val = round(float(val), precision) if precision > 0 else round(float(val))
+            curated_metrics[metric_key] = {
+                "name": meta["name"] or meta["object_id"] or str(key),
+                "value": val,
+                "unit": unit,
+            }
+        if any(k in curated_metrics for k in _AQ_TRIGGER_METRICS):
+            metrics.update(curated_metrics)
+
         seen_sw_keys: set[int] = set()
         for sw_name in SWITCH_ALLOWED:
             key = by_name.get(sw_name)
@@ -1211,11 +1410,11 @@ class EspHomeManager:
             if key in seen_sw_keys:
                 continue
             sw_name = meta.get("name") or meta.get("object_id") or ""
-            if sw_name and _is_switch_allowed(sw_name, meta):
+            if sw_name and _is_card_power_switch(sw_name, meta):
                 seen_sw_keys.add(key)
                 switches.append({"name": sw_name, "state": bool(rt.states.get(key, False))})
 
-        live_entities: list[dict[str, Any]] = []
+        ranked_entities: list[tuple[tuple[int, str], dict[str, Any]]] = []
         for key, meta in rt.entities.items():
             if key not in rt.states:
                 continue
@@ -1237,14 +1436,17 @@ class EspHomeManager:
                 state_str = str(val)
                 if len(state_str) > 120:
                     state_str = state_str[:117] + "..."
-            live_entities.append({
-                "name": meta["name"] or meta["object_id"] or str(key),
-                "state": state_str,
-                "unit": meta.get("unit", ""),
-                "kind": meta["kind"],
-            })
-            if len(live_entities) >= 16:
-                break
+            ranked_entities.append((
+                _entity_card_priority(meta),
+                {
+                    "name": meta["name"] or meta["object_id"] or str(key),
+                    "state": state_str,
+                    "unit": meta.get("unit", ""),
+                    "kind": meta["kind"],
+                },
+            ))
+        ranked_entities.sort(key=lambda item: item[0])
+        live_entities = [item[1] for item in ranked_entities[:16]]
 
         dinfo = rt.device_info
         return {
@@ -1296,8 +1498,10 @@ def merge_esphome_specs(
     ``mac``, ``noise_psk``, ``password``, ``friendly_name``) override YAML defaults
     and deduplicate matching YAML specs.
     """
-    esp_opt = dict((options or {}).get("esphome") or {})
-    nodes_cfg = list(esp_opt.get("nodes") or [])
+    esp_opt = (options or {}).get("esphome")
+    nodes_cfg = esp_opt.get("nodes") if isinstance(esp_opt, dict) else None
+    if not nodes_cfg:
+        return list(yaml_specs)
 
     by_path: dict[str, EspHomeNodeSpec] = {}
     by_id: dict[str, EspHomeNodeSpec] = {}

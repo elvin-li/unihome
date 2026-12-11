@@ -92,6 +92,8 @@ _MIRROR_ATTR_KEYS: dict[str, str] = {
     "wind_direction_horizontal_l": "wind_direction_horizontal_r",
 }
 _VOLATILE_DM_KEYS = frozenset({"value", "timestamp", "ts", "updateTime", "update_time", "timeStamp"})
+_DUAL_HEAT_VALUES = frozenset({"dual_heat", "fast_heat", "performance", "1", "true"})
+_UHOME_FATAL_TOKENS = ("plaintext", "CRC16", "invalid frame", "encrypted frame", "unsupported frame", "unexpected haier")
 
 _clean_haier_id = norm_mac_compact
 
@@ -124,13 +126,7 @@ def _is_dual_heat_value(attr_name: str, value: Any) -> bool:
             return value
         if isinstance(value, (int, float)):
             return int(value) == 1
-        return str(value or "").strip().lower() in (
-            "dual_heat",
-            "fast_heat",
-            "performance",
-            "1",
-            "true",
-        )
+        return str(value or "").strip().lower() in _DUAL_HEAT_VALUES
     return False
 
 
@@ -305,10 +301,7 @@ class HaierLanClient:
                     proto == "uhome_json"
                     and len(order) > 1
                     and idx == 0
-                    and any(
-                        tok in msg
-                        for tok in ("plaintext", "CRC16", "invalid frame", "encrypted frame", "unsupported frame", "unexpected haier")
-                    )
+                    and any(tok in msg for tok in _UHOME_FATAL_TOKENS)
                 ):
                     raise
                 last_err = err
@@ -617,6 +610,19 @@ class HaierLanTransport(Transport):
             with contextlib.suppress(BaseException):
                 task.exception()
 
+    def _spawn_bg_task(self, coro: Any) -> None:
+        task = asyncio.create_task(coro)
+        self._bg_tasks.add(task)
+        task.add_done_callback(self._on_bg_task_done)
+
+    def _publish_and_sync_prop(
+        self, dev: _HaierDev, key: PropKey, attr_name: str, val: Any
+    ) -> PropValue:
+        pv = PropValue(key=key, value=val, code=0, source=self.kind)
+        self.bus.publish(PROP, pv)
+        self._sync_paired_attrs(dev, attr_name, val, publish=True)
+        return pv
+
     @staticmethod
     async def _drain_tasks(task_set: set[asyncio.Task[Any]]) -> None:
         tasks = list(task_set)
@@ -886,9 +892,7 @@ class HaierLanTransport(Transport):
             if healed_model:
                 res = self._persist("haier_models", {dev.info.did: dev.cfg.model})
                 if inspect.isawaitable(res):
-                    task = asyncio.create_task(res)
-                    self._bg_tasks.add(task)
-                    task.add_done_callback(self._on_bg_task_done)
+                    self._spawn_bg_task(res)
             dm_res = self._persist(
                 "haier_digital_model",
                 {
@@ -900,9 +904,7 @@ class HaierLanTransport(Transport):
                 },
             )
             if inspect.isawaitable(dm_res):
-                dm_task = asyncio.create_task(dm_res)
-                self._bg_tasks.add(dm_task)
-                dm_task.add_done_callback(self._on_bg_task_done)
+                self._spawn_bg_task(dm_res)
         if changed:
             self.bus.publish(DEVICES, DevicesEvent(self.kind, [dev.info], origin=self))
 
@@ -990,9 +992,7 @@ class HaierLanTransport(Transport):
                         except RuntimeError:
                             pass
                         else:
-                            task = asyncio.create_task(dev.session.request_reconnect())
-                            self._bg_tasks.add(task)
-                            task.add_done_callback(self._on_bg_task_done)
+                            self._spawn_bg_task(dev.session.request_reconnect())
                 return True
         return False
 
@@ -1409,15 +1409,7 @@ class HaierLanTransport(Transport):
                             )
                             dev.attrs.update(attrs)
                             final_val = dev.attrs.get(attr_name, norm_val)
-                            pv = PropValue(
-                                key=key,
-                                value=final_val,
-                                code=0,
-                                source=self.kind,
-                            )
-                            self.bus.publish(PROP, pv)
-                            self._sync_paired_attrs(dev, attr_name, final_val, publish=True)
-                            results[key] = pv
+                            results[key] = self._publish_and_sync_prop(dev, key, attr_name, final_val)
                     except NotSupported:
                         raise
                     except Exception as err:
@@ -1480,10 +1472,7 @@ class HaierLanTransport(Transport):
                             dev.attrs.get(attr_name, norm_val) if client._proto == "uss" else norm_val
                         )
                         final_val = dev.attrs[attr_name]
-                        pv = PropValue(key=key, value=final_val, code=0, source=self.kind)
-                        self.bus.publish(PROP, pv)
-                        self._sync_paired_attrs(dev, attr_name, final_val, publish=True)
-                        results[key] = pv
+                        results[key] = self._publish_and_sync_prop(dev, key, attr_name, final_val)
                 except NotSupported:
                     raise
                 except Exception as err:

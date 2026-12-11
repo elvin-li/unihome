@@ -8,12 +8,12 @@ from typing import Any
 
 from .._util import (
     device_config_entry_ids,
-    iter_device_entries,
     iter_entity_entries,
     iter_pairs,
     norm_mac_colon,
 )
-from .config import _DOMAIN_LABELS, ECOSYSTEM_DOMAINS
+from ..core.display import tally_entity_groups
+from .config import _DOMAIN_LABELS, ECOSYSTEM_DOMAINS, devices_for_config_entries
 
 BRIDGE_HA_DOMAINS: tuple[str, ...] = (
     "home_connect",
@@ -604,14 +604,7 @@ def _merge_ha_into_native(
             added += 1
         if added:
             grp = matched_native.setdefault("entity_groups", {"control": 0, "sensor": 0, "config": 0, "diagnostic": 0})
-            for er_row in nat_ents[-added:]:
-                ec = er_row.get("entity_category")
-                if ec in ("config", "diagnostic"):
-                    grp[ec] = grp.get(ec, 0) + 1
-                elif er_row.get("platform") in ("sensor", "binary_sensor"):
-                    grp["sensor"] = grp.get("sensor", 0) + 1
-                else:
-                    grp["control"] = grp.get("control", 0) + 1
+            tally_entity_groups(nat_ents[-added:], grp)
             matched_native["entity_count"] = len(nat_ents)
     if "merged_ha_domains" in matched_native:
         if dom not in matched_native["merged_ha_domains"]:
@@ -759,28 +752,8 @@ def _collect_cand_devs(
     cand_devs: list[tuple[Any, str, str, str, str, list[str]]] = []
     ext_vib_counts: dict[str, int] = {}
     ext_model_counts: dict[tuple[str, str], int] = {}
-    for_ce = getattr(dr_mod, "async_entries_for_config_entry", None) if dr_mod is not None else None
-    if callable(for_ce):
-        raw_devs: list[Any] = []
-        seen_ids: set[str] = set()
-        for eid in active_entries:
-            try:
-                for dev in for_ce(dev_reg, eid):
-                    did = str(getattr(dev, "id", "") or "")
-                    if did and did in seen_ids:
-                        continue
-                    if did:
-                        seen_ids.add(did)
-                    raw_devs.append(dev)
-            except Exception:
-                raw_devs = list(iter_device_entries(dev_reg))
-                break
-        devs_iter: Iterable[Any] = raw_devs
-    else:
-        devs_iter = iter_device_entries(dev_reg)
-
     default_rank = len(BRIDGE_HA_DOMAINS)
-    for dev in devs_iter:
+    for dev in devices_for_config_entries(dev_reg, active_entries, dr_mod):
         if getattr(dev, "disabled_by", None) is not None:
             continue
         dev_eids = [eid for eid in device_config_entry_ids(dev) if eid in active_entries]
@@ -970,15 +943,7 @@ def collect_bridged_ha_devices(
             prim_ent["primary"] = True
             if dev_cat == "fridge" and not prim_ent.get("device_class"):
                 prim_ent["device_class"] = "fridge"
-        grp_counts = {"control": 0, "sensor": 0, "config": 0, "diagnostic": 0}
-        for er_row in sorted_ents:
-            ec = er_row.get("entity_category")
-            if ec in ("config", "diagnostic"):
-                grp_counts[ec] += 1
-            elif er_row.get("platform") in ("sensor", "binary_sensor"):
-                grp_counts["sensor"] += 1
-            else:
-                grp_counts["control"] += 1
+        grp_counts = tally_entity_groups(sorted_ents)
 
         room = _dev_room(dev, areas, area_reg)
         did = f"ha_{dom}:{dev.id}"

@@ -354,79 +354,116 @@ def clear_schema_cache() -> None:
     clear_texts_cache()
 
 
-def flat_options(stored: dict[str, Any] | None) -> dict[str, Any]:
+_SCALAR_FLAT_KEYS = (
+    "poll_interval",
+    "poll_only_if_no_local",
+    "cloud_region",
+    "ble_local_radio",
+    "ble_auto_discover_join",
+    "ble_mesh_reset_self_heal",
+    "hide_non_standard",
+    "auto_enable_switch_flex_mode",
+    "auto_assign_ble_mesh_room",
+    "log_level",
+)
+_AQARA_FLAT_KEYS = frozenset({"aqara_enabled", "aqara_hosts", "aqara_lan_password"})
+_ZH_FLAT_KEYS = frozenset(ZH_FIELDS)
+_AI_FLAT_KEYS = frozenset(AI_FIELDS)
+
+
+def flat_options(
+    stored: dict[str, Any] | None,
+    *,
+    keys: Iterable[str] | None = None,
+) -> dict[str, Any]:
     """Stored entry options -> the panel's flat form, secrets masked."""
+    wanted = (keys if isinstance(keys, (set, frozenset)) else frozenset(keys)) if keys is not None else None
     o = merged_options(stored)
     out: dict[str, Any] = {}
-    for key, kind in TRANSPORT_FIELDS.items():
-        out[key] = _TRI_NAME.get((o["transports"].get(kind) or {}).get("enabled"), "auto")
-    out["xiaomihub_host"] = str(o["xiaomihub"].get("host") or "")
-    out["xiaomihub_port"] = int(o["xiaomihub"].get("mqtt_port") or 0)
-    for k in (
-        "poll_interval",
-        "poll_only_if_no_local",
-        "cloud_region",
-        "ble_local_radio",
-        "ble_auto_discover_join",
-        "ble_mesh_reset_self_heal",
-        "hide_non_standard",
-        "auto_enable_switch_flex_mode",
-        "auto_assign_ble_mesh_room",
-        "log_level",
-    ):
-        out[k] = o[k]
-    aq = o.get("aqara") if isinstance(o.get("aqara"), dict) else {}
-    out["aqara_enabled"] = _TRI_NAME.get(aq.get("enabled"), "auto")
-    out["aqara_hosts"] = ", ".join(h for h in aq.get("hosts") or () if isinstance(h, str))
-    out["aqara_lan_password"] = MASK if aq.get("lan_password") else ""
-    router = o.get("router") if isinstance(o.get("router"), dict) else {}
-    for key, (name, typ, dflt, lo, hi) in ROUTER_FIELDS.items():
-        v = router.get(name, dflt)
+    if wanted is None or not wanted.isdisjoint(TRANSPORT_FIELDS):
+        for key, kind in TRANSPORT_FIELDS.items():
+            if wanted is None or key in wanted:
+                out[key] = _TRI_NAME.get((o["transports"].get(kind) or {}).get("enabled"), "auto")
+    if wanted is None or "xiaomihub_host" in wanted:
+        out["xiaomihub_host"] = str(o["xiaomihub"].get("host") or "")
+    if wanted is None or "xiaomihub_port" in wanted:
+        out["xiaomihub_port"] = int(o["xiaomihub"].get("mqtt_port") or 0)
+    for k in _SCALAR_FLAT_KEYS:
+        if wanted is None or k in wanted:
+            out[k] = o[k]
+    if wanted is None or not wanted.isdisjoint(_AQARA_FLAT_KEYS):
+        aq = o.get("aqara") if isinstance(o.get("aqara"), dict) else {}
+        if wanted is None or "aqara_enabled" in wanted:
+            out["aqara_enabled"] = _TRI_NAME.get(aq.get("enabled"), "auto")
+        if wanted is None or "aqara_hosts" in wanted:
+            out["aqara_hosts"] = ", ".join(h for h in aq.get("hosts") or () if isinstance(h, str))
+        if wanted is None or "aqara_lan_password" in wanted:
+            out["aqara_lan_password"] = MASK if aq.get("lan_password") else ""
+    if wanted is None or not wanted.isdisjoint(ROUTER_FIELDS):
+        router = o.get("router") if isinstance(o.get("router"), dict) else {}
+        for key, (name, typ, dflt, lo, hi) in ROUTER_FIELDS.items():
+            if wanted is not None and key not in wanted:
+                continue
+            v = router.get(name, dflt)
+            try:
+                out[key] = _typed(v, typ, lo, hi, key)
+            except SettingsError:
+                out[key] = dflt             # a bad stored value shows (and runs) as the default
+    if wanted is None or "ble_bindkeys" in wanted:
+        out["ble_bindkeys"] = dict.fromkeys(o.get("ble_bindkeys") or {}, MASK)
+    if wanted is None or not wanted.isdisjoint(_AI_FLAT_KEYS):
+        ai = o.get("ai") if isinstance(o.get("ai"), dict) else {}
+        out["ai_enabled"] = bool(ai.get("enabled"))
+        out["ai_base_url"] = str(ai.get("base_url") or "")
+        out["ai_api_key"] = MASK if ai.get("api_key") else ""
+        out["ai_model"] = str(ai.get("model") or "")
+        out["ai_actions_enabled"] = bool(ai.get("actions_enabled", True))
+        out["ai_steward"] = bool(ai.get("steward"))
         try:
-            out[key] = _typed(v, typ, lo, hi, key)
+            out["ai_steward_interval"] = _int(ai.get("steward_interval_s", 900), 300, 86400, "")
         except SettingsError:
-            out[key] = dflt                 # a bad stored value shows (and runs) as the default
-    out["ble_bindkeys"] = dict.fromkeys(o.get("ble_bindkeys") or {}, MASK)
-    ai = o.get("ai") if isinstance(o.get("ai"), dict) else {}
-    out["ai_enabled"] = bool(ai.get("enabled"))
-    out["ai_base_url"] = str(ai.get("base_url") or "")
-    out["ai_api_key"] = MASK if ai.get("api_key") else ""
-    out["ai_model"] = str(ai.get("model") or "")
-    out["ai_actions_enabled"] = bool(ai.get("actions_enabled", True))
-    out["ai_steward"] = bool(ai.get("steward"))
-    try:
-        out["ai_steward_interval"] = _int(ai.get("steward_interval_s", 900), 300, 86400, "")
-    except SettingsError:
-        out["ai_steward_interval"] = 900
-    proto = str(ai.get("protocol") or "auto").strip().lower()
-    out["ai_protocol"] = proto if proto in _ai_protocols() else "auto"
-    try:
-        out["ai_temperature"] = _float(ai.get("temperature", 0.0), 0.0, 2.0, "")
-    except SettingsError:
-        out["ai_temperature"] = 0.0
-    try:
-        out["ai_max_tokens"] = _int(ai.get("max_tokens", 0), 0, 32768, "")
-    except SettingsError:
-        out["ai_max_tokens"] = 0
-    try:
-        out["ai_history_turns"] = _int(ai.get("history_turns", 6), 0, 20, "")
-    except SettingsError:
-        out["ai_history_turns"] = 6
-    out["ai_strip_emoji"] = bool(ai.get("strip_emoji", False))
-    zh = o.get("zhonghong") if isinstance(o.get("zhonghong"), dict) else {}
-    out["zhonghong_enabled"] = zh.get("enabled") is not False
-    out["zhonghong_host"] = str(zh.get("host") or "")
-    tr = zh.get("transport")
-    out["zhonghong_transport"] = tr if tr in ZH_TRANSPORTS else "udp"
-    for key, name, dflt, lo, hi in (("zhonghong_port", "port", ZH_PORT, 0, 65535),
-                                    ("zhonghong_gateway_addr", "gateway_addr", ZH_GW, 0, 255)):
+            out["ai_steward_interval"] = 900
+        proto = str(ai.get("protocol") or "auto").strip().lower()
+        out["ai_protocol"] = proto if proto in _ai_protocols() else "auto"
         try:
-            out[key] = _int(zh.get(name, dflt), lo, hi, key)
+            out["ai_temperature"] = _float(ai.get("temperature", 0.0), 0.0, 2.0, "")
         except SettingsError:
-            out[key] = dflt
-    hidden_tabs = set(hidden_tabs_from_options(o))
-    for key, tab in PANEL_TAB_FIELDS.items():
-        out[key] = tab in hidden_tabs
+            out["ai_temperature"] = 0.0
+        try:
+            out["ai_max_tokens"] = _int(ai.get("max_tokens", 0), 0, 32768, "")
+        except SettingsError:
+            out["ai_max_tokens"] = 0
+        try:
+            out["ai_history_turns"] = _int(ai.get("history_turns", 6), 0, 20, "")
+        except SettingsError:
+            out["ai_history_turns"] = 6
+        out["ai_strip_emoji"] = bool(ai.get("strip_emoji", False))
+        if wanted is not None:
+            for k in list(out):
+                if k not in wanted:
+                    del out[k]
+    if wanted is None or not wanted.isdisjoint(_ZH_FLAT_KEYS):
+        zh = o.get("zhonghong") if isinstance(o.get("zhonghong"), dict) else {}
+        if wanted is None or "zhonghong_enabled" in wanted:
+            out["zhonghong_enabled"] = zh.get("enabled") is not False
+        if wanted is None or "zhonghong_host" in wanted:
+            out["zhonghong_host"] = str(zh.get("host") or "")
+        if wanted is None or "zhonghong_transport" in wanted:
+            tr = zh.get("transport")
+            out["zhonghong_transport"] = tr if tr in ZH_TRANSPORTS else "udp"
+        for key, name, dflt, lo, hi in (("zhonghong_port", "port", ZH_PORT, 0, 65535),
+                                        ("zhonghong_gateway_addr", "gateway_addr", ZH_GW, 0, 255)):
+            if wanted is not None and key not in wanted:
+                continue
+            try:
+                out[key] = _int(zh.get(name, dflt), lo, hi, key)
+            except SettingsError:
+                out[key] = dflt
+    if wanted is None or not wanted.isdisjoint(PANEL_TAB_FIELDS):
+        hidden_tabs = set(hidden_tabs_from_options(o))
+        for key, tab in PANEL_TAB_FIELDS.items():
+            if wanted is None or key in wanted:
+                out[key] = tab in hidden_tabs
     return out
 
 

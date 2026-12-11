@@ -287,7 +287,7 @@ def _parse_float(raw: Any) -> float | None:
     if raw is None:
         return None
     text = str(raw).strip()
-    if text in ("", "-", "--", "M", "AUTO"):
+    if text in P._NUMERIC_SENTINELS:
         return None
     try:
         return float(text)

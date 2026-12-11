@@ -64,6 +64,11 @@ _NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
 _SPACE_SEP_RE = re.compile(r"[\s_\-]+")
 _LEGACY_SUBDEV_TAIL_RE = re.compile(r"@\d+$")
 _TAIL_DIGITS_RE = re.compile(r"(\d+)$")
+_CO2_RE = re.compile(r"carbon_dioxide|\bco2\b", re.I)
+_PM25_RE = re.compile(r"pm25|pm2_5|pm2\.5", re.I)
+_AQ_MODEL_RE = re.compile(r"bry88ab151k|air[_.\s-]?(?:sensor|monitor)|空气检测", re.I)
+_AUX_SWITCH_RE = re.compile(r"adaptive|led|indicator|lock|child|restart|指示灯|童锁|采样", re.I)
+_PLUG_HINT_RE = re.compile(r"plug|strip|outlet|socket|排插|插座|插排", re.I)
 _UNLOADING_ENTRY_STATES = frozenset({"loaded", "unload_in_progress", "setup_in_progress"})
 
 __all__ = [
@@ -1433,31 +1438,26 @@ def _official_esphome_tail_variants(unique_id: str, esp_kind: str) -> set[str]:
     if not uid:
         return set()
     kind_low = str(esp_kind or "").strip().lower()
-    out: set[str] = set()
+    tails: list[str] = []
     parts = uid.split("/")
     if len(parts) >= 4 and parts[2].strip().lower() == kind_low:
-        raw_tail = "/".join(parts[3:])
-        for fn in (_norm_esp_name, _norm_esp_token):
-            tok = fn(raw_tail)
-            if tok:
-                out.add(tok)
+        tails.append("/".join(parts[3:]))
     marker = f"-{kind_low}-"
     low = uid.lower()
     idx = low.find(marker)
     if idx >= 0:
-        raw_tail = _LEGACY_SUBDEV_TAIL_RE.sub("", uid[idx + len(marker) :])
-        for fn in (_norm_esp_name, _norm_esp_token):
-            tok = fn(raw_tail)
-            if tok:
-                out.add(tok)
+        tails.append(_LEGACY_SUBDEV_TAIL_RE.sub("", uid[idx + len(marker) :]))
     else:
         idx2 = low.find(kind_low)
         if idx2 > 0:
-            raw_tail = _LEGACY_SUBDEV_TAIL_RE.sub("", uid[idx2 + len(kind_low) :])
-            for fn in (_norm_esp_name, _norm_esp_token):
-                tok = fn(raw_tail)
-                if tok:
-                    out.add(tok)
+            tails.append(_LEGACY_SUBDEV_TAIL_RE.sub("", uid[idx2 + len(kind_low) :]))
+    if not tails:
+        return set()
+    out: set[str] = set()
+    for raw_tail in tails:
+        for fn in (_norm_esp_name, _norm_esp_token):
+            if tok := fn(raw_tail):
+                out.add(tok)
     return out
 
 
@@ -1871,16 +1871,7 @@ class EspHomeHaBridge:
                     ):
                         continue
                     self.sync_node_entities(node_id)
-                    hass = getattr(self._rt, "hass", None)
-                    create_task = getattr(hass, "async_create_task", None) if hass is not None else None
-                    start_p = getattr(self._manager, "start_persistent", None)
-                    if (
-                        not self.is_node_connected(node_id)
-                        and getattr(self._manager, "persistent", False)
-                        and callable(create_task)
-                        and callable(start_p)
-                    ):
-                        create_task(start_p())
+                    self._maybe_start_persistent(node_id)
                 else:
                     if hasattr(spec, "official_active"):
                         spec.official_active = True
@@ -1921,6 +1912,18 @@ class EspHomeHaBridge:
             add_done(_done)
         return True
 
+    def _maybe_start_persistent(self, node_id: str) -> None:
+        hass = getattr(self._rt, "hass", None)
+        create_task = getattr(hass, "async_create_task", None) if hass is not None else None
+        start_p = getattr(self._manager, "start_persistent", None)
+        if (
+            not self.is_node_connected(node_id)
+            and getattr(self._manager, "persistent", False)
+            and callable(create_task)
+            and callable(start_p)
+        ):
+            create_task(start_p())
+
     async def _async_disable_handover(self, entry: Any, node_id: str) -> None:
         await asyncio.sleep(0)
         for _ in range(200):
@@ -1933,16 +1936,7 @@ class EspHomeHaBridge:
             return
         self.sync_node_entities(node_id, _defer_unloading=False)
         self.reclaim_suffixed_entities()
-        hass = getattr(self._rt, "hass", None)
-        create_task = getattr(hass, "async_create_task", None) if hass is not None else None
-        start_p = getattr(self._manager, "start_persistent", None)
-        if (
-            not self.is_node_connected(node_id)
-            and getattr(self._manager, "persistent", False)
-            and callable(create_task)
-            and callable(start_p)
-        ):
-            create_task(start_p())
+        self._maybe_start_persistent(node_id)
 
     def _find_matching_official_entry(self, spec: Any, dinfo: Mapping[str, Any] | None = None) -> Any:
         hass = getattr(self._rt, "hass", None)
@@ -2004,7 +1998,7 @@ class EspHomeHaBridge:
 
             entries_iter = er.async_entries_for_config_entry(ent_reg, entry_id)
         else:
-            entries_iter = list(_util.iter_entity_entries(ent_reg))
+            entries_iter = _util.iter_entity_entries(ent_reg)
         for ent_entry in entries_iter:
             if getattr(ent_entry, "platform", None) != DOMAIN:
                 continue
@@ -2429,7 +2423,13 @@ class EspHomeHaBridge:
 
         hex_mac = _clean_hex_mac(mac)
         colon_mac = ":".join(hex_mac[i : i + 2] for i in range(0, 12, 2)) if len(hex_mac) == 12 else ""
-        mac_variants = [m for m in dict.fromkeys((hex_mac, colon_mac, str(mac or "").strip().lower())) if m]
+        mac_variants_low = list(
+            dict.fromkeys(
+                m.lower()
+                for m in (hex_mac, colon_mac, str(mac or "").strip().lower())
+                if m
+            )
+        )
         node_slugs = list(
             dict.fromkeys(
                 s
@@ -2471,13 +2471,16 @@ class EspHomeHaBridge:
                 if hit is not None and hit.entity_id not in claimed:
                     cand = hit
             if cand is None:
-                for m_fmt in mac_variants:
+                kind_low = esp_kind.lower()
+                name_low = info_name.lower()
+                obj_low = info_obj.lower()
+                for m_fmt in mac_variants_low:
                     for cand_uid in (
-                        f"{m_fmt}/{sub_dev_id}/{esp_kind}/{info_name}".lower() if info_name else "",
-                        f"{m_fmt}/{sub_dev_id}/{esp_kind}/{info_obj}".lower() if info_obj else "",
-                        f"{m_fmt}-{esp_kind}-{info_name}".lower() if info_name else "",
-                        f"{m_fmt}-{esp_kind}-{info_obj}".lower() if info_obj else "",
-                        f"{m_fmt}-{info_key}".lower() if info_key else "",
+                        f"{m_fmt}/{sub_dev_id}/{kind_low}/{name_low}" if name_low else "",
+                        f"{m_fmt}/{sub_dev_id}/{kind_low}/{obj_low}" if obj_low else "",
+                        f"{m_fmt}-{kind_low}-{name_low}" if name_low else "",
+                        f"{m_fmt}-{kind_low}-{obj_low}" if obj_low else "",
+                        f"{m_fmt}-{info_key}" if info_key else "",
                     ):
                         if cand_uid:
                             hit = by_uid.get((domain, cand_uid))
@@ -2660,6 +2663,11 @@ class EspHomeHaBridge:
                 pending_adopt.append(("update", "update", upd_info, existing_upd))
 
         raw_infos = self._manager.raw_infos(node_id)
+        active_uids: set[str] | None = (
+            {esphome_unique_id(mac, "update", "Firmware")}
+            if (raw_infos and only_domain is None and has_mac)
+            else None
+        )
         for key, info in raw_infos.items():
             mapping = esphome_kind_for_info(info)
             if mapping is None:
@@ -2670,6 +2678,8 @@ class EspHomeHaBridge:
             int_key = int(key)
             name = str(getattr(info, "name", "") or f"{esp_kind}_{key}")
             uid = esphome_unique_id(mac, esp_kind, name)
+            if active_uids is not None:
+                active_uids.add(uid)
             existing_ent = self._entities_by_key.get((node_id, int_key))
             pending_adopt.append((domain, esp_kind, info, existing_ent))
             if existing_ent is not None:
@@ -2716,6 +2726,37 @@ class EspHomeHaBridge:
                 added_total += len(ents)
         if added_total > 0:
             self.schedule_reclaim_suffixed(domain=only_domain)
+        if active_uids is not None:
+            hass = getattr(getattr(self, "_rt", None), "hass", None)
+            entry_id = str(getattr(getattr(getattr(self, "_rt", None), "entry", None), "entry_id", "") or "").strip()
+            if hass is not None and entry_id:
+                with contextlib.suppress(Exception):
+                    from homeassistant.helpers import entity_registry as er
+
+                    ent_reg = er.async_get(hass)
+                    for_ce = getattr(er, "async_entries_for_config_entry", None)
+                    ce_entries = (
+                        for_ce(ent_reg, entry_id)
+                        if callable(for_ce)
+                        else [
+                            re_ent
+                            for re_ent in _util.iter_entity_entries(ent_reg)
+                            if getattr(re_ent, "config_entry_id", None) == entry_id
+                        ]
+                    )
+                    mac_prefix = f"esphome:{mac}:"
+                    for reg_entry in ce_entries:
+                        ruid = str(getattr(reg_entry, "unique_id", "") or "")
+                        if not ruid.startswith(mac_prefix):
+                            continue
+                        disabled_by = getattr(reg_entry, "disabled_by", None)
+                        if ruid not in active_uids and disabled_by is None:
+                            ent_reg.async_update_entity(
+                                reg_entry.entity_id,
+                                disabled_by=er.RegistryEntryDisabler.INTEGRATION,
+                            )
+                        elif ruid in active_uids and disabled_by == er.RegistryEntryDisabler.INTEGRATION:
+                            ent_reg.async_update_entity(reg_entry.entity_id, disabled_by=None)
         return added_total
 
     def _on_state_frame(self, node_id: str, key: int, _state: Any) -> None:
@@ -2729,6 +2770,327 @@ class EspHomeHaBridge:
         for ent in list(self._entities_by_node.get(node_id, ())):
             if hasattr(ent, "notify_state"):
                 ent.notify_state()
+
+    def _append_panel_entity(
+        self,
+        nid: str,
+        states: Any,
+        ent_rows: list[dict[str, Any]],
+        seen_row_eids: set[str],
+        node_eids: set[str],
+        src: Any,
+        *,
+        key_id: str = "",
+        default_platform: str = "",
+    ) -> bool:
+        eid = str(getattr(src, "entity_id", "") or "")
+        if eid and eid in seen_row_eids:
+            return False
+        if eid:
+            seen_row_eids.add(eid)
+            node_eids.add(eid)
+        st_obj = states.get(eid) if (states is not None and eid) else None
+        attrs = getattr(st_obj, "attributes", None) or {}
+        plat = str(
+            getattr(src, "domain", None)
+            or (eid.split(".", 1)[0] if "." in eid else "")
+            or default_platform
+            or "sensor"
+        ).lower()
+        raw_ec = getattr(src, "entity_category", None)
+        ec = str(getattr(raw_ec, "value", raw_ec) or "").lower()
+        dc = str(
+            getattr(src, "device_class", None)
+            or getattr(src, "original_device_class", None)
+            or attrs.get("device_class")
+            or ""
+        ).lower()
+        raw_name = str(
+            getattr(src, "name", None)
+            or getattr(src, "original_name", None)
+            or attrs.get("friendly_name")
+            or key_id
+            or eid
+        ).strip()
+        k_name = str(
+            key_id
+            or getattr(src, "translation_key", None)
+            or (eid.split(".", 1)[1] if "." in eid else "")
+            or getattr(src, "unique_id", "")
+            or raw_name
+        )
+        unit = str(
+            attrs.get("unit_of_measurement")
+            or getattr(src, "native_unit_of_measurement", None)
+            or getattr(src, "unit_of_measurement", None)
+            or ""
+        )
+        disabled = getattr(src, "disabled_by", None) is not None
+        raw_state = getattr(st_obj, "state", None) if st_obj is not None else None
+        avail_hit = st_obj is not None and raw_state not in ("unavailable", None)
+        cur_val: Any = raw_state
+        if raw_state is None and hasattr(src, "_key"):
+            cur_val = self._manager.node_state(nid, src._key)
+        erow: dict[str, Any] = {
+            "key": k_name,
+            "entity_id": eid,
+            "platform": plat,
+            "name": raw_name,
+            "device_class": dc,
+            "entity_category": ec,
+            "unit": unit,
+            "disabled": disabled,
+            "cur_val": cur_val,
+        }
+        if plat == "number" and "min" in attrs and "max" in attrs:
+            erow["vrange"] = [
+                float(attrs["min"]),
+                float(attrs["max"]),
+                float(attrs.get("step") or 1),
+            ]
+        ent_rows.append(erow)
+        return avail_hit
+
+    def collect_panel_device_rows(
+        self,
+        existing_rows: list[dict[str, Any]] | tuple[dict[str, Any], ...] = (),
+        *,
+        excluded: set[str] | frozenset[str] = frozenset(),
+        lang: str = "zh",
+    ) -> list[dict[str, Any]]:
+        """Collect UniHome-bridged ESPHome nodes formatted as main panel ``设备`` rows."""
+        del lang
+        specs = [
+            spec
+            for nid in self._manager.node_ids()
+            if (spec := self._manager.get_spec(nid)) is not None
+        ]
+        if not specs:
+            return []
+
+        hass = getattr(self._rt, "hass", None)
+        states = getattr(hass, "states", None)
+        dev_reg = ent_reg = area_reg = None
+        area_map: dict[str, str] = {}
+        if hass is not None:
+            with contextlib.suppress(Exception):
+                from homeassistant.helpers import area_registry as ar, device_registry as dr, entity_registry as er
+
+                dev_reg = dr.async_get(hass)
+                ent_reg = er.async_get(hass)
+                area_reg = ar.async_get(hass)
+                raw_areas = getattr(area_reg, "areas", None)
+                if isinstance(raw_areas, Mapping):
+                    area_map = {str(aid): str(getattr(a, "name", "") or "") for aid, a in raw_areas.items()}
+
+        seen_dids = {str(r.get("did") or "") for r in existing_rows if r.get("did")}
+        seen_macs = {_clean_hex_mac(r.get("mac")) for r in existing_rows if r.get("mac")}
+        seen_eids = {
+            str(e.get("entity_id"))
+            for r in existing_rows
+            for e in (r.get("entities") or ())
+            if isinstance(e, Mapping) and e.get("entity_id")
+        }
+
+        rows: list[dict[str, Any]] = []
+        for spec in specs:
+            if self._owned_by_active_official_esphome(spec):
+                continue
+            nid = spec.node_id
+            dinfo = _mgr_device_info(self._manager, nid)
+            mac = (spec.mac or str(dinfo.get("mac_address") or "")).strip().upper()
+            hex_mac = _clean_hex_mac(mac)
+            did = f"esphome:{mac or nid}"
+            if did in seen_dids or (hex_mac and hex_mac in seen_macs):
+                continue
+
+            ha_dev = None
+            if dev_reg is not None:
+                get_dev = getattr(dev_reg, "async_get_device", None)
+                if callable(get_dev):
+                    for ident in (
+                        (DOMAIN, f"esphome:{mac}") if mac else None,
+                        (DOMAIN, f"esphome:{nid}"),
+                        (DOMAIN, f"esphome:{hex_mac}") if hex_mac else None,
+                    ):
+                        if ident is None:
+                            continue
+                        ha_dev = get_dev(identifiers={ident})
+                        if ha_dev is not None:
+                            break
+                    if ha_dev is None and len(mac) == 17:
+                        with contextlib.suppress(TypeError):
+                            ha_dev = get_dev(connections={("mac", mac.lower())})
+
+            reg_ents: list[Any] = []
+            if ent_reg is not None and ha_dev is not None:
+                from homeassistant.helpers import entity_registry as er
+
+                for_dev = getattr(er, "async_entries_for_device", None)
+                if callable(for_dev):
+                    reg_ents = list(for_dev(ent_reg, ha_dev.id, include_disabled_entities=True))
+                else:
+                    reg_ents = [
+                        e
+                        for e in _util.iter_entity_entries(ent_reg)
+                        if getattr(e, "device_id", None) == ha_dev.id
+                    ]
+
+            ent_rows: list[dict[str, Any]] = []
+            node_eids: set[str] = set()
+            seen_row_eids: set[str] = set()
+            any_avail = False
+
+            for er_ent in reg_ents:
+                if self._append_panel_entity(nid, states, ent_rows, seen_row_eids, node_eids, er_ent):
+                    any_avail = True
+            for live_ent in self._entities_by_node.get(nid, ()):
+                if self._append_panel_entity(
+                    nid,
+                    states,
+                    ent_rows,
+                    seen_row_eids,
+                    node_eids,
+                    live_ent,
+                    key_id=str(getattr(live_ent, "_attr_suggested_object_id", None) or ""),
+                ):
+                    any_avail = True
+            upd_ent = self._update_entities.get(nid)
+            if upd_ent is not None and self._append_panel_entity(
+                nid,
+                states,
+                ent_rows,
+                seen_row_eids,
+                node_eids,
+                upd_ent,
+                key_id="firmware_update",
+                default_platform="update",
+            ):
+                any_avail = True
+
+            if node_eids and (node_eids & seen_eids):
+                continue
+
+            user_name = str(getattr(ha_dev, "name_by_user", None) or "").strip() if ha_dev is not None else ""
+            disp_name = (
+                user_name
+                or str(dinfo.get("friendly_name") or "").strip()
+                or spec.friendly_name
+                or spec.name
+                or nid
+            )
+            area_id = str(getattr(ha_dev, "area_id", "") or "") if ha_dev is not None else ""
+            area_obj = (
+                area_reg.async_get_area(area_id)
+                if (area_id and area_id not in area_map and area_reg is not None and callable(getattr(area_reg, "async_get_area", None)))
+                else None
+            )
+            room = (
+                area_map.get(area_id)
+                or (str(area_obj.name) if area_obj is not None else "")
+                or str(dinfo.get("suggested_area") or "").strip()
+            )
+            model = str(dinfo.get("model") or spec.project or "ESPHome Node")
+
+            aq_metrics: set[str] = set()
+            has_hvac_ctl = False
+            prim_co2: dict[str, Any] | None = None
+            prim_pm25: dict[str, Any] | None = None
+            prim_sens: dict[str, Any] | None = None
+            for erow in ent_rows:
+                pl = erow["platform"]
+                if pl in ("climate", "fan", "humidifier", "water_heater", "vacuum", "lock") and erow["entity_category"] not in ("config", "diagnostic"):
+                    has_hvac_ctl = True
+                if pl == "sensor":
+                    txt = f"{erow['key']} {erow['entity_id']} {erow['name']} {erow['device_class']}".lower()
+                    has_co2 = "carbon_dioxide" in txt or bool(_CO2_RE.search(txt))
+                    has_pm25 = "pm25" in txt or "pm2_5" in txt or "pm2.5" in txt
+                    if has_co2:
+                        aq_metrics.add("co2")
+                        if prim_co2 is None:
+                            prim_co2 = erow
+                    if has_pm25:
+                        aq_metrics.add("pm25")
+                        if prim_pm25 is None:
+                            prim_pm25 = erow
+                    if "pm10" in txt:
+                        aq_metrics.add("pm10")
+                    if "pm1" in txt or "pm1_0" in txt:
+                        aq_metrics.add("pm1")
+                    if "tvoc" in txt or "volatile_organic" in txt:
+                        aq_metrics.add("tvoc")
+                    if prim_sens is None and not erow["disabled"]:
+                        prim_sens = erow
+
+            is_aq = (not has_hvac_ctl) and (
+                len(aq_metrics) >= 2
+                or bool(_AQ_MODEL_RE.search(f"{model} {disp_name}"))
+            )
+            dev_type = "sensor"
+            category = ""
+            if is_aq:
+                dev_type = "sensor"
+                category = "air_monitor"
+                prim = prim_co2 or prim_pm25 or prim_sens
+                if prim is not None:
+                    prim["primary"] = True
+            else:
+                ctl_cands = [
+                    e
+                    for e in ent_rows
+                    if e["platform"] in ("climate", "fan", "humidifier", "water_heater", "cover", "lock", "light", "switch")
+                    and e["entity_category"] not in ("config", "diagnostic")
+                    and not e["disabled"]
+                ]
+                main_ctl = next((e for e in ctl_cands if e["platform"] != "switch"), None)
+                if main_ctl is not None:
+                    dev_type = main_ctl["platform"]
+                    main_ctl["primary"] = True
+                elif ctl_cands:
+                    relays = [
+                        e
+                        for e in ctl_cands
+                        if not _AUX_SWITCH_RE.search(f"{e['key']} {e['name']}")
+                    ] or ctl_cands[:1]
+                    for r in relays:
+                        r["primary"] = True
+                    dev_type = "plug" if _PLUG_HINT_RE.search(f"{disp_name} {model} {nid}") else "switch"
+                else:
+                    sens0 = next((e for e in ent_rows if e["entity_category"] not in ("config", "diagnostic") and not e["disabled"]), None)
+                    if sens0 is not None:
+                        dev_type = sens0["platform"]
+                        sens0["primary"] = True
+
+            connected = self._manager.is_connected(nid)
+            online = bool(connected or any_avail)
+            seen_dids.add(did)
+            if hex_mac:
+                seen_macs.add(hex_mac)
+            seen_eids |= node_eids
+            rows.append(
+                {
+                    "did": did,
+                    "name": disp_name,
+                    "room": room,
+                    "home": "",
+                    "model": model,
+                    "model_name": str(getattr(ha_dev, "manufacturer", None) or dinfo.get("manufacturer") or ""),
+                    "fw_version": str(dinfo.get("esphome_version") or ""),
+                    "type": dev_type,
+                    "category": category,
+                    "online": online,
+                    "local": True,
+                    "protocol": "esphome",
+                    "path": "esphome",
+                    "kind": "esphome",
+                    "ip": spec.host,
+                    "mac": mac,
+                    "excluded": did in excluded,
+                    "entities": ent_rows,
+                    "paths": [{"name": "esphome", "kind": "esphome", "available": online, "routable": True}],
+                }
+            )
+        return rows
 
     def close(self) -> None:
         self._unsub_state()

@@ -58,18 +58,19 @@ def _word_rx(text_lower: str) -> re.Pattern[str]:
 def list_find(prop: SpecProperty | None, *texts: str) -> Any | None:
     """Value of the first list item whose description equals one of ``texts`` (case/space
     insensitive); falls back to a whole-word match. ``None`` when nothing fits."""
-    if prop is None or not prop.value_list:
+    if prop is None or not prop.value_list or not texts:
         return None
+    _, _, by_desc, _ = prop._get_list_cache()
     for t in texts:
         want = _key(t)
-        for item in prop.value_list:
-            if _key(item.description) == want:
-                return item.value
+        if want in by_desc:
+            return by_desc[want]
+    lower_items = [(item.description.lower(), item.value) for item in prop.value_list]
     for t in texts:
         word = _word_rx(t.lower())
-        for item in prop.value_list:
-            if word.search(item.description.lower()):
-                return item.value
+        for desc_low, val in lower_items:
+            if word.search(desc_low):
+                return val
     return None
 
 
@@ -151,23 +152,15 @@ class Converter:
 
 # ------------------------------------------------------------------- climate
 
-_HVAC_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] | None = None
-
-
-def _hvac_patterns() -> tuple[tuple[str, re.Pattern[str]], ...]:
-    global _HVAC_PATTERNS
-    pats = _HVAC_PATTERNS
-    if pats is None:
-        pats = _HVAC_PATTERNS = (
-            ("off", re.compile(r"^(off|power ?off|shut ?down|idle|stop|关闭|关机|关|待机|空闲|停止)$")),
-            ("heat_cool", re.compile(r"heat[ _-]?cool")),
-            ("dry", re.compile(r"dry|dehumid|除湿|干燥")),
-            ("fan_only", re.compile(r"fan|wind|blow|ventilat|送风|通风|吹风")),
-            ("heat", re.compile(r"heat|warm|hot|制热|供暖|暖")),
-            ("cool", re.compile(r"cool|cold|refriger|制冷|冷")),
-            ("auto", re.compile(r"auto|自动|智能")),
-        )
-    return pats
+_HVAC_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("off", re.compile(r"^(off|power ?off|shut ?down|idle|stop|关闭|关机|关|待机|空闲|停止)$")),
+    ("heat_cool", re.compile(r"heat[ _-]?cool")),
+    ("dry", re.compile(r"dry|dehumid|除湿|干燥")),
+    ("fan_only", re.compile(r"fan|wind|blow|ventilat|送风|通风|吹风")),
+    ("heat", re.compile(r"heat|warm|hot|制热|供暖|暖")),
+    ("cool", re.compile(r"cool|cold|refriger|制冷|冷")),
+    ("auto", re.compile(r"auto|自动|智能")),
+)
 
 
 def _first_pattern(text: Any, patterns: tuple[tuple[str, re.Pattern[str]], ...]) -> str | None:
@@ -182,7 +175,7 @@ def _first_pattern(text: Any, patterns: tuple[tuple[str, re.Pattern[str]], ...])
 @lru_cache(maxsize=256)
 def hvac_mode_from_text(text: str) -> str | None:
     """Map a mode description (English or Chinese) to an HA hvac mode name."""
-    return _first_pattern(text, _hvac_patterns())
+    return _first_pattern(text, _HVAC_PATTERNS)
 
 
 class ClimateConverter(Converter):
@@ -230,14 +223,13 @@ class ClimateConverter(Converter):
             hvac = "off"
         elif mode_raw is not None:
             try:
-                hit = mode_raw in self.value_to_mode
+                hvac = self.value_to_mode.get(mode_raw)
             except TypeError:
-                hit = False
-            if hit:
-                hvac = self.value_to_mode[mode_raw]
-            else:
+                hvac = None
+            if hvac is None and not isinstance(mode_raw, bool):
+                raw_s = str(mode_raw)
                 for k, m in self.value_to_mode.items():
-                    if not isinstance(k, bool) and not isinstance(mode_raw, bool) and str(k) == str(mode_raw):
+                    if not isinstance(k, bool) and str(k) == raw_s:
                         hvac = m
                         break
         if hvac is None and self.ref("mode") is None and on_b:
@@ -580,27 +572,19 @@ class CoverConverter(Converter):
 
 # ------------------------------------------------------------------- vacuum
 
-_VACUUM_STATES: tuple[tuple[str, re.Pattern[str]], ...] | None = None
-
-
-def _vacuum_patterns() -> tuple[tuple[str, re.Pattern[str]], ...]:
-    global _VACUUM_STATES
-    pats = _VACUUM_STATES
-    if pats is None:
-        pats = _VACUUM_STATES = (
-            ("error", re.compile(r"error|fault|stuck|trapped|abnormal|故障|异常")),
-            ("returning", re.compile(r"return|go ?charg|find ?charg|go ?home|\bgo ?back\b|^\s*back\s*$|回充|返回")),
-            ("paused", re.compile(r"pause|暂停")),
-            ("docked", re.compile(r"charg|dock|dust collect|wash|drying|充电|基站")),
-            ("cleaning", re.compile(r"sweep|clean|mop|work|zone|spot|room|clear|扫|拖|清洁|工作")),
-            ("idle", re.compile(r"idle|standby|sleep|dormant|shutdown|stop|^off$|待机|休眠|空闲|停止")),
-        )
-    return pats
+_VACUUM_STATES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("error", re.compile(r"error|fault|stuck|trapped|abnormal|故障|异常")),
+    ("returning", re.compile(r"return|go ?charg|find ?charg|go ?home|\bgo ?back\b|^\s*back\s*$|回充|返回")),
+    ("paused", re.compile(r"pause|暂停")),
+    ("docked", re.compile(r"charg|dock|dust collect|wash|drying|充电|基站")),
+    ("cleaning", re.compile(r"sweep|clean|mop|work|zone|spot|room|clear|扫|拖|清洁|工作")),
+    ("idle", re.compile(r"idle|standby|sleep|dormant|shutdown|stop|^off$|待机|休眠|空闲|停止")),
+)
 
 
 @lru_cache(maxsize=256)
 def vacuum_state_from_text(text: str) -> str | None:
-    return _first_pattern(text, _vacuum_patterns())
+    return _first_pattern(text, _VACUUM_STATES)
 
 
 class VacuumConverter(Converter):
@@ -649,23 +633,22 @@ class VacuumConverter(Converter):
 # ------------------------------------------------------------------- media player
 
 
+_MEDIA_STATES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("playing", re.compile(r"play|播放")),
+    ("paused", re.compile(r"pause|暂停")),
+    ("idle", re.compile(r"stop|idle|standby|停止|空闲")),
+    ("off", re.compile(r"^off$|关")),
+)
+
+
+@lru_cache(maxsize=256)
+def _media_state_from_text(text: str) -> str | None:
+    return _first_pattern(text, _MEDIA_STATES)
+
+
 class MediaPlayerConverter(Converter):
     __slots__ = ("volume_range", "volume_step")
     platform = Platform.MEDIA_PLAYER
-
-    _STATES: tuple[tuple[str, re.Pattern[str]], ...] | None = None
-
-    @classmethod
-    def _state_patterns(cls) -> tuple[tuple[str, re.Pattern[str]], ...]:
-        pats = cls._STATES
-        if pats is None:
-            pats = cls._STATES = (
-                ("playing", re.compile(r"play|播放")),
-                ("paused", re.compile(r"pause|暂停")),
-                ("idle", re.compile(r"stop|idle|standby|停止|空闲")),
-                ("off", re.compile(r"^off$|关")),
-            )
-        return pats
 
     def __init__(self, ent: EntityDesc, spec: DeviceSpec) -> None:
         super().__init__(ent, spec)
@@ -675,7 +658,7 @@ class MediaPlayerConverter(Converter):
 
     def decode(self, values: Values) -> dict[str, Any]:
         desc = describe(self.prop("playing_state"), self.raw(values, "playing_state"))
-        state = _first_pattern(desc, self._state_patterns()) if desc else None
+        state = _media_state_from_text(desc) if desc else None
         vol = safe_float(self.raw(values, "volume"))
         level = None
         if vol is not None:

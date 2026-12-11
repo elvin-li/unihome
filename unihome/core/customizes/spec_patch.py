@@ -56,6 +56,8 @@ _FORMATS = {"bool", "uint8", "uint16", "uint32", "uint64", "int8", "int16", "int
 _ACCESS = {"read", "write", "notify"}
 _MODIFY_FIELDS = {"name", "format", "access", "unit", "value_range", "value_list", "icon", "transform"}
 _ARITH = ("mul", "div", "add", "round")
+_ARITH_SET = frozenset(_ARITH)
+_ENTRY_KEYS = frozenset({"drop", "modify", "add", "note"})
 MAX_PATCH_BYTES = 4 * 1024 * 1024
 MAX_ROUND_DIGITS = 15
 _PATCH_CACHE_MAX = 8
@@ -85,7 +87,7 @@ def _check_transform(t: Any, where: str, errs: list[str]) -> None:
         errs.append(f"{where}: transform must be a non-empty object")
         return
     keys = set(t)
-    if keys <= set(_ARITH):
+    if keys <= _ARITH_SET:
         errs.extend(
             f"{where}: transform.{k} is not a valid number"
             for k in keys
@@ -147,7 +149,7 @@ def validate(doc: Any) -> list[str]:
         if not isinstance(entry, Mapping):
             errs.append(f"{urn}: entry must be an object or an alias urn")
             continue
-        extra = set(entry) - {"drop", "modify", "add", "note"}
+        extra = set(entry) - _ENTRY_KEYS
         if extra:
             errs.append(f"{urn}: unknown keys {sorted(extra)}")
         drop = entry.get("drop") or []
@@ -335,11 +337,12 @@ def _drop(services: list[dict[str, Any]], sel: Iterable[str]) -> list[dict[str, 
         siid = str(sd.get("iid"))
         if "*" in svc or siid in svc:
             continue
-        for k, kind in _KIND.items():
-            items = sd.get(kind)
-            if not items:
-                continue
-            sd[kind] = [d for d in items if (k, siid, "*") not in elem and (k, siid, str(d.get("iid"))) not in elem]
+        if elem:
+            for k, kind in _KIND.items():
+                items = sd.get(kind)
+                if not items:
+                    continue
+                sd[kind] = [d for d in items if (k, siid, "*") not in elem and (k, siid, str(d.get("iid"))) not in elem]
         kept.append(sd)
     return kept
 

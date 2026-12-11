@@ -307,13 +307,21 @@ _DIAGNOSTIC_SUFFIXES = (
 )
 
 
+def _norm_dash(s: str) -> str:
+    if not s:
+        return ""
+    if "_" in s:
+        s = s.replace("_", "-")
+    return s if s.islower() else s.lower()
+
+
 def _default_entity_category(
     svc: SpecService, p: SpecProperty, *, p_norm: str | None = None
 ) -> str | None:
     """Return built-in default HA entity_category (config/diagnostic) for generic properties."""
     if p_norm is None:
-        p_norm = p.name.replace("_", "-").lower()
-    s_norm = svc.name.replace("_", "-").lower()
+        p_norm = _norm_dash(p.name)
+    s_norm = _norm_dash(svc.name)
     if p_norm in _DIAGNOSTIC_PROPS or (not p.writable and p_norm.endswith(_DIAGNOSTIC_SUFFIXES)):
         return "diagnostic"
     if not p.writable and p_norm in _READONLY_DIAGNOSTIC_PROPS:
@@ -388,14 +396,14 @@ def classify_settings_group(
         d_strip = (desc or "").strip()
         if d_strip == "自定义功能":
             return "noise"
-        s_norm = (svc_name or "").replace("_", "-").lower()
-        p_norm = (prop_name or "").replace("_", "-").lower()
+        s_norm = _norm_dash(svc_name)
+        p_norm = _norm_dash(prop_name)
         if _NOISE_TEXT_RE.search(f"{s_norm} {p_norm} {d_strip}"):
             return "noise"
         return None
 
-    s_norm = (svc_name or "").replace("_", "-").lower()
-    p_norm = (prop_name or "").replace("_", "-").lower()
+    s_norm = _norm_dash(svc_name)
+    p_norm = _norm_dash(prop_name)
     txt = f"{s_norm} {p_norm} {desc or ''}"
 
     if disabled:
@@ -673,6 +681,53 @@ _COVER_EXACT = (
     ("close", _COVER_CLOSE_WORDS),
     ("stop", _COVER_STOP_WORDS),
 )
+
+
+_MEDIA_ACTION_ROLES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("play", ("play",)),
+    ("pause", ("pause",)),
+    ("next", ("next",)),
+    ("previous", ("previous",)),
+    ("power_on", ("turn-on",)),
+    ("power_off", ("turn-off",)),
+)
+_MEDIA_FALLBACK_ROLES = ("play", "pause", "next", "previous")
+_TIME_SKIP_TOKENS = (
+    "delay-time",
+    "delaytime",
+    "left-time",
+    "duration",
+    "countdown",
+    "auto-screen-time",
+    "working-time",
+    "work-time",
+    "used-time",
+)
+_CAMERA_ROLE_MAP: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("on", ("on", "switch-status")),
+    ("motion_detection", ("motion-detection",)),
+    ("night_shot", ("night-shot",)),
+    ("recording_mode", ("recording-mode",)),
+    ("battery_level", ("battery-level",)),
+    ("cloud_video_id", ("cloud-video-id", "video-id")),
+    ("stream_url", ("stream-url", "rtsp-url", "live-stream-url", "hls-url", "stream-address")),
+    ("image_url", ("image-url", "snapshot-url", "picture-url", "thumb-url")),
+)
+_CAMERA_SIGNAL_ROLES = (
+    "motion_detection",
+    "recording_mode",
+    "battery_level",
+    "cloud_video_id",
+    "stream_url",
+    "image_url",
+)
+
+
+def _has_centiwatt_desc(desc: str | None) -> bool:
+    if not desc:
+        return False
+    low = desc.lower()
+    return any(tok in low for tok in _CENTIWATT_COMMENT_TOKENS)
 
 
 class _Builder:
@@ -1039,14 +1094,7 @@ class _Builder:
         self.take(svc, ent, "volume", "volume")
         self.take(svc, ent, "mute", "mute")
         self.take(svc, ent, "playing_state", "playing-state")
-        for role, names in (
-            ("play", ("play",)),
-            ("pause", ("pause",)),
-            ("next", ("next",)),
-            ("previous", ("previous",)),
-            ("power_on", ("turn-on",)),
-            ("power_off", ("turn-off",)),
-        ):
+        for role, names in _MEDIA_ACTION_ROLES:
             self.take_action(svc, ent, role, *names)
         if not (ent.props or ent.actions):
             return False
@@ -1056,7 +1104,7 @@ class _Builder:
                     self.take(s, ent, "volume", "volume")
                     self.take(s, ent, "mute", "mute")
                     self.take(s, ent, "playing_state", "playing-state")
-                    for role in ("play", "pause", "next", "previous"):
+                    for role in _MEDIA_FALLBACK_ROLES:
                         self.take_action(s, ent, role, role)
         return True
 
@@ -1143,10 +1191,7 @@ class _Builder:
                             and p.value_range.max >= 100000
                             and (p.value_range.step is None or p.value_range.step >= 1)
                         )
-                        or any(
-                            tok in (p.description or "").lower()
-                            for tok in _CENTIWATT_COMMENT_TOKENS
-                        )
+                        or _has_centiwatt_desc(p.description)
                         or is_centiwatt_comment_prop(self.spec.urn.raw, p.siid, p.piid)
                     )
                 ):
@@ -1163,8 +1208,27 @@ class _Builder:
             ent.options["values"] = {i.value: i.description for i in p.value_list}
         elif platform is Platform.NUMBER and p.value_range:
             r = p.value_range
-            ent.options.update(min=r.min, max=r.max, step=r.step or 1)
-        p_norm = p.name.replace("_", "-").lower()
+            if (
+                svc.name == "power-protect"
+                and p.name == "power-value"
+                and p.format != "float"
+                and p.transform is None
+                and r.min == 0
+                and r.max == 163840000
+                and (p.unit or "").lower() in ("", "none", "w", "watt")
+            ):
+                ent.unit = "W"
+                ent.device_class = "power"
+                ent.options.update(
+                    min=r.min,
+                    max=r.max,
+                    step=65536,
+                    value_ratio=1.0 / 65536.0,
+                    precision=0,
+                )
+            else:
+                ent.options.update(min=r.min, max=r.max, step=r.step or 1)
+        p_norm = _norm_dash(p.name)
         if (
             platform in (Platform.BINARY_SENSOR, Platform.SENSOR)
             and p_norm in _PRIMARY_SENSING_PROPS
@@ -1230,21 +1294,8 @@ class _Builder:
         """``hhmm`` for "HH:MM" strings, ``minutes`` for minute-of-day numbers."""
         if not p.name.endswith("-time") or p.value_list:
             return None
-        p_norm = p.name.replace("_", "-").lower()
-        if any(
-            k in p_norm
-            for k in (
-                "delay-time",
-                "delaytime",
-                "left-time",
-                "duration",
-                "countdown",
-                "auto-screen-time",
-                "working-time",
-                "work-time",
-                "used-time",
-            )
-        ):
+        p_norm = _norm_dash(p.name)
+        if any(k in p_norm for k in _TIME_SKIP_TOKENS):
             return None
         if p.format == "string":
             return "hhmm"
@@ -1319,17 +1370,7 @@ class _Builder:
                 return
 
         props: dict[str, PropRef] = {}
-        role_map: tuple[tuple[str, tuple[str, ...]], ...] = (
-            ("on", ("on", "switch-status")),
-            ("motion_detection", ("motion-detection",)),
-            ("night_shot", ("night-shot",)),
-            ("recording_mode", ("recording-mode",)),
-            ("battery_level", ("battery-level",)),
-            ("cloud_video_id", ("cloud-video-id", "video-id")),
-            ("stream_url", ("stream-url", "rtsp-url", "live-stream-url", "hls-url", "stream-address")),
-            ("image_url", ("image-url", "snapshot-url", "picture-url", "thumb-url")),
-        )
-        for role, names in role_map:
+        for role, names in _CAMERA_ROLE_MAP:
             p = self._peek_prop(svc, *names)
             if p is not None:
                 props[role] = PropRef(p.siid, p.piid)
@@ -1361,10 +1402,7 @@ class _Builder:
         has_camera_signal = (
             has_override
             or (svc.name in ("video-doorbell", "p2p-stream") and bool(props or actions))
-            or any(
-                r in props
-                for r in ("motion_detection", "recording_mode", "battery_level", "cloud_video_id", "stream_url", "image_url")
-            )
+            or any(r in props for r in _CAMERA_SIGNAL_ROLES)
             or bool(actions)
         )
         if not has_camera_signal:
@@ -1475,7 +1513,7 @@ class _Builder:
                 if not self.ok_event(e):
                     continue
                 ev_opts: dict[str, Any] = {"event_type": e.name, "arguments": list(e.arguments)}
-                if e.name.replace("_", "-").lower() in _DIAGNOSTIC_EVENTS:
+                if _norm_dash(e.name) in _DIAGNOSTIC_EVENTS:
                     ev_opts["entity_category"] = "diagnostic"
                 self.add(EntityDesc(
                     platform=Platform.EVENT,
@@ -1514,8 +1552,7 @@ IR_REMOTE_MODELS: tuple[str, ...] = (
 
 def is_ir_remote_model(model: str) -> bool:
     """True for universal IR blasters / miio IR hubs that speak ``miIO.ir_play`` / ``ir_learn``."""
-    m = (model or "").strip().lower()
-    return any(m.startswith(prefix) for prefix in IR_REMOTE_MODELS)
+    return (model or "").strip().lower().startswith(IR_REMOTE_MODELS)
 
 
 def ir_remote_desc(name: str = "IR Remote") -> EntityDesc:

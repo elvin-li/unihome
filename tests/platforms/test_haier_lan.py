@@ -257,3 +257,45 @@ async def test_haier_self_heals_misdetected_lhpa200_washer_into_hub() -> None:
         k == "haier_digital_model" and isinstance(v, dict) and v.get("model") == info.model
         for k, v in persisted
     )
+
+
+def test_casarte_cyzw2267yyu1_dishwasher_classification() -> None:
+    """Casarte CYZW2267YYU1 must classify as dishwasher (not washer) across model & digitalModel."""
+    from unihome.platforms.haier.profiles import (
+        fallback_profile_for_model,
+        infer_haier_category_from_model,
+        profile_from_digital_model,
+    )
+
+    assert infer_haier_category_from_model("CYZW2267YYU1") == "dishwasher"
+    fb = fallback_profile_for_model("CYZW2267YYU1")
+    assert fb.category == "dishwasher"
+    assert ":dishwasher:" in fb.urn
+    assert "洗碗机" in fb.title
+
+    dm_attrs = [
+        {"name": "onOffStatus", "desc": "开关", "readable": True, "writable": True, "valueRange": {"type": "BOOLEAN"}},
+        {"name": "washProg", "desc": "洗涤程序", "readable": True, "writable": True, "valueRange": {"type": "LIST", "dataList": [{"data": "1", "desc": "智能洗"}]}},
+        {"name": "runningMode", "desc": "运行状态", "readable": True, "writable": False, "valueRange": {"type": "LIST", "dataList": [{"data": "0", "desc": "待机"}]}},
+    ]
+    prof = profile_from_digital_model("CYZW2267YYU1", "卡萨帝设备", dm_attrs)
+    assert prof.category == "dishwasher"
+    assert ":dishwasher:" in prof.urn
+
+    stale_prof = profile_from_digital_model(
+        "CYZW2267YYU1",
+        "海尔/卡萨帝洗衣机",
+        [
+            *dm_attrs,
+            {
+                "name": "dishWashProg",
+                "desc": "洗涤程序",
+                "readable": True,
+                "writable": False,
+                "valueRange": {"type": "LIST", "dataList": [{"data": "1", "desc": "智能洗"}, {"data": "2", "desc": "超净洗"}]},
+            },
+        ],
+    )
+    assert stale_prof.title == "海尔/卡萨帝洗碗机"
+    assert any(a.key == "dish_wash_prog_sel" and a.platform == "select" for a in stale_prof.attrs)
+

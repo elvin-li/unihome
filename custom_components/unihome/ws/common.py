@@ -14,6 +14,9 @@ from homeassistant.core import HomeAssistant
 from .._util import stack_options as _stack_options
 from .._util import update_entry_options
 from ..const import CONF_MODE, DOMAIN, MODE_CLOUD
+from ..core.redact import resolve_masked_secret
+
+_resolve_masked_secret = resolve_masked_secret
 
 # Shared logger name matching the websocket package prefix.
 _LOG = logging.getLogger(__package__ or "custom_components.unihome.ws")
@@ -120,15 +123,6 @@ def _activate_cloud_after_login(hass: HomeAssistant, rt: Any) -> None:
         hass.config_entries.async_update_entry(entry, **upd_kw)
     if not will_reload:
         hass.async_create_task(hass.config_entries.async_reload(entry.entry_id))
-
-
-def _resolve_masked_secret(raw: Any, stored: Any, *, keep: bool = False) -> str:
-    from ..core.redact import MASK
-
-    val = str(raw or "")
-    if val == MASK or (not val and keep):
-        return str(stored or "")
-    return val
 
 
 def _rt_option(rt: Any, key: str, default: Any = None) -> Any:

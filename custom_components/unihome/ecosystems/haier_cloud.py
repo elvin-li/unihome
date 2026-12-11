@@ -237,7 +237,8 @@ class HaierAccountManager:
                 attrs = rec.get("attrs")
                 if not m or m == "LHPA200-1.0HU1" or not isinstance(attrs, list) or not attrs:
                     continue
-                if m not in HAIER_PROFILES:
+                existing = HAIER_PROFILES.get(m)
+                if existing is None or (existing.category == "dishwasher" and "洗衣机" in existing.title):
                     register_profile(profile_from_digital_model(m, str(rec.get("title") or m), attrs))
                 loaded += 1
 

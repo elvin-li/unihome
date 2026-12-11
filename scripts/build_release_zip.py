@@ -12,14 +12,17 @@ from __future__ import annotations
 
 import argparse
 import ast
+import bisect
 import gzip
 import io
 import json
+import keyword
 import re
 import sys
 import tokenize
 import warnings
 import zipfile
+from collections.abc import Callable
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -95,29 +98,61 @@ def _minify_css(css: str) -> str:
     return _fix_calc_spaces(css).strip()
 
 
+_PRE_TAG_RE = re.compile(r"(<(?:pre|textarea)\b[^>]*>.*?</(?:pre|textarea)>)", re.S | re.I)
+
+
 def _minify_html_static(chunk: str) -> str:
-    chunk = re.sub(
-        r"<style\b([^>]*)>(.*?)</style>",
-        lambda m: f"<style{m.group(1)}>{_minify_css(m.group(2))}</style>",
-        chunk,
-        flags=re.S | re.I,
-    )
-    chunk = re.sub(r">\s+<", "><", chunk)
-    return re.sub(r"\s*\n[ \t]*", " ", chunk)
+    parts = _PRE_TAG_RE.split(chunk)
+    out: list[str] = []
+    for idx, part in enumerate(parts):
+        if idx % 2 == 1:
+            out.append(part)
+            continue
+        p = re.sub(
+            r"<style\b([^>]*)>(.*?)</style>",
+            lambda m: f"<style{m.group(1)}>{_minify_css(m.group(2))}</style>",
+            part,
+            flags=re.S | re.I,
+        )
+        p = re.sub(r">\s+<", "><", p)
+        out.append(re.sub(r"\s*\n[ \t]*", " ", p))
+    return "".join(out)
 
 
-def _minify_html_tpl(tok: str) -> str:
+def _minify_tpl(
+    tok: str,
+    static_fn: Callable[[str], str],
+    *,
+    preserve_edge_space: bool = False,
+) -> str:
     inner = tok[1:-1]
     out: list[str] = ["`"]
     i, n = 0, len(inner)
     seg_start = 0
+
+    def _emit_static(seg: str, *, before_expr: bool, after_expr: bool) -> str:
+        res = static_fn(seg)
+        if not preserve_edge_space or not res:
+            return res
+        if after_expr and seg[:1].isspace() and res[:1] not in (" ", "\t", "\n") and (
+            res[0].isalnum() or res[0] in "#._-"
+        ):
+            res = " " + res
+        if before_expr and seg[-1:].isspace() and res[-1:] not in (" ", "\t", "\n") and (
+            res[-1].isalnum() or res[-1] in "%)"
+        ):
+            res = res + " "
+        return res
+
     while i < n:
         if inner[i] == "\\":
             i += 2
             continue
         if inner[i] == "$" and i + 1 < n and inner[i + 1] == "{":
             if i > seg_start:
-                out.append(_minify_html_static(inner[seg_start:i]))
+                out.append(
+                    _emit_static(inner[seg_start:i], before_expr=True, after_expr=seg_start > 0)
+                )
             expr_start = i
             i += 2
             depth = 1
@@ -152,9 +187,13 @@ def _minify_html_tpl(tok: str) -> str:
             continue
         i += 1
     if n > seg_start:
-        out.append(_minify_html_static(inner[seg_start:n]))
+        out.append(_emit_static(inner[seg_start:n], before_expr=False, after_expr=seg_start > 0))
     out.append("`")
     return "".join(out)
+
+
+def _minify_html_tpl(tok: str) -> str:
+    return _minify_tpl(tok, _minify_html_static)
 
 
 def _parse_js_str_dict(src: str) -> dict[str, str] | None:
@@ -247,7 +286,8 @@ def _parse_js_str_dict(src: str) -> dict[str, str] | None:
 def _extract_en_keys(src: str) -> tuple[str, ...]:
     m = re.search(r"\ben\s*:\s*\{", src)
     if m is None:
-        return ()
+        m_k = re.search(r'\bK\s*=\s*"([^"]+)"\.split\(\s*" "\s*\)', src)
+        return tuple(m_k.group(1).split(" ")) if m_k is not None else ()
     start = m.end() - 1
     i, n, depth = start, len(src), 0
     while i < n:
@@ -341,11 +381,13 @@ def minify_js(src: str) -> str:
                         depth -= 1
                 j += 1
             tok = src[i:j]
-            if is_css and "${" not in tok:
-                tok = "`" + _minify_css(tok[1:-1]) + "`"
-            elif "\n" in tok and "<" in tok and not any(
-                tag in tok.lower() for tag in ("<pre", "<textarea")
-            ):
+            if is_css:
+                tok = (
+                    _minify_tpl(tok, _minify_css, preserve_edge_space=True)
+                    if "${" in tok
+                    else "`" + _minify_css(tok[1:-1]) + "`"
+                )
+            elif "\n" in tok and "<" in tok:
                 tok = _minify_html_tpl(tok)
             out.append(tok)
             last_sig, last_word = "`", ""
@@ -509,6 +551,7 @@ def _strip_fn_annotations(
                         elif tk.string == ":" and depth == 0 and hit_ret:
                             cuts.append((offs[tok.start[0] - 1] + tok.start[1], k_off, ""))
                             break
+    eq_offs = [offs[tk.start[0] - 1] + tk.start[1] for tk in tokens if tk.type == tokenize.OP and tk.string == "="]
     if not has_annotations_ref:
         def _walk_ann(stmts: list[ast.stmt], in_dc: bool = False, in_cls: bool = False) -> None:
             for stmt in stmts:
@@ -521,11 +564,14 @@ def _strip_fn_annotations(
                         if (
                             stmt.target.end_lineno is not None
                             and stmt.target.end_col_offset is not None
+                            and stmt.annotation.end_lineno is not None
+                            and stmt.annotation.end_col_offset is not None
                         ):
                             s = _ast_col_char(lines, offs, stmt.target.end_lineno, stmt.target.end_col_offset)
-                            e = _ast_col_char(lines, offs, stmt.value.lineno, stmt.value.col_offset)
-                            if e > s:
-                                cuts.append((s, e, "="))
+                            ann_e = _ast_col_char(lines, offs, stmt.annotation.end_lineno, stmt.annotation.end_col_offset)
+                            eq_idx = bisect.bisect_left(eq_offs, ann_e)
+                            if eq_idx < len(eq_offs) and eq_offs[eq_idx] > s:
+                                cuts.append((s, eq_offs[eq_idx], ""))
                     elif (
                         not in_dc
                         and stmt.value is None
@@ -556,12 +602,56 @@ def _compact_py_tokens(src: str, expected_dump: str, *, reindent: bool = False) 
     for ln in lines:
         offs.append(offs[-1] + len(ln))
     toks = list(tokenize.generate_tokens(io.StringIO(src).readline))
+    drop_comma_idx: set[int] = set()
+    scan_fdepth = 0
+    stack: list[list[int | str | bool]] = []
+    for idx, t in enumerate(toks):
+        tt = t.type
+        if tt == _FSTRING_START:
+            scan_fdepth += 1
+            continue
+        if tt == _FSTRING_END:
+            scan_fdepth = max(0, scan_fdepth - 1)
+            continue
+        if scan_fdepth > 0 or tt != tokenize.OP:
+            continue
+        if t.string in "([{":
+            prev_sig = None
+            k = idx - 1
+            while k >= 0:
+                if toks[k].type not in (
+                    tokenize.NL,
+                    tokenize.NEWLINE,
+                    tokenize.INDENT,
+                    tokenize.DEDENT,
+                    tokenize.ENCODING,
+                ):
+                    prev_sig = toks[k]
+                    break
+                k -= 1
+            is_call_or_def = t.string == "(" and prev_sig is not None and (
+                (prev_sig.type == tokenize.NAME and not keyword.iskeyword(prev_sig.string))
+                or (prev_sig.type == tokenize.OP and prev_sig.string in (")", "]"))
+            )
+            stack.append([t.string, 0, is_call_or_def, -1])
+        elif t.string == "," and stack:
+            stack[-1][1] += 1
+            stack[-1][3] = idx
+        elif t.string in ")]}" and stack:
+            kind, commas, is_call_or_def, last_comma = stack.pop()
+            j = idx - 1
+            while j >= 0 and toks[j].type in (tokenize.NL, tokenize.NEWLINE):
+                j -= 1
+            if j == last_comma and (kind in ("[", "{") or is_call_or_def or commas >= 2):
+                drop_comma_idx.add(last_comma)
     out: list[str] = []
     depth = 0
     fdepth = 0
     prev: tokenize.TokenInfo | None = None
     at_sol = True
-    for t in toks:
+    for idx, t in enumerate(toks):
+        if idx in drop_comma_idx:
+            continue
         tt = t.type
         if tt in (tokenize.ENCODING, tokenize.ENDMARKER):
             continue
@@ -580,14 +670,16 @@ def _compact_py_tokens(src: str, expected_dump: str, *, reindent: bool = False) 
             at_sol = True
             prev = t
             continue
-        tok_txt = (
-            src[offs[t.start[0] - 1] + t.start[1] : offs[t.end[0] - 1] + t.end[1]]
-            if tt == _FSTRING_MIDDLE
-            else t.string
-        )
+        cur_start = offs[t.start[0] - 1] + t.start[1]
+        cur_end = offs[t.end[0] - 1] + t.end[1]
+        tok_txt = src[cur_start:cur_end] if tt == _FSTRING_MIDDLE else t.string
         if at_sol:
             if fdepth == 0:
                 out.append(" " * depth if reindent else " " * t.start[1])
+            elif prev is not None:
+                prev_end = offs[prev.end[0] - 1] + prev.end[1]
+                if cur_start > prev_end:
+                    out.append(src[prev_end:cur_start])
             at_sol = False
         elif prev is not None and prev.type not in (
             tokenize.NEWLINE,
@@ -596,10 +688,9 @@ def _compact_py_tokens(src: str, expected_dump: str, *, reindent: bool = False) 
             tokenize.DEDENT,
         ):
             if fdepth > 0:
-                if prev.end[0] != t.start[0]:
-                    out.append(" \\\n" + " " * t.start[1])
-                elif t.start[1] > prev.end[1]:
-                    out.append(" " * (t.start[1] - prev.end[1]))
+                prev_end = offs[prev.end[0] - 1] + prev.end[1]
+                if cur_start > prev_end:
+                    out.append(src[prev_end:cur_start])
             else:
                 ps, cs = prev.string, tok_txt
                 if prev.end[0] != t.start[0] or prev.end[1] < t.start[1]:

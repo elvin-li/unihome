@@ -333,6 +333,22 @@ class EspHomeMeshTransport(Transport):
         if hit is None:
             return
         dev, elem_idx = hit
+
+        def _ensure_sig_rule(siid: int, piid: int, fmt: str, index: int, notify: str) -> None:
+            existing_rule = dev.learned_rules.get((siid, piid))
+            if (
+                existing_rule is None
+                or existing_rule.fmt != fmt
+                or existing_rule.index != index
+                or existing_rule.notify != notify
+                or dev.learned_proto != "sig"
+            ):
+                self.state.record_learned_rule(
+                    dev.did,
+                    MeshRule(siid=siid, piid=piid, fmt=fmt, index=index, notify=notify),
+                    learned_proto="sig",
+                )
+
         if msg.kind == "miot_status":
             siid = int(msg.data["siid"])
             piid = int(msg.data["piid"])
@@ -364,50 +380,11 @@ class EspHomeMeshTransport(Transport):
                     learned_proto="miot",
                 )
         elif msg.kind == "onoff":
-            rkey = (2 + elem_idx, 1)
-            existing_rule = dev.learned_rules.get(rkey)
-            if (
-                existing_rule is None
-                or existing_rule.fmt != "bool"
-                or existing_rule.index != elem_idx
-                or existing_rule.notify != "8204"
-                or dev.learned_proto != "sig"
-            ):
-                self.state.record_learned_rule(
-                    dev.did,
-                    MeshRule(siid=2 + elem_idx, piid=1, fmt="bool", index=elem_idx, notify="8204"),
-                    learned_proto="sig",
-                )
+            _ensure_sig_rule(2 + elem_idx, 1, "bool", elem_idx, "8204")
         elif msg.kind == "lightness":
-            rkey = (2, 2)
-            existing_rule = dev.learned_rules.get(rkey)
-            if (
-                existing_rule is None
-                or existing_rule.fmt != "uint8"
-                or existing_rule.index != elem_idx
-                or existing_rule.notify != "824E"
-                or dev.learned_proto != "sig"
-            ):
-                self.state.record_learned_rule(
-                    dev.did,
-                    MeshRule(siid=2, piid=2, fmt="uint8", index=elem_idx, notify="824E"),
-                    learned_proto="sig",
-                )
+            _ensure_sig_rule(2, 2, "uint8", elem_idx, "824E")
         elif msg.kind == "ctl_temp":
-            rkey = (2, 3)
-            existing_rule = dev.learned_rules.get(rkey)
-            if (
-                existing_rule is None
-                or existing_rule.fmt != "uint16"
-                or existing_rule.index != elem_idx
-                or existing_rule.notify != "8266"
-                or dev.learned_proto != "sig"
-            ):
-                self.state.record_learned_rule(
-                    dev.did,
-                    MeshRule(siid=2, piid=3, fmt="uint16", index=elem_idx, notify="8266"),
-                    learned_proto="sig",
-                )
+            _ensure_sig_rule(2, 3, "uint16", elem_idx, "8266")
         elif msg.kind == "ctl":
             r_bri = dev.learned_rules.get((2, 2))
             if r_bri is None or r_bri.notify != "824E" or (elem_idx > 0 and r_bri.index != elem_idx):
@@ -429,64 +406,53 @@ class EspHomeMeshTransport(Transport):
                     learned_proto="sig",
                 )
         elif msg.kind == "light_hsl":
-            rkey = (2, 4)
-            existing_rule = dev.learned_rules.get(rkey)
-            if (
-                existing_rule is None
-                or existing_rule.fmt != "uint32"
-                or existing_rule.index != elem_idx
-                or existing_rule.notify != "8278"
-                or dev.learned_proto != "sig"
-            ):
-                self.state.record_learned_rule(
-                    dev.did,
-                    MeshRule(siid=2, piid=4, fmt="uint32", index=elem_idx, notify="8278"),
-                    learned_proto="sig",
-                )
+            _ensure_sig_rule(2, 4, "uint32", elem_idx, "8278")
         self._record_verify_message(dev, elem_idx, msg)
         self.bus.publish(AVAILABILITY, AvailEvent(dev.did, True, self.kind, origin=self))
+
+    def _check_verify_prop(self, dev: MeshDeviceSpec, siid: int, piid: int, val: Any) -> None:
+        pending = self._pending_cmd_verify.get((dev.did, siid, piid))
+        if pending is None:
+            return
+        pending.received_any = True
+        pending.last_reported = val
+        if meshmod.mesh_values_match(
+            val,
+            pending.target,
+            category=pending.category,
+            piid=pending.piid,
+        ):
+            pending.matched = True
+            pending.event.set()
+            tx_meta = self._last_tx_meta.pop(dev.did, None)
+            if tx_meta is not None:
+                self._record_ack_rtt(dev.did, (time.monotonic() - tx_meta[0]) * 1000.0, bearer=tx_meta[1])
 
     def _record_verify_message(self, dev: MeshDeviceSpec, elem_idx: int, msg: meshmod.MeshMessage) -> None:
         if not self._pending_cmd_verify:
             return
-        updates: list[tuple[int, int, Any]] = []
         d = msg.data
-        if msg.kind == "onoff":
-            updates.append((2 + elem_idx, 1, bool(d.get("on"))))
-        elif msg.kind == "miot_status":
+        kind = msg.kind
+        if kind == "onoff":
+            self._check_verify_prop(dev, 2 + elem_idx, 1, bool(d.get("on")))
+        elif kind == "miot_status":
             siid = int(d["siid"])
             piid = int(d["piid"])
-            fmt = dev.formats.get((siid, piid), "")
-            val = meshmod.decode_miot_value(fmt, bytes(d.get("raw") or b""))
-            if val is not None:
-                updates.append((siid, piid, val))
-        elif msg.kind == "lightness":
-            updates.append((2, 2, round(d["lightness"] * 100 / 65535)))
-        elif msg.kind == "ctl":
-            updates.append((2, 2, round(d["lightness"] * 100 / 65535)))
-            updates.append((2, 3, d["temperature"]))
-        elif msg.kind == "ctl_temp":
-            updates.append((2, 3, d["temperature"]))
-        elif msg.kind == "light_hsl":
-            updates.append((2, 2, round(d["lightness"] * 100 / 65535)))
-            updates.append((2, 4, d["rgb"]))
-        for p_siid, p_piid, p_val in updates:
-            pending = self._pending_cmd_verify.get((dev.did, p_siid, p_piid))
-            if pending is None:
-                continue
-            pending.received_any = True
-            pending.last_reported = p_val
-            if meshmod.mesh_values_match(
-                p_val,
-                pending.target,
-                category=pending.category,
-                piid=pending.piid,
-            ):
-                pending.matched = True
-                pending.event.set()
-                tx_meta = self._last_tx_meta.pop(dev.did, None)
-                if tx_meta is not None:
-                    self._record_ack_rtt(dev.did, (time.monotonic() - tx_meta[0]) * 1000.0, bearer=tx_meta[1])
+            if (dev.did, siid, piid) in self._pending_cmd_verify:
+                fmt = dev.formats.get((siid, piid), "")
+                val = meshmod.decode_miot_value(fmt, bytes(d.get("raw") or b""))
+                if val is not None:
+                    self._check_verify_prop(dev, siid, piid, val)
+        elif kind == "lightness":
+            self._check_verify_prop(dev, 2, 2, round(d["lightness"] * 100 / 65535))
+        elif kind == "ctl":
+            self._check_verify_prop(dev, 2, 2, round(d["lightness"] * 100 / 65535))
+            self._check_verify_prop(dev, 2, 3, d["temperature"])
+        elif kind == "ctl_temp":
+            self._check_verify_prop(dev, 2, 3, d["temperature"])
+        elif kind == "light_hsl":
+            self._check_verify_prop(dev, 2, 2, round(d["lightness"] * 100 / 65535))
+            self._check_verify_prop(dev, 2, 4, d["rgb"])
 
     def _cancel_pending_verify(self, key: tuple[str, int, int]) -> None:
         prev = self._pending_cmd_verify.pop(key, None)
@@ -499,30 +465,28 @@ class EspHomeMeshTransport(Transport):
         def _still_active() -> bool:
             return not self._stopped and self._pending_cmd_verify.get(key) is pending
 
+        retried_any = False
+
+        def _confirm_if_matched() -> bool:
+            if not pending.matched:
+                return False
+            self._cmd_verify_stats["confirmed"] += 1
+            if retried_any:
+                self._cmd_verify_stats["recovered"] += 1
+            return True
+
         try:
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(pending.event.wait(), timeout=self._verify_wait_s)
-            if pending.matched:
-                self._cmd_verify_stats["confirmed"] += 1
+            if _confirm_if_matched():
                 return
 
-            retried_any = False
             for attempt in range(1, self.command_retries + 1):
-                if pending.matched:
-                    self._cmd_verify_stats["confirmed"] += 1
-                    if retried_any:
-                        self._cmd_verify_stats["recovered"] += 1
-                    return
-                if not _still_active():
+                if _confirm_if_matched() or not _still_active():
                     return
                 lock = self._write_locks.setdefault(pending.did, asyncio.Lock())
                 async with lock:
-                    if pending.matched:
-                        self._cmd_verify_stats["confirmed"] += 1
-                        if retried_any:
-                            self._cmd_verify_stats["recovered"] += 1
-                        return
-                    if not _still_active():
+                    if _confirm_if_matched() or not _still_active():
                         return
                     dev = self.state.devices.get(pending.did)
                     if dev is None or dev.pri_address <= 0 or meshmod.is_group_address(dev.pri_address):
@@ -553,35 +517,19 @@ class EspHomeMeshTransport(Transport):
                         retried_any = True
                         self._cmd_verify_stats["retries"] += 1
                         self._record_last_tx(dev.did, time.monotonic(), r_bearer)
-                if pending.matched:
-                    self._cmd_verify_stats["confirmed"] += 1
-                    self._cmd_verify_stats["recovered"] += 1
-                    return
-                if not _still_active():
+                if _confirm_if_matched() or not _still_active():
                     return
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(pending.event.wait(), timeout=self._verify_wait_s)
-                if pending.matched:
-                    self._cmd_verify_stats["confirmed"] += 1
-                    self._cmd_verify_stats["recovered"] += 1
+                if _confirm_if_matched():
                     return
 
-            if pending.matched:
-                self._cmd_verify_stats["confirmed"] += 1
-                if retried_any:
-                    self._cmd_verify_stats["recovered"] += 1
-                return
-            if not _still_active():
+            if _confirm_if_matched() or not _still_active():
                 return
 
             lock = self._write_locks.setdefault(pending.did, asyncio.Lock())
             async with lock:
-                if pending.matched:
-                    self._cmd_verify_stats["confirmed"] += 1
-                    if retried_any:
-                        self._cmd_verify_stats["recovered"] += 1
-                    return
-                if not _still_active():
+                if _confirm_if_matched() or not _still_active():
                     return
                 dev = self.state.devices.get(pending.did)
                 if dev is None or dev.pri_address <= 0 or meshmod.is_group_address(dev.pri_address):
@@ -596,20 +544,11 @@ class EspHomeMeshTransport(Transport):
                     if q_ok:
                         self._cmd_verify_stats["queries"] += 1
 
-            if pending.matched:
-                self._cmd_verify_stats["confirmed"] += 1
-                if retried_any:
-                    self._cmd_verify_stats["recovered"] += 1
-                return
-            if not _still_active():
+            if _confirm_if_matched() or not _still_active():
                 return
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(pending.event.wait(), timeout=self._verify_get_wait_s)
-            if pending.matched:
-                self._cmd_verify_stats["confirmed"] += 1
-                if retried_any:
-                    self._cmd_verify_stats["recovered"] += 1
-            elif pending.received_any and _still_active():
+            if not _confirm_if_matched() and pending.received_any and _still_active():
                 self._cmd_verify_stats["mismatches"] += 1
                 self.bus.publish(
                     PROP,
@@ -1135,12 +1074,16 @@ class EspHomeMeshTransport(Transport):
         changed = False
         if self._ingest_key_provider(persist=persist):
             changed = True
-        if net_key is not None and bytes(net_key) != self.state.net_key:
-            self.state.net_key = bytes(net_key)
-            changed = True
-        if app_key is not None and bytes(app_key) != self.state.app_key:
-            self.state.app_key = bytes(app_key)
-            changed = True
+        if net_key is not None:
+            nk = net_key if type(net_key) is bytes else bytes(net_key)
+            if nk != self.state.net_key:
+                self.state.net_key = nk
+                changed = True
+        if app_key is not None:
+            ak = app_key if type(app_key) is bytes else bytes(app_key)
+            if ak != self.state.app_key:
+                self.state.app_key = ak
+                changed = True
         if iv_index is not None:
             prev_iv = self.state.iv_index
             prev_upd = self.state.iv_update_in_progress
@@ -1168,7 +1111,7 @@ def create_transport(
 ) -> EspHomeMeshTransport:
     """Factory entry point used by ``unihome.stack.default_factory``."""
     del kind
-    opts = dict(options or {})
+    opts = options or {}
     state_path = opts.get("state_path")
     state = opts.get("state")
     if state is None:

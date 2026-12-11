@@ -1,5 +1,5 @@
 // Lazy-loaded device control and settings dialog view.
-import { COMMON_STATE_ZH, copyText, ensureStyle, esc as _esc, fmtEventTime, fmtFloat, fmtIsoFinishTime, fmtLocalFullTime, fmtMs, fmtOptionLabel, fmtStep, fmtUnit, haFormatState, hasValState, isIsoTimestamp, isZhLang, lazyDraft, openMoreInfo, opt, pickLocale, rangeSlider, setHaWebRtcMuted, sliderPct, startHaWebRtc, stopAllHaWebRtc, stopHaWebRtc, syncHaWebRtcVideo } from "./view-utils.js";
+import { COMMON_STATE_ZH, copyText, ensureStyle, esc as _esc, fieldHtml, fmtEventTime, fmtFloat, fmtIsoFinishTime, fmtLocalFullTime, fmtMs, fmtOptionLabel, fmtStep, fmtUnit, haFormatState, hasValState, isIsoTimestamp, isZhLang, lazyDraft, openMoreInfo, opt, pickLocale, rangeSlider, setHaWebRtcMuted, sliderPct, startHaWebRtc, stopAllHaWebRtc, stopHaWebRtc, syncHaWebRtcVideo } from "./view-utils.js";
 
 export { fmtUnit };
 
@@ -360,226 +360,20 @@ const L = {
   },
 };
 
-const HVAC_ZH = { off: "关闭", cool: "制冷", heat: "制热", dry: "除湿", fan_only: "送风", fan: "送风", auto: "自动", heat_cool: "冷暖" };
-const FAN_ZH = {
-  auto: "自动",
-  breeze: "微风",
-  low: "低风",
-  "medium low": "中低",
-  medium_low: "中低",
-  "medium-low": "中低",
-  medium: "中风",
-  mid: "中风",
-  middle: "中风",
-  "medium high": "中高",
-  medium_high: "中高",
-  "medium-high": "中高",
-  high: "高风",
-  basic: "标准",
-  "full speed": "强力",
-  full_speed: "强力",
-  quiet: "静音",
-  silent: "静音",
-  mute: "静音",
-  turbo: "强力",
-  strong: "强力",
-  boost: "强力",
-  full: "强力",
-  sleep: "睡眠",
-  natural: "自然风",
-  gentle: "柔风",
-  soft: "柔风",
-  diffuse: "柔风",
-};
-const PRESET_ZH = {
-  none: "常规",
-  normal: "常规",
-  standard: "标准",
-  smart: "智能",
-  "clothes drying": "干衣",
-  clothes_drying: "干衣",
-  continuous: "连续",
-  eco: "节能",
-  away: "离家",
-  boost: "强力",
-  turbo: "强力",
-  comfort: "舒适",
-  home: "在家",
-  sleep: "睡眠",
-  activity: "活动",
-  quiet: "静音",
-  silent: "静音",
-  auto: "自动",
-  baby: "母婴",
-  health: "健康",
-  "wind free": "无风感",
-  "anti direct": "防直吹",
-  heater: "电辅热",
-};
-const SWING_ZH = {
-  on: "开启",
-  off: "关闭",
-  vertical: "上下扫风",
-  horizontal: "左右扫风",
-  both: "立体扫风",
-  auto: "自动扫风",
-  all: "全向扫风",
-  none: "定风",
-};
-const CONN_ZH = {
-  conn_mesh: "蓝牙 Mesh 网关",
-  conn_ble: "蓝牙直连 (BLE)",
-  conn_zigbee: "Zigbee 网关",
-  conn_wifi: "Wi-Fi 局域网",
-  conn_zhonghong: "中弘中央空调网关",
-  mesh: "蓝牙 Mesh",
-  ble: "蓝牙 (BLE)",
-  zigbee: "Zigbee",
-  wifi: "Wi-Fi",
-  lan: "局域网直连",
-  cloud: "米家云端",
-  zhonghong: "中弘中央空调网关",
-  haier: "海尔本地直连",
-  home_connect: "Home Connect 云端",
-  homeconnect: "博西局域网",
-  aqara: "绿米局域网",
-  esphome: "ESPHome 本地",
-  matter: "Matter",
-  thread: "Thread",
-};
-const ENT_ZH = {
-  switch: "开关",
-  "switch status": "电源开关",
-  light: "照明开关",
-  "indicator light": "指示灯",
-  "physical controls locked": "童锁",
-  "child lock": "童锁",
-  "power-on state": "上电默认状态",
-  "default power-on state": "上电默认状态",
-  firmware: "固件版本",
-  battery: "电量",
-  "battery level": "电池电量",
-  temperature: "温度",
-  "indoor temperature": "室内温度",
-  "target temperature": "目标温度",
-  "relative humidity": "相对湿度",
-  humidity: "湿度",
-  illumination: "光照度",
-  illuminance: "光照度",
-  "motion detection": "人体移动",
-  "occupancy status": "存在状态",
-  "no motion duration": "无人持续时间",
-  fault: "设备故障",
-  "device fault": "设备故障",
-  "air conditioner fault": "空调故障",
-  "air conditioner": "空调",
-  "working time": "运行时长",
-  "filter life level": "滤芯剩余寿命",
-  "fan level": "风速档位",
-  mode: "运行模式",
-  "delay off": "延时关闭",
-  "flex switch": "凌动模式",
-  "wireless switch": "转无线开关",
-  "normal switch": "普通开关",
-  "inching switch": "点动开关",
-  "turn off indicator light": "关闭指示灯",
-  "night light": "夜灯开关",
-  "night light switch": "夜灯开关",
-  "color temperature": "色温",
-  brightness: "亮度",
-  volume: "音量",
-  mute: "静音",
-  smoke: "烟雾告警",
-  gas: "燃气告警",
-  "water leak": "漏水检测",
-  moisture: "浸水状态",
-  door: "门磁状态",
-  lock: "门锁状态",
-  conductivity: "土壤电导率",
-  formaldehyde: "甲醛浓度",
-  "idle time": "无人时长",
-  power: "电源",
-  remote: "遥控器",
-  motion: "人体移动",
-  led: "指示灯",
-  sleep: "睡眠状态",
-  supply: "供电",
-  "has someone duration": "有人持续时长",
-  "no one duration": "无人持续时长",
-  "customized property": "自定义属性",
-  "door open": "门状态",
-  "pause program": "暂停程序",
-  "resume program": "继续程序",
-  "start program": "启动程序",
-  "stop program": "停止程序",
-  "remaining time": "剩余时间",
-  "program progress": "程序进度",
-  "silence on demand": "按需静音",
-  pair: "配对",
-};
-const STATE_ZH = {
-  ...COMMON_STATE_ZH,
-  "no faults": "无故障",
-  "no fault": "无故障",
-  detected: "检测到",
-  clear: "未检测到",
-  occupied: "有人",
-  unoccupied: "无人",
-  breeze: "微风",
-  low: "低",
-  "medium low": "中低",
-  medium_low: "中低",
-  medium: "中",
-  "medium high": "中高",
-  medium_high: "中高",
-  high: "高",
-  quiet: "静音",
-  silent: "静音",
-  strong: "强力",
-  turbo: "强力",
-  boost: "强力",
-  eco: "节能",
-  comfort: "舒适",
-  standard: "标准",
-  sleep: "睡眠",
-  natural: "自然风",
-  warm: "暖光",
-  cool: "冷光",
-  daylight: "日光",
-  default: "默认",
-  remember: "断电记忆",
-  "power off": "默认关闭",
-  "power on": "默认开启",
-  "always on": "常亮",
-  "always off": "常灭",
-  "normal switch": "普通开关",
-  "wireless switch": "无线开关",
-  "flex switch": "凌动开关",
-  "inching switch": "点动开关",
-  leak: "漏水告警",
-  overheat: "过热告警",
-  enabled: "已启用",
-  disabled: "已禁用",
-  false: "关闭",
-  true: "开启",
-  "not charging": "未充电",
-  "authorized always": "始终允许",
-  "authorized when in use": "使用时允许",
-  ...HVAC_ZH,
-};
+const HVAC_ZH={off:"关闭",cool:"制冷",heat:"制热",dry:"除湿",fan_only:"送风",fan:"送风",auto:"自动",heat_cool:"冷暖"};
+const FAN_ZH={auto:"自动",breeze:"微风",low:"低风","medium low":"中低",medium_low:"中低","medium-low":"中低",medium:"中风",mid:"中风",middle:"中风","medium high":"中高",medium_high:"中高","medium-high":"中高",high:"高风",basic:"标准","full speed":"强力",full_speed:"强力",quiet:"静音",silent:"静音",mute:"静音",turbo:"强力",strong:"强力",boost:"强力",full:"强力",sleep:"睡眠",natural:"自然风",gentle:"柔风",soft:"柔风",diffuse:"柔风"};
+const PRESET_ZH={none:"常规",normal:"常规",standard:"标准",smart:"智能","clothes drying":"干衣",clothes_drying:"干衣",continuous:"连续",eco:"节能",away:"离家",boost:"强力",turbo:"强力",comfort:"舒适",home:"在家",sleep:"睡眠",activity:"活动",quiet:"静音",silent:"静音",auto:"自动",baby:"母婴",health:"健康","wind free":"无风感","anti direct":"防直吹",heater:"电辅热"};
+const SWING_ZH={on:"开启",off:"关闭",vertical:"上下扫风",horizontal:"左右扫风",both:"立体扫风",auto:"自动扫风",all:"全向扫风",none:"定风"};
+const CONN_ZH={conn_mesh:"蓝牙 Mesh 网关",conn_ble:"蓝牙直连 (BLE)",conn_zigbee:"Zigbee 网关",conn_wifi:"Wi-Fi 局域网",conn_zhonghong:"中弘中央空调网关",mesh:"蓝牙 Mesh",ble:"蓝牙 (BLE)",zigbee:"Zigbee",wifi:"Wi-Fi",lan:"局域网直连",cloud:"米家云端",zhonghong:"中弘中央空调网关",haier:"海尔本地直连",home_connect:"Home Connect 云端",homeconnect:"博西局域网",aqara:"绿米局域网",esphome:"ESPHome 本地直连",matter:"Matter",thread:"Thread"};
+const ENT_ZH={switch:"开关","switch status":"电源开关",light:"照明开关","indicator light":"指示灯","physical controls locked":"童锁","child lock":"童锁","power-on state":"上电默认状态","default power-on state":"上电默认状态",firmware:"固件版本",battery:"电量","battery level":"电池电量",temperature:"温度","indoor temperature":"室内温度","target temperature":"目标温度","relative humidity":"相对湿度",humidity:"湿度",illumination:"光照度",illuminance:"光照度","motion detection":"人体移动","occupancy status":"存在状态","no motion duration":"无人持续时间",fault:"设备故障","device fault":"设备故障","air conditioner fault":"空调故障","air conditioner":"空调","working time":"运行时长","filter life level":"滤芯剩余寿命","fan level":"风速档位",mode:"运行模式","delay off":"延时关闭","flex switch":"凌动模式","wireless switch":"转无线开关","normal switch":"普通开关","inching switch":"点动开关","turn off indicator light":"关闭指示灯","night light":"夜灯开关","night light switch":"夜灯开关","color temperature":"色温",brightness:"亮度",volume:"音量",mute:"静音",smoke:"烟雾告警",gas:"燃气告警","water leak":"漏水检测",moisture:"浸水状态",door:"门磁状态",lock:"门锁状态",conductivity:"土壤电导率",formaldehyde:"甲醛浓度","idle time":"无人时长",power:"电源",remote:"遥控器",motion:"人体移动",led:"指示灯",sleep:"睡眠状态",supply:"供电","has someone duration":"有人持续时长","no one duration":"无人持续时长","customized property":"自定义属性","door open":"门状态","pause program":"暂停程序","resume program":"继续程序","start program":"启动程序","stop program":"停止程序","remaining time":"剩余时间","program progress":"程序进度","silence on demand":"按需静音",pair:"配对"};
+const STATE_ZH={...COMMON_STATE_ZH,"no faults":"无故障","no fault":"无故障",detected:"检测到",clear:"未检测到",occupied:"有人",unoccupied:"无人",breeze:"微风",low:"低","medium low":"中低",medium_low:"中低",medium:"中","medium high":"中高",medium_high:"中高",high:"高",quiet:"静音",silent:"静音",strong:"强力",turbo:"强力",boost:"强力",eco:"节能",comfort:"舒适",standard:"标准",sleep:"睡眠",natural:"自然风",warm:"暖光",cool:"冷光",daylight:"日光",default:"默认",remember:"断电记忆","power off":"默认关闭","power on":"默认开启","always on":"常亮","always off":"常灭","normal switch":"普通开关","wireless switch":"无线开关","flex switch":"凌动开关","inching switch":"点动开关",leak:"漏水告警",overheat:"过热告警",enabled:"已启用",disabled:"已禁用",false:"关闭",true:"开启","not charging":"未充电","authorized always":"始终允许","authorized when in use":"使用时允许",...HVAC_ZH};
+const EVENT_TYPE_ZH={click:"单击",single:"单击",single_click:"单击",press:"按压",short_press:"短按",double:"双击",double_click:"双击",double_press:"双击",hold:"长按",long_press:"长按",long_click:"长按",long_click_press:"长按",ring:"响铃",doorbell:"门铃",motion:"移动触发",detected:"检测到",cleared:"已恢复",opened:"已打开",closed:"已关闭",rotate:"旋转",shake:"摇一摇",flip:"翻转",locked:"已上锁",unlocked:"已解锁",alarm:"告警"};
+const RAW_ENT_DOMAIN_ZH={light:"照明开关",switch:"电源开关",water_heater:"热水器",humidifier:"除湿/加湿",climate:"空调",camera:"摄像头",vacuum:"扫地机",media_player:"播放器",fan:"风扇",cover:"窗帘",lock:"门锁",remote:"遥控器"};
+const YEELIGHT_SCENE_ZH={"bright-adjust":"亮度调节","bright-scene":"亮度情景","color-scene":"色彩情景","ct-adjust":"色温调节","ct-scene":"色温情景","delay-off":"延时关灯","delay-scene":"延时情景","smart-switch":"灵动开关",toggle:"开关切换"};
 function connLabel(proto, isZh) {
   if (!proto) return "–";
-  if (!isZh) return String(proto);
-  return CONN_ZH[String(proto).toLowerCase()] || CONN_ZH[proto] || String(proto);
+  return isZh ? (CONN_ZH[String(proto).toLowerCase()] || CONN_ZH[proto] || String(proto)) : String(proto);
 }
-const EVENT_TYPE_ZH = {
-  click: "单击", single: "单击", single_click: "单击", press: "按压", short_press: "短按",
-  double: "双击", double_click: "双击", double_press: "双击",
-  hold: "长按", long_press: "长按", long_click: "长按", long_click_press: "长按",
-  ring: "响铃", doorbell: "门铃", motion: "移动触发", detected: "检测到", cleared: "已恢复",
-  opened: "已打开", closed: "已关闭", rotate: "旋转", shake: "摇一摇", flip: "翻转",
-  locked: "已上锁", unlocked: "已解锁", alarm: "告警",
-};
 function fmtEventType(et, isZh) {
   const s = String(et ?? "").trim();
   if (!s) return "";
@@ -599,31 +393,6 @@ function stripDevPrefix(raw, devName) {
   if (m && dnLow.endsWith(m[1].toLowerCase())) return m[2].trim();
   return raw;
 }
-const RAW_ENT_DOMAIN_ZH = {
-  light: "照明开关",
-  switch: "电源开关",
-  water_heater: "热水器",
-  humidifier: "除湿/加湿",
-  climate: "空调",
-  camera: "摄像头",
-  vacuum: "扫地机",
-  media_player: "播放器",
-  fan: "风扇",
-  cover: "窗帘",
-  lock: "门锁",
-  remote: "遥控器",
-};
-const YEELIGHT_SCENE_ZH = {
-  "bright-adjust": "亮度调节",
-  "bright-scene": "亮度情景",
-  "color-scene": "色彩情景",
-  "ct-adjust": "色温调节",
-  "ct-scene": "色温情景",
-  "delay-off": "延时关灯",
-  "delay-scene": "延时情景",
-  "smart-switch": "灵动开关",
-  toggle: "开关切换",
-};
 function cleanEntName(e, isZh, devName) {
   let raw = String((e && (e.name || e.key)) || "").trim();
   if (!raw) return raw;
@@ -631,33 +400,19 @@ function cleanEntName(e, isZh, devName) {
   if (rawDomM && isZh) return RAW_ENT_DOMAIN_ZH[rawDomM[1]] || raw;
   if (devName) raw = stripDevPrefix(raw, devName);
   if (!isZh) return raw;
-  raw = raw.replace(/^[A-Z]\d+[a-z]?\.\s*/, "");
-  raw = raw
-    .replace(/^洗碗机\s+(?=[A-Za-z])/u, "")
-    .replace(/^dishwasher\s+/i, "洗碗机")
-    .replace(/^washer\s+/i, "洗衣机")
-    .replace(/^dryer\s+/i, "烘干机")
-    .replace(/^oven\s+/i, "烤箱")
-    .replace(/节目完成时间/g, "程序完成时间")
-    .replace(/节目进度/g, "程序进度")
-    .replace(/^相对开始$/g, "预约延时启动");
+  raw = raw.replace(/^[A-Z]\d+[a-z]?\.\s*/, "").replace(/^洗碗机\s+(?=[A-Za-z])/u, "")
+    .replace(/^dishwasher\s+/i, "洗碗机").replace(/^washer\s+/i, "洗衣机").replace(/^dryer\s+/i, "烘干机").replace(/^oven\s+/i, "烤箱")
+    .replace(/节目完成时间/g, "程序完成时间").replace(/节目进度/g, "程序进度").replace(/^相对开始$/g, "预约延时启动");
   const mBit = raw.match(/^(.{2,24}?)\s*[（(](?:bitmask|位掩码|极客版|geek\b|0\s*[:：]|default\b|默认|bit\s*\d+|byte\s*\[?\d+|字节\s*\[?\d+)[^）)]*[）)]/i);
   if (mBit) raw = mBit[1].trim();
-  const stripped = raw
-    .replace(/\s*[-:：]\s*(?:字节\s*\[?\d+|byte\s*\[?\d+|bit\s*\d+).*$/i, "")
+  const stripped = raw.replace(/\s*[-:：]\s*(?:字节\s*\[?\d+|byte\s*\[?\d+|bit\s*\d+).*$/i, "")
     .replace(/\s+(?:字节\s*\[\d+\]|byte\s*\[\d+\]|bit\s*\d+\s*[-:：]|\d+\s*[:：]\S+\s+\d+\s*[:：]).*$/i, "")
-    .replace(/(?:：按照bit.*|：同上.*|：0：无人.*|，累计\d+小时.*|，水泵暂停\d+分钟.*|，0表示关闭.*|-0恢复默认.*|\s+0-1分钟\s+1-3分钟.*|\s*1:电量低于.*|：?\s*0:普通状态.*)$/i, "")
-    .trim();
+    .replace(/(?:：按照bit.*|：同上.*|：0：无人.*|，累计\d+小时.*|，水泵暂停\d+分钟.*|，0表示关闭.*|-0恢复默认.*|\s+0-1分钟\s+1-3分钟.*|\s*1:电量低于.*|：?\s*0:普通状态.*)$/i, "").trim();
   if (stripped) raw = stripped;
-  const svcClean = raw
-    .replace(/^(?:BLE专用开关传感器|BLE专用自定义服务|自定义灯光内容|自定义水泵内容|自定义喂食器内容|自定义勿扰模式内容|自定义鱼缸内容|自定义服务|自定义功能|自定义设置|推送&自动化|默认状态|功能\s*\d*|自定义|标准|扩展功能|设置(?=.{3,}))[\s·_:：-]*/u, "")
-    .trim();
+  const svcClean = raw.replace(/^(?:BLE专用开关传感器|BLE专用自定义服务|自定义灯光内容|自定义水泵内容|自定义喂食器内容|自定义勿扰模式内容|自定义鱼缸内容|自定义服务|自定义功能|自定义设置|推送&自动化|默认状态|功能\s*\d*|自定义|标准|扩展功能|设置(?=.{3,}))[\s·_:：-]*/u, "").trim();
   if (svcClean && svcClean.length >= 2) raw = svcClean;
-  raw = raw
-    .replace(/遥控cmd\b/gi, "遥控指令")
-    .replace(/食谱id\b/gi, "食谱 ID")
-    .replace(/PPC复合滤芯\s+\d+滤芯剩余寿命/g, "PPC复合滤芯剩余寿命")
-    .replace(/RO反渗透滤芯\s+\d+滤芯剩余寿命/g, "RO反渗透滤芯剩余寿命");
+  raw = raw.replace(/遥控cmd\b/gi, "遥控指令").replace(/食谱id\b/gi, "食谱 ID")
+    .replace(/PPC复合滤芯\s+\d+滤芯剩余寿命/g, "PPC复合滤芯剩余寿命").replace(/RO反渗透滤芯\s+\d+滤芯剩余寿命/g, "RO反渗透滤芯剩余寿命");
   const low = raw.toLowerCase();
   if (e?.platform === "binary_sensor" && low === "light") return "光照状态";
   if (ENT_ZH[low]) return ENT_ZH[low];
@@ -665,8 +420,7 @@ function cleanEntName(e, isZh, devName) {
     const tail = raw.slice(15).trim();
     return YEELIGHT_SCENE_ZH[tail.toLowerCase()] || tail;
   }
-  if (/^ceiling fan\b/i.test(raw)) return raw.replace(/^ceiling fan\b/i, "吸顶风扇");
-  return raw;
+  return /^ceiling fan\b/i.test(raw) ? raw.replace(/^ceiling fan\b/i, "吸顶风扇") : raw;
 }
 function fmtState(val, isZh, extraLabels = null, panel = null, eid = "") {
   let s = String(val ?? "");
@@ -674,10 +428,7 @@ function fmtState(val, isZh, extraLabels = null, panel = null, eid = "") {
   if (!isNaN(n) && s !== "" && s.includes(".") && Math.abs(n) >= 0.01 && Math.abs(n - Math.round(n * 1000) / 1000) < 2e-5) {
     s = String(Math.round(n * 1000) / 1000);
   }
-  if (!isZh || !s) {
-    const finishEn = fmtIsoFinishTime(s, false);
-    return finishEn || fmtOptionLabel(s, false) || s;
-  }
+  if (!isZh || !s) return fmtIsoFinishTime(s, false) || fmtOptionLabel(s, false) || s;
   const isoFinish = fmtIsoFinishTime(s, true);
   if (isoFinish) return isoFinish;
   const low = s.trim().toLowerCase();
@@ -685,38 +436,29 @@ function fmtState(val, isZh, extraLabels = null, panel = null, eid = "") {
   const optLbl = fmtOptionLabel(s, true, extraLabels);
   if (optLbl && optLbl !== s.trim() && /[\u4e00-\u9fff]/.test(optLbl)) return optLbl;
   const haLbl = panel && eid && !(s.trim() !== "" && !isNaN(Number(s))) ? haFormatState(panel, eid, s) : "";
-  if (haLbl) return haLbl;
-  if (optLbl && optLbl !== s.trim()) return optLbl;
-  return s;
+  return haLbl || (optLbl && optLbl !== s.trim() ? optLbl : s);
 }
-export function fmtHvacMode(val, isZh) {
+const _normModeKey = (s) => s.trim().toLowerCase().replace(/[_-]+/g, " ").replace(/\s+/g, " ");
+export const fmtHvacMode = (val, isZh) => {
   const s = String(val ?? "");
-  if (!isZh || !s) return s;
-  const low = s.trim().toLowerCase();
-  return HVAC_ZH[low] || fmtState(s, isZh);
-}
+  return isZh && s ? (HVAC_ZH[s.trim().toLowerCase()] || fmtState(s, isZh)) : s;
+};
 export function fmtFanMode(val, isZh, panel = null, eid = "") {
   const s = String(val ?? "");
   if (!isZh || !s) return s;
-  const low = s.trim().toLowerCase();
-  const norm = low.replace(/[_-]+/g, " ").replace(/\s+/g, " ");
-  if (FAN_ZH[low]) return FAN_ZH[low];
-  if (FAN_ZH[norm]) return FAN_ZH[norm];
-  const m = norm.match(/^level\s*(\d+)$/i);
-  if (m) return `${m[1]} 档`;
-  return fmtState(s, isZh, null, panel, eid);
+  const low = s.trim().toLowerCase(), norm = _normModeKey(s);
+  const m = FAN_ZH[low] || FAN_ZH[norm] || norm.match(/^level\s*(\d+)$/i);
+  return typeof m === "string" ? m : m ? `${m[1]} 档` : fmtState(s, isZh, null, panel, eid);
 }
 export function fmtPresetMode(val, isZh, panel = null, eid = "") {
   const s = String(val ?? "");
   if (!isZh || !s) return s;
-  const low = s.trim().toLowerCase().replace(/[_-]+/g, " ").replace(/\s+/g, " ");
-  return PRESET_ZH[low] || FAN_ZH[low] || fmtState(s, isZh, null, panel, eid);
+  const norm = _normModeKey(s);
+  return PRESET_ZH[norm] || FAN_ZH[norm] || fmtState(s, isZh, null, panel, eid);
 }
 export function fmtSwingMode(val, isZh, panel = null, eid = "") {
   const s = String(val ?? "");
-  if (!isZh || !s) return s;
-  const low = s.trim().toLowerCase().replace(/[_-]+/g, " ").replace(/\s+/g, " ");
-  return SWING_ZH[low] || fmtState(s, isZh, null, panel, eid);
+  return isZh && s ? (SWING_ZH[_normModeKey(s)] || fmtState(s, isZh, null, panel, eid)) : s;
 }
 export function fmtWhStatus(val, isZh) {
   const s = String(val ?? "").trim();
@@ -836,7 +578,18 @@ dialog.dev-dlg::backdrop{background:rgba(15,23,42,.38);backdrop-filter:blur(4px)
 .dev-tabs [role="tab"][aria-selected="true"]{color:var(--uh-pri);font-weight:600}
 .dev-tabs [role="tab"][aria-selected="true"]::after{content:"";position:absolute;inset-inline:10px;bottom:0;border-block-end:2.5px solid currentColor;border-radius:2px}
 .dev-tabs .tcnt{font-size:10.5px;padding:1px 6px;border-radius:999px;background:color-mix(in oklab,currentColor 12%,transparent)}
-.dlg-body{flex:1 1 auto;min-height:0;overflow-y:auto;scrollbar-gutter:stable;-webkit-overflow-scrolling:touch;padding:15px 16px calc(22px + env(safe-area-inset-bottom,0px));display:grid;gap:12px;align-content:start;overscroll-behavior:contain}
+.dlg-body{flex:1 1 auto;min-height:0;overflow-y:auto;scrollbar-gutter:stable;-webkit-overflow-scrolling:touch;padding:15px 16px calc(22px + env(safe-area-inset-bottom,0px));display:flex;flex-direction:column;gap:12px;touch-action:pan-y;overscroll-behavior:contain}
+.dlg-body>*{flex:none}
+.dlg-foot{display:flex;justify-content:flex-end;align-items:center;gap:8px;padding:12px 16px calc(12px + env(safe-area-inset-bottom,0px));background:color-mix(in oklab,var(--uh-s1) 96%,var(--uh-s2));border-top:1px solid var(--uh-div);flex:none}
+.prefs-rooms .ios-row{padding:8px 14px}
+@supports (container-type:scroll-state){
+  .dlg-body{container-type:scroll-state}
+  .dlg-body::before,.dlg-body::after{content:"";display:block;position:sticky;flex:none;height:10px;z-index:2;pointer-events:none;opacity:0;transition:opacity .2s}
+  .dlg-body::before{top:-15px;margin:-15px -16px -10px;background:radial-gradient(farthest-side at 50% 0,rgba(15,23,42,.12),transparent)}
+  .dlg-body::after{bottom:-22px;margin:-10px -16px -22px;background:radial-gradient(farthest-side at 50% 100%,rgba(15,23,42,.12),transparent)}
+  @container scroll-state(scrollable:block-start){.dlg-body::before{opacity:1}}
+  @container scroll-state(scrollable:block-end){.dlg-body::after{opacity:1}}
+}
 .mi-stage,.ios-group,.bento-tile,.dev-fold{background:color-mix(in oklab,var(--uh-s1) 96%,var(--uh-s2));border:1px solid color-mix(in oklab,var(--uh-div) 92%,transparent);overflow:hidden}
 .mi-stage{position:relative;border-radius:20px;padding:18px;display:grid;gap:14px}
 .mi-stage.lit{background:color-mix(in oklab,var(--orb-c,var(--dlg-acc)) 6%,var(--uh-s1));border-color:color-mix(in oklab,var(--orb-c,var(--dlg-acc)) 28%,var(--uh-div))}
@@ -914,6 +667,20 @@ dialog.dev-dlg::backdrop{background:rgba(15,23,42,.38);backdrop-filter:blur(4px)
 .route-flow>span:first-child,.route-flow>span:last-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:34%}
 .route-flow .pill{max-width:56%;overflow:hidden;text-overflow:ellipsis}
 .route-flow .line{flex:1;height:2px;background:color-mix(in oklab,var(--uh-ok) 55%,var(--uh-div));position:relative}
+.aq-stage{background:color-mix(in oklab,var(--aq-c,var(--uh-ok)) 7%,var(--uh-s1));border:1px solid color-mix(in oklab,var(--aq-c,var(--uh-ok)) 28%,var(--uh-div));border-radius:20px;padding:16px;display:grid;gap:14px}
+.aq-hero{display:flex;align-items:center;gap:14px}
+.aq-orb{width:64px;height:64px;border-radius:50%;display:flex;flex-direction:column;align-items:center;justify-content:center;background:color-mix(in oklab,var(--aq-c,var(--uh-ok)) 16%,var(--uh-s1));color:color-mix(in oklab,var(--aq-c,var(--uh-ok)) 82%,var(--primary-text-color));border:2px solid color-mix(in oklab,var(--aq-c,var(--uh-ok)) 45%,transparent);flex:none;font-weight:750;font-size:20px;line-height:1}
+.aq-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.aq-card{background:color-mix(in oklab,var(--uh-s1) 96%,var(--uh-s2));border:1px solid color-mix(in oklab,var(--uh-div) 90%,transparent);border-radius:16px;padding:12px 13px;display:grid;gap:8px;min-width:0}
+.aq-card.t2,.aq-card.t3{border-color:color-mix(in oklab,var(--aq-mc,#f59e0b) 42%,var(--uh-div));background:color-mix(in oklab,var(--aq-mc,#f59e0b) 5%,var(--uh-s1))}
+.aq-hd{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--uh-sec);min-width:0}
+.aq-hd b{color:var(--primary-text-color);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
+.aq-val{display:flex;align-items:baseline;gap:4px;font-size:24px;font-weight:750;line-height:1.1;letter-spacing:-.02em}
+.aq-val small{font-size:12px;font-weight:500;color:var(--uh-sec)}
+.aq-bar{position:relative;height:7px;border-radius:999px;background:linear-gradient(90deg,#10b981 0 28%,#0ea5e9 34% 55%,#f59e0b 62% 80%,#ef4444 86% 100%);margin:2px 0}
+.aq-bar.env{background:linear-gradient(90deg,#38bdf8 0 22%,#10b981 30% 70%,#f59e0b 78% 100%)}
+.aq-dot{position:absolute;top:50%;left:clamp(4%,var(--pos,0%),96%);width:13px;height:13px;border-radius:50%;background:var(--aq-mc,#10b981);border:2.5px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.35);transform:translate(-50%,-50%)}
+.aq-foot{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:11px;color:var(--uh-sec)}
 .dev-fold{border-radius:16px}
 .dev-fold summary{list-style:none;cursor:pointer;padding:12px 16px;font-size:13px;font-weight:500;display:flex;align-items:center;gap:8px}
 .dev-fold summary::-webkit-details-marker{display:none}
@@ -924,6 +691,14 @@ dialog.dev-dlg::backdrop{background:rgba(15,23,42,.38);backdrop-filter:blur(4px)
 .dev-srow .uh-slider{flex:1;min-width:0}
 .dev-srow output{flex:none;white-space:nowrap;min-width:56px;text-align:end;font-weight:600;font-size:12.5px}
 .dev-val{font-size:14px;font-weight:600;white-space:nowrap}
+.bento-top .ios-ic{width:28px;height:28px;border-radius:8px}
+.dev-fold-body.p0{padding:0}
+.ios-row.ptr{cursor:pointer}
+.ios-row.hint{padding-top:4px;padding-bottom:8px}
+.mi-ev-txt{font-size:15px;font-weight:600;line-height:1.3}
+.dev-presets.ctr{justify-content:center}
+.mi-copy-btn{min-height:24px;padding:2px 8px;font-size:11.5px;text-transform:none;letter-spacing:0}
+.f1{flex:1}
 @media (max-width:600px){
   dialog.dev-dlg{width:100%;max-width:100%;height:85vh;height:85dvh;max-height:92vh;max-height:92dvh;margin:auto 0 0;border-radius:24px 24px 0 0}
   dialog.dev-dlg[open]{animation:none}
@@ -931,7 +706,7 @@ dialog.dev-dlg::backdrop{background:rgba(15,23,42,.38);backdrop-filter:blur(4px)
   dialog.dev-dlg[open]:not(:modal){inset:auto 0 0 0;margin:0}
   .dlg-grab{display:block}
   .mi-scenes{grid-template-columns:repeat(2,minmax(0,1fr))}
-  .bento-grid,.raw-grid{grid-template-columns:1fr}
+  .bento-grid,.raw-grid,.aq-grid{grid-template-columns:1fr}
   .route-flow{flex-wrap:wrap;gap:6px}
   .route-flow .line{min-width:12px}
   .ios-row-top .spark{display:none}
@@ -1042,29 +817,45 @@ function miotTag(e) {
   return "";
 }
 
+const _ENT_ICONS = [
+  [/\bfault\b|故障|alarm|报警|error_code|fault_code/, "shield-alert-outline"],
+  [/water.?heater|热水|速热|双源/, "water-boiler"],
+  [/pump|热泵/, "water-pump"],
+  [/fan|wind|风速|风档|风量/, "fan"],
+  [/temp|温度/, "thermometer"],
+  [/humid|湿度|moisture|浸水/, "water-percent"],
+  [/power|watt|功率|电量|energy|上电/, "flash"],
+  [/led|indicator|指示灯|night|夜灯/, "lightbulb-outline"],
+  [/lock|童锁/, "lock"],
+  [/delay|time|延时|定时|预约|resn|schedule/, "timer-outline"],
+  [/radar|presence|存在|灵敏度/, "radar"],
+  [/wireless|flex|凌动|无线|按键|button/, "gesture-tap-button"],
+  [/sound|buzzer|voice|提示音|蜂鸣|音量/, "speaker"],
+  [/battery|电池/, "battery-60"],
+  [/illum|照度|lux|brightness/, "brightness-6"],
+  [/smoke|烟/, "smoke-detector"],
+  [/door|门/, "door-open"],
+  [/window|窗/, "window-open-variant"],
+  [/motion|人体/, "motion-sensor"],
+];
 function entIcon(e) {
   const txt = `${e.name || ""} ${e.key || ""} ${e.device_class || ""}`.toLowerCase();
-  if (/\bfault\b|故障|alarm|报警|error_code|fault_code/.test(txt)) return "shield-alert-outline";
-  if (/water.?heater|热水|速热|双源/.test(txt)) return "water-boiler";
-  if (/pump|热泵/.test(txt)) return "water-pump";
-  if (/fan|wind|风速|风档|风量/.test(txt)) return "fan";
-  if (/temp|温度/.test(txt)) return "thermometer";
-  if (/humid|湿度|moisture|浸水/.test(txt)) return "water-percent";
-  if (/power|watt|功率|电量|energy|上电/.test(txt)) return "flash";
-  if (/led|indicator|指示灯|night|夜灯/.test(txt)) return "lightbulb-outline";
-  if (/lock|童锁/.test(txt)) return "lock";
-  if (/delay|time|延时|定时|预约|resn|schedule/.test(txt)) return "timer-outline";
-  if (/radar|presence|存在|灵敏度/.test(txt)) return "radar";
-  if (/wireless|flex|凌动|无线|按键|button/.test(txt)) return "gesture-tap-button";
-  if (/sound|buzzer|voice|提示音|蜂鸣|音量/.test(txt)) return "speaker";
-  if (/battery|电池/.test(txt)) return "battery-60";
-  if (/illum|照度|lux|brightness/.test(txt)) return "brightness-6";
-  if (/smoke|烟/.test(txt)) return "smoke-detector";
-  if (/door|门/.test(txt)) return "door-open";
-  if (/window|窗/.test(txt)) return "window-open-variant";
-  if (/motion|人体/.test(txt)) return "motion-sensor";
+  for (const [rx, ic] of _ENT_ICONS) if (rx.test(txt)) return ic;
   return "tune";
 }
+
+const db = (fn, lbl, { cls = "btn sm", dis = "", attrs = "" } = {}) =>
+  `<button type="button" class="${cls}" ${dis} data-a="lazy" data-mod="device" data-fn="${fn}"${attrs ? ` ${attrs}` : ""}>${lbl}</button>`;
+const sb = (dom, svc, eid, lbl, { cls = "btn sm", dis = "", attrs = "" } = {}, esc = _esc) =>
+  `<button type="button" class="${cls}" ${dis} data-a="svc" data-domain="${esc(dom)}" data-svc="${esc(svc)}" data-eid="${esc(eid)}"${attrs ? ` ${attrs}` : ""}>${lbl}</button>`;
+const togSvc = (on, dom, eid, dis = "", esc = _esc) =>
+  `<button type="button" class="tog ${on ? "on" : ""}" ${dis} aria-pressed="${on}" data-a="svc" data-domain="${esc(dom)}" data-svc="${on ? "turn_off" : "turn_on"}" data-eid="${esc(eid)}"></button>`;
+const pwrBtn = (on, attrs, aria = "") =>
+  `<button type="button" class="mi-pwr ${on ? "on" : ""}" aria-pressed="${on}" ${attrs}${aria ? ` aria-label="${aria}"` : ""}>⏻</button>`;
+const srow = (sliderOpts, outHtml, pre = "") =>
+  `<div class="dev-srow">${pre}${rangeSlider(sliderOpts)}<output>${outHtml}</output></div>`;
+const iosGroup = (ic, title, body, right = "") =>
+  `<div class="ios-group"><div class="ios-hd">${ic}${title}${right}</div>${body}</div>`;
 
 function haInfoBtn(e, esc, icon, s) {
   if (!e.entity_id) return "";
@@ -1134,128 +925,102 @@ function renderControlRow(dev, e, st, s, esc, icon, isZh, panel = null) {
   </div>`;
 
   if (!activeInHa && e.siid != null) {
+    const miotA = `data-did="${esc(did)}" data-siid="${e.siid}"`;
     if (e.aiid != null && e.platform === "button") {
-      return wrap(`<button type="button" class="btn sm" data-a="lazy" data-mod="device" data-fn="miot_action" data-did="${esc(did)}" data-siid="${e.siid}" data-aiid="${e.aiid}">${icon("gesture-tap-button", 15)}${esc(s.press)}</button>`);
+      return wrap(db("miot_action", `${icon("gesture-tap-button", 15)}${esc(s.press)}`, { attrs: `${miotA} data-aiid="${e.aiid}"` }));
     }
     if (e.piid != null) {
       if (Array.isArray(e.choices) && e.choices.length) {
         const cur = e.cur_val;
         const opts = e.choices.map((c) => opt(c.v, optFmt(c.l), String(c.v) === String(cur), false, esc)).join("");
-        return wrap(`<select data-ch="dev_ctl" data-mode="miot_prop" data-did="${esc(did)}" data-siid="${e.siid}" data-piid="${e.piid}" data-vtype="${typeof e.choices[0].v}">${opts}</select>`);
+        return wrap(`<select data-ch="dev_ctl" data-mode="miot_prop" ${miotA} data-piid="${e.piid}" data-vtype="${typeof e.choices[0].v}">${opts}</select>`);
       }
       if (e.platform === "number" || Array.isArray(e.vrange)) {
         const [mn, mx, step] = e.vrange || [0, 100, 1];
         const hasKnown = e.cur_val != null && !isNaN(Number(e.cur_val));
-        const cur = hasKnown ? Number(e.cur_val) : mn;
-        const pct = hasKnown ? sliderPct(cur, mn, mx) : 0;
-        const disp = fmtStep(cur, step);
+        const cur = hasKnown ? Number(e.cur_val) : mn, pct = hasKnown ? sliderPct(cur, mn, mx) : 0;
         const u = fmtUnit(e.unit, isZh), unit = u ? ` ${esc(u)}` : "";
-        const dispTxt = hasKnown ? `${esc(disp)}${unit}` : esc(fmtState("unknown", isZh) || "–");
-        const inp = rangeSlider({ min: mn, max: mx, step, value: cur, pct, unit, mode: "miot_prop", attrs: `data-did="${esc(did)}" data-siid="${e.siid}" data-piid="${e.piid}" data-vtype="number"`, escFn: esc });
-        return wrap(`<span class="dev-val num">${dispTxt}</span>`, `<div class="dev-srow">${inp}<output>${dispTxt}</output></div>`);
+        const dispTxt = hasKnown ? `${esc(fmtStep(cur, step))}${unit}` : esc(fmtState("unknown", isZh) || "–");
+        return wrap(`<span class="dev-val num">${dispTxt}</span>`, srow({ min: mn, max: mx, step, value: cur, pct, unit, mode: "miot_prop", attrs: `${miotA} data-piid="${e.piid}" data-vtype="number"`, escFn: esc }, dispTxt));
       }
       if (e.platform === "switch" || e.platform === "light" || typeof e.cur_val === "boolean") {
         const on = e.cur_val === true || e.cur_val === 1 || st.state === "on";
-        return wrap(`<button type="button" class="tog ${on ? "on" : ""}" aria-pressed="${!!on}" data-a="lazy" data-mod="device" data-fn="miot_toggle" data-did="${esc(did)}" data-siid="${e.siid}" data-piid="${e.piid}" data-cur="${on ? "1" : "0"}"></button>`);
+        return wrap(`<button type="button" class="tog ${on ? "on" : ""}" aria-pressed="${!!on}" data-a="lazy" data-mod="device" data-fn="miot_toggle" ${miotA} data-piid="${e.piid}" data-cur="${on ? "1" : "0"}"></button>`);
       }
     }
   }
 
+  const eidAttr = `data-eid="${esc(eid)}"`;
   switch (e.platform) {
     case "light": {
       const on = st.state === "on";
       const modes = Array.isArray(a.supported_color_modes) ? a.supported_color_modes : [];
       const hasBr = a.brightness != null || modes.some((m) => m !== "onoff");
-      const br = a.brightness != null ? Math.round((a.brightness / 255) * 100) : (on ? 100 : 0);
-      const brDisp = on ? br : 0;
-      const brRow = hasBr ? `<div class="dev-srow">${rangeSlider({ min: 0, max: 100, value: brDisp, pct: sliderPct(brDisp, 0, 100), unit: "%", mode: "light_br", dis: disHa, attrs: `data-eid="${esc(eid)}"`, escFn: esc })}<output>${brDisp}%</output></div>` : "";
-      return wrap(`<button type="button" class="tog ${on ? "on" : ""}" ${disHa} aria-pressed="${on}" data-a="svc" data-domain="light" data-svc="${on ? "turn_off" : "turn_on"}" data-eid="${esc(eid)}"></button>`, brRow);
+      const brDisp = on ? (a.brightness != null ? Math.round((a.brightness / 255) * 100) : 100) : 0;
+      const brRow = hasBr ? srow({ min: 0, max: 100, value: brDisp, pct: sliderPct(brDisp, 0, 100), unit: "%", mode: "light_br", dis: disHa, attrs: eidAttr, escFn: esc }, `${brDisp}%`) : "";
+      return wrap(togSvc(on, "light", eid, disHa, esc), brRow);
     }
-    case "switch":
-    case "valve":
-    case "siren":
-    case "remote": {
-      const on = st.state === "on";
-      return wrap(`<button type="button" class="tog ${on ? "on" : ""}" ${disHa} aria-pressed="${on}" data-a="svc" data-domain="${esc(e.platform)}" data-svc="${on ? "turn_off" : "turn_on"}" data-eid="${esc(eid)}"></button>`);
-    }
+    case "switch": case "valve": case "siren": case "remote":
+      return wrap(togSvc(st.state === "on", e.platform, eid, disHa, esc));
     case "select": {
       const opts = Array.isArray(a.options) && a.options.length ? a.options : (Array.isArray(e.choices) ? e.choices.map((c) => c.l) : []);
-      if (!opts.length) return wrap(`<span class="dev-val">${esc(optFmt(st.state))}</span>`);
-      return wrap(`<select ${disHa} data-ch="dev_ctl" data-mode="sel_opt" data-eid="${esc(eid)}">${opts.map((v) => opt(v, optFmt(v), String(v) === String(st.state), false, esc)).join("")}</select>`);
+      return wrap(opts.length ? `<select ${disHa} data-ch="dev_ctl" data-mode="sel_opt" ${eidAttr}>${opts.map((v) => opt(v, optFmt(v), String(v) === String(st.state), false, esc)).join("")}</select>` : `<span class="dev-val">${esc(optFmt(st.state))}</span>`);
     }
     case "number": {
       const mn = a.min ?? (e.vrange ? e.vrange[0] : 0), mx = a.max ?? (e.vrange ? e.vrange[1] : 100), step = a.step ?? (e.vrange ? e.vrange[2] : 1);
-      const hasKnown = hasValState(st.state) && !isNaN(Number(st.state));
-      const val = hasKnown ? Number(st.state) : mn;
-      const pct = hasKnown ? sliderPct(val, mn, mx) : 0;
-      const disp = fmtStep(val, step);
+      const hasKnown = hasValState(st.state) && !isNaN(Number(st.state)), val = hasKnown ? Number(st.state) : mn;
       const u = fmtUnit(a.unit_of_measurement || e.unit, isZh), uTxt = u ? ` ${esc(u)}` : "";
-      const dispTxt = hasKnown ? `${esc(disp)}${uTxt}` : esc(fmtState(st.state, isZh) || "–");
-      return wrap(`<span class="dev-val num">${dispTxt}</span>`, `<div class="dev-srow">${rangeSlider({ min: mn, max: mx, step, value: val, pct, unit: uTxt, mode: "num_val", dis: disHa, attrs: `data-eid="${esc(eid)}"`, escFn: esc })}<output>${dispTxt}</output></div>`);
+      const dispTxt = hasKnown ? `${esc(fmtStep(val, step))}${uTxt}` : esc(fmtState(st.state, isZh) || "–");
+      return wrap(`<span class="dev-val num">${dispTxt}</span>`, srow({ min: mn, max: mx, step, value: val, pct: hasKnown ? sliderPct(val, mn, mx) : 0, unit: uTxt, mode: "num_val", dis: disHa, attrs: eidAttr, escFn: esc }, dispTxt));
     }
     case "water_heater": {
-      const on = st.state !== "off" && st.state !== "unavailable" && st.state !== "unknown" && st.state !== "";
+      const on = hasValState(st.state) && st.state !== "off";
       const opList = Array.isArray(a.operation_list) ? a.operation_list : [];
       const canTemp = a.supported_features == null || Boolean(a.supported_features & 1);
       const canOp = opList.length > 0 && (a.supported_features == null || Boolean(a.supported_features & 2));
       const canOnOff = a.supported_features == null || Boolean(a.supported_features & 8);
       const minT = a.min_temp ?? 30, maxT = a.max_temp ?? 75, step = a.target_temp_step ?? 1;
-      const hasT = a.temperature != null && !isNaN(Number(a.temperature));
-      const tv = hasT ? Number(a.temperature) : minT;
-      const tvTxt = fmtStep(tv, step);
-      const infoTxt = [
-        a.current_temperature != null ? `${fmtState(a.current_temperature, isZh)}°C` : "",
-        hasT ? `→ ${tvTxt}°C` : (on && st.state !== "on" ? fmtWhMode(st.state, isZh) : ""),
-      ].filter(Boolean).join(" ");
-      const togBtn = canOnOff
-        ? `<button type="button" class="tog ${on ? "on" : ""}" ${disHa} aria-pressed="${on}" data-a="svc" data-domain="water_heater" data-svc="${on ? "turn_off" : "turn_on"}" data-eid="${esc(eid)}"></button>`
-        : `<button type="button" class="tog ${on ? "on" : ""}" ${disHa} aria-pressed="${on}" data-a="lazy" data-mod="device" data-fn="wh_mode" data-eid="${esc(eid)}" data-mode="${esc(on ? "off" : (opList.find((m) => m !== "off") || "on"))}"></button>`;
-      const tRow = canTemp ? `<div class="dev-srow">${rangeSlider({ min: minT, max: maxT, step, value: tv, pct: hasT ? sliderPct(tv, minT, maxT) : 0, unit: "°C", mode: "wh_temp", dis: disHa, attrs: `data-eid="${esc(eid)}"`, escFn: esc })}<output>${hasT ? `${esc(tvTxt)}°C` : "–"}</output></div>` : "";
-      const opRow = canOp ? `<div class="dev-srow"><span class="muted" style="font-size:12px">${esc(s.op_mode)}</span><select ${disHa} data-ch="dev_ctl" data-mode="wh_mode_sel" data-eid="${esc(eid)}">${opList.map((mv) => opt(mv, fmtWhMode(mv, isZh), String(mv) === String(st.state), false, esc)).join("")}</select></div>` : "";
+      const hasT = a.temperature != null && !isNaN(Number(a.temperature)), tv = hasT ? Number(a.temperature) : minT, tvTxt = fmtStep(tv, step);
+      const infoTxt = [a.current_temperature != null ? `${fmtState(a.current_temperature, isZh)}°C` : "", hasT ? `→ ${tvTxt}°C` : (on && st.state !== "on" ? fmtWhMode(st.state, isZh) : "")].filter(Boolean).join(" ");
+      const togBtn = canOnOff ? togSvc(on, "water_heater", eid, disHa, esc) : `<button type="button" class="tog ${on ? "on" : ""}" ${disHa} aria-pressed="${on}" data-a="lazy" data-mod="device" data-fn="wh_mode" ${eidAttr} data-mode="${esc(on ? "off" : (opList.find((m) => m !== "off") || "on"))}"></button>`;
+      const tRow = canTemp ? srow({ min: minT, max: maxT, step, value: tv, pct: hasT ? sliderPct(tv, minT, maxT) : 0, unit: "°C", mode: "wh_temp", dis: disHa, attrs: eidAttr, escFn: esc }, hasT ? `${esc(tvTxt)}°C` : "–") : "";
+      const opRow = canOp ? `<div class="dev-srow"><span class="muted" style="font-size:12px">${esc(s.op_mode)}</span><select ${disHa} data-ch="dev_ctl" data-mode="wh_mode_sel" ${eidAttr}>${opList.map((mv) => opt(mv, fmtWhMode(mv, isZh), String(mv) === String(st.state), false, esc)).join("")}</select></div>` : "";
       return wrap(`${infoTxt ? `<span class="dev-val num" style="margin-inline-end:6px">${esc(infoTxt)}</span>` : ""}${togBtn}`, `${tRow}${opRow}`);
     }
     case "climate": {
-      const on = st.state !== "off" && st.state !== "unavailable" && st.state !== "unknown";
+      const on = hasValState(st.state) && st.state !== "off";
       const hvacModes = Array.isArray(a.hvac_modes) ? a.hvac_modes : [];
       const mn = a.min_temp ?? 16, mx = a.max_temp ?? 30, step = a.target_temp_step ?? 0.5;
-      const hasT = a.temperature != null && !isNaN(Number(a.temperature));
-      const tv = hasT ? Number(a.temperature) : mn;
+      const hasT = a.temperature != null && !isNaN(Number(a.temperature)), tv = hasT ? Number(a.temperature) : mn;
       const tvTxt = hasT ? `${fmtStep(tv, step)}°C` : fmtHvacMode(st.state, isZh);
-      const togBtn = `<button type="button" class="tog ${on ? "on" : ""}" ${disHa} aria-pressed="${on}" data-a="svc" data-domain="climate" data-svc="${on ? "turn_off" : "turn_on"}" data-eid="${esc(eid)}"></button>`;
-      const tRow = `<div class="dev-srow">${rangeSlider({ min: mn, max: mx, step, value: tv, pct: hasT ? sliderPct(tv, mn, mx) : 0, unit: "°C", mode: "clim_temp", dis: disHa, attrs: `data-eid="${esc(eid)}"`, escFn: esc })}<output>${esc(tvTxt)}</output></div>`;
-      const modeSel = hvacModes.length ? `<div class="dev-srow"><span class="muted" style="font-size:12px">${esc(s.hvac_mode)}</span><select ${disHa} data-ch="dev_ctl" data-mode="clim_mode_sel" data-eid="${esc(eid)}">${hvacModes.map((mv) => opt(mv, fmtHvacMode(mv, isZh), String(mv) === String(st.state), false, esc)).join("")}</select></div>` : "";
-      return wrap(`<span class="dev-val num" style="margin-inline-end:6px">${esc(tvTxt)}</span>${togBtn}`, `${tRow}${modeSel}`);
+      const tRow = srow({ min: mn, max: mx, step, value: tv, pct: hasT ? sliderPct(tv, mn, mx) : 0, unit: "°C", mode: "clim_temp", dis: disHa, attrs: eidAttr, escFn: esc }, esc(tvTxt));
+      const modeSel = hvacModes.length ? `<div class="dev-srow"><span class="muted" style="font-size:12px">${esc(s.hvac_mode)}</span><select ${disHa} data-ch="dev_ctl" data-mode="clim_mode_sel" ${eidAttr}>${hvacModes.map((mv) => opt(mv, fmtHvacMode(mv, isZh), String(mv) === String(st.state), false, esc)).join("")}</select></div>` : "";
+      return wrap(`<span class="dev-val num" style="margin-inline-end:6px">${esc(tvTxt)}</span>${togSvc(on, "climate", eid, disHa, esc)}`, `${tRow}${modeSel}`);
     }
     case "fan": {
-      const on = st.state === "on";
-      const hasPct = a.percentage != null || ((a.supported_features || 0) & 1);
-      const pctVal = a.percentage != null ? Number(a.percentage) : (on ? 50 : 0);
-      const step = a.percentage_step || 1;
-      const pctRow = hasPct ? `<div class="dev-srow">${rangeSlider({ min: 0, max: 100, step, value: pctVal, pct: sliderPct(pctVal, 0, 100), unit: "%", mode: "fan_pct", dis: disHa, attrs: `data-eid="${esc(eid)}"`, escFn: esc })}<output>${fmtStep(pctVal, step)}%</output></div>` : "";
-      return wrap(`<button type="button" class="tog ${on ? "on" : ""}" ${disHa} aria-pressed="${on}" data-a="svc" data-domain="fan" data-svc="${on ? "turn_off" : "turn_on"}" data-eid="${esc(eid)}"></button>`, pctRow);
+      const on = st.state === "on", hasPct = a.percentage != null || ((a.supported_features || 0) & 1);
+      const pctVal = a.percentage != null ? Number(a.percentage) : (on ? 50 : 0), step = a.percentage_step || 1;
+      const pctRow = hasPct ? srow({ min: 0, max: 100, step, value: pctVal, pct: sliderPct(pctVal, 0, 100), unit: "%", mode: "fan_pct", dis: disHa, attrs: eidAttr, escFn: esc }, `${fmtStep(pctVal, step)}%`) : "";
+      return wrap(togSvc(on, "fan", eid, disHa, esc), pctRow);
     }
     case "cover": {
       const hasPos = a.current_position != null || ((a.supported_features || 0) & 4);
       const pos = a.current_position != null ? Number(a.current_position) : (st.state === "open" ? 100 : 0);
-      const cmds = `<div class="icbs"><button type="button" class="btn sm" ${disHa} data-a="svc" data-domain="cover" data-svc="open_cover" data-eid="${esc(eid)}">${esc(s.open)}</button><button type="button" class="btn sm" ${disHa} data-a="svc" data-domain="cover" data-svc="stop_cover" data-eid="${esc(eid)}">${esc(s.stop)}</button><button type="button" class="btn sm" ${disHa} data-a="svc" data-domain="cover" data-svc="close_cover" data-eid="${esc(eid)}">${esc(s.close_cover)}</button></div>`;
-      const posRow = hasPos ? `<div class="dev-srow">${rangeSlider({ min: 0, max: 100, value: pos, pct: sliderPct(pos, 0, 100), unit: "%", mode: "cover_pos", dis: disHa, attrs: `data-eid="${esc(eid)}"`, escFn: esc })}<output>${pos}%</output></div>` : "";
-      return wrap(cmds, posRow);
+      const cmds = `<div class="icbs">${sb("cover", "open_cover", eid, esc(s.open), { dis: disHa }, esc)}${sb("cover", "stop_cover", eid, esc(s.stop), { dis: disHa }, esc)}${sb("cover", "close_cover", eid, esc(s.close_cover), { dis: disHa }, esc)}</div>`;
+      return wrap(cmds, hasPos ? srow({ min: 0, max: 100, value: pos, pct: sliderPct(pos, 0, 100), unit: "%", mode: "cover_pos", dis: disHa, attrs: eidAttr, escFn: esc }, `${pos}%`) : "");
     }
     case "humidifier": {
       const on = st.state === "on", mn = a.min_humidity ?? 30, mx = a.max_humidity ?? 80, hv = a.humidity ?? 55;
-      const hRow = `<div class="dev-srow">${rangeSlider({ min: mn, max: mx, value: hv, pct: sliderPct(hv, mn, mx), unit: "%", mode: "hum_pct", dis: disHa, attrs: `data-eid="${esc(eid)}"`, escFn: esc })}<output>${hv}%</output></div>`;
-      return wrap(`<button type="button" class="tog ${on ? "on" : ""}" ${disHa} aria-pressed="${on}" data-a="svc" data-domain="humidifier" data-svc="${on ? "turn_off" : "turn_on"}" data-eid="${esc(eid)}"></button>`, hRow);
+      return wrap(togSvc(on, "humidifier", eid, disHa, esc), srow({ min: mn, max: mx, value: hv, pct: sliderPct(hv, mn, mx), unit: "%", mode: "hum_pct", dis: disHa, attrs: eidAttr, escFn: esc }, `${hv}%`));
     }
     case "time": {
       const rawT = hasValState(st.state) ? String(st.state).trim() : (e.cur_val != null ? String(e.cur_val).trim() : "");
       const m = /^(\d{1,2}:\d{2})/.exec(rawT);
-      const hhmm = m ? m[1].padStart(5, "0") : "";
-      return wrap(`<input type="time" value="${esc(hhmm)}" ${disHa} data-ch="dev_ctl" data-mode="time_val" data-eid="${esc(eid)}">`);
+      return wrap(`<input type="time" value="${esc(m ? m[1].padStart(5, "0") : "")}" ${disHa} data-ch="dev_ctl" data-mode="time_val" ${eidAttr}>`);
     }
-    case "button":
-      return wrap(`<button type="button" class="btn sm" ${disHa} data-a="svc" data-domain="button" data-svc="press" data-eid="${esc(eid)}">${icon("gesture-tap-button", 15)}${esc(s.press)}</button>`);
+    case "button": return wrap(sb("button", "press", eid, `${icon("gesture-tap-button", 15)}${esc(s.press)}`, { dis: disHa }, esc));
     case "text":
-      return wrap(`<span class="dev-val">${esc(fmtState(st.state, isZh))}</span>`, `<div class="dev-srow"><input type="text" data-bind="lazy.device.txt_${esc(e.key)}" value="${esc(st.state === "unknown" || st.state === "unavailable" ? "" : st.state)}" style="flex:1"><button type="button" class="btn sm" ${disHa} data-a="lazy" data-mod="device" data-fn="text_set" data-eid="${esc(eid)}" data-key="${esc(e.key)}">${esc(s.apply)}</button></div>`);
+      return wrap(`<span class="dev-val">${esc(fmtState(st.state, isZh))}</span>`, `<div class="dev-srow"><input type="text" data-bind="lazy.device.txt_${esc(e.key)}" value="${esc(st.state === "unknown" || st.state === "unavailable" ? "" : st.state)}" style="flex:1">${db("text_set", esc(s.apply), { dis: disHa, attrs: `${eidAttr} data-key="${esc(e.key)}"` })}</div>`);
     default: {
       const fp = isFaultEnt(e) ? renderFaultPill(st.state, isZh, esc) : "";
       return wrap(fp || `<span class="dev-val">${esc(fmtState(st.state, isZh, eLbls, panel, eid))}</span>`);
@@ -1724,6 +1489,188 @@ function renderHero(dev, prim, st, sensEnts, panel, s, esc, icon, lang, ctlEnts 
 const _COLLATORS = {};
 const _coll = (isZh) => (_COLLATORS[isZh ? 1 : 0] ||= new Intl.Collator(isZh ? "zh-CN" : "en"));
 
+const _AQ_KIND_RE = [
+  ["co2", /\bco2\b|carbon_dioxide|二氧化碳/i],
+  ["pm25", /pm2[._]?5|pm25/i],
+  ["pm1", /pm1(?:[._]?0)?(?!\d)/i],
+  ["pm10", /pm10/i],
+  ["tvoc", /\btvoc\b|volatile_organic/i],
+  ["temp", /temperature|\btemp\b|温度/i],
+  ["hum", /humidity|\bhum\b|湿度/i],
+];
+const _aqKind = (e) => {
+  if (!e || (e.platform !== "sensor" && e.platform !== "binary_sensor")) return "";
+  if (e.entity_category === "diagnostic" || e.entity_category === "config") return "";
+  const txt = `${e.device_class || ""} ${e.key || ""} ${e.entity_id || ""} ${e.name || ""}`;
+  if (/threshold|offset|interval|adaptive|model|型号|阈值|补偿|间隔|eco2/i.test(txt)) return "";
+  for (const [k, rx] of _AQ_KIND_RE) if (rx.test(txt)) return k;
+  return "";
+};
+
+export function isAirQualityMonitor(dev, sensEnts) {
+  if (dev && dev.category === "air_monitor") return true;
+  if (dev && /bry88ab151k|air[_.\s-]?(?:monitor|sensor)|空气检测/i.test(`${dev.model || ""} ${dev.name || ""}`)) return true;
+  const seen = new Set();
+  for (const e of sensEnts || []) {
+    const k = _aqKind(e);
+    if (k && ["co2", "pm25", "pm1", "pm10", "tvoc"].includes(k)) seen.add(k);
+  }
+  return seen.size >= 2;
+}
+
+const _AQ_T_COLORS = ["#10b981", "#0ea5e9", "#f59e0b", "#ef4444"];
+const _AQ_SPECS = {
+  co2: { ic: "smoke-detector", zh: "CO₂", en: "CO₂", unit: "ppm", cuts: [800, 1000, 1500, 2200], advZh: "建议开窗通风", advEn: "Ventilate room" },
+  pm25: { ic: "air-humidifier", zh: "PM2.5", en: "PM2.5", unit: "µg/m³", cuts: [15, 35, 75, 115], advZh: "建议开启空气净化", advEn: "Run air purifier" },
+  pm1: { ic: "air-humidifier", zh: "PM1.0", en: "PM1.0", unit: "µg/m³", cuts: [10, 25, 50, 80], advZh: "注意细颗粒物", advEn: "Fine particulates" },
+  pm10: { ic: "fan", zh: "PM10", en: "PM10", unit: "µg/m³", cuts: [45, 75, 150, 220], advZh: "注意吸入颗粒物", advEn: "Coarse dust high" },
+  tvoc: { ic: "flash", zh: "TVOC", en: "TVOC", unit: "ppb", cuts: [150, 300, 600, 1000], advZh: "建议通风换气", advEn: "Increase airflow" },
+};
+
+function _aqEvalMetric(kind, rawNum, unitStr, customThr, isZh) {
+  const lbls = isZh ? ["优", "良", "偏高", "超标"] : ["Good", "Fair", "High", "Poor"];
+  if (kind === "temp") {
+    const t = rawNum;
+    let tier = 0, stLbl = isZh ? "舒适" : "Comfy";
+    if (t < 12 || t > 32) { tier = 3; stLbl = isZh ? (t < 12 ? "过冷" : "过热") : (t < 12 ? "Cold" : "Hot"); }
+    else if (t < 18) { tier = 1; stLbl = isZh ? "偏凉" : "Cool"; }
+    else if (t > 26) { tier = 2; stLbl = isZh ? "偏热" : "Warm"; }
+    const pos = Math.max(0, Math.min(100, ((t - 8) / 30) * 100));
+    return { tier, lbl: stLbl, color: tier === 0 ? "#10b981" : (tier === 1 ? "#38bdf8" : _AQ_T_COLORS[tier]), pos, env: true, isPollutant: false };
+  }
+  if (kind === "hum") {
+    const h = rawNum;
+    let tier = 0, stLbl = isZh ? "舒适" : "Comfy";
+    if (h < 25 || h > 75) { tier = 2; stLbl = isZh ? (h < 25 ? "过干" : "过潮") : (h < 25 ? "Dry" : "Humid"); }
+    else if (h < 40) { tier = 1; stLbl = isZh ? "偏干" : "Dry"; }
+    else if (h > 60) { tier = 1; stLbl = isZh ? "偏潮" : "Damp"; }
+    return { tier, lbl: stLbl, color: tier === 0 ? "#10b981" : (tier === 1 ? "#38bdf8" : "#f59e0b"), pos: Math.max(0, Math.min(100, h)), env: true, isPollutant: false };
+  }
+  const sp = _AQ_SPECS[kind];
+  let normVal = rawNum;
+  const uLow = String(unitStr || "").toLowerCase().replace(/\s+/g, "");
+  if (kind === "tvoc") {
+    if (uLow.includes("mg/m")) normVal = rawNum * 434.8;
+    else if (uLow.includes("g/m") && !uLow.includes("mg")) normVal = rawNum / 2.3;
+  }
+  const [c0, c1, c2, cMax] = sp.cuts;
+  let tier = normVal <= c0 ? 0 : (normVal <= c1 ? 1 : (normVal <= c2 ? 2 : 3));
+  if (customThr != null && !isNaN(customThr) && customThr > 0 && rawNum > customThr && tier < 2) tier = 2;
+  const pos = tier === 0 ? (normVal / Math.max(1, c0)) * 28
+    : tier === 1 ? 28 + ((normVal - c0) / Math.max(1, c1 - c0)) * 27
+    : tier === 2 ? 55 + ((normVal - c1) / Math.max(1, c2 - c1)) * 25
+    : 80 + Math.min(20, ((normVal - c2) / Math.max(1, cMax - c2)) * 20);
+  return { tier, lbl: lbls[tier], color: _AQ_T_COLORS[tier], pos: Math.max(0, Math.min(100, pos)), env: false, isPollutant: true };
+}
+
+export function renderAirQualityStage(dev, sensEnts, ctlEnts, featEnts, panel, s, esc, icon, isZh) {
+  const byKind = new Map();
+  for (const e of sensEnts || []) {
+    if (e.disabled) continue;
+    const k = _aqKind(e);
+    if (k && !byKind.has(k)) byKind.set(k, e);
+  }
+  const thrs = {};
+  for (const e of [...(featEnts || []), ...(ctlEnts || [])]) {
+    if (e.platform !== "number") continue;
+    const txt = `${e.key || ""} ${e.entity_id || ""} ${e.name || ""}`.toLowerCase();
+    if (!/threshold|阈值|告警/.test(txt)) continue;
+    const st = entState(panel, e);
+    const rv = hasValState(st.state) ? Number(st.state) : Number(e.cur_val);
+    if (isNaN(rv)) continue;
+    const unit = (st.attributes && st.attributes.unit_of_measurement) || e.unit || "";
+    if (/co2/.test(txt)) thrs.co2 = { val: rv, unit: unit || "ppm" };
+    else if (/pm25|pm2_5/.test(txt)) thrs.pm25 = { val: rv, unit: unit || "µg/m³" };
+    else if (/tvoc/.test(txt)) thrs.tvoc = { val: rv, unit: unit || "ppb" };
+  }
+
+  const order = ["co2", "pm25", "tvoc", "pm10", "pm1", "temp", "hum"];
+  const usedEnts = new Set();
+  const cards = [];
+  let worstTier = -1, worstRec = null, okCnt = 0, issueCnt = 0, warmupCo2 = false;
+
+  for (const kind of order) {
+    const e = byKind.get(kind);
+    if (!e) continue;
+    usedEnts.add(e);
+    const ss = entState(panel, e), sa = ss.attributes || {};
+    const rawStr = hasValState(ss.state) ? ss.state : (e.cur_val != null ? String(e.cur_val) : ss.state);
+    const valid = hasValState(rawStr) && !isNaN(Number(rawStr));
+    const unit = fmtUnit(sa.unit_of_measurement || e.unit || (_AQ_SPECS[kind]?.unit || (kind === "temp" ? "°C" : "%")), isZh);
+    const sp = _AQ_SPECS[kind] || (kind === "temp"
+      ? { ic: "thermometer", zh: "温度", en: "Temp" }
+      : { ic: "water-percent", zh: "湿度", en: "Humidity" });
+    const title = isZh ? sp.zh : sp.en;
+    if (!valid) {
+      if (kind === "co2" && dev.online) warmupCo2 = true;
+      cards.push({ kind, e, title, sp, valid: false, dispVal: "–", unit, evalRes: { tier: -1, lbl: kind === "co2" && dev.online ? (isZh ? "预热中" : "Warming") : "–", color: "var(--uh-sec)", pos: 0, env: kind === "temp" || kind === "hum" } });
+      continue;
+    }
+    const num = Number(rawStr);
+    const thr = thrs[kind];
+    const ev = _aqEvalMetric(kind, num, unit, thr ? thr.val : null, isZh);
+    if (ev.isPollutant) {
+      if (ev.tier >= 2) issueCnt++;
+      else okCnt++;
+      if (ev.tier > worstTier) {
+        worstTier = ev.tier;
+        worstRec = { kind, title, sp, val: fmtStep(num, num >= 100 ? 1 : 0.1), unit, ev };
+      }
+    }
+    const dispVal = fmtStep(num, kind === "co2" || kind === "tvoc" ? 1 : 0.1);
+    cards.push({ kind, e, title, sp, valid: true, dispVal, unit, evalRes: ev, thr });
+  }
+
+  const gradeTier = worstTier >= 0 ? worstTier : 0;
+  const gradeColor = _AQ_T_COLORS[gradeTier];
+  const gradeTxt = (isZh ? ["优", "良", "偏高", "超标"] : ["Good", "Fair", "High", "Poor"])[gradeTier];
+  const verdict = !dev.online
+    ? (isZh ? "设备离线 · 等待重连" : "Device offline · Waiting reconnect")
+    : worstTier < 0
+      ? (warmupCo2 ? (isZh ? "传感器预热采集数据中…" : "Sensors warming up…") : (isZh ? "等待传感器上报" : "Waiting for readings"))
+      : gradeTier >= 2 && worstRec
+        ? (isZh ? `${worstRec.title} ${worstRec.ev.lbl} (${worstRec.val} ${worstRec.unit}) · ${worstRec.sp.advZh}` : `${worstRec.title} ${worstRec.ev.lbl} (${worstRec.val} ${worstRec.unit}) · ${worstRec.sp.advEn}`)
+        : gradeTier === 1
+          ? (isZh ? "空气质量良好 · 各项指标平稳" : "Air quality fair · Metrics normal")
+          : (isZh ? "空气优质 · 各项指标均处于健康范围" : "Excellent air quality · All healthy");
+
+  const ledSw = [...(ctlEnts || []), ...(featEnts || [])].find((e) => !e.disabled && e.platform === "switch" && /led|indicator|指示灯/i.test(`${e.key || ""} ${e.entity_id || ""} ${e.name || ""}`));
+  const sampleBtn = [...(ctlEnts || []), ...(featEnts || [])].find((e) => !e.disabled && e.platform === "button" && /sample_pm|立即采样|sample/i.test(`${e.key || ""} ${e.entity_id || ""} ${e.name || ""}`));
+  const ledOn = ledSw ? entState(panel, ledSw).state === "on" : false;
+
+  const quickBar = (ledSw?.entity_id || sampleBtn?.entity_id) ? `<div class="dev-presets">
+    ${ledSw?.entity_id ? `<button type="button" class="btn sm ${ledOn ? "pri on" : ""}" data-a="svc" data-domain="switch" data-svc="${ledOn ? "turn_off" : "turn_on"}" data-eid="${esc(ledSw.entity_id)}">${icon("lightbulb-outline", 14)}${esc(cleanEntName(ledSw, isZh, dev.name))}: ${esc(ledOn ? s.power_on : s.power_off)}</button>` : ""}
+    ${sampleBtn?.entity_id ? `<button type="button" class="btn sm" data-a="svc" data-domain="button" data-svc="press" data-eid="${esc(sampleBtn.entity_id)}">${icon("refresh", 14)}${esc(cleanEntName(sampleBtn, isZh, dev.name))}</button>` : ""}
+  </div>` : "";
+
+  const html = `<section class="aq-stage" style="--aq-c:${gradeColor}">
+    <div class="aq-hero">
+      <div class="aq-orb">${esc(worstTier >= 0 ? gradeTxt : "–")}</div>
+      <div class="mi-stage-kpi">
+        <div class="big" style="font-size:19px">${esc(verdict)}</div>
+        <div class="sub">
+          <span class="pill ok num">${esc(isZh ? `正常 ${okCnt}` : `${okCnt} OK`)}</span>
+          ${issueCnt ? `<span class="pill warn num">${esc(isZh ? `异常 ${issueCnt}` : `${issueCnt} Alert`)}</span>` : ""}
+          ${warmupCo2 ? `<span class="pill warn">${esc(isZh ? "CO₂ 预热中" : "CO₂ Warming")}</span>` : ""}
+        </div>
+      </div>
+    </div>
+    <div class="aq-grid">${cards.map((c) => {
+      const ev = c.evalRes;
+      const pillCls = !c.valid ? "" : (ev.tier === 0 ? "ok" : (ev.tier >= 2 ? (ev.tier === 3 ? "err" : "warn") : "pri"));
+      return `<div class="aq-card t${ev.tier >= 0 ? ev.tier : 0}" style="--aq-mc:${ev.color}">
+        <div class="aq-hd">${icon(c.sp.ic, 15)}<b>${esc(c.title)}</b>${c.valid ? `<span class="pill ${pillCls}">${esc(ev.lbl)}</span>` : `<span class="pill">${esc(ev.lbl)}</span>`}${haInfoBtn(c.e, esc, icon, s)}</div>
+        <div class="aq-val num"><span>${esc(c.dispVal)}</span><small>${esc(c.unit)}</small></div>
+        <div class="aq-bar ${ev.env ? "env" : ""}"><span class="aq-dot" style="--pos:${ev.pos.toFixed(1)}%"></span></div>
+        <div class="aq-foot"><span>${esc(c.thr ? (isZh ? `阈值 ${c.thr.val} ${c.thr.unit}` : `Alert > ${c.thr.val} ${c.thr.unit}`) : cleanEntName(c.e, isZh, dev.name))}</span></div>
+      </div>`;
+    }).join("")}</div>
+    ${quickBar}
+  </section>`;
+
+  return { html, usedEnts };
+}
+
 function renderDispBlock(dev, s, esc, icon, isZh, panel) {
   const ents = (dev.entities || []).filter((e) => e.display);
   if (!ents.length) return "";
@@ -1842,6 +1789,7 @@ export function renderDeviceDialog({ dev, panel, esc = _esc, icon, sparkline, lo
   const ents = dev.entities || [];
   const { ctlEnts, featEnts, devSetEnts, noiseEnts, sensEnts, diagEnts, isRouterDev } = classifyDeviceEntities(dev, ents, panel);
   const isSpeaker = /wifispeaker|speaker|soundbox/i.test(dev.model || "") || ctlEnts.some((e) => e.platform === "media_player");
+  const isAqDev = isAirQualityMonitor(dev, sensEnts);
   const dispCount = ents.filter((e) => e.display).length;
 
   const devs = panel && panel._devs ? panel._devs : [];
@@ -1868,7 +1816,7 @@ export function renderDeviceDialog({ dev, panel, esc = _esc, icon, sparkline, lo
   const sensCount = sensEnts.length + diagEnts.length;
   const featTabCount = featEnts.length + dispCount;
   const devSetTabCount = devSetEnts.length + noiseEnts.length;
-  let activeTab = tab || (hasControls ? "control" : (sensCount ? "sensors" : (featTabCount ? "settings" : "link")));
+  let activeTab = tab || ((isAqDev && sensCount) ? "sensors" : (hasControls ? "control" : (sensCount ? "sensors" : (featTabCount ? "settings" : "link"))));
   if (!["control", "settings", "sensors", "link"].includes(activeTab)) activeTab = hasControls ? "control" : "sensors";
 
   const tabs = hasControls || activeTab === "control"
@@ -1884,15 +1832,12 @@ export function renderDeviceDialog({ dev, panel, esc = _esc, icon, sparkline, lo
         ["link", "cog-outline", s.tab_link, devSetTabCount],
       ];
 
-  const disabledFold = (list, ic, rowFn, bindKey = "disabled_open", title = s.hidden_disabled) => (list.length ? `<details class="dev-fold" data-bind="lazy.device.${bindKey}" ${d[bindKey] ? "open" : ""}><summary>${icon(ic, 15)}<span>${esc(title)} (${list.length})</span><span style="flex:1"></span>${icon("chevron-down", 18, "muted")}</summary><div class="dev-fold-body" style="padding:0">${list.map(rowFn).join("")}</div></details>` : "");
+  const ctlRow = (e) => renderControlRow(dev, e, entState(panel, e), s, esc, icon, isZh, panel);
+  const disabledFold = (list, ic, rowFn, bindKey = "disabled_open", title = s.hidden_disabled) => (list.length ? `<details class="dev-fold" data-bind="lazy.device.${bindKey}" ${d[bindKey] ? "open" : ""}><summary>${icon(ic, 15)}<span>${esc(title)} (${list.length})</span><span class="f1"></span>${icon("chevron-down", 18, "muted")}</summary><div class="dev-fold-body p0">${list.map(rowFn).join("")}</div></details>` : "");
   const isSchedEnt = (e) => /预约\d|定时\d|定时器|resn\d|schedule|timer|start_in_relative/i.test(`${e.name || ""} ${e.key || ""} ${e.entity_id || ""}`);
   const splitEnts = (list) => {
     const main = [], sched = [], dis = [];
-    for (const e of list) {
-      if (e.disabled) dis.push(e);
-      else if (isSchedEnt(e)) sched.push(e);
-      else main.push(e);
-    }
+    for (const e of list) (e.disabled ? dis : isSchedEnt(e) ? sched : main).push(e);
     return { main, sched, dis };
   };
   const schedFold = (list, bindKey = "sched_open") => {
@@ -1906,9 +1851,10 @@ export function renderDeviceDialog({ dev, panel, esc = _esc, icon, sparkline, lo
         resnGroups.set(m[1], g);
       } else otherSched.push(e);
     }
-    const resnHtml = resnGroups.size ? `<div class="mi-resn-grid" style="padding:12px 16px">${[...resnGroups.entries()].map(([slot, items], idx) => `<div class="mi-resn"><div class="uh-ctl-hd">${icon("timer-outline", 14)}<span>${esc(s.resn_slot)} ${idx + 1}</span></div>${items.map((e) => renderControlRow(dev, e, entState(panel, e), s, esc, icon, isZh, panel)).join("")}</div>`).join("")}</div>` : "";
-    return `<details class="dev-fold" data-bind="lazy.device.${bindKey}" ${d[bindKey] ? "open" : ""}><summary>${icon("timer-outline", 15)}<span>${esc(s.sched_title)}</span><span class="pill" style="font-size:11px;padding:1px 7px">${list.length}</span><span style="flex:1"></span>${icon("chevron-down", 18, "muted")}</summary><div class="dev-fold-body" style="padding:0">${resnHtml}${otherSched.map((e) => renderControlRow(dev, e, entState(panel, e), s, esc, icon, isZh, panel)).join("")}</div></details>`;
+    const resnHtml = resnGroups.size ? `<div class="mi-resn-grid" style="padding:12px 16px">${[...resnGroups.entries()].map(([, items], idx) => `<div class="mi-resn"><div class="uh-ctl-hd">${icon("timer-outline", 14)}<span>${esc(s.resn_slot)} ${idx + 1}</span></div>${items.map(ctlRow).join("")}</div>`).join("")}</div>` : "";
+    return `<details class="dev-fold" data-bind="lazy.device.${bindKey}" ${d[bindKey] ? "open" : ""}><summary>${icon("timer-outline", 15)}<span>${esc(s.sched_title)}</span><span class="pill" style="font-size:11px;padding:1px 7px">${list.length}</span><span class="f1"></span>${icon("chevron-down", 18, "muted")}</summary><div class="dev-fold-body p0">${resnHtml}${otherSched.map(ctlRow).join("")}</div></details>`;
   };
+  const isLockDev = dev.category === "lock" || /\.lock\./i.test(dev.model || "") || /:lock:/i.test(dev.urn || "");
   let activeBody = "";
 
   if (activeTab === "control") {
@@ -1924,97 +1870,71 @@ export function renderDeviceDialog({ dev, panel, esc = _esc, icon, sparkline, lo
       const allEids = gangSwitches.map((sw) => sw.entity_id).filter(Boolean);
       const gangSet = new Set(gangSwitches);
       const { main: restMain, sched: restSched, dis: restDisabled } = splitEnts(ctlEnts.filter((e) => !gangSet.has(e)));
-      const heroStrip = buildHeroStrip(dev, sensEnts, panel, esc, icon, isZh, true, "switch");
       activeBody += `<section class="mi-stage ${anyOn ? "lit" : ""}">
         <div class="mi-paddles">${gangSwitches.map((sw) => {
-          const sst = entState(panel, sw), on = sst.state === "on";
-          return `<button type="button" class="mi-paddle ${on ? "on" : ""}" ${sw.entity_id ? "" : "disabled"} data-a="svc" data-domain="switch" data-svc="${on ? "turn_off" : "turn_on"}" data-eid="${esc(sw.entity_id || "")}"><span class="mi-paddle-led"></span><b>${esc(cleanEntName(sw, isZh, dev.name))}</b><span class="muted" style="font-size:12px">${esc(on ? s.power_on : s.power_off)}</span></button>`;
+          const on = entState(panel, sw).state === "on";
+          return sb("switch", on ? "turn_off" : "turn_on", sw.entity_id || "", `<span class="mi-paddle-led"></span><b>${esc(cleanEntName(sw, isZh, dev.name))}</b><span class="muted" style="font-size:12px">${esc(on ? s.power_on : s.power_off)}</span>`, { cls: `mi-paddle ${on ? "on" : ""}`, dis: sw.entity_id ? "" : "disabled" }, esc);
         }).join("")}</div>
-        ${gangSwitches.length >= 3 && allEids.length ? `<div class="dev-presets" style="justify-content:center"><button type="button" class="btn sm pri" data-a="lazy" data-mod="device" data-fn="sw_all" data-svc="turn_on" data-eids="${esc(allEids.join(","))}">${esc(s.all_on)}</button><button type="button" class="btn sm" data-a="lazy" data-mod="device" data-fn="sw_all" data-svc="turn_off" data-eids="${esc(allEids.join(","))}">${esc(s.all_off)}</button></div>` : ""}
+        ${gangSwitches.length >= 3 && allEids.length ? `<div class="dev-presets ctr">${db("sw_all", esc(s.all_on), { cls: "btn sm pri", attrs: `data-svc="turn_on" data-eids="${esc(allEids.join(","))}"` })}${db("sw_all", esc(s.all_off), { attrs: `data-svc="turn_off" data-eids="${esc(allEids.join(","))}"` })}</div>` : ""}
         <div class="muted" style="text-align:center;font-size:11.5px">${esc(s.paddles_hint)}</div>
-        ${heroStrip}
+        ${buildHeroStrip(dev, sensEnts, panel, esc, icon, isZh, true, "switch")}
       </section>`;
-      if (restMain.length) {
-        activeBody += `<div class="ios-group"><div class="ios-hd">${icon("tune", 15)}${esc(s.other_ctl)}</div>${restMain.map((e) => renderControlRow(dev, e, entState(panel, e), s, esc, icon, isZh, panel)).join("")}</div>`;
-      }
-      activeBody += schedFold(restSched, "sched_open");
-      activeBody += disabledFold(restDisabled, "tune", (e) => renderControlRow(dev, e, entState(panel, e), s, esc, icon, isZh, panel), "ctl_dis_open", s.hidden_ctl_disabled);
+      if (restMain.length) activeBody += iosGroup(icon("tune", 15), esc(s.other_ctl), restMain.map(ctlRow).join(""));
+      activeBody += schedFold(restSched, "sched_open") + disabledFold(restDisabled, "tune", ctlRow, "ctl_dis_open", s.hidden_ctl_disabled);
     } else if (prim) {
       const heroHtml = renderHero(dev, prim, primSt, sensEnts, panel, s, esc, icon, lang, ctlEnts, d, deviceIcon);
       if (heroHtml) activeBody += heroHtml;
       const { main: restMain, sched: restSched, dis: restDisabled } = splitEnts(heroHtml ? ctlEnts.filter((e) => e !== prim) : ctlEnts);
-      if (restMain.length) {
-        activeBody += `<div class="ios-group"><div class="ios-hd">${icon("tune", 15)}${esc(s.other_ctl)}</div>${restMain.map((e) => renderControlRow(dev, e, entState(panel, e), s, esc, icon, isZh, panel)).join("")}</div>`;
-      }
-      activeBody += schedFold(restSched, "sched_open");
-      activeBody += disabledFold(restDisabled, "tune", (e) => renderControlRow(dev, e, entState(panel, e), s, esc, icon, isZh, panel), "ctl_dis_open", s.hidden_ctl_disabled);
+      if (restMain.length) activeBody += iosGroup(icon("tune", 15), esc(s.other_ctl), restMain.map(ctlRow).join(""));
+      activeBody += schedFold(restSched, "sched_open") + disabledFold(restDisabled, "tune", ctlRow, "ctl_dis_open", s.hidden_ctl_disabled);
     }
     if (isSpeaker) {
-      activeBody += `<div class="ios-group"><div class="ios-hd">${icon("speaker", 15)}${esc(s.speaker_title)}</div>
-        <div class="ios-row">
-          <div class="raw-grid">
-            <label class="field span2"><span>${esc(s.speaker_text)}</span><input type="text" data-bind="lazy.device.spk_text" value="${esc(d.spk_text || "")}" placeholder="${esc(s.speaker_text)}"></label>
-            <label class="field"><span>${esc(s.op_mode)}</span><select data-bind="lazy.device.spk_mode">${opt("play", s.speaker_play, d.spk_mode !== "execute" && d.spk_mode !== "wake_up", false, esc)}${opt("execute", s.speaker_exec, d.spk_mode === "execute", false, esc)}${opt("wake_up", s.speaker_wake, d.spk_mode === "wake_up", false, esc)}</select></label>
-            <label class="tog-row" style="align-self:end"><input type="checkbox" class="sw" data-bind="lazy.device.spk_silent" ${d.spk_silent ? "checked" : ""}><span>${esc(s.speaker_silent)}</span></label>
-          </div>
-          <div><button type="button" class="btn pri sm" data-a="lazy" data-mod="device" data-fn="spk_send" data-did="${esc(dev.did)}">${icon("play", 15)}${esc(s.speaker_send)}</button></div>
-        </div></div>`;
+      activeBody += iosGroup(icon("speaker", 15), esc(s.speaker_title), `<div class="ios-row">
+        <div class="raw-grid">
+          ${fieldHtml(esc(s.speaker_text), `<input type="text" data-bind="lazy.device.spk_text" value="${esc(d.spk_text || "")}" placeholder="${esc(s.speaker_text)}">`, "span2")}
+          ${fieldHtml(esc(s.op_mode), `<select data-bind="lazy.device.spk_mode">${opt("play", s.speaker_play, d.spk_mode !== "execute" && d.spk_mode !== "wake_up", false, esc)}${opt("execute", s.speaker_exec, d.spk_mode === "execute", false, esc)}${opt("wake_up", s.speaker_wake, d.spk_mode === "wake_up", false, esc)}</select>`)}
+          <label class="tog-row" style="align-self:end"><input type="checkbox" class="sw" data-bind="lazy.device.spk_silent" ${d.spk_silent ? "checked" : ""}><span>${esc(s.speaker_silent)}</span></label>
+        </div>
+        <div>${db("spk_send", `${icon("play", 15)}${esc(s.speaker_send)}`, { cls: "btn pri sm", attrs: `data-did="${esc(dev.did)}"` })}</div>
+      </div>`);
     }
     if (children.length) {
-      activeBody += `<div class="ios-group"><div class="ios-hd">${icon("hub", 15)}${esc(s.children_title)} (${children.length})</div>
-        ${children.map((ch) => `<div class="ios-row" data-a="lazy" data-mod="device" data-fn="open_did" data-did="${esc(ch.did)}" style="cursor:pointer"><div class="ios-row-top"><div class="ios-ic">${icon(deviceIcon ? deviceIcon(ch, ch.online) : "devices", 17)}</div><div class="ios-info"><b>${esc(ch.name || ch.did)}</b><small>${esc(ch.room || s.room_none)} · ${esc(ch.model || "")}</small></div><span class="pill ${ch.online ? "ok" : "err"}">${esc(ch.online ? s.online : s.offline)}</span>${icon("chevron-right", 16, "muted mi-rtl-flip")}</div></div>`).join("")}
-      </div>`;
+      activeBody += iosGroup(icon("hub", 15), `${esc(s.children_title)} (${children.length})`, children.map((ch) => `<div class="ios-row ptr" data-a="lazy" data-mod="device" data-fn="open_did" data-did="${esc(ch.did)}"><div class="ios-row-top"><div class="ios-ic">${icon(deviceIcon ? deviceIcon(ch, ch.online) : "devices", 17)}</div><div class="ios-info"><b>${esc(ch.name || ch.did)}</b><small>${esc(ch.room || s.room_none)} · ${esc(ch.model || "")}</small></div><span class="pill ${ch.online ? "ok" : "err"}">${esc(ch.online ? s.online : s.offline)}</span>${icon("chevron-right", 16, "muted mi-rtl-flip")}</div></div>`).join(""));
     }
     if (parent) {
-      activeBody += `<div class="ios-group"><div class="ios-row" data-a="lazy" data-mod="device" data-fn="open_did" data-did="${esc(parent.did)}" style="cursor:pointer"><div class="ios-row-top"><div class="ios-ic">${icon("router-wireless", 17)}</div><div class="ios-info"><b>${esc(s.parent_gw)}: ${esc(parent.name || parent.did)}</b><small>${esc(parent.model || "")}</small></div>${icon("chevron-right", 16, "muted mi-rtl-flip")}</div></div></div>`;
+      activeBody += `<div class="ios-group"><div class="ios-row ptr" data-a="lazy" data-mod="device" data-fn="open_did" data-did="${esc(parent.did)}"><div class="ios-row-top"><div class="ios-ic">${icon("router-wireless", 17)}</div><div class="ios-info"><b>${esc(s.parent_gw)}: ${esc(parent.name || parent.did)}</b><small>${esc(parent.model || "")}</small></div>${icon("chevron-right", 16, "muted mi-rtl-flip")}</div></div></div>`;
     }
     if (!activeBody) activeBody = `<div class="empty" style="padding:32px 16px">${icon("tune", 36)}<p>${esc(s.no_controls)}</p></div>`;
   } else if (activeTab === "settings") {
     const { main: featMain, sched: featSched, dis: featDisabled } = splitEnts(featEnts);
-    const featGroup = `<div class="ios-group"><div class="ios-hd">${icon("tune", 15)}${esc(s.cfg_title)}</div>
-      <div class="ios-row" style="padding-top:4px;padding-bottom:8px"><small class="muted">${esc(s.cfg_hint)}</small></div>
-      ${featMain.length ? featMain.map((e) => renderControlRow(dev, e, entState(panel, e), s, esc, icon, isZh, panel)).join("") : (!featSched.length && !featDisabled.length && !dispCount ? `<div class="ios-row"><span class="muted" style="font-size:13px">${esc(s.cfg_empty)}</span></div>` : "")}
-    </div>${schedFold(featSched, "cfg_sched_open")}${disabledFold(featDisabled, "tune", (e) => renderControlRow(dev, e, entState(panel, e), s, esc, icon, isZh, panel), "cfg_dis_open", s.hidden_feat_disabled)}`;
-    activeBody = `${featGroup}${renderDispBlock(dev, s, esc, icon, isZh, panel)}`;
+    const featBody = `<div class="ios-row hint"><small class="muted">${esc(s.cfg_hint)}</small></div>${featMain.length ? featMain.map(ctlRow).join("") : (!featSched.length && !featDisabled.length && !dispCount ? `<div class="ios-row"><span class="muted" style="font-size:13px">${esc(s.cfg_empty)}</span></div>` : "")}`;
+    activeBody = `${iosGroup(icon("tune", 15), esc(s.cfg_title), featBody)}${schedFold(featSched, "cfg_sched_open")}${disabledFold(featDisabled, "tune", ctlRow, "cfg_dis_open", s.hidden_feat_disabled)}${renderDispBlock(dev, s, esc, icon, isZh, panel)}`;
   } else if (activeTab === "sensors") {
-    const sensActive = sensEnts.filter((e) => !e.disabled);
-    const sensDisabled = sensEnts.filter((e) => e.disabled);
-    const diagActive = diagEnts.filter((e) => !e.disabled);
-    const diagDisabled = diagEnts.filter((e) => e.disabled);
+    const sensActive = sensEnts.filter((e) => !e.disabled), sensDisabled = sensEnts.filter((e) => e.disabled);
+    const diagActive = diagEnts.filter((e) => !e.disabled), diagDisabled = diagEnts.filter((e) => e.disabled);
     const tileHtml = (e) => {
       const ss = entState(panel, e), sa = ss.attributes || {};
       const rawVal = ss.state !== "unknown" && ss.state !== "unavailable" ? ss.state : (e.cur_val != null ? String(e.cur_val) : ss.state);
       const lbl = cleanEntName(e, isZh, dev.name);
       const faultPill = isFaultEnt(e) ? renderFaultPill(rawVal, isZh, esc) : "";
-      if (faultPill) {
-        return `<div class="bento-tile">
-        <div class="bento-top"><div class="ios-ic" style="width:28px;height:28px;border-radius:8px">${icon(entIcon(e), 15)}</div><span class="bento-lbl" title="${esc(e.name)}">${esc(lbl)}</span>${haInfoBtn(e, esc, icon, s)}</div>
-        <div class="bento-val">${faultPill}</div>
-      </div>`;
-      }
-      if (e.platform === "event" || isIsoTimestamp(rawVal)) {
+      let body;
+      if (faultPill) body = faultPill;
+      else if (e.platform === "event" || isIsoTimestamp(rawVal)) {
         const { evTxt, fullTitle, evBadge } = fmtEventParts(rawVal, sa, isZh, esc);
-        return `<div class="bento-tile">
-        <div class="bento-top"><div class="ios-ic" style="width:28px;height:28px;border-radius:8px">${icon(entIcon(e), 15)}</div><span class="bento-lbl" title="${esc(e.name)}">${esc(lbl)}</span>${haInfoBtn(e, esc, icon, s)}</div>
-        <div class="bento-val"><span style="font-size:15px;font-weight:600;line-height:1.3"${fullTitle ? ` title="${esc(fullTitle)}"` : ""}>${esc(evTxt)}</span>${evBadge}</div>
-      </div>`;
+        body = `<span class="mi-ev-txt"${fullTitle ? ` title="${esc(fullTitle)}"` : ""}>${esc(evTxt)}</span>${evBadge}`;
+      } else {
+        const isFan = /fan|wind|风速|风量|风档/i.test(`${e.key || ""} ${e.name || ""}`);
+        let val = isFan ? fmtFanMode(rawVal, isZh, panel, e.entity_id) : fmtState(rawVal, isZh, e.option_labels || null, panel, e.entity_id);
+        let unit = hasValState(rawVal) ? fmtUnit(sa.unit_of_measurement || e.unit || "", isZh) : "";
+        if (unit === "B/s" && hasValState(rawVal) && !isNaN(Number(rawVal)) && Number(rawVal) >= 1024) {
+          const n = Number(rawVal), mb = n >= 1048576;
+          val = (n / (mb ? 1048576 : 1024)).toFixed(1);
+          unit = mb ? "MB/s" : "KB/s";
+        } else if (isZh && isRouterDev && !unit && hasValState(rawVal) && /连接设备/.test(e.name || "")) unit = "台";
+        const unitSuffix = unit && !String(val).trim().endsWith(unit) ? ` <small class="muted" style="font-size:13px;font-weight:500">${esc(unit)}</small>` : "";
+        body = `${esc(val)}${unitSuffix}`;
       }
-      const isFan = /fan|wind|风速|风量|风档/i.test(`${e.key || ""} ${e.name || ""}`);
-      let val = isFan ? fmtFanMode(rawVal, isZh, panel, e.entity_id) : fmtState(rawVal, isZh, e.option_labels || null, panel, e.entity_id);
-      let unit = hasValState(rawVal) ? fmtUnit(sa.unit_of_measurement || e.unit || "", isZh) : "";
-      if (unit === "B/s" && hasValState(rawVal) && !isNaN(Number(rawVal)) && Number(rawVal) >= 1024) {
-        const n = Number(rawVal);
-        const mb = n >= 1048576;
-        val = (n / (mb ? 1048576 : 1024)).toFixed(1);
-        unit = mb ? "MB/s" : "KB/s";
-      } else if (isZh && isRouterDev && !unit && hasValState(rawVal) && /连接设备/.test(e.name || "")) {
-        unit = "台";
-      }
-      const unitSuffix = unit && !String(val).trim().endsWith(unit) ? ` <small class="muted" style="font-size:13px;font-weight:500">${esc(unit)}</small>` : "";
-      return `<div class="bento-tile">
-        <div class="bento-top"><div class="ios-ic" style="width:28px;height:28px;border-radius:8px">${icon(entIcon(e), 15)}</div><span class="bento-lbl" title="${esc(e.name)}">${esc(lbl)}</span>${haInfoBtn(e, esc, icon, s)}</div>
-        <div class="bento-val">${esc(val)}${unitSuffix}</div>
-      </div>`;
+      return `<div class="bento-tile"><div class="bento-top"><div class="ios-ic">${icon(entIcon(e), 15)}</div><span class="bento-lbl" title="${esc(e.name)}">${esc(lbl)}</span>${haInfoBtn(e, esc, icon, s)}</div><div class="bento-val">${body}</div></div>`;
     };
     const diagRow = (e) => {
       const ss = entState(panel, e), sa = ss.attributes || {};
@@ -2022,118 +1942,76 @@ export function renderDeviceDialog({ dev, panel, esc = _esc, icon, sparkline, lo
       const unit = hasValState(rawVal) ? fmtUnit(sa.unit_of_measurement || e.unit || "", isZh) : "";
       const faultPill = isFaultEnt(e) ? renderFaultPill(rawVal, isZh, esc) : "";
       let rightVal = "";
-      if (faultPill) {
-        rightVal = faultPill;
-      } else if (e.platform === "event" || isIsoTimestamp(rawVal)) {
+      if (faultPill) rightVal = faultPill;
+      else if (e.platform === "event" || isIsoTimestamp(rawVal)) {
         const { evTxt, fullTitle, evBadge } = fmtEventParts(rawVal, sa, isZh, esc);
-        rightVal = `${evBadge}<span class="dev-val num" style="font-size:15px;font-weight:600;line-height:1.3"${fullTitle ? ` title="${esc(fullTitle)}"` : ""}>${esc(evTxt)}</span>`;
+        rightVal = `${evBadge}<span class="dev-val num mi-ev-txt"${fullTitle ? ` title="${esc(fullTitle)}"` : ""}>${esc(evTxt)}</span>`;
       } else {
         const valTxt = fmtState(rawVal, isZh, e.option_labels || null, panel, e.entity_id);
         const unitSuffix = unit && !String(valTxt).trim().endsWith(unit) ? ` ${esc(unit)}` : "";
         rightVal = `<span class="dev-val num">${esc(valTxt)}${unitSuffix}</span>`;
       }
-      return `<div class="ios-row"><div class="ios-row-top"><div class="ios-ic">${icon(entIcon(e), 16)}</div><div class="ios-info"><b title="${esc(e.name)}">${esc(cleanEntName(e, isZh, dev.name))}</b></div>${rightVal}${e.disabled && e.entity_id ? `<button type="button" class="btn sm" data-a="lazy" data-mod="device" data-fn="enable_ent" data-eid="${esc(e.entity_id)}">${esc(s.enable_ent)}</button>` : ""}${haInfoBtn(e, esc, icon, s)}</div></div>`;
+      return `<div class="ios-row"><div class="ios-row-top"><div class="ios-ic">${icon(entIcon(e), 16)}</div><div class="ios-info"><b title="${esc(e.name)}">${esc(cleanEntName(e, isZh, dev.name))}</b></div>${rightVal}${e.disabled && e.entity_id ? db("enable_ent", esc(s.enable_ent), { attrs: `data-eid="${esc(e.entity_id)}"` }) : ""}${haInfoBtn(e, esc, icon, s)}</div></div>`;
     };
     const cateyeHero = !hasControls && /cateye|doorbell/i.test(dev.model || "") ? renderCateyeHero(dev, sensEnts, diagEnts, panel, s, esc, icon, isZh, d) : "";
-    const lockDoorHero = !hasControls && dev.lock_camera_eid && (dev.category === "lock" || /\.lock\./i.test(dev.model || "") || /:lock:/i.test(dev.urn || ""))
-      ? `<section class="mi-stage lit"><div class="uh-ctl-block"><div class="uh-ctl-hd">${icon("camera-outline", 15)}<span>${esc(s.lock_cam_title)}</span><span class="sp"></span><code>${esc(dev.lock_camera_eid)}</code></div>${renderRtcStageBox(dev.lock_camera_eid, dev.name, d, panel, s, esc, icon, { isZh })}</div></section>`
-      : "";
-    const sensGrid = sensActive.length ? `<div class="bento-grid">${sensActive.map(tileHtml).join("")}</div>` : "";
-    const diagGroup = diagActive.length ? `<div class="ios-group"><div class="ios-hd">${icon("information-outline", 15)}${esc(s.diag_title)}</div>${diagActive.map(diagRow).join("")}</div>` : "";
-    const disSensList = [...sensDisabled, ...diagDisabled];
-    const sensFold = disabledFold(disSensList, "information-outline", diagRow, "sens_dis_open", s.hidden_sens_disabled);
-    const quickActs = !hasControls
-      ? `<div class="acts" style="margin-top:12px">${featTabCount > 0 ? `<button type="button" class="btn sm" data-a="lazy" data-mod="device" data-fn="tab" data-tab="settings">${icon("tune", 14)}${esc(s.tab_settings)} (${featTabCount})</button>` : ""}<button type="button" class="btn sm" data-a="lazy" data-mod="device" data-fn="tab" data-tab="link">${icon("cog-outline", 14)}${esc(s.tab_link)}</button></div>`
-      : "";
-    activeBody = cateyeHero || lockDoorHero || sensGrid || diagGroup || sensFold ? `${cateyeHero}${lockDoorHero}${sensGrid}${diagGroup}${sensFold}${quickActs}` : `<div class="empty" style="padding:32px 16px">${icon("thermometer", 36)}<p>${esc(s.sens_empty)}</p></div>${quickActs}`;
+    const lockDoorHero = !hasControls && dev.lock_camera_eid && isLockDev ? `<section class="mi-stage lit"><div class="uh-ctl-block"><div class="uh-ctl-hd">${icon("camera-outline", 15)}<span>${esc(s.lock_cam_title)}</span><span class="sp"></span><code>${esc(dev.lock_camera_eid)}</code></div>${renderRtcStageBox(dev.lock_camera_eid, dev.name, d, panel, s, esc, icon, { isZh })}</div></section>` : "";
+    const aqRes = isAqDev ? renderAirQualityStage(dev, sensEnts, ctlEnts, featEnts, panel, s, esc, icon, isZh) : null;
+    const aqHero = aqRes ? aqRes.html : "";
+    const remSensActive = aqRes ? sensActive.filter((e) => !aqRes.usedEnts.has(e)) : sensActive;
+    const sensGrid = remSensActive.length ? `<div class="bento-grid">${remSensActive.map(tileHtml).join("")}</div>` : "";
+    const diagGroup = diagActive.length ? iosGroup(icon("information-outline", 15), esc(s.diag_title), diagActive.map(diagRow).join("")) : "";
+    const sensFold = disabledFold([...sensDisabled, ...diagDisabled], "information-outline", diagRow, "sens_dis_open", s.hidden_sens_disabled);
+    const quickActs = !hasControls ? `<div class="acts" style="margin-top:12px">${featTabCount > 0 ? db("tab", `${icon("tune", 14)}${esc(s.tab_settings)} (${featTabCount})`, { attrs: 'data-tab="settings"' }) : ""}${db("tab", `${icon("cog-outline", 14)}${esc(s.tab_link)}`, { attrs: 'data-tab="link"' })}</div>` : "";
+    activeBody = aqHero || cateyeHero || lockDoorHero || sensGrid || diagGroup || sensFold ? `${aqHero}${cateyeHero}${lockDoorHero}${sensGrid}${diagGroup}${sensFold}${quickActs}` : `<div class="empty" style="padding:32px 16px">${icon("thermometer", 36)}<p>${esc(s.sens_empty)}</p></div>${quickActs}`;
   } else {
     const specBusy = busy && busy.has("spec:" + dev.did);
     const { main: devSetMain, sched: devSetSched, dis: devSetDisabled } = splitEnts(devSetEnts);
     const devSetGroup = (devSetMain.length || devSetSched.length || devSetDisabled.length)
-      ? `<div class="ios-group"><div class="ios-hd">${icon("cog-outline", 15)}${esc(s.dev_cfg_title)}</div>
-          <div class="ios-row" style="padding-top:4px;padding-bottom:8px"><small class="muted">${esc(s.dev_cfg_hint)}</small></div>
-          ${devSetMain.map((e) => renderControlRow(dev, e, entState(panel, e), s, esc, icon, isZh, panel)).join("")}
-        </div>${schedFold(devSetSched, "dev_sched_open")}${disabledFold(devSetDisabled, "cog-outline", (e) => renderControlRow(dev, e, entState(panel, e), s, esc, icon, isZh, panel), "dev_dis_open", s.hidden_dev_disabled)}`
+      ? `${iosGroup(icon("cog-outline", 15), esc(s.dev_cfg_title), `<div class="ios-row hint"><small class="muted">${esc(s.dev_cfg_hint)}</small></div>${devSetMain.map(ctlRow).join("")}`)}${schedFold(devSetSched, "dev_sched_open")}${disabledFold(devSetDisabled, "cog-outline", ctlRow, "dev_dis_open", s.hidden_dev_disabled)}`
       : "";
-    const noiseFold = disabledFold(noiseEnts, "console", (e) => renderControlRow(dev, e, entState(panel, e), s, esc, icon, isZh, panel), "noise_dis_open", s.hidden_noise_disabled);
+    const noiseFold = disabledFold(noiseEnts, "console", ctlRow, "noise_dis_open", s.hidden_noise_disabled);
     const isNonMiotProto = dev.bridged_ha || ["zhonghong", "homeconnect", "haier", "haier_lan", "esphome", "sgcc"].includes(String(dev.protocol || "").toLowerCase());
-    const toolsGroup = !isNonMiotProto ? `<div class="ios-group"><div class="ios-hd">${icon("swap-horizontal", 15)}${esc(s.tools_title)}</div>
-      <div class="ios-row"><div class="acts">
-        <button type="button" class="btn sm" data-a="spec_refresh" data-did="${esc(dev.did)}" ${specBusy ? "disabled" : ""}>${icon("refresh", 15, specBusy ? "spin" : "")}${esc(s.spec_refresh)}</button>
-        ${dev.model ? `<button type="button" class="btn pri sm" data-a="lazy" data-mod="device" data-fn="go_customizes" data-model="${esc(dev.model)}">${icon("tune", 15)}${esc(s.customizes_btn)}</button>` : ""}
-      </div></div></div>` : "";
+    const toolsGroup = !isNonMiotProto ? iosGroup(icon("swap-horizontal", 15), esc(s.tools_title), `<div class="ios-row"><div class="acts"><button type="button" class="btn sm" data-a="spec_refresh" data-did="${esc(dev.did)}" ${specBusy ? "disabled" : ""}>${icon("refresh", 15, specBusy ? "spin" : "")}${esc(s.spec_refresh)}</button>${dev.model ? db("go_customizes", `${icon("tune", 15)}${esc(s.customizes_btn)}`, { cls: "btn pri sm", attrs: `data-model="${esc(dev.model)}"` }) : ""}</div></div>`) : "";
     const rawFold = !isNonMiotProto ? `<details class="dev-fold" data-bind="lazy.device.raw_open" ${d.raw_open ? "open" : ""}>
-      <summary>${icon("console", 16)}<span>${esc(s.raw_title)}</span><span style="flex:1"></span>${icon("chevron-down", 18, "muted")}</summary>
+      <summary>${icon("console", 16)}<span>${esc(s.raw_title)}</span><span class="f1"></span>${icon("chevron-down", 18, "muted")}</summary>
       <div class="dev-fold-body">
         <div class="raw-grid">
-          <label class="field"><span>${esc(s.raw_siid)}</span><input type="number" min="1" max="999" data-bind="lazy.device.raw_siid" value="${esc(d.raw_siid ?? 2)}"></label>
-          <label class="field"><span>${esc(s.raw_piid)}</span><input type="number" min="1" max="999" data-bind="lazy.device.raw_piid" value="${esc(d.raw_piid ?? 1)}"></label>
-          <label class="field span2"><span>${esc(s.raw_val)}</span><input type="text" data-bind="lazy.device.raw_val" value="${esc(d.raw_val ?? "")}" placeholder="true / 50 / []"></label>
+          ${fieldHtml(esc(s.raw_siid), `<input type="number" min="1" max="999" data-bind="lazy.device.raw_siid" value="${esc(d.raw_siid ?? 2)}">`)}
+          ${fieldHtml(esc(s.raw_piid), `<input type="number" min="1" max="999" data-bind="lazy.device.raw_piid" value="${esc(d.raw_piid ?? 1)}">`)}
+          ${fieldHtml(esc(s.raw_val), `<input type="text" data-bind="lazy.device.raw_val" value="${esc(d.raw_val ?? "")}" placeholder="true / 50 / []">`, "span2")}
         </div>
-        <div class="acts">
-          <button type="button" class="btn sm" data-a="lazy" data-mod="device" data-fn="raw_get" data-did="${esc(dev.did)}">${esc(s.raw_read)}</button>
-          <button type="button" class="btn pri sm" data-a="lazy" data-mod="device" data-fn="raw_set" data-did="${esc(dev.did)}">${esc(s.raw_write)}</button>
-          <button type="button" class="btn sm" data-a="lazy" data-mod="device" data-fn="raw_act" data-did="${esc(dev.did)}">${esc(s.raw_action)}</button>
-        </div>
+        <div class="acts">${db("raw_get", esc(s.raw_read), { attrs: `data-did="${esc(dev.did)}"` })}${db("raw_set", esc(s.raw_write), { cls: "btn pri sm", attrs: `data-did="${esc(dev.did)}"` })}${db("raw_act", esc(s.raw_action), { attrs: `data-did="${esc(dev.did)}"` })}</div>
         ${d.raw_out ? `<pre>${esc(d.raw_out)}</pre>` : ""}
       </div></details>` : "";
     const roomsList = (panel && panel._s && panel._s.rooms) || [];
     const lockCamChoices = Array.isArray(dev.camera_choices) ? dev.camera_choices : [];
-    const isLockDev = dev.category === "lock" || /\.lock\./i.test(dev.model || "") || /:lock:/i.test(dev.urn || "");
-    const lockCamGroup = isLockDev ? `<div class="ios-group"><div class="ios-hd">${icon("camera-outline", 15)}${esc(s.lock_cam_title)}</div>
-      <div class="ios-row"><label class="field"><span>${esc(s.lock_cam_bind)}</span><select data-ch="dev_ctl" data-mode="lock_cam" data-did="${esc(dev.did)}">
-        <option value="">${esc(s.lock_cam_none)}</option>
-        ${lockCamChoices.map((c) => opt(c.entity_id, `${c.name || c.entity_id} (${c.entity_id})`, dev.lock_camera_eid === c.entity_id, false, esc)).join("")}
-      </select></label></div></div>` : "";
-    const genGroup = `<div class="ios-group"><div class="ios-hd">${icon("home-import-outline", 15)}${esc(s.general_title)}</div>
-      <div class="ios-row"><div class="raw-grid">
-        <label class="field"><span>${esc(s.dev_name)}</span><input type="text" data-bind="lazy.device.edit_name" value="${esc(d.edit_name !== undefined ? d.edit_name : (dev.name || ""))}"></label>
-        <label class="field"><span>${esc(s.dev_room)}</span><input type="text" list="uh-rooms-dl" data-bind="lazy.device.edit_room" value="${esc(d.edit_room !== undefined ? d.edit_room : (dev.room || ""))}" placeholder="${esc(s.room_none)}"><datalist id="uh-rooms-dl">${roomsList.map((r) => `<option value="${esc(r)}"></option>`).join("")}</datalist></label>
-      </div><div><button type="button" class="btn pri sm" data-a="lazy" data-mod="device" data-fn="save_general" data-did="${esc(dev.did)}">${esc(s.save_general)}</button></div></div></div>${lockCamGroup}`;
+    const lockCamGroup = isLockDev ? iosGroup(icon("camera-outline", 15), esc(s.lock_cam_title), `<div class="ios-row">${fieldHtml(esc(s.lock_cam_bind), `<select data-ch="dev_ctl" data-mode="lock_cam" data-did="${esc(dev.did)}"><option value="">${esc(s.lock_cam_none)}</option>${lockCamChoices.map((c) => opt(c.entity_id, `${c.name || c.entity_id} (${c.entity_id})`, dev.lock_camera_eid === c.entity_id, false, esc)).join("")}</select>`)}</div>`) : "";
+    const genGroup = iosGroup(icon("home-import-outline", 15), esc(s.general_title), `<div class="ios-row"><div class="raw-grid">${fieldHtml(esc(s.dev_name), `<input type="text" data-bind="lazy.device.edit_name" value="${esc(d.edit_name !== undefined ? d.edit_name : (dev.name || ""))}">`)}${fieldHtml(esc(s.dev_room), `<input type="text" list="uh-rooms-dl" data-bind="lazy.device.edit_room" value="${esc(d.edit_room !== undefined ? d.edit_room : (dev.room || ""))}" placeholder="${esc(s.room_none)}"><datalist id="uh-rooms-dl">${roomsList.map((r) => `<option value="${esc(r)}"></option>`).join("")}</datalist>`)}</div><div>${db("save_general", esc(s.save_general), { cls: "btn pri sm", attrs: `data-did="${esc(dev.did)}"` })}</div></div>`) + lockCamGroup;
 
-    const paths = dev.paths || [];
-    const fbSuffix = isZh ? " · 云端备用" : " · fallback";
+    const paths = dev.paths || [], fbSuffix = isZh ? " · 云端备用" : " · fallback";
     const pathOpts = [`<option value="">${esc(s.path_auto)}</option>`].concat(paths.map((p) => opt(p.name, `${pathLabel(p.name)}${p.routable === false ? fbSuffix : ""}${p.p50_ms != null ? ` · ${fmtMs(p.p50_ms)} ${s.ms}` : ""}`, dev.pinned === p.name, p.available === false || p.routable === false, esc)));
-    const netGroup = `<div class="ios-group"><div class="ios-hd">${icon("lan-connect", 15)}${esc(s.route_title)}</div>
-      <div class="ios-row">
-        <div class="route-flow"><span>${esc(dev.name || dev.did)}</span><span class="line"></span><span class="pill ok">${esc(pathLabel(dev.path || "–"))}${dev.p50_ms != null ? ` · ${fmtMs(dev.p50_ms)} ${esc(s.ms)}` : ""}</span><span class="line"></span><span>${esc(s.ha_hub)}</span></div>
-        <label class="field"><span>${esc(s.path_select)}</span><select data-ch="pathset" data-did="${esc(dev.did)}">${pathOpts.join("")}</select></label>
-      </div>
-      ${paths.map((p) => {
-        const icName = (p.name === "home_connect" || p.kind === "ha_cloud" || p.kind === "cloud_http") ? "cloud-outline" : ((KIND_ICONS && KIND_ICONS[p.kind]) || "lan-connect");
-        const pillHtml = p.name === dev.path
-          ? `<span class="pill ok">${icon("radiobox-marked", 12)}${esc(s.path_cur)}</span>`
-          : (p.routable === false ? `<span class="pill">${esc(isZh ? "HA 云端备用" : "HA Cloud Fallback")}</span>` : "");
-        return `<div class="ios-row"><div class="ios-row-top">${icon(icName, 18, "muted")}<div class="ios-info"><b>${esc(pathLabel(p.name))}</b></div><span>${sparkline ? sparkline(p.history, 64, 18) : ""}</span><span class="num">${fmtMs(p.p50_ms)} ${esc(s.ms)}</span>${pillHtml}</div></div>`;
-      }).join("")}
-    </div>`;
+    const netGroup = iosGroup(icon("lan-connect", 15), esc(s.route_title), `<div class="ios-row"><div class="route-flow"><span>${esc(dev.name || dev.did)}</span><span class="line"></span><span class="pill ok">${esc(pathLabel(dev.path || "–"))}${dev.p50_ms != null ? ` · ${fmtMs(dev.p50_ms)} ${esc(s.ms)}` : ""}</span><span class="line"></span><span>${esc(s.ha_hub)}</span></div>${fieldHtml(esc(s.path_select), `<select data-ch="pathset" data-did="${esc(dev.did)}">${pathOpts.join("")}</select>`)}</div>${paths.map((p) => {
+      const icName = (p.name === "home_connect" || p.kind === "ha_cloud" || p.kind === "cloud_http") ? "cloud-outline" : ((KIND_ICONS && KIND_ICONS[p.kind]) || "lan-connect");
+      const pillHtml = p.name === dev.path ? `<span class="pill ok">${icon("radiobox-marked", 12)}${esc(s.path_cur)}</span>` : (p.routable === false ? `<span class="pill">${esc(isZh ? "HA 云端备用" : "HA Cloud Fallback")}</span>` : "");
+      return `<div class="ios-row"><div class="ios-row-top">${icon(icName, 18, "muted")}<div class="ios-info"><b>${esc(pathLabel(p.name))}</b></div><span>${sparkline ? sparkline(p.history, 64, 18) : ""}</span><span class="num">${fmtMs(p.p50_ms)} ${esc(s.ms)}</span>${pillHtml}</div></div>`;
+    }).join("")}`);
 
     const specUrl = dev.spec_url && /^https:\/\/home\.miot-spec\.com\//.test(dev.spec_url) ? dev.spec_url : "";
-    const bkPill = dev.bindkey === "set" ? `<span class="pill ok">${icon("key-variant", 13)}${esc(s.key_set)}</span>`
-      : (dev.protocol === "ble" || dev.protocol === "mesh" || dev.bindkey ? `<button type="button" class="btn sm" data-a="lazy" data-mod="device" data-fn="go_keys">${icon("shield-key-outline", 14)}${esc(s.key_missing)}</button>` : "");
-    const diagSummary = JSON.stringify({
-      name: dev.name || "",
-      did: dev.did || "",
-      model: dev.model || "",
-      path: dev.path || "",
-      p50_ms: dev.p50_ms ?? null,
-      home: dev.home || "",
-      room: dev.room || "",
-    });
-    const infoGroup = `<div class="ios-group"><div class="ios-hd">${icon("information-outline", 15)}${esc(s.info_title)}<span style="flex:1"></span><button type="button" class="btn sm" style="min-height:24px;padding:2px 8px;font-size:11.5px;text-transform:none;letter-spacing:0" data-a="lazy" data-mod="device" data-fn="copy_txt" data-txt="${esc(diagSummary)}">${icon("text-box-outline", 13)}${esc(s.copy_summary)}</button></div>
-      <div class="ios-row"><div class="kv">
-        <span>${esc(s.did)}</span><span><code>${esc(dev.did)}</code> <button type="button" class="btn sm" style="min-height:24px;padding:2px 8px;font-size:11.5px" data-a="lazy" data-mod="device" data-fn="copy_txt" data-txt="${esc(dev.did)}">${esc(s.copy)}</button></span>
-        ${dev.home ? `<span>${esc(s.home)}</span><span>${esc(dev.home)}</span>` : ""}
-        <span>${esc(s.model)}</span><span>${dev.model_name ? `${esc(dev.model_name)} · ` : ""}${specUrl ? `<a class="speclnk" href="${esc(specUrl)}" target="_blank" rel="noopener noreferrer"><code>${esc(dev.model)}</code> · ${esc(s.spec)} ↗</a>` : `<code>${esc(dev.model || "–")}</code>`}</span>
-        ${dev.urn ? `<span>${esc(s.urn)}</span><span><code style="word-break:break-all">${esc(dev.urn)}</code></span>` : ""}
-        ${dev.fw_version ? `<span>${esc(s.fw)}</span><span><code>${esc(dev.fw_version)}</code></span>` : ""}
-        <span>${esc(s.protocol)}</span><span>${esc(connLabel(dev.protocol, isZh))}</span>
-        ${dev.ip ? `<span>${esc(s.ip)}</span><span><code>${esc(dev.ip)}</code></span>` : ""}
-        ${dev.mac ? `<span>${esc(s.mac)}</span><span><code>${esc(dev.mac)}</code></span>` : ""}
-        ${bkPill ? `<span>${esc(s.bindkey)}</span><span>${bkPill}</span>` : ""}
-        <span>${esc(s.latency)}</span><span class="num">p50 ${fmtMs(dev.p50_ms)} · p95 ${fmtMs(dev.p95_ms)} ${esc(s.ms)}${dev.circuit === "open" ? ` · <span class="err">${esc(s.circuit_open)}</span>` : ""}</span>
-        ${(dev.fallbacks || []).length ? `<span>${esc(s.fallbacks)}</span><span>${dev.fallbacks.map((f) => esc(pathLabel(f))).join(" → ")}</span>` : ""}
-      </div></div></div>`;
+    const bkPill = dev.bindkey === "set" ? `<span class="pill ok">${icon("key-variant", 13)}${esc(s.key_set)}</span>` : (dev.protocol === "ble" || dev.protocol === "mesh" || dev.bindkey ? db("go_keys", `${icon("shield-key-outline", 14)}${esc(s.key_missing)}`) : "");
+    const diagSummary = JSON.stringify({ name: dev.name || "", did: dev.did || "", model: dev.model || "", path: dev.path || "", p50_ms: dev.p50_ms ?? null, home: dev.home || "", room: dev.room || "" });
+    const infoGroup = iosGroup(icon("information-outline", 15), esc(s.info_title), `<div class="ios-row"><div class="kv">
+      <span>${esc(s.did)}</span><span><code>${esc(dev.did)}</code> ${db("copy_txt", esc(s.copy), { cls: "btn sm mi-copy-btn", attrs: `data-txt="${esc(dev.did)}"` })}</span>
+      ${dev.home ? `<span>${esc(s.home)}</span><span>${esc(dev.home)}</span>` : ""}
+      <span>${esc(s.model)}</span><span>${dev.model_name ? `${esc(dev.model_name)} · ` : ""}${specUrl ? `<a class="speclnk" href="${esc(specUrl)}" target="_blank" rel="noopener noreferrer"><code>${esc(dev.model)}</code> · ${esc(s.spec)} ↗</a>` : `<code>${esc(dev.model || "–")}</code>`}</span>
+      ${dev.urn ? `<span>${esc(s.urn)}</span><span><code style="word-break:break-all">${esc(dev.urn)}</code></span>` : ""}
+      ${dev.fw_version ? `<span>${esc(s.fw)}</span><span><code>${esc(dev.fw_version)}</code></span>` : ""}
+      <span>${esc(s.protocol)}</span><span>${esc(connLabel(dev.protocol, isZh))}</span>
+      ${dev.ip ? `<span>${esc(s.ip)}</span><span><code>${esc(dev.ip)}</code></span>` : ""}
+      ${dev.mac ? `<span>${esc(s.mac)}</span><span><code>${esc(dev.mac)}</code></span>` : ""}
+      ${bkPill ? `<span>${esc(s.bindkey)}</span><span>${bkPill}</span>` : ""}
+      <span>${esc(s.latency)}</span><span class="num">p50 ${fmtMs(dev.p50_ms)} · p95 ${fmtMs(dev.p95_ms)} ${esc(s.ms)}${dev.circuit === "open" ? ` · <span class="err">${esc(s.circuit_open)}</span>` : ""}</span>
+      ${(dev.fallbacks || []).length ? `<span>${esc(s.fallbacks)}</span><span>${dev.fallbacks.map((f) => esc(pathLabel(f))).join(" → ")}</span>` : ""}
+    </div></div>`, `<span class="f1"></span>${db("copy_txt", `${icon("text-box-outline", 13)}${esc(s.copy_summary)}`, { cls: "btn sm mi-copy-btn", attrs: `data-txt="${esc(diagSummary)}"` })}`);
     activeBody = `${devSetGroup}${noiseFold}${genGroup}${netGroup}${infoGroup}${toolsGroup}${rawFold}`;
   }
 
@@ -2220,14 +2098,14 @@ export function renderDevicePrefsDialog({ panel, esc = _esc, icon, lang }) {
           <label><input type="checkbox" role="switch" class="sw" data-ch="dev_ctl" data-mode="prefs_hs" ${dp.hs ? "checked" : ""}></label>
         </div></div>
       </div>
-      <div class="ios-group">
+      <div class="ios-group prefs-rooms">
         <div class="ios-hd">${icon("view-dashboard-outline", 15)}${isZh ? "房间排序" : "Room Order"}<span style="flex:1"></span><button type="button" class="btn sm" data-a="lazy" data-mod="device" data-fn="prefs_room_reset">${isZh ? "恢复默认排序" : "Reset order"}</button></div>
         ${roomRows}
       </div>
-      <div style="display:flex;justify-content:flex-end;gap:8px">
-        <button type="button" class="btn sm" data-a="lazy" data-mod="device" data-fn="prefs_reset_all">${isZh ? "重置全部配置" : "Reset All"}</button>
-        <button type="button" class="btn sm pri" data-a="dev_close">${isZh ? "完成" : "Done"}</button>
-      </div>
+    </div>
+    <div class="dlg-foot">
+      <button type="button" class="btn sm" data-a="lazy" data-mod="device" data-fn="prefs_reset_all">${isZh ? "重置全部配置" : "Reset All"}</button>
+      <button type="button" class="btn sm pri" data-a="dev_close">${isZh ? "完成" : "Done"}</button>
     </div>
   </div>`;
 }
@@ -2246,28 +2124,48 @@ function setMiotCurVal(panel, did, siid, piid, val) {
   if (ent) ent.cur_val = val;
 }
 
+const _ACT_SVC = {
+  light_kt: ["light", "turn_on", (ds) => ({ color_temp_kelvin: Number(ds.k) })],
+  light_fx: ["light", "turn_on", (ds) => ({ effect: ds.val })],
+  light_rgb_preset: ["light", "turn_on", (ds) => ({ rgb_color: String(ds.rgb || "").split(",").map(Number) })],
+  clim_step: ["climate", "set_temperature", (ds) => ({ temperature: Number(ds.val) })],
+  clim_mode: ["climate", "set_hvac_mode", (ds) => ({ hvac_mode: ds.mode })],
+  clim_fan: ["climate", "set_fan_mode", (ds) => ({ fan_mode: ds.val })],
+  clim_swing: ["climate", "set_swing_mode", (ds) => ({ swing_mode: ds.val })],
+  clim_hswing: ["climate", "set_swing_horizontal_mode", (ds) => ({ swing_horizontal_mode: ds.val })],
+  clim_preset: ["climate", "set_preset_mode", (ds) => ({ preset_mode: ds.val })],
+  wh_step: ["water_heater", "set_temperature", (ds) => ({ temperature: Number(ds.val) })],
+  wh_mode: ["water_heater", "set_operation_mode", (ds) => ({ operation_mode: ds.mode })],
+  cover_pos_preset: ["cover", "set_cover_position", (ds) => ({ position: Number(ds.pos) })],
+  fan_osc: ["fan", "oscillate", (ds) => ({ oscillating: ds.cur !== "1" })],
+  fan_dir: ["fan", "set_direction", (ds) => ({ direction: ds.dir })],
+  fan_preset: ["fan", "set_preset_mode", (ds) => ({ preset_mode: ds.val })],
+  hum_preset: ["humidifier", "set_humidity", (ds) => ({ humidity: Number(ds.val) })],
+  hum_mode: ["humidifier", "set_mode", (ds) => ({ mode: ds.val })],
+  vac_speed: ["vacuum", "set_fan_speed", (ds) => ({ fan_speed: ds.val })],
+  mp_mute: ["media_player", "volume_mute", (ds) => ({ is_volume_muted: ds.cur !== "1" })],
+};
+
 export async function handleAction({ fn, el, ds, panel }) {
   const s = loc(panel._effLang && panel._effLang());
   const draft = lazyDraft(panel, "device");
+  const clearRtc = (eid) => {
+    if (eid) stopHaWebRtc(`dlg:${eid}`); else stopAllHaWebRtc("dlg:");
+    draft.rtc_eid = ""; draft.rtc_state = ""; draft.rtc_err = "";
+  };
+  const actSpec = _ACT_SVC[fn];
+  if (actSpec) return panel._hass.callService(actSpec[0], actSpec[1], { entity_id: ds.eid, ...actSpec[2](ds) });
   switch (fn) {
     case "tab": {
-      stopAllHaWebRtc("dlg:");
-      draft.rtc_eid = "";
-      panel._s.devTab = ds.tab || "control";
-      const b = panel._dlg?.querySelector?.(".dlg-body");
-      if (b) b.scrollTop = 0;
+      stopAllHaWebRtc("dlg:"); draft.rtc_eid = ""; panel._s.devTab = ds.tab || "control";
+      const b = panel._dlg?.querySelector?.(".dlg-body"); if (b) b.scrollTop = 0;
       return panel._render(1);
     }
     case "open_did":
       if (ds.did) {
-        stopAllHaWebRtc("dlg:");
-        panel._s.lazyDraft.device = {};
-        panel._s.devDid = ds.did;
-        panel._s.devTab = "";
-        const b = panel._dlg?.querySelector?.(".dlg-body");
-        if (b) b.scrollTop = 0;
-        const ts = panel._dlg?.querySelector?.(".dev-tabs");
-        if (ts) ts.scrollLeft = 0;
+        stopAllHaWebRtc("dlg:"); panel._s.lazyDraft.device = {}; panel._s.devDid = ds.did; panel._s.devTab = "";
+        const b = panel._dlg?.querySelector?.(".dlg-body"); if (b) b.scrollTop = 0;
+        const ts = panel._dlg?.querySelector?.(".dev-tabs"); if (ts) ts.scrollLeft = 0;
         return panel._render(1);
       }
       return;
@@ -2276,43 +2174,23 @@ export async function handleAction({ fn, el, ds, panel }) {
       if (!camEid) return;
       stopAllHaWebRtc("dlg:");
       const openDid = panel._s?.devDid;
-      draft._did = openDid;
-      draft.rtc_eid = camEid;
-      draft.rtc_state = "connecting";
-      draft.rtc_err = "";
+      draft._did = openDid; draft.rtc_eid = camEid; draft.rtc_state = "connecting"; draft.rtc_err = "";
       panel._render(1);
-      startHaWebRtc(
-        panel,
-        camEid,
-        () => {
-          const v = panel._dlg?.querySelector?.("#uh-dlg-rtc-video");
-          return v && v.dataset?.rtcEid === camEid ? v : null;
-        },
-        (stName, errMsg) => {
-          const curDraft = lazyDraft(panel, "device");
-          if (panel._s?.devDid !== openDid || curDraft !== draft || curDraft.rtc_eid !== camEid) return;
-          draft.rtc_state = stName;
-          draft.rtc_err = errMsg || "";
-          const curVid = panel._dlg?.querySelector?.("#uh-dlg-rtc-video");
-          if (!curVid || curVid.dataset?.rtcEid !== camEid) return;
-          const badge = curVid.closest?.(".mi-cam-wrap")?.querySelector?.(".mi-cam-badge");
-          if (badge) {
-            badge.textContent = stName === "live" ? s.cam_webrtc_live : (stName === "error" ? (errMsg || "Error") : s.cam_webrtc_connecting);
-          }
-        },
-        `dlg:${camEid}`,
-        { muted: draft.rtc_muted !== false },
-      );
+      startHaWebRtc(panel, camEid, () => {
+        const v = panel._dlg?.querySelector?.("#uh-dlg-rtc-video");
+        return v && v.dataset?.rtcEid === camEid ? v : null;
+      }, (stName, errMsg) => {
+        const curDraft = lazyDraft(panel, "device");
+        if (panel._s?.devDid !== openDid || curDraft !== draft || curDraft.rtc_eid !== camEid) return;
+        draft.rtc_state = stName; draft.rtc_err = errMsg || "";
+        const curVid = panel._dlg?.querySelector?.("#uh-dlg-rtc-video");
+        if (!curVid || curVid.dataset?.rtcEid !== camEid) return;
+        const badge = curVid.closest?.(".mi-cam-wrap")?.querySelector?.(".mi-cam-badge");
+        if (badge) badge.textContent = stName === "live" ? s.cam_webrtc_live : (stName === "error" ? (errMsg || "Error") : s.cam_webrtc_connecting);
+      }, `dlg:${camEid}`, { muted: draft.rtc_muted !== false });
       return;
     }
-    case "rtc_stop": {
-      const camEid = ds.eid || "";
-      stopHaWebRtc(`dlg:${camEid}`);
-      draft.rtc_eid = "";
-      draft.rtc_state = "";
-      draft.rtc_err = "";
-      return panel._render(1);
-    }
+    case "rtc_stop": clearRtc(ds.eid || ""); return panel._render(1);
     case "rtc_mute": {
       const camEid = ds.eid || draft.rtc_eid || "";
       draft.rtc_muted = !(draft.rtc_muted !== false);
@@ -2325,72 +2203,21 @@ export async function handleAction({ fn, el, ds, panel }) {
       return panel._render(1);
     }
     case "more_info":
-      if (draft.rtc_eid && String(ds.eid || "").startsWith("camera.")) {
-        stopAllHaWebRtc("dlg:");
-        draft.rtc_eid = "";
-        draft.rtc_state = "";
-        draft.rtc_err = "";
-        panel._render(1);
-      }
+      if (draft.rtc_eid && String(ds.eid || "").startsWith("camera.")) { clearRtc(); panel._render(1); }
       return openMoreInfo(panel, ds.eid);
     case "go_customizes":
       closeDlg(panel);
-      if (ds.model) {
-        panel._s.lazyDraft.customizes = { ...(panel._s.lazyDraft.customizes || {}), model: ds.model, scope: "home" };
-      }
+      if (ds.model) panel._s.lazyDraft.customizes = { ...(panel._s.lazyDraft.customizes || {}), model: ds.model, scope: "home" };
       return panel._go("customizes");
-    case "go_keys":
-      closeDlg(panel);
-      return panel._go("keys");
-    case "copy_txt":
-      return copyText(ds.txt || "", panel, s.copied);
+    case "go_keys": closeDlg(panel); return panel._go("keys");
+    case "copy_txt": return copyText(ds.txt || "", panel, s.copied);
     case "light_scene": {
       if (ds.fx) return panel._hass.callService("light", "turn_on", { entity_id: ds.eid, effect: ds.fx });
       const args = { entity_id: ds.eid, brightness_pct: Number(ds.br) };
       if (ds.k) args.color_temp_kelvin = Number(ds.k);
       return panel._hass.callService("light", "turn_on", args);
     }
-    case "light_kt":
-      return panel._hass.callService("light", "turn_on", { entity_id: ds.eid, color_temp_kelvin: Number(ds.k) });
-    case "light_fx":
-      return panel._hass.callService("light", "turn_on", { entity_id: ds.eid, effect: ds.val });
-    case "light_rgb_preset":
-      return panel._hass.callService("light", "turn_on", { entity_id: ds.eid, rgb_color: String(ds.rgb || "").split(",").map(Number) });
-    case "clim_step":
-      return panel._hass.callService("climate", "set_temperature", { entity_id: ds.eid, temperature: Number(ds.val) });
-    case "clim_mode":
-      return panel._hass.callService("climate", "set_hvac_mode", { entity_id: ds.eid, hvac_mode: ds.mode });
-    case "clim_fan":
-      return panel._hass.callService("climate", "set_fan_mode", { entity_id: ds.eid, fan_mode: ds.val });
-    case "clim_swing":
-      return panel._hass.callService("climate", "set_swing_mode", { entity_id: ds.eid, swing_mode: ds.val });
-    case "clim_hswing":
-      return panel._hass.callService("climate", "set_swing_horizontal_mode", { entity_id: ds.eid, swing_horizontal_mode: ds.val });
-    case "clim_preset":
-      return panel._hass.callService("climate", "set_preset_mode", { entity_id: ds.eid, preset_mode: ds.val });
-    case "wh_step":
-      return panel._hass.callService("water_heater", "set_temperature", { entity_id: ds.eid, temperature: Number(ds.val) });
-    case "wh_mode":
-      return panel._hass.callService("water_heater", "set_operation_mode", { entity_id: ds.eid, operation_mode: ds.mode });
-    case "cover_pos_preset":
-      return panel._hass.callService("cover", "set_cover_position", { entity_id: ds.eid, position: Number(ds.pos) });
-    case "fan_osc":
-      return panel._hass.callService("fan", "oscillate", { entity_id: ds.eid, oscillating: ds.cur !== "1" });
-    case "fan_dir":
-      return panel._hass.callService("fan", "set_direction", { entity_id: ds.eid, direction: ds.dir });
-    case "fan_preset":
-      return panel._hass.callService("fan", "set_preset_mode", { entity_id: ds.eid, preset_mode: ds.val });
-    case "hum_preset":
-      return panel._hass.callService("humidifier", "set_humidity", { entity_id: ds.eid, humidity: Number(ds.val) });
-    case "hum_mode":
-      return panel._hass.callService("humidifier", "set_mode", { entity_id: ds.eid, mode: ds.val });
-    case "vac_speed":
-      return panel._hass.callService("vacuum", "set_fan_speed", { entity_id: ds.eid, fan_speed: ds.val });
-    case "mp_mute":
-      return panel._hass.callService("media_player", "volume_mute", { entity_id: ds.eid, is_volume_muted: ds.cur !== "1" });
-    case "cam_refresh":
-      draft.cam_ts = Date.now();
-      return panel._render();
+    case "cam_refresh": draft.cam_ts = Date.now(); return panel._render();
     case "alarm_set": {
       const args = { entity_id: ds.eid };
       if (draft.alarm_code) args.code = String(draft.alarm_code);
@@ -2400,8 +2227,7 @@ export async function handleAction({ fn, el, ds, panel }) {
       const eids = String(ds.eids || "").split(",").filter(Boolean);
       return eids.length ? panel._hass.callService("switch", ds.svc, { entity_id: eids }) : undefined;
     }
-    case "text_set":
-      return panel._hass.callService("text", "set_value", { entity_id: ds.eid, value: String(draft[`txt_${ds.key}`] ?? "") });
+    case "text_set": return panel._hass.callService("text", "set_value", { entity_id: ds.eid, value: String(draft[`txt_${ds.key}`] ?? "") });
     case "enable_ent":
       if (!ds.eid) return;
       await panel._ws("config/entity_registry/update", { entity_id: ds.eid, disabled_by: null });
@@ -2430,8 +2256,8 @@ export async function handleAction({ fn, el, ds, panel }) {
       if (dev) {
         if (newName) dev.name = newName;
         dev.room = newRoom || null;
-        if (panel._leafC) panel._leafC.delete(dev);
-        if (panel._invalidateDevs) panel._invalidateDevs();
+        panel._leafC?.delete(dev);
+        panel._invalidateDevs?.();
         const rooms = new Set();
         for (const x of panel._devs || []) if (x.room) rooms.add(x.room);
         panel._s.rooms = [...rooms].sort();
@@ -2452,95 +2278,75 @@ export async function handleAction({ fn, el, ds, panel }) {
     case "spk_send":
       await panel._hass.callService("unihome", "intelligent_speaker", { did: ds.did, text: String(draft.spk_text || "").trim(), mode: draft.spk_mode || "play", silent: !!draft.spk_silent });
       return panel._toast(s.speaker_ok);
-    case "raw_get": {
-      const r = await panel._hass.callService("unihome", "get_property", { did: ds.did, siid: Number(draft.raw_siid ?? 2), piid: Number(draft.raw_piid ?? 1) }, undefined, true, true);
-      draft.raw_out = JSON.stringify(r?.response ?? r ?? {}, null, 2);
+    case "raw_get": case "raw_set": case "raw_act": {
+      const siid = Number(draft.raw_siid ?? 2), num2 = Number(draft.raw_piid ?? 1);
+      const p = fn === "raw_get" ? null : parseJsonOrPrim(draft.raw_val);
+      const [svc, payload, toastMsg] = fn === "raw_get"
+        ? ["get_property", { did: ds.did, siid, piid: num2 }, ""]
+        : fn === "raw_set"
+          ? ["set_property", { did: ds.did, siid, piid: num2, value: p }, s.saved]
+          : ["call_action", { did: ds.did, siid, aiid: num2, params: Array.isArray(p) ? p : (draft.raw_val ? [p] : []) }, s.sent];
+      const r = await panel._hass.callService("unihome", svc, payload, undefined, true, true);
+      draft.raw_out = JSON.stringify(r?.response ?? r ?? (fn === "raw_get" ? {} : { ok: true }), null, 2);
+      if (toastMsg) panel._toast(toastMsg);
       return panel._render();
     }
-    case "raw_set": {
-      const value = parseJsonOrPrim(draft.raw_val);
-      const r = await panel._hass.callService("unihome", "set_property", { did: ds.did, siid: Number(draft.raw_siid ?? 2), piid: Number(draft.raw_piid ?? 1), value }, undefined, true, true);
-      draft.raw_out = JSON.stringify(r?.response ?? r ?? { ok: true }, null, 2);
-      panel._toast(s.saved);
-      return panel._render();
-    }
-    case "raw_act": {
-      const p = parseJsonOrPrim(draft.raw_val);
-      const params = Array.isArray(p) ? p : (draft.raw_val ? [p] : []);
-      const r = await panel._hass.callService("unihome", "call_action", { did: ds.did, siid: Number(draft.raw_siid ?? 2), aiid: Number(draft.raw_piid ?? 1), params }, undefined, true, true);
-      draft.raw_out = JSON.stringify(r?.response ?? r ?? { ok: true }, null, 2);
-      panel._toast(s.sent);
-      return panel._render();
-    }
-    case "prefs_lg": {
-      const val = Math.max(0, Math.min(2, Number(ds.val) || 0));
-      panel._setDevPrefs?.({ lg: val });
+    case "prefs_lg":
+      panel._setDevPrefs?.({ lg: Math.max(0, Math.min(2, Number(ds.val) || 0)) });
       panel._toast(s.saved);
       return panel._render(1);
-    }
     case "prefs_room_move": {
-      const room = ds.room || "";
-      const dir = ds.dir || "up";
-      const list = _orderedPrefsRooms(panel);
-      const idx = list.indexOf(room);
+      const room = ds.room || "", dir = ds.dir || "up", list = _orderedPrefsRooms(panel), idx = list.indexOf(room);
       if (idx < 0) return;
-      if (dir === "top" && idx > 0) {
-        list.splice(idx, 1);
-        list.unshift(room);
-      } else if (dir === "up" && idx > 0) {
-        [list[idx - 1], list[idx]] = [list[idx], list[idx - 1]];
-      } else if (dir === "down" && idx < list.length - 1) {
-        [list[idx], list[idx + 1]] = [list[idx + 1], list[idx]];
-      } else return;
+      if (dir === "top" && idx > 0) { list.splice(idx, 1); list.unshift(room); }
+      else if (dir === "up" && idx > 0) [list[idx - 1], list[idx]] = [list[idx], list[idx - 1]];
+      else if (dir === "down" && idx < list.length - 1) [list[idx], list[idx + 1]] = [list[idx + 1], list[idx]];
+      else return;
       panel._setDevPrefs?.({ ro: list });
       return panel._render(1);
     }
-    case "prefs_room_reset":
-      panel._setDevPrefs?.({ ro: [] });
-      panel._toast(s.saved);
-      return panel._render(1);
+    case "prefs_room_reset": panel._setDevPrefs?.({ ro: [] }); panel._toast(s.saved); return panel._render(1);
     case "prefs_reset_all":
       panel._setDevPrefs?.({ dh: "", lg: 0, hs: 0, ro: [] });
-      panel._s.home = "";
-      panel._s.room = "";
+      panel._s.home = ""; panel._s.room = "";
       panel._toast(s.saved);
       return panel._render(1);
   }
 }
 
+const _CHG_SVC = {
+  light_kt: ["light", "turn_on", (el) => ({ color_temp_kelvin: Number(el.value) })],
+  light_rgb: ["light", "turn_on", (el) => ({ rgb_color: hexToRgb(el.value) })],
+  light_fx: ["light", "turn_on", (el) => ({ effect: el.value })],
+  clim_temp: ["climate", "set_temperature", (el) => ({ temperature: Number(el.value) })],
+  clim_hum: ["climate", "set_humidity", (el) => ({ humidity: Number(el.value) })],
+  clim_mode_sel: ["climate", "set_hvac_mode", (el) => ({ hvac_mode: el.value })],
+  wh_temp: ["water_heater", "set_temperature", (el) => ({ temperature: Number(el.value) })],
+  wh_mode_sel: ["water_heater", "set_operation_mode", (el) => ({ operation_mode: el.value })],
+  cover_pos: ["cover", "set_cover_position", (el) => ({ position: Number(el.value) })],
+  cover_tilt: ["cover", "set_cover_tilt_position", (el) => ({ tilt_position: Number(el.value) })],
+  fan_pct: ["fan", "set_percentage", (el) => ({ percentage: Number(el.value) })],
+  fan_preset: ["fan", "set_preset_mode", (el) => ({ preset_mode: el.value })],
+  hum_pct: ["humidifier", "set_humidity", (el) => ({ humidity: Number(el.value) })],
+  hum_mode: ["humidifier", "set_mode", (el) => ({ mode: el.value })],
+  vac_speed: ["vacuum", "set_fan_speed", (el) => ({ fan_speed: el.value })],
+  mp_vol: ["media_player", "volume_set", (el) => ({ volume_level: Number(el.value) / 100 })],
+  sel_opt: ["select", "select_option", (el) => ({ option: el.value })],
+  num_val: ["number", "set_value", (el) => ({ value: Number(el.value) })],
+};
+
 export async function handleChange({ el, ds, panel }) {
   const s = loc(panel._effLang && panel._effLang());
+  const chgSpec = _CHG_SVC[ds.mode];
+  if (chgSpec) return panel._hass.callService(chgSpec[0], chgSpec[1], { entity_id: ds.eid, ...chgSpec[2](el) });
   switch (ds.mode) {
     case "light_br": return Number(el.value) === 0 ? panel._hass.callService("light", "turn_off", { entity_id: ds.eid }) : panel._hass.callService("light", "turn_on", { entity_id: ds.eid, brightness_pct: Number(el.value) });
-    case "light_kt": return panel._hass.callService("light", "turn_on", { entity_id: ds.eid, color_temp_kelvin: Number(el.value) });
-    case "light_rgb": return panel._hass.callService("light", "turn_on", { entity_id: ds.eid, rgb_color: hexToRgb(el.value) });
-    case "light_fx": return panel._hass.callService("light", "turn_on", { entity_id: ds.eid, effect: el.value });
-    case "clim_temp": return panel._hass.callService("climate", "set_temperature", { entity_id: ds.eid, temperature: Number(el.value) });
-    case "clim_hum": return panel._hass.callService("climate", "set_humidity", { entity_id: ds.eid, humidity: Number(el.value) });
-    case "clim_mode_sel": return panel._hass.callService("climate", "set_hvac_mode", { entity_id: ds.eid, hvac_mode: el.value });
-    case "wh_temp": return panel._hass.callService("water_heater", "set_temperature", { entity_id: ds.eid, temperature: Number(el.value) });
-    case "wh_mode_sel": return panel._hass.callService("water_heater", "set_operation_mode", { entity_id: ds.eid, operation_mode: el.value });
     case "time_val": {
       const v = String(el.value || "").trim();
-      if (!v) return;
-      return panel._hass.callService("time", "set_value", { entity_id: ds.eid, time: v.length === 5 ? `${v}:00` : v });
+      return v ? panel._hass.callService("time", "set_value", { entity_id: ds.eid, time: v.length === 5 ? `${v}:00` : v }) : undefined;
     }
-    case "cover_pos": return panel._hass.callService("cover", "set_cover_position", { entity_id: ds.eid, position: Number(el.value) });
-    case "cover_tilt": return panel._hass.callService("cover", "set_cover_tilt_position", { entity_id: ds.eid, tilt_position: Number(el.value) });
-    case "fan_pct": return panel._hass.callService("fan", "set_percentage", { entity_id: ds.eid, percentage: Number(el.value) });
-    case "fan_preset": return panel._hass.callService("fan", "set_preset_mode", { entity_id: ds.eid, preset_mode: el.value });
-    case "hum_pct": return panel._hass.callService("humidifier", "set_humidity", { entity_id: ds.eid, humidity: Number(el.value) });
-    case "hum_mode": return panel._hass.callService("humidifier", "set_mode", { entity_id: ds.eid, mode: el.value });
-    case "vac_speed": return panel._hass.callService("vacuum", "set_fan_speed", { entity_id: ds.eid, fan_speed: el.value });
-    case "mp_vol": return panel._hass.callService("media_player", "volume_set", { entity_id: ds.eid, volume_level: Number(el.value) / 100 });
-    case "sel_opt": return panel._hass.callService("select", "select_option", { entity_id: ds.eid, option: el.value });
-    case "num_val": return panel._hass.callService("number", "set_value", { entity_id: ds.eid, value: Number(el.value) });
     case "lock_cam": {
-      await panel._ws("unihome/ecosystem_action", {
-        protocol: "video",
-        action: "pair_lock",
-        config: { lock_did: ds.did, camera_entity_id: el.value || "" },
-      });
+      await panel._ws("unihome/ecosystem_action", { protocol: "video", action: "pair_lock", config: { lock_did: ds.did, camera_entity_id: el.value || "" } });
       const dev = (panel._s.devices || []).find((x) => x.did === ds.did);
       if (dev) dev.lock_camera_eid = el.value || "";
       panel._toast(s.saved);
@@ -2554,8 +2360,7 @@ export async function handleChange({ el, ds, panel }) {
     }
     case "prefs_home":
       panel._setDevPrefs?.({ dh: el.value || "" });
-      panel._s.home = el.value || "";
-      panel._s.room = "";
+      panel._s.home = el.value || ""; panel._s.room = "";
       panel._toast(s.saved);
       return panel._render(1);
     case "prefs_hs":

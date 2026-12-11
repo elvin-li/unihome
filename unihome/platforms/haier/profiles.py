@@ -52,11 +52,6 @@ _CATEGORY_MIOT: dict[str, tuple[str, str, str, str]] = {
 }
 
 
-_SLUG_RE = re.compile(r"[^a-z0-9]+")
-_CAMEL_SPLIT_RE = re.compile(r"([a-z0-9])([A-Z])")
-_NON_ALNUM_US_RE = re.compile(r"[^a-zA-Z0-9]+")
-
-
 @dataclass(frozen=True, slots=True)
 class HaierProfile:
     """Attribute and action map for a Haier LAN + cloud appliance model."""
@@ -359,7 +354,9 @@ _MODEL_WASHER_RE = re.compile(
     r"(?:^|[\s_-])(?:xqg|xqb|eg\d|eb\d|hd\d|hb\d|hbd|g100|b100|c1\s*hd|c1\s*hb|c8\b|c9\b|mate)"
 )
 _MODEL_DRYER_RE = re.compile(r"(?:^|[\s_-])(?:hgs|hg\d|fhg|hbns|fhbns|ehgs|c1\s*hg)")
-_MODEL_DISHWASHER_RE = re.compile(r"(?:^|[\s_-])(?:wqp|eybw|ewqp|c1\s*wqp)")
+_MODEL_DISHWASHER_RE = re.compile(
+    r"(?:^|[\s_-])(?:wqp|eybw|ewqp|cyzw|czw|eyzw|ezw|yzw|c1\s*(?:wqp|cyzw|zw))"
+)
 _MODEL_FRIDGE_RE = re.compile(r"(?:^|[\s_-])(?:bcd|bc-|bd-|lc-|jc-|ws\d|c1\s*bcd)")
 _MODEL_CLIMATE_RE = re.compile(r"(?:^|[\s_-])(?:kfr|rfc|pkf)")
 _MODEL_HOOD_RE = re.compile(r"(?:^|[\s_-])(?:cxw|c1\s*cxw)")
@@ -368,7 +365,7 @@ _MODEL_WATER_HEATER_RE = re.compile(r"(?:^|[\s_-])(?:lhpa|ec\d|es\d|jsq|fjsq|kf\
 _DEFAULT_TITLES: dict[str, str] = {
     "washer": "海尔/卡萨帝洗衣机",
     "dryer": "海尔/卡萨帝干衣机",
-    "dishwasher": "海尔洗碗机",
+    "dishwasher": "海尔/卡萨帝洗碗机",
     "fridge": "海尔/卡萨帝冰箱",
     "climate": "海尔空调",
     "range_hood": "海尔油烟机",
@@ -381,14 +378,14 @@ def infer_haier_category_from_model(model: str, title: str = "") -> str | None:
     """Infer an appliance category from a Haier/Casarte model code or title."""
     ml = (model or "").strip().lower()
     tl = (title or "").strip().lower()
+    if _MODEL_DISHWASHER_RE.search(ml) or "dish" in ml or "洗碗" in tl:
+        return "dishwasher"
     if _MODEL_DRYER_RE.search(ml) or "dryer" in ml or "干衣" in tl or "烘干" in tl:
         if _MODEL_WASHER_RE.search(ml) or "洗烘" in tl or "洗衣" in tl:
             return "washer"
         return "dryer"
     if _MODEL_WASHER_RE.search(ml) or "wash" in ml or "洗衣" in tl:
         return "washer"
-    if _MODEL_DISHWASHER_RE.search(ml) or "dish" in ml or "洗碗" in tl:
-        return "dishwasher"
     if _MODEL_FRIDGE_RE.search(ml) or "fridge" in ml or "冰箱" in tl or "冷柜" in tl or "酒柜" in tl:
         return "fridge"
     if _MODEL_CLIMATE_RE.search(ml) or "空调" in tl:
@@ -483,11 +480,13 @@ def fallback_profile_for_model(model: str, title: str = "") -> HaierProfile:
         attrs = (HaierAttrSpec("power", "电源开关", "switch", writable=True, cloud_key="onOffStatus"),)
         eff_cat = cat or "washer"
     resolved_title = title or _DEFAULT_TITLES.get(eff_cat, m or "海尔智能家电")
+    if eff_cat == "dishwasher" and "洗衣机" in resolved_title:
+        resolved_title = resolved_title.replace("洗衣机", "洗碗机")
     return HaierProfile(model=m, title=resolved_title, category=eff_cat, attrs=attrs)
 
 _SKIP_CLOUD_ATTRS = frozenset({"getAllProperty", "getAllAlarm"})
 _PROGRAM_SELECT_CLOUD_KEYS = frozenset(
-    {"washProg", "partitionWashStatus", "runningMode", "dryCycle"}
+    {"washProg", "dishWashProg", "partitionWashStatus", "runningMode", "dryCycle"}
 )
 
 
@@ -583,29 +582,26 @@ def _camel_to_snake(name: str) -> str:
     return _NON_ALNUM_US_RE.sub("_", s1).strip("_").lower()
 
 
-def _detect_category(names: set[str], model: str, title: str) -> str:
-    ml = (model or "").lower()
-    tl = (title or "").lower()
-    if "openDegree" in names or "motorControl" in names or "curtainState" in names:
-        return "cover"
-    if {"washProg", "partitionWashStatus", "spinSpeed", "washTemp"} & names:
-        return "washer"
-    if "dryCycle" in names or "dryLevel" in names or (
-        "dryMode" in names and "targetTemperature" not in names and "operationMode" not in names
-    ):
-        return "dryer"
-    if "dishWashProg" in names or (
-        "runningMode" in names
-        and ("dish" in ml or "洗碗" in tl or "rinseAidStatus" in names or "saltLackStatus" in names)
-    ):
-        return "dishwasher"
-    if "runningMode" in names and "targetTemperature" not in names and "operationMode" not in names:
-        if "dry" in ml or "干衣" in tl or "烘" in tl:
-            return "dryer"
-        if "dish" in ml or "洗碗" in tl:
-            return "dishwasher"
-        return "washer"
-    if {
+_COVER_ATTRS = frozenset({"openDegree", "motorControl", "curtainState"})
+_DISHWASHER_ATTRS = frozenset(
+    {
+        "dishWashProg",
+        "rinseAidStatus",
+        "rinseAidLackStatus",
+        "saltLackStatus",
+        "saltStatus",
+        "waterHardness",
+        "softWaterLevel",
+        "autoOpenDoor",
+        "autoDoorOpenStatus",
+        "upperBasketWash",
+        "lowerBasketWash",
+        "partitionWashZone",
+    }
+)
+_WASHER_ATTRS = frozenset({"washProg", "partitionWashStatus", "spinSpeed", "washTemp"})
+_FRIDGE_ATTRS = frozenset(
+    {
         "refrigeratorTemperature",
         "freezerTemperature",
         "freshRoomTemperature",
@@ -613,10 +609,61 @@ def _detect_category(names: set[str], model: str, title: str) -> str:
         "quickCoolMode",
         "quickFreezeMode",
         "refrigeratorMode",
-    } & names:
+    }
+)
+_AC_WIND_ATTRS = frozenset({"windSpeed", "windSpeedL", "windSpeedR"})
+_PURIFIER_ATTRS = frozenset({"pm25", "indoorPM25", "filterLife", "purifyMode"})
+_FAN_WIND_ATTRS = frozenset({"windSpeed", "fanSpeed"})
+
+_AC_MODE_LABELS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("auto", ("自动", "智能", "auto")),
+    ("cool", ("制冷", "冷风", "cool")),
+    ("dry", ("除湿", "抽湿", "干燥", "dry", "dehumid")),
+    ("heat", ("制热", "暖", "heat", "warm")),
+    ("fan_only", ("送风", "通风", "吹风", "fan", "wind", "ventilat")),
+    ("off", ("关闭", "关机", "off")),
+)
+
+_GAS_DESC_TOKS = ("燃气", "用气", "气量")
+_GAS_M3_UNITS = frozenset({"m³", "m3", "立方", "方"})
+_ENERGY_DESC_TOKS = ("用电", "耗电", "电能", "电度数", "节电", "能耗")
+_ENERGY_KEY_TOKS = ("energy", "powerconsumption", "electricquantity", "electricity")
+_VOLUME_DESC_TOKS = ("水量", "容积", "水箱容量", "升")
+_VOLUME_KEY_TOKS = ("waterl", "watervolume", "tankcapacity", "hotwater", "usewater")
+_MIN_DESC_TOKS = ("分钟", "剩余时间", "时长", "定时", "时间")
+_MIN_KEY_TOKS = ("remaintime", "lefttime", "duration")
+_SEC_UNITS = frozenset({"s", "sec", "seconds"})
+_MIN_UNITS = frozenset({"min", "mins", "minute", "minutes"})
+_HR_UNITS = frozenset({"h", "hr", "hour", "hours"})
+_PASSTHROUGH_UNITS = frozenset({"W", "kWh", "L", "m³", "min", "s", "h"})
+
+
+def _detect_category(names: set[str], model: str, title: str) -> str:
+    ml = (model or "").lower()
+    tl = (title or "").lower()
+    if not _COVER_ATTRS.isdisjoint(names):
+        return "cover"
+    if (
+        not _DISHWASHER_ATTRS.isdisjoint(names)
+        or _MODEL_DISHWASHER_RE.search(ml)
+        or "dish" in ml
+        or "洗碗" in tl
+    ):
+        return "dishwasher"
+    if not _WASHER_ATTRS.isdisjoint(names):
+        return "washer"
+    if "dryCycle" in names or "dryLevel" in names or (
+        "dryMode" in names and "targetTemperature" not in names and "operationMode" not in names
+    ):
+        return "dryer"
+    if "runningMode" in names and "targetTemperature" not in names and "operationMode" not in names:
+        if "dry" in ml or "干衣" in tl or "烘" in tl:
+            return "dryer"
+        return "washer"
+    if not _FRIDGE_ATTRS.isdisjoint(names):
         return "fridge"
     if "operationMode" in names and (
-        {"windSpeed", "windSpeedL", "windSpeedR"} & names
+        not _AC_WIND_ATTRS.isdisjoint(names)
         or ("targetTemperature" in names and "indoorTemperature" in names)
     ):
         return "climate"
@@ -624,14 +671,14 @@ def _detect_category(names: set[str], model: str, title: str) -> str:
         "humidity" in names and "targetTemperature" not in names and "operationMode" not in names
     ) or "dehumidMode" in names:
         return "humidifier"
-    if {"pm25", "indoorPM25", "filterLife", "purifyMode"} & names and "targetTemperature" not in names:
+    if not _PURIFIER_ATTRS.isdisjoint(names) and "targetTemperature" not in names:
         return "air_purifier"
     if "smokeWindSpeed" in names or "hoodLight" in names or (
         "windSpeed" in names and "lightStatus" in names and "operationMode" not in names
     ) or "油烟机" in tl or "hood" in ml:
         return "range_hood"
     if (
-        {"windSpeed", "fanSpeed"} & names
+        not _FAN_WIND_ATTRS.isdisjoint(names)
         and "targetTemperature" not in names
         and "operationMode" not in names
         and "openDegree" not in names
@@ -646,18 +693,9 @@ def _detect_category(names: set[str], model: str, title: str) -> str:
 
 def _normalize_ac_mode_label(code: str, desc: str) -> str:
     d = (desc or "").strip().lower()
-    if any(w in d for w in ("自动", "智能", "auto")):
-        return "auto"
-    if any(w in d for w in ("制冷", "冷风", "cool")):
-        return "cool"
-    if any(w in d for w in ("除湿", "抽湿", "干燥", "dry", "dehumid")):
-        return "dry"
-    if any(w in d for w in ("制热", "暖", "heat", "warm")):
-        return "heat"
-    if any(w in d for w in ("送风", "通风", "吹风", "fan", "wind", "ventilat")):
-        return "fan_only"
-    if any(w in d for w in ("关闭", "关机", "off")):
-        return "off"
+    for canonical, words in _AC_MODE_LABELS:
+        if any(w in d for w in words):
+            return canonical
     return (desc or code).strip()
 
 
@@ -668,6 +706,7 @@ def _infer_unit_and_class(
 ) -> tuple[str | None, str | None]:
     low = ckey.lower()
     raw_unit = str(step_m.get("unit") or "").strip()
+    raw_unit_low = raw_unit.lower()
     if "温度" in desc or (("temp" in low) and "unit" not in low and "mode" not in low):
         return "°C", "temperature"
     if "湿度" in desc or "humidity" in low:
@@ -676,18 +715,15 @@ def _infer_unit_and_class(
         return "%", None
     if "电池" in desc or "battery" in low:
         return "%", "battery"
-    if "转速" in desc or "spinspeed" in low or raw_unit.lower() == "rpm":
+    if "转速" in desc or "spinspeed" in low or raw_unit_low == "rpm":
         return "rpm", None
-    if "燃气" in desc or "用气" in desc or "气量" in desc or "gas" in low:
-        if raw_unit in ("m³", "m3", "立方", "方") or ("m³" in desc or "立方" in desc):
+    if "gas" in low or any(w in desc for w in _GAS_DESC_TOKS):
+        if raw_unit in _GAS_M3_UNITS or "m³" in desc or "立方" in desc:
             return "m³", "gas"
         if ckey.endswith("L") or "升" in desc or raw_unit == "L":
             return "L", "gas"
         return "m³", "gas"
-    if (
-        any(w in desc for w in ("用电", "耗电", "电能", "电度数", "节电", "能耗"))
-        or any(w in low for w in ("energy", "powerconsumption", "electricquantity", "electricity"))
-    ):
+    if any(w in desc for w in _ENERGY_DESC_TOKS) or any(w in low for w in _ENERGY_KEY_TOKS):
         return "kWh", "energy"
     if "功率" in desc or (
         "power" in low
@@ -697,32 +733,29 @@ def _infer_unit_and_class(
         and "status" not in low
     ):
         return "W", "power"
-    if (
-        any(w in desc for w in ("水量", "容积", "水箱容量", "升"))
-        or any(w in low for w in ("waterl", "watervolume", "tankcapacity", "hotwater", "usewater"))
-    ):
+    if any(w in desc for w in _VOLUME_DESC_TOKS) or any(w in low for w in _VOLUME_KEY_TOKS):
         return "L", "volume"
     if (
         ckey.endswith(("SS", "Sec"))
         or "秒" in desc
         or "second" in low
-        or raw_unit.lower() in ("s", "sec", "seconds")
+        or raw_unit_low in _SEC_UNITS
     ):
         return "s", "duration"
     if (
         ckey.endswith(("MM", "Min"))
-        or any(w in desc for w in ("分钟", "剩余时间", "时长", "定时", "时间"))
-        or any(w in low for w in ("remaintime", "lefttime", "duration"))
-        or raw_unit.lower() in ("min", "mins", "minute", "minutes")
+        or any(w in desc for w in _MIN_DESC_TOKS)
+        or any(w in low for w in _MIN_KEY_TOKS)
+        or raw_unit_low in _MIN_UNITS
     ):
         return "min", "duration"
-    if ckey.endswith("HH") or "小时" in desc or raw_unit.lower() in ("h", "hr", "hour", "hours"):
+    if ckey.endswith("HH") or "小时" in desc or raw_unit_low in _HR_UNITS:
         return "h", "duration"
     if raw_unit in ("°C", "℃"):
         return "°C", "temperature"
     if raw_unit == "%":
         return "%", None
-    if raw_unit in ("W", "kWh", "L", "m³", "min", "s", "h"):
+    if raw_unit in _PASSTHROUGH_UNITS:
         return raw_unit, None
     return None, None
 
@@ -874,9 +907,15 @@ def profile_from_digital_model(
         known_cloud.add(ckey)
         known_keys.add(key)
 
+    raw_title = str(title or (base.title if base else model))
+    if category == "dishwasher" and "洗衣机" in raw_title:
+        raw_title = raw_title.replace("洗衣机", "洗碗机")
+    if category == "dishwasher" and "海尔/卡萨帝洗碗机" not in raw_title and (model or "").strip():
+        if raw_title == (model or "").strip():
+            raw_title = _DEFAULT_TITLES.get("dishwasher", raw_title)
     return HaierProfile(
         model=model,
-        title=title or (base.title if base else model),
+        title=raw_title,
         category=category,
         attrs=tuple(attrs),
         actions=tuple(actions),

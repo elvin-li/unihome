@@ -104,20 +104,23 @@ def _is_z2m_device(dev: Any, mqtt_topic: str) -> bool:
     return False
 
 
-def _dev_mac(dev: Any) -> str:
-    esphome_macs = sorted(
-        str(ident).split(":", 1)[1].strip().upper()
-        for ns, ident in _iter_pairs(getattr(dev, "identifiers", ()))
-        if ns == "unihome" and str(ident).startswith("esphome:")
-    )
-    if esphome_macs:
-        return esphome_macs[0]
-    conn_macs = sorted(
-        str(c_val).strip().upper()
-        for c_kind, c_val in _iter_pairs(getattr(dev, "connections", ()))
-        if c_kind == "mac" and c_val
-    )
-    return conn_macs[0] if conn_macs else ""
+def _dev_mac(dev: Any, *, check_identifiers: bool = True) -> str:
+    if check_identifiers:
+        best_esp = ""
+        for ns, ident in _iter_pairs(getattr(dev, "identifiers", ())):
+            if ns == "unihome" and ident.startswith("esphome:"):
+                cand = ident.split(":", 1)[1].strip().upper()
+                if not best_esp or cand < best_esp:
+                    best_esp = cand
+        if best_esp:
+            return best_esp
+    best_conn = ""
+    for c_kind, c_val in _iter_pairs(getattr(dev, "connections", ())):
+        if c_kind == "mac" and c_val:
+            cand = c_val.upper()
+            if not best_conn or cand < best_conn:
+                best_conn = cand
+    return best_conn
 
 
 def _dev_record(
@@ -239,29 +242,21 @@ def _collect_ha_ecosystem_data(
             reg = er.async_get(hass)
             for ent in iter_entity_entries(reg):
                 has_er_index = True
-                if getattr(ent, "disabled_by", None) is not None:
-                    dom = getattr(ent, "domain", None)
-                    if dom == "camera":
-                        eid = getattr(ent, "entity_id", None)
-                        if eid:
-                            disabled_cam_eids.add(eid if isinstance(eid, str) else str(eid))
-                    elif not dom:
-                        eid = getattr(ent, "entity_id", None)
-                        if isinstance(eid, str) and eid.startswith("camera."):
-                            disabled_cam_eids.add(eid)
-                    continue
-                dev_id = getattr(ent, "device_id", None)
+                eid = getattr(ent, "entity_id", None)
                 dom = getattr(ent, "domain", None)
+                if getattr(ent, "disabled_by", None) is not None:
+                    if dom == "camera" and eid:
+                        disabled_cam_eids.add(eid if isinstance(eid, str) else str(eid))
+                    elif not dom and isinstance(eid, str) and eid.startswith("camera."):
+                        disabled_cam_eids.add(eid)
+                    continue
                 if not dom:
-                    eid = getattr(ent, "entity_id", None) or ""
                     dom = eid.partition(".")[0] if isinstance(eid, str) and "." in eid else ""
+                dev_id = getattr(ent, "device_id", None)
                 if dev_id:
                     dev_key = dev_id if isinstance(dev_id, str) else str(dev_id)
                     er_ents_by_dev.setdefault(dev_key, []).append(ent)
-                if dom != "camera":
-                    continue
-                eid = getattr(ent, "entity_id", None)
-                if not eid:
+                if dom != "camera" or not eid:
                     continue
                 if dev_id:
                     er_cams_by_dev.setdefault(dev_key, []).append(ent)
@@ -443,7 +438,7 @@ def _collect_ha_ecosystem_data(
         ents = _get_dev_ents(dev.id)
         sorted_ents = sort_ecosystem_entities(ents)
         hero = build_appliance_hero(sorted_ents)
-        dev_mac = uh_esp_mac or _dev_mac(dev)
+        dev_mac = uh_esp_mac or _dev_mac(dev, check_identifiers=False)
 
         cam_ents = [e for e in ents if e.get("domain") == "camera"] if (has_er_cam or not has_er_index) else []
         if cam_ents:

@@ -89,6 +89,17 @@ def normalize_single_light_sig_rules(dev: MeshDeviceSpec) -> bool:
     return changed
 
 
+def _running_loop() -> asyncio.AbstractEventLoop | None:
+    try:
+        return asyncio.get_running_loop()
+    except RuntimeError:
+        return None
+
+
+def _serialize_payload(payload: dict[str, Any]) -> bytes:
+    return (json.dumps(payload, indent=2, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
+
+
 def _read_json_capped(path: Path) -> dict[str, Any] | None:
     flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
     try:
@@ -274,18 +285,18 @@ class MeshStateStore:
             new_iv = int(iv_index) & 0xFFFFFFFF
             if new_iv < self.iv_index or new_iv > self.iv_index + 42:
                 return
+            changed = False
             if new_iv > self.iv_index:
                 self.iv_index = new_iv
                 self.iv_update_in_progress = iv_update
                 if not iv_update:
                     self.seq = 1
-                if persist:
-                    self._schedule_urgent_save()
-                else:
-                    self._dirty = True
+                changed = True
             elif self.iv_update_in_progress and not iv_update:
                 self.iv_update_in_progress = False
                 self.seq = 1
+                changed = True
+            if changed:
                 if persist:
                     self._schedule_urgent_save()
                 else:
@@ -378,7 +389,7 @@ class MeshStateStore:
             return
         with self._lock:
             payload = self._build_payload_locked()
-        raw = (json.dumps(payload, indent=2, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
+        raw = _serialize_payload(payload)
         with self._io_lock:
             if raw == self._last_raw and not (fsync and self._unfsynced):
                 return
@@ -399,10 +410,7 @@ class MeshStateStore:
             return
         with self._lock:
             self._dirty = True
-            try:
-                loop = asyncio.get_running_loop()
-            except RuntimeError:
-                loop = None
+            loop = _running_loop()
             if loop is None:
                 self.save(fsync=False)
                 return
@@ -418,10 +426,7 @@ class MeshStateStore:
             if self._save_handle is not None:
                 self._save_handle.cancel()
                 self._save_handle = None
-            try:
-                loop = asyncio.get_running_loop()
-            except RuntimeError:
-                loop = None
+            loop = _running_loop()
             if loop is None:
                 self.save(fsync=True)
                 return
@@ -431,9 +436,8 @@ class MeshStateStore:
         self._save_handle = None
         if not self._dirty or self.path is None:
             return
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
+        loop = _running_loop()
+        if loop is None:
             self.save(fsync=False)
             return
         self._start_bg_save(loop, fsync=False)
@@ -546,6 +550,4 @@ class MeshStateStore:
             self._persisted_iv = self.iv_index
             self._dirty = False
             self._unfsynced = False
-            self._last_raw = (
-                json.dumps(self._build_payload_locked(), indent=2, ensure_ascii=False, sort_keys=True) + "\n"
-            ).encode("utf-8")
+            self._last_raw = _serialize_payload(self._build_payload_locked())

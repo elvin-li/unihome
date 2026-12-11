@@ -241,6 +241,41 @@ def test_zhonghong_zero_copy_and_type_checking_strip() -> None:
     ast.parse(compacted)
 
 
+def test_build_release_zip_lossless_compaction() -> None:
+    from scripts.build_release_zip import minify_js
+
+    src = (
+        "from __future__ import annotations\n"
+        "ITEMS: tuple[int, ...] = (\n"
+        "    1,\n"
+        "    2,\n"
+        ")\n"
+        "def f(a: int, b: str = 'x',) -> tuple[dict[str, str], tuple[int]]:\n"
+        "    d = {'k': f'{{\"m\": {a}}}',}\n"
+        "    single = (a,)\n"
+        "    return (d, single)\n"
+        "def single_ret(x: int) -> tuple[int]:\n"
+        "    return (x,)\n"
+    )
+    compacted = strip_python(src)
+    ast.parse(compacted)
+    assert "ITEMS=(" in compacted
+    assert ",}" not in compacted
+    assert "(a,)" in compacted
+    assert "return(x,)" in compacted or "return (x,)" in compacted
+
+    js = (
+        "const base = `.a { color: red; }`;\n"
+        "const CSS = `\n  ${base}\n  .b { border: 1px solid ${clr}; }\n`;\n"
+        "const html = `\n  <div>\n    <span>hi</span>\n    <textarea>\n  keep\n  indent\n</textarea>\n  </div>\n`;\n"
+    )
+    mjs = minify_js(js)
+    assert "<textarea>\n  keep\n  indent\n</textarea>" in mjs
+    assert "<div><span>hi</span>" in mjs
+    assert "1px solid ${clr}" in mjs
+    assert ".b{border:1px solid ${clr}" in mjs or "1px solid ${clr}" in mjs
+
+
 def test_haier_uss_xiaomi_link_and_io_absorptions(tmp_path: Path) -> None:
     epp = build_epp_frame(EPP_FRAME_TYPE_CTRL, b"\x4d\x01", b"\x00\x05")
     assert read_epp_field(epp[12:-1], 1, 0, 16) == 5

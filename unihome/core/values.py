@@ -72,7 +72,7 @@ def _to_number(prop: SpecProperty, v: Any) -> float:
 
 def _from_list(prop: SpecProperty, v: Any) -> Any:
     vl = prop.value_list
-    values = [i.value for i in vl]
+    _, vals_set, _, _ = prop._get_list_cache()
     if isinstance(v, str):
         s = v.strip()
         is_num = False
@@ -90,9 +90,9 @@ def _from_list(prop: SpecProperty, v: Any) -> Any:
                 try_desc = True
             else:
                 iv = int(parsed_f)
-                try_desc = parsed_f != iv or iv not in values
+                try_desc = parsed_f != iv or iv not in vals_set
         elif is_num:
-            try_desc = v not in values
+            try_desc = v not in vals_set
         if try_desc:
             try:
                 return prop.list_value(v)
@@ -113,8 +113,12 @@ def _from_list(prop: SpecProperty, v: Any) -> Any:
             cand = iv
     else:
         cand = v if (prop.format != "string" or isinstance(v, str)) else str(v)
-    if cand not in values:
-        raise SpecValueError(f"{_where(prop)}: {v!r} not in value-list {values}")
+    try:
+        in_vals = cand in vals_set
+    except TypeError:
+        in_vals = any(i.value == cand for i in vl)
+    if not in_vals:
+        raise SpecValueError(f"{_where(prop)}: {v!r} not in value-list {[i.value for i in vl]}")
     return cand
 
 
@@ -233,6 +237,17 @@ def decode_value(prop: SpecProperty, value: Any) -> Any:
     return out
 
 
+def _parse_finite_str(raw: str) -> float | None:
+    s = raw.strip()
+    if not s or s[0] not in _NUM_HEAD_CHARS:
+        return None
+    try:
+        f = float(s)
+    except ValueError:
+        return None
+    return f if math.isfinite(f) else None
+
+
 def safe_float(v: Any, default: float | None = None) -> float | None:
     """Convert *v* to a finite float, returning *default* for bools or invalid values."""
     if v is None or isinstance(v, bool):
@@ -244,14 +259,8 @@ def safe_float(v: Any, default: float | None = None) -> float | None:
             return default
         return f if math.isfinite(f) else default
     if isinstance(v, str):
-        s = v.strip()
-        if not s or s[0] not in _NUM_HEAD_CHARS:
-            return default
-        try:
-            f = float(s)
-        except ValueError:
-            return default
-        return f if math.isfinite(f) else default
+        f = _parse_finite_str(v)
+        return default if f is None else f
     return default
 
 
@@ -304,19 +313,14 @@ def _decode(prop: SpecProperty, value: Any) -> Any:
                 return iv if value == iv else value
             return value
         if isinstance(value, str):
-            s = value.strip()
-            if s and s[0] in _NUM_HEAD_CHARS:
-                try:
-                    f = float(s)
-                except ValueError:
-                    return value
-                if math.isfinite(f):
-                    iv = int(f)
-                    return iv if f == iv else f
+            f = _parse_finite_str(value)
+            if f is not None:
+                iv = int(f)
+                return iv if f == iv else f
         return value
     if fmt == "float":
         if type(value) is float:
-            return value if math.isfinite(value) else value
+            return value
         if isinstance(value, (int, bool)):
             try:
                 f = float(value)
@@ -324,12 +328,7 @@ def _decode(prop: SpecProperty, value: Any) -> Any:
             except OverflowError:
                 return value
         if isinstance(value, str):
-            s = value.strip()
-            if s and s[0] in _NUM_HEAD_CHARS:
-                try:
-                    f = float(s)
-                except ValueError:
-                    return value
-                return f if math.isfinite(f) else value
+            f = _parse_finite_str(value)
+            return value if f is None else f
         return value
     return value

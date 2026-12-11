@@ -350,7 +350,7 @@ def derive_local_key(key: bytes, handshake_payload: bytes) -> bytes:
 def udpid_bytes(device_id: bytes) -> bytes:
     """Compute the 16-byte Midea UDPID from raw device_id bytes."""
     digest = sha256(device_id).digest()
-    return bytes(a ^ b for a, b in zip(digest[:16], digest[16:], strict=True))
+    return (int.from_bytes(digest[:16], "big") ^ int.from_bytes(digest[16:], "big")).to_bytes(16, "big")
 
 
 def udpid(device_id: int | bytes, *, endian: str = "little") -> str:

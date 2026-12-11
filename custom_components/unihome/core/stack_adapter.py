@@ -7,9 +7,14 @@ integration touches is imported here, lazily, so a missing package gives
 """
 from __future__ import annotations
 
+import asyncio
 import contextlib
+import importlib
 import logging
-from collections.abc import Callable, Mapping
+import os
+import re
+from collections.abc import Callable, Iterable, Mapping
+from pathlib import Path
 from typing import Any
 
 from .._util import maybe_await
@@ -102,7 +107,50 @@ def _apply_haier_locks_to_platforms(platforms: dict[str, Any], raw_locks: Any) -
                 break
 
 
-def to_stack_options(options: Mapping[str, Any], *, config_dir: str | None = None) -> dict[str, Any]:
+_BT_PROXY_YAML_RE = re.compile(r"(?m)^bluetooth_proxy\s*:")
+
+
+def _scan_yaml_bt_proxies(yaml_dir: str) -> list[dict[str, Any]]:
+    """Return proxy dicts for YAML nodes under *yaml_dir* that declare ``bluetooth_proxy:``."""
+    if not yaml_dir:
+        return []
+    try:
+        from unihome.platforms.esphome import scan_yaml_dir
+
+        specs = scan_yaml_dir(yaml_dir)
+    except Exception:
+        return []
+    out: list[dict[str, Any]] = []
+    for spec in specs:
+        if getattr(spec, "official_active", False):
+            continue
+        host = str(getattr(spec, "host", "") or "").strip()
+        ypath = str(getattr(spec, "yaml_path", "") or "").strip()
+        if not host or not ypath:
+            continue
+        try:
+            content = Path(ypath).read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        if not _BT_PROXY_YAML_RE.search(content):
+            continue
+        pid = str(getattr(spec, "node_id", "") or getattr(spec, "name", "") or "").strip()
+        row: dict[str, Any] = {"host": host, "port": int(getattr(spec, "port", 6053) or 6053)}
+        if pid:
+            row["proxy_id"] = pid
+            row["name"] = pid
+        if getattr(spec, "noise_psk", None):
+            row["noise_psk"] = str(spec.noise_psk)
+        out.append(row)
+    return out
+
+
+def to_stack_options(
+    options: Mapping[str, Any],
+    *,
+    config_dir: str | None = None,
+    discovered_bt_proxies: Iterable[Mapping[str, Any]] | None = None,
+) -> dict[str, Any]:
     """HA config-entry options (see const.DEFAULT_OPTIONS) -> ``build_stack`` options."""
     from unihome.stack import DEFAULT_XIAOMIHUB_HOST, DEFAULT_XIAOMIHUB_PORT
 
@@ -145,16 +193,37 @@ def to_stack_options(options: Mapping[str, Any], *, config_dir: str | None = Non
         mesh_tr = transports.get("esphome_mesh")
         mesh_opts = dict(mesh_tr.get("options") or {}) if isinstance(mesh_tr, Mapping) else {}
         if not mesh_opts.get("proxies"):
-            raw_proxies = esp_opt.get("proxies") or esp_opt.get("nodes") or ()
+            yaml_dir = str(esp_opt.get("yaml_dir") or "").strip()
+            bt_proxies: Iterable[Mapping[str, Any]]
+            if discovered_bt_proxies is not None:
+                bt_proxies = discovered_bt_proxies
+            elif yaml_dir:
+                try:
+                    asyncio.get_running_loop()
+                except RuntimeError:
+                    bt_proxies = _scan_yaml_bt_proxies(yaml_dir)
+                else:
+                    bt_proxies = ()
+            else:
+                bt_proxies = ()
+            raw_proxies: list[Mapping[str, Any]] = list(esp_opt.get("proxies") or ()) + list(bt_proxies)
+            if not raw_proxies and not yaml_dir:
+                raw_proxies = list(esp_opt.get("nodes") or ())
             proxies_out: list[dict[str, Any]] = []
+            seen_keys: set[str] = set()
             for p in raw_proxies:
                 if not isinstance(p, Mapping) or p.get("enabled") is False or bool(p.get("official_active")):
                     continue
                 host = str(p.get("host") or "").strip()
                 if not host:
                     continue
-                row_p: dict[str, Any] = {"host": host, "port": int(p.get("port") or 6053)}
+                p_port = int(p.get("port") or 6053)
                 pid = str(p.get("proxy_id") or p.get("node_id") or p.get("name") or "").strip()
+                dedupe = pid or f"{host}:{p_port}"
+                if dedupe in seen_keys:
+                    continue
+                seen_keys.add(dedupe)
+                row_p: dict[str, Any] = {"host": host, "port": p_port}
                 if pid:
                     row_p["proxy_id"] = pid
                     row_p["name"] = str(p.get("name") or pid)
@@ -162,9 +231,12 @@ def to_stack_options(options: Mapping[str, Any], *, config_dir: str | None = Non
                     row_p["noise_psk"] = str(p["noise_psk"])
                 proxies_out.append(row_p)
             if proxies_out:
-                mesh_tr = transports.setdefault("esphome_mesh", {"enabled": None})
                 mesh_opts["proxies"] = proxies_out
-                mesh_tr["options"] = mesh_opts
+        if config_dir:
+            mesh_opts.setdefault("state_path", os.path.join(str(config_dir), ".storage", "unihome_mesh_state.json"))
+        mesh_opts.setdefault("allow_shared_manager", True)
+        mesh_tr = transports.setdefault("esphome_mesh", {"enabled": None})
+        mesh_tr["options"] = mesh_opts
     xh = options.get("xiaomihub") or {}
     gateways = [dict(g) for g in options.get("gateways") or () if isinstance(g, Mapping) and g.get("host")]
     raw_pins = options.get("central_pins")
@@ -394,7 +466,7 @@ def _preload_sync_resources(options: Mapping[str, Any] | None = None) -> None:
         mb_on = isinstance(mb, Mapping) and bool(mb.get("enabled"))
         mesh_tr = tr.get("esphome_mesh") if isinstance(tr, Mapping) else None
         mesh_on = esp_on and (
-            (isinstance(esp, Mapping) and bool(esp.get("proxies")))
+            (isinstance(esp, Mapping) and bool(esp.get("proxies") or esp.get("nodes") or esp.get("yaml_dir")))
             or (isinstance(mesh_tr, Mapping) and mesh_tr.get("enabled") is True)
         )
         if miio_on:
@@ -647,8 +719,22 @@ def make_providers(*, account: Any, options: Mapping[str, Any], spec_loader: Any
 async def build(factory: Callable[..., Any], options: Mapping[str, Any], bus: Any, providers: Any,
                 parts: Any = None, *, config_dir: str | None = None) -> Any:
     kw = {"parts": parts} if parts is not None else {}
+    esp_opt = options.get("esphome")
+    bt_proxies: Iterable[Mapping[str, Any]] | None = None
+    if isinstance(esp_opt, Mapping) and bool(esp_opt.get("enabled", True)):
+        yaml_dir = str(esp_opt.get("yaml_dir") or "").strip()
+        if yaml_dir:
+            bt_proxies = await asyncio.to_thread(_scan_yaml_bt_proxies, yaml_dir)
+        await asyncio.to_thread(importlib.import_module, "unihome.transports.esphome_mesh")
     try:
-        stack = await maybe_await(factory(to_stack_options(options, config_dir=config_dir), bus, providers, **kw))
+        stack = await maybe_await(
+            factory(
+                to_stack_options(options, config_dir=config_dir, discovered_bt_proxies=bt_proxies),
+                bus,
+                providers,
+                **kw,
+            )
+        )
     except (ImportError, RuntimeError) as e:
         raise StackUnavailable(str(e)) from e
     if getattr(stack, "hub", None) is None:

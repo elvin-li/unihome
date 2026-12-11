@@ -19,6 +19,7 @@ NumberDeviceClass = getattr(ha_number, "NumberDeviceClass", None)
 class UniHomeNumber(UniHomeEntity, NumberEntity):
     __slots__ = (
         "_int",
+        "_precision",
         "_ratio",
     )
 
@@ -29,6 +30,12 @@ class UniHomeNumber(UniHomeEntity, NumberEntity):
         o = self.desc_opts
         if NumberDeviceClass is not None:
             self._attr_device_class = coerce_device_class(NumberDeviceClass, desc.device_class)
+        raw_prec = o.get("precision")
+        self._precision = (
+            raw_prec
+            if isinstance(raw_prec, int) and not isinstance(raw_prec, bool) and 0 <= raw_prec <= 6
+            else None
+        )
         raw_ratio = safe_float(o.get("value_ratio"))
         ratio = raw_ratio if raw_ratio is not None and raw_ratio != 0 else None
         self._ratio = ratio
@@ -57,7 +64,9 @@ class UniHomeNumber(UniHomeEntity, NumberEntity):
             return None
         if self._ratio is not None:
             fv = float(apply_value_ratio(fv, self._ratio))
-        return fv if math.isfinite(fv) else None
+        if not math.isfinite(fv):
+            return None
+        return round(fv, self._precision) if self._precision is not None else fv
 
     async def async_set_native_value(self, value: float) -> None:
         val = safe_float(value)

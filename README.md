@@ -160,8 +160,8 @@
 
 * **冷启动导入与内存占用**：核心模块冷导入 `~31.4 ms`；`500` 台设备 / `2,500` 实体静默常驻内存（RSS）约 **`49.0 MB`**。
 * **端到端扇出与页面渲染**：500 实体事件端到端 `p99` 延迟 **`~1.5 ms`**；前端首次渲染 `~12.6 ms`，HA 状态变更局部刷新 **`~0.6 ms`**。
-* **精简包体**：前端核心脚本（`unihome-panel.js + i18n.js + mdi-icons.js`）`gzip -9` 仅 **`~51.6 KB（52,835 B）`**；内置 `15,185` 款 MIoT 机型词典（`miot_models.json.gz`，`77.0 KB`）与 Zigbee/BLE/Mesh 型号库（`xg3_devices.json.gz`，`39.2 KB`）；`v0.3.4` 完整发布包 `unihome.zip` 仅 **`~1.60 MB`（`1,681,043 B`）**。
-* **全量测试覆盖**：**`4,400`** 项自动化单元与集成测试、`ruff` 静态检查、`hassfest` / `hacs` 校验与实时 HA 零阻塞告警校验。
+* **精简包体**：前端核心脚本（`unihome-panel.js + i18n.js + mdi-icons.js`）`gzip -9` 仅 **`~50.7 KB（51,908 B）`**；内置 `15,185` 款 MIoT 机型词典（`miot_models.json.gz`，`77.0 KB`）与 Zigbee/BLE/Mesh 型号库（`xg3_devices.json.gz`，`39.2 KB`）；`v0.3.5` 完整发布包 `unihome.zip` 仅 **`~1.62 MB`（`1,698,856 B`）**。
+* **全量测试覆盖**：**`4,409`** 项自动化单元与集成测试、`ruff` 静态检查、`hassfest` / `hacs` 校验与实时 HA 零阻塞告警校验。
 
 ### 安全、文档与许可
 
@@ -332,8 +332,8 @@ Measured via `python -m bench.gate` (`44/44` gates passing) and verified against
 
 * **Startup & Memory**: `startup.imports_ms ~31.4 ms`; `500` devices / `2,500` entities idle RSS **`~49.0 MB`**.
 * **Latency & Rendering**: `500`-entity fanout `p99 ~1.5 ms`; panel first render `~12.6 ms`; incremental HA state update **`~0.6 ms`**.
-* **Compact Bundle**: Core UI bundle (`unihome-panel.js + i18n.js + mdi-icons.js`) gzip-9 **`~51.6 KB` (`52,835 B`)**; bundled `15,185` MIoT model index (`miot_models.json.gz`, `77.0 KB`) and Zigbee/BLE/Mesh catalog (`xg3_devices.json.gz`, `39.2 KB`); `v0.3.4` full `unihome.zip` release package **`~1.60 MB` (`1,681,043 B`)**.
-* **Comprehensive Test Coverage**: **`4,400`** automated unit and integration tests, `ruff` static analysis, `hassfest` / `hacs` validation, and zero-blocking-call HA runtime verification.
+* **Compact Bundle**: Core UI bundle (`unihome-panel.js + i18n.js + mdi-icons.js`) gzip-9 **`~50.7 KB` (`51,908 B`)**; bundled `15,185` MIoT model index (`miot_models.json.gz`, `77.0 KB`) and Zigbee/BLE/Mesh catalog (`xg3_devices.json.gz`, `39.2 KB`); `v0.3.5` full `unihome.zip` release package **`~1.62 MB` (`1,698,856 B`)**.
+* **Comprehensive Test Coverage**: **`4,409`** automated unit and integration tests, `ruff` static analysis, `hassfest` / `hacs` validation, and zero-blocking-call HA runtime verification.
 
 ### Safety, Documentation, and License
 

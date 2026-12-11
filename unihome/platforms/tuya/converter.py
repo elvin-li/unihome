@@ -374,9 +374,19 @@ def device_info(
     )
 
 
+_BOOL_TRUE = frozenset({"1", "true", "on", "yes"})
+_CLIMATE_MODE_INTS = frozenset(range(5))
+_CLIMATE_FAN_INTS = frozenset(range(4))
+_COVER_MOTOR_INTS = frozenset(range(3))
+_SWITCH_PROPS = frozenset({SW_1, SW_2, SW_3, SW_4})
+_SWITCH_SCALE10_PROPS = frozenset({SW_POWER, SW_VOLTAGE})
+_CLIMATE_TEMP_PROPS = frozenset({CLIMATE_TARGET_TEMP, CLIMATE_CURRENT_TEMP})
+_COVER_POS_PROPS = frozenset({COVER_TARGET_POS, COVER_CURRENT_POS})
+
+
 def _as_bool(val: Any) -> bool:
     if isinstance(val, str):
-        return val.strip().lower() in ("1", "true", "on", "yes")
+        return val.strip().lower() in _BOOL_TRUE
     return bool(val)
 
 
@@ -604,13 +614,13 @@ class TuyaSwitchConverter(_BaseTuyaConverter):
             if dp_id not in dps:
                 continue
             raw = dps[dp_id]
-            if b.prop in (SW_1, SW_2, SW_3, SW_4):
+            if b.prop in _SWITCH_PROPS:
                 out[b.prop] = _as_bool(raw)
             elif b.prop == SW_CURRENT:
                 num = _as_float(raw)
                 if num is not None:
                     out[b.prop] = round(num / 1000.0, 3)
-            elif b.prop in (SW_POWER, SW_VOLTAGE):
+            elif b.prop in _SWITCH_SCALE10_PROPS:
                 num = _as_float(raw)
                 if num is not None:
                     out[b.prop] = round(num / 10.0, 1)
@@ -624,7 +634,7 @@ class TuyaSwitchConverter(_BaseTuyaConverter):
         temp_scale: float = 1.0,
     ) -> Any:
         del temp_scale
-        if prop in (SW_1, SW_2, SW_3, SW_4):
+        if prop in _SWITCH_PROPS:
             return _as_bool(value)
         raise ValueError(f"{self.model}: property {prop[0]}.{prop[1]} is read-only")
 
@@ -654,16 +664,16 @@ class TuyaClimateConverter(_BaseTuyaConverter):
             raw = dps[dp_id]
             if b.prop == CLIMATE_ON:
                 out[b.prop] = _as_bool(raw)
-            elif b.prop in (CLIMATE_TARGET_TEMP, CLIMATE_CURRENT_TEMP):
+            elif b.prop in _CLIMATE_TEMP_PROPS:
                 num = _as_float(raw)
                 if num is not None:
                     out[b.prop] = round(num / scale, 2)
             elif b.prop == CLIMATE_MODE:
-                mode = _decode_enum(raw, _CLIMATE_MODE_DECODE, range(5))
+                mode = _decode_enum(raw, _CLIMATE_MODE_DECODE, _CLIMATE_MODE_INTS)
                 if mode is not None:
                     out[b.prop] = mode
             elif b.prop == CLIMATE_FAN:
-                fan = _decode_enum(raw, _CLIMATE_FAN_DECODE, range(4))
+                fan = _decode_enum(raw, _CLIMATE_FAN_DECODE, _CLIMATE_FAN_INTS)
                 if fan is not None:
                     out[b.prop] = fan
         return out
@@ -716,10 +726,10 @@ class TuyaCoverConverter(_BaseTuyaConverter):
                 continue
             raw = dps[dp_id]
             if b.prop == COVER_MOTOR:
-                motor = _decode_enum(raw, _COVER_MOTOR_DECODE, range(3))
+                motor = _decode_enum(raw, _COVER_MOTOR_DECODE, _COVER_MOTOR_INTS)
                 if motor is not None:
                     out[b.prop] = motor
-            elif b.prop in (COVER_TARGET_POS, COVER_CURRENT_POS):
+            elif b.prop in _COVER_POS_PROPS:
                 pos = _as_int(raw)
                 if pos is not None:
                     out[b.prop] = max(0, min(100, pos))

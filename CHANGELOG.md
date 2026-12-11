@@ -5,6 +5,22 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow publishes the section
 that matches the tag as the GitHub release notes.
 
+## [0.3.5] - 2026-12-11
+
+### Added
+- **Daikin Air Quality Visual Panel (`frontend/device-view.js`)**: Added a dedicated multi-metric air quality stage with 4-zone health spectrum bars, multi-unit TVOC normalization (`ppb` / `µg/m³` / `mg/m³`), CO₂ warm-up badge, and LED/PM quick controls.
+- **Lightweight Zero-Daemon ESPHome YAML Config Manager (`unihome/platforms/esphome/config_manager.py`, `ws/ecosystems.py`, `frontend/ecosystems-view.js`)**: Browse, create from 3 starter templates (`esp32_ble_mesh`, `esp32_sensor`, `esp8266_switch`), edit with atomic writes, validate via `esphome config` with secret redaction, and protect `secrets.yaml` / path traversal / symlinks.
+- **Unified ESPHome & BLE Mesh Proxy Management (`bridges/esphome.py`, `ecosystems/payload.py`, `ws/ecosystems.py`, `frontend/ecosystems-view.js`, `runtime.py`)**: Expose managed ESPHome nodes on the main Devices page, unify module scan/add/remove and the BLE Mesh proxy pool under the ESPHome tab, add live WS `action="refresh"` version/entity/connection reload, and surface curated air-quality metrics alongside concise single-action `打开`/`关闭` power buttons on node cards.
+
+### Fixed
+- **Haier Casarte Dishwasher `CYZW2267YYU1` (#104) (`unihome/platforms/haier/profiles.py`, `core/cloud.py`, `ecosystems/haier_cloud.py`)**: Classify `CYZW2267YYU1` as `dishwasher`, support the `dishWashProg` selector, and normalize stale cached titles.
+- **Zimi Plug (`zimi.plug.zncz01`) Power-Protection Threshold (`unihome/core/entities.py`, `custom_components/unihome/number.py`)**: Decode Q16.16 fixed-point `siid=7, piid=2` (`1/65536` scale, `0–2500 W`, `1 W` step, integer rounding).
+- **ESPHome BLE Proxy, OTA Reconnect & CLI Upgrade (`unihome/platforms/esphome/updater.py`, `manager.py`, `unihome/transports/esphome_mesh/pool.py`, `core/stack_adapter.py`, `frontend/ecosystems-view.js`)**: Filter non-BLE ESP8266 nodes from the BLE Mesh proxy pool, render `0x2A ADV-TX` badge green when `supports_adv_tx` is active, absorb OTA reconnect & BLE Mesh key sync fixes, pre-import `esphome_mesh` off the event loop (zero `import_module` blocking warnings), and prefer active-venv `esphome` CLI with `--prefer-binary` and `--no-build-isolation` retry fallback.
+- **Panel UI & XiaoAI Guidance (`frontend/device-view.js`, `unihome-panel.js`, `ai-view.js`)**: Fix Devices config modal scrolling, refine Devices filter-bar layout, and add QR `passToken` login guidance on `xiaoai_no_session`.
+
+### Performance & Packaging
+- **Frontend & Core Footprint Optimization (`frontend/*`, `unihome/*`, `custom_components/unihome/*`, `scripts/build_release_zip.py`)**: Reduce the core first-load JS gzip-9 bundle to `51,908 B`, fix parenthesized `AnnAssign` annotation stripping and Python 3.12+ f-string brace compaction in `build_release_zip.py`, add AST-verified trailing-comma pruning, and minify CSS/HTML templates containing interpolations or `<pre>`/`<textarea>` blocks so `unihome.zip` remains below the `1.70 MB` release budget.
+
 ## [0.3.4] - 2026-12-11
 
 ### Added

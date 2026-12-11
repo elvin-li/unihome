@@ -16,7 +16,7 @@ Stored in the entry options as ``display = {unique_id: {...}}``:
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 BINARY_MODES = ("bool", "text", "both")
@@ -178,6 +178,27 @@ def words(device_class: str | None, lang: str | None) -> tuple[str, str]:
     return table.get(device_class or "", table[""])
 
 
+def tally_entity_groups(
+    rows: Iterable[Mapping[str, Any]],
+    counts: dict[str, int] | None = None,
+) -> dict[str, int]:
+    """Accumulate panel entity-group counts (``control``, ``sensor``, ``config``, ``diagnostic``)."""
+    grp = (
+        counts
+        if counts is not None
+        else {"control": 0, "sensor": 0, "config": 0, "diagnostic": 0}
+    )
+    for er_row in rows:
+        ec = er_row.get("entity_category")
+        if ec in ("config", "diagnostic"):
+            grp[ec] = grp.get(ec, 0) + 1
+        elif er_row.get("platform") in ("sensor", "binary_sensor"):
+            grp["sensor"] = grp.get("sensor", 0) + 1
+        else:
+            grp["control"] = grp.get("control", 0) + 1
+    return grp
+
+
 __all__ = [
     "BINARY_MODES",
     "DEFAULTS",
@@ -190,5 +211,6 @@ __all__ = [
     "expose_as_light",
     "normalize_one",
     "stored",
+    "tally_entity_groups",
     "words",
 ]

@@ -11,6 +11,7 @@ from __future__ import annotations
 import ipaddress
 import re
 from functools import lru_cache
+from typing import Any
 
 from unihome.net.pathlog import common_redact_patterns
 
@@ -84,3 +85,11 @@ def mask_middle(value: str, keep: int, min_stars: int) -> str:
     """``keep`` characters at each end, at least ``min_stars`` stars between them.
     Callers decide what a value too short for this becomes."""
     return value[:keep] + "*" * max(min_stars, len(value) - 2 * keep) + value[-keep:]
+
+
+def resolve_masked_secret(raw: Any, stored: Any, *, keep: bool = False) -> str:
+    """Return *stored* when *raw* is ``MASK`` (or empty with *keep*), else ``str(raw or "")``."""
+    val = str(raw or "")
+    if val == MASK or (not val and keep):
+        return str(stored or "")
+    return val

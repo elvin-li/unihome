@@ -31,13 +31,12 @@ from unihome.platforms.matter_bridge import (
 )
 
 from .._util import (
-    device_config_entry_ids,
     enum_str,
     get_entity_entry,
     iter_area_entries,
-    iter_device_entries,
 )
 from ..const import DOMAIN
+from .config import devices_for_config_entries
 
 _LOG = logging.getLogger(__name__)
 STORE_VERSION = 1
@@ -252,25 +251,13 @@ def _ha_native_status(hass: Any) -> dict[str, Any]:
                 1 for e in ga_entries if getattr(getattr(e, "state", None), "name", "") == "LOADED"
             )
             if matter_entries:
-                matter_ids = {str(getattr(e, "entry_id", "")) for e in matter_entries}
+                matter_ids = [str(getattr(e, "entry_id", "")) for e in matter_entries if getattr(e, "entry_id", None)]
                 try:
                     from homeassistant.helpers import device_registry as dr
 
-                    dev_reg = dr.async_get(hass)
-                    for_ce = getattr(dr, "async_entries_for_config_entry", None)
-                    if callable(for_ce):
-                        seen_devs: set[str] = set()
-                        for eid in matter_ids:
-                            for dev in for_ce(dev_reg, eid):
-                                did = str(getattr(dev, "id", "") or "")
-                                seen_devs.add(did or str(id(dev)))
-                        out["matter"]["device_count"] = len(seen_devs)
-                    else:
-                        out["matter"]["device_count"] = sum(
-                            1
-                            for dev in iter_device_entries(dev_reg)
-                            if any(eid in matter_ids for eid in device_config_entry_ids(dev))
-                        )
+                    out["matter"]["device_count"] = len(
+                        devices_for_config_entries(dr.async_get(hass), matter_ids, dr)
+                    )
                 except Exception:
                     pass
     except Exception:

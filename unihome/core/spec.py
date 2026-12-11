@@ -533,7 +533,7 @@ def _parse_property(siid: int, sname: str, d: dict[str, Any], *, dev_urn_raw: st
             step = float(vr[2]) if len(vr) > 2 and vr[2] not in (None, 0) else None
         except (TypeError, ValueError, OverflowError):
             raise SpecError(f"bad value-range for {siid}.{piid}") from None
-        if not all(math.isfinite(x) for x in (lo, hi, step if step is not None else 0.0)):
+        if not (math.isfinite(lo) and math.isfinite(hi) and (step is None or math.isfinite(step))):
             raise SpecError(f"bad value-range for {siid}.{piid}: not finite")
         if lo > hi:
             lo, hi = hi, lo

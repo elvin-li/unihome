@@ -40,17 +40,17 @@ _CLI_CANDIDATES = (
 
 
 def find_esphome_cli() -> str | None:
-    """Return the path to the installed `esphome` CLI binary, if available."""
+    """Return the path to the installed `esphome` CLI binary, preferring the active Python venv."""
+    py_dir = os.path.dirname(sys.executable)
+    venv_cli = os.path.join(py_dir, "esphome")
+    if os.path.isfile(venv_cli) and os.access(venv_cli, os.X_OK):
+        return venv_cli
     found = shutil.which("esphome")
     if found and os.access(found, os.X_OK):
         return found
     for candidate in _CLI_CANDIDATES:
         if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
             return candidate
-    py_dir = os.path.dirname(sys.executable)
-    venv_cli = os.path.join(py_dir, "esphome")
-    if os.path.isfile(venv_cli) and os.access(venv_cli, os.X_OK):
-        return venv_cli
     return None
 
 
@@ -201,7 +201,7 @@ async def get_esphome_versions(force: bool = False) -> dict[str, Any]:
         "api_version": api_version,
         "homebrew": homebrew,
     }
-    _version_cache = dict(info)
+    _version_cache = info
     _version_cache_ts = time.monotonic()
     return dict(info)
 
@@ -252,11 +252,13 @@ def _cli_python(cli_path: str | None) -> str | None:
 
 def _needs_break_system_packages(py_exe: str) -> bool:
     """True when *py_exe* belongs to a PEP-668 EXTERNALLY-MANAGED Python install."""
-    roots: list[Path] = []
     p = Path(py_exe)
-    roots.append(p.parent.parent)
+    raw_root = p.parent.parent
+    roots: tuple[Path, ...] = (raw_root,)
     with contextlib.suppress(OSError):
-        roots.append(p.resolve().parent.parent)
+        res_root = p.resolve().parent.parent
+        if res_root != raw_root:
+            roots = (raw_root, res_root)
     for root in roots:
         lib_dir = root / "lib"
         if not lib_dir.is_dir():
@@ -270,9 +272,20 @@ def _needs_break_system_packages(py_exe: str) -> bool:
     return False
 
 
-def _pip_upgrade_cmd(py_exe: str, *pkgs: str) -> list[str]:
+def _pip_upgrade_cmd(py_exe: str, *pkgs: str, no_build_isolation: bool = False) -> list[str]:
     """Build a `pip install -U` command respecting PEP-668 EXTERNALLY-MANAGED markers."""
-    cmd = [py_exe, "-m", "pip", "install", "-U", "--no-cache-dir", "--disable-pip-version-check"]
+    cmd = [
+        py_exe,
+        "-m",
+        "pip",
+        "install",
+        "-U",
+        "--no-cache-dir",
+        "--disable-pip-version-check",
+        "--prefer-binary",
+    ]
+    if no_build_isolation:
+        cmd.append("--no-build-isolation")
     if _needs_break_system_packages(py_exe):
         cmd.append("--break-system-packages")
     cmd.extend(pkgs)
@@ -322,8 +335,9 @@ async def ota_update_node(
 
     cmd = [exe, "run", str(p), "--no-logs"]
     clean_host = str(host or "").strip()
-    if clean_host and not is_fake_ip(clean_host):
-        cmd.extend(["--device", clean_host])
+    valid_host = clean_host if clean_host and not is_fake_ip(clean_host) else ""
+    if valid_host:
+        cmd.extend(["--device", valid_host])
 
     rc, out, err = await _run_exec(cmd, timeout_s=timeout_s)
     combined = "\n".join(part for part in (out, err) if part)
@@ -339,7 +353,7 @@ async def ota_update_node(
         "ok": True,
         "returncode": 0,
         "yaml_path": str(p),
-        "host": clean_host if (clean_host and not is_fake_ip(clean_host)) else "",
+        "host": valid_host,
         "output": tail,
     }
 
@@ -356,7 +370,7 @@ def _probe_upgrade_env(initial_exe: str | None) -> tuple[str | None, str | None,
 async def upgrade_esphome_core(
     *,
     cli_path: str | None = None,
-    timeout_s: float = 300.0,
+    timeout_s: float = 420.0,
 ) -> dict[str, Any]:
     """Upgrade the local ESPHome CLI and/or `aioesphomeapi` library."""
     before = await get_esphome_versions(force=True)
@@ -378,6 +392,12 @@ async def upgrade_esphome_core(
     async def _run_pip(py_exe: str, *pkgs: str) -> tuple[int, list[str], str]:
         pip_cmd = await asyncio.to_thread(_pip_upgrade_cmd, py_exe, *pkgs)
         rc, _out, err = await _run_upgrade(pip_cmd)
+        low = err.lower()
+        if rc != 0 and ("getting requirements to build wheel" in low or "build dependencies" in low):
+            pip_cmd = await asyncio.to_thread(
+                _pip_upgrade_cmd, py_exe, *pkgs, no_build_isolation=True
+            )
+            rc, _out, err = await _run_upgrade(pip_cmd)
         return rc, pip_cmd, err
 
     async def _upgrade_api_best_effort() -> None:
@@ -385,14 +405,14 @@ async def upgrade_esphome_core(
         if rc_pip != 0:
             _LOG.warning("pip upgrade of aioesphomeapi exited with %s: %s", rc_pip, e2)
 
-    def _fail_result(rc: int, cmd: list[str], err: str, after_fail: dict[str, Any]) -> dict[str, Any]:
+    async def _fail_result(rc: int, cmd: list[str], err: str) -> dict[str, Any]:
         return {
             "ok": False,
             "returncode": rc,
             "command": cmd[0],
             "error": (err.splitlines()[-1] if err else f"upgrade exited with code {rc}"),
             "before": before,
-            "after": after_fail,
+            "after": await get_esphome_versions(force=True),
             "output": _tail_lines("\n".join(outputs), 40),
         }
 
@@ -403,22 +423,28 @@ async def upgrade_esphome_core(
         if rc != 0 and "not installed" in err.lower():
             rc, cmd, err = await _run_pip(cli_py or sys.executable, "esphome")
         if rc != 0:
-            return _fail_result(rc, cmd, err, await get_esphome_versions(force=True))
+            return await _fail_result(rc, cmd, err)
         await _upgrade_api_best_effort()
     elif exe:
         if same_py:
             rc, cmd, err = await _run_pip(sys.executable, "esphome", "aioesphomeapi")
             if rc != 0:
-                return _fail_result(rc, cmd, err, await get_esphome_versions(force=True))
+                return await _fail_result(rc, cmd, err)
         else:
             rc, cmd, err = await _run_pip(cli_py or sys.executable, "esphome")
-            if rc != 0:
-                return _fail_result(rc, cmd, err, await get_esphome_versions(force=True))
-            await _upgrade_api_best_effort()
+            if rc != 0 and cli_py:
+                # Fallback to installing inside the active HA venv if an external CLI python cannot upgrade.
+                rc2, cmd2, err2 = await _run_pip(sys.executable, "esphome", "aioesphomeapi")
+                if rc2 != 0:
+                    return await _fail_result(rc2, cmd2, err2)
+            elif rc != 0:
+                return await _fail_result(rc, cmd, err)
+            else:
+                await _upgrade_api_best_effort()
     else:
         rc, cmd, err = await _run_pip(sys.executable, "aioesphomeapi")
         if rc != 0:
-            return _fail_result(rc, cmd, err, await get_esphome_versions(force=True))
+            return await _fail_result(rc, cmd, err)
 
     after = await get_esphome_versions(force=True)
     return {

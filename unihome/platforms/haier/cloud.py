@@ -158,15 +158,14 @@ def _app_creds(app_source: str, fallback_id: str = DEFAULT_APP_ID) -> tuple[str,
     return APP_SOURCES[DEFAULT_APP_SOURCE]
 
 
+_STRIP_WS_TRANS = str.maketrans("", "", " \t\r\n")
+_OK_RET_CODES = frozenset({None, "00000", "0", 0, 200})
+_AUTH_RET_CODES = frozenset({"401", "1001", "1002", "20001", "43005"})
+
+
 def _sign_request(app_id: str, app_key: str, timestamp: str, url: str, body: str = "") -> str:
     path = urlsplit(url).path
-    compact = (
-        str(body or "")
-        .replace("\t", "")
-        .replace("\r", "")
-        .replace("\n", "")
-        .replace(" ", "")
-    )
+    compact = str(body or "").translate(_STRIP_WS_TRANS)
     payload = f"{path}{compact}{app_id}{app_key}{timestamp}"
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
@@ -175,8 +174,8 @@ def _extract_data(doc: Any) -> dict[str, Any]:
     if not isinstance(doc, Mapping):
         raise HaierCloudError("haier_bad_reply", "unexpected cloud response")
     ret_code = doc.get("retCode")
-    if ret_code not in (None, "00000", "0", 0, 200):
-        code = "haier_auth" if str(ret_code) in ("401", "1001", "1002", "20001", "43005") else "haier_http"
+    if ret_code not in _OK_RET_CODES:
+        code = "haier_auth" if str(ret_code) in _AUTH_RET_CODES else "haier_http"
         raise HaierCloudError(code, str(doc.get("retInfo") or f"Haier API error {ret_code}"))
     inner = doc.get("data")
     if isinstance(inner, Mapping):
@@ -467,7 +466,7 @@ class HaierCloudClient:
         items: Any = None
         if isinstance(raw, Mapping):
             ret_code = raw.get("retCode")
-            if ret_code not in (None, "00000", "0", 0, 200):
+            if ret_code not in _OK_RET_CODES:
                 raise HaierCloudError("haier_http", str(raw.get("retInfo") or ret_code))
             items = raw.get("deviceinfos") or raw.get("devices") or raw.get("data")
             if isinstance(items, Mapping):

@@ -581,6 +581,17 @@ def _is_lhpa200_target(model: str = "", category: str = "") -> bool:
     return (not m) or ("lhpa200" in m) or ("gk0gxp009" in m)
 
 
+_SWING_ALIAS_MAP: dict[str, tuple[bool, bool]] = {
+    **dict.fromkeys(("off", "none", "关闭", "false", "0"), (False, False)),
+    **dict.fromkeys(("vertical", "up_down", "ud", "上下摆风", "上下"), (True, False)),
+    **dict.fromkeys(("horizontal", "left_right", "lr", "左右摆风", "左右"), (False, True)),
+    **dict.fromkeys(
+        ("both", "all", "4way", "4-way", "on", "true", "1", "上下左右", "全向摆风"),
+        (True, True),
+    ),
+}
+
+
 def unify_ac_swing(vertical: bool, horizontal: bool) -> str:
     """Combine vertical and horizontal swing flags into unified 4-way AC swing mode."""
     if vertical and horizontal:
@@ -596,15 +607,9 @@ def split_ac_swing(mode: Any) -> tuple[bool, bool]:
     """Split unified 4-way AC swing mode into ``(vertical, horizontal)`` booleans."""
     if isinstance(mode, bool):
         return (mode, mode)
-    low = str(mode or "").strip().lower()
-    if low in ("off", "none", "关闭", "false", "0"):
-        return (False, False)
-    if low in ("vertical", "up_down", "ud", "上下摆风", "上下"):
-        return (True, False)
-    if low in ("horizontal", "left_right", "lr", "左右摆风", "左右"):
-        return (False, True)
-    if low in ("both", "all", "4way", "4-way", "on", "true", "1", "上下左右", "全向摆风"):
-        return (True, True)
+    hit = _SWING_ALIAS_MAP.get(str(mode or "").strip().lower())
+    if hit is not None:
+        return hit
     raise HaierProtocolError(f"unsupported AC swing mode: {mode!r}")
 
 
@@ -701,28 +706,32 @@ _LHPA200_MODE_EPP: dict[str, int] = {
 }
 
 
+def _epp_ctrl_u16(cmd: bytes, val: int) -> bytes:
+    return build_epp_frame(EPP_FRAME_TYPE_CTRL, cmd, _U16_BE.pack(val))
+
+
 def encode_lhpa200_command(attr: str, value: Any) -> bytes:
     """Build an outbound EPP ``5Dxx`` control frame for writable ``LHPA200-1.0HU1`` attributes."""
     if attr == "power":
-        return build_epp_frame(EPP_FRAME_TYPE_CTRL, b"\x5d\x00", _U16_BE.pack(1 if bool(value) else 0))
+        return _epp_ctrl_u16(b"\x5d\x00", 1 if bool(value) else 0)
     if attr == "target_temp":
-        temp = _clamp_target_temp(value, 35, 75)
-        return build_epp_frame(EPP_FRAME_TYPE_CTRL, b"\x5d\x01", _U16_BE.pack(temp - 30))
+        return _epp_ctrl_u16(b"\x5d\x01", _clamp_target_temp(value, 35, 75) - 30)
     if attr == "running_mode":
         if isinstance(value, bool):
             raise HaierProtocolError(f"unsupported running_mode: {value!r}")
-        if isinstance(value, str) and value.strip().lower() in _LHPA200_MODE_EPP:
-            code = _LHPA200_MODE_EPP[value.strip().lower()]
+        if isinstance(value, str):
+            low = value.strip().lower()
+            code = _LHPA200_MODE_EPP.get(low)
+            if code is None:
+                try:
+                    code = max(0, min(14, int(low) - 1))
+                except ValueError as err:
+                    raise HaierProtocolError(f"unsupported running_mode: {value!r}") from err
         elif isinstance(value, (int, float)):
             code = max(0, min(14, int(value) - 1))
-        elif isinstance(value, str):
-            try:
-                code = max(0, min(14, int(value.strip()) - 1))
-            except ValueError as err:
-                raise HaierProtocolError(f"unsupported running_mode: {value!r}") from err
         else:
             raise HaierProtocolError(f"unsupported running_mode: {value!r}")
-        return build_epp_frame(EPP_FRAME_TYPE_CTRL, b"\x5d\x04", _U16_BE.pack(code))
+        return _epp_ctrl_u16(b"\x5d\x04", code)
     if attr == "mode":
         if isinstance(value, bool):
             flag = 1 if value else 0
@@ -738,33 +747,30 @@ def encode_lhpa200_command(attr: str, value: Any) -> bytes:
                 raise HaierProtocolError(f"unsupported haier mode: {value!r}")
         else:
             raise HaierProtocolError(f"unsupported haier mode: {value!r}")
-        return build_epp_frame(EPP_FRAME_TYPE_CTRL, b"\x5d\x05", _U16_BE.pack(flag))
+        return _epp_ctrl_u16(b"\x5d\x05", flag)
     if attr == "dual_heater":
-        return build_epp_frame(EPP_FRAME_TYPE_CTRL, b"\x5d\x05", _U16_BE.pack(1 if bool(value) else 0))
+        return _epp_ctrl_u16(b"\x5d\x05", 1 if bool(value) else 0)
     raise NotSupported(f"haier uSS attribute not writable: {attr}")
 
 
 def encode_ac_command(attr: str, value: Any) -> bytes:
     """Build an outbound EPP ``5Dxx`` control frame for Haier AC models (including 4-way swing)."""
     if attr == "power":
-        return build_epp_frame(EPP_FRAME_TYPE_CTRL, b"\x5d\x00", _U16_BE.pack(1 if bool(value) else 0))
+        return _epp_ctrl_u16(b"\x5d\x00", 1 if bool(value) else 0)
     if attr == "target_temp":
-        temp = _clamp_target_temp(value, 16, 30)
-        return build_epp_frame(EPP_FRAME_TYPE_CTRL, b"\x5d\x01", _U16_BE.pack(temp - 16))
+        return _epp_ctrl_u16(b"\x5d\x01", _clamp_target_temp(value, 16, 30) - 16)
     if attr == "mode":
-        low = str(value or "").strip().lower()
-        code = _AC_MODE_NAME_TO_EPP.get(low)
+        code = _AC_MODE_NAME_TO_EPP.get(str(value or "").strip().lower())
         if code is None:
             raise HaierProtocolError(f"unsupported AC mode: {value!r}")
-        return build_epp_frame(EPP_FRAME_TYPE_CTRL, b"\x5d\x02", _U16_BE.pack(code))
+        return _epp_ctrl_u16(b"\x5d\x02", code)
     if attr == "swing":
         vert, horiz = split_ac_swing(value)
-        mask = (1 if vert else 0) | (2 if horiz else 0)
-        return build_epp_frame(EPP_FRAME_TYPE_CTRL, b"\x5d\x03", _U16_BE.pack(mask))
+        return _epp_ctrl_u16(b"\x5d\x03", (1 if vert else 0) | (2 if horiz else 0))
     if attr == "vertical_swing":
-        return build_epp_frame(EPP_FRAME_TYPE_CTRL, b"\x5d\x03", _U16_BE.pack(1 if bool(value) else 0))
+        return _epp_ctrl_u16(b"\x5d\x03", 1 if bool(value) else 0)
     if attr == "horizontal_swing":
-        return build_epp_frame(EPP_FRAME_TYPE_CTRL, b"\x5d\x04", _U16_BE.pack(2 if bool(value) else 0))
+        return _epp_ctrl_u16(b"\x5d\x04", 2 if bool(value) else 0)
     raise NotSupported(f"haier AC uSS attribute not writable: {attr}")
 
 
