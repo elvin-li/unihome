@@ -103,16 +103,18 @@ def _find_binary(name: str, extra_paths: tuple[str, ...]) -> str | None:
     return None
 
 
-def _unlink_quiet(path: str) -> None:
-    with contextlib.suppress(OSError):
-        os.unlink(path)
+def _unlink_quiet(*paths: str | None) -> None:
+    for path in paths:
+        if path:
+            with contextlib.suppress(OSError):
+                os.unlink(path)
 
 
 def _prepare_sock_dir(existing: str | None) -> str:
     if existing and os.path.isdir(existing):
         with contextlib.suppress(OSError):
             os.chmod(existing, 0o700)
-        _unlink_quiet(str(Path(existing) / "go2rtc.sock"))
+        _unlink_quiet(str(Path(existing) / "go2rtc.sock"), str(Path(existing) / "go2rtc.yaml"))
         return existing
     base_dir = (
         "/dev/shm"
@@ -125,6 +127,33 @@ def _prepare_sock_dir(existing: str | None) -> str:
     with contextlib.suppress(OSError):
         os.chmod(sock_dir, 0o700)
     return sock_dir
+
+
+def _write_go2rtc_config(cfg_path: str, sock_path: str, rtsp_port: int, ffmpeg: str | None) -> None:
+    lines = [
+        "api:",
+        '  listen: ""',
+        f"  unix_listen: {json.dumps(sock_path)}",
+        "rtsp:",
+        f'  listen: "127.0.0.1:{rtsp_port}"',
+        "webrtc:",
+        '  listen: ":0"',
+        "  ice_servers: []",
+        "hass:",
+        '  config: ""',
+        "log:",
+        '  level: "warn"',
+    ]
+    if ffmpeg:
+        lines.extend(["ffmpeg:", f"  bin: {json.dumps(ffmpeg)}"])
+    body = ("\n".join(lines) + "\n").encode("utf-8")
+    fd = os.open(cfg_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, body)
+    finally:
+        os.close(fd)
+    with contextlib.suppress(OSError):
+        os.chmod(cfg_path, 0o600)
 
 
 @dataclass(slots=True)
@@ -275,6 +304,7 @@ class Go2RtcSupervisor:
         self._stderr_tail: deque[str] = deque(maxlen=16)
         self._stderr_task: asyncio.Task[None] | None = None
         self._temp_dir: str | None = None
+        self._cfg_path: str | None = None
         self._sock_path: str | None = None
         self._session: aiohttp.ClientSession | None = None
         self._start_lock = asyncio.Lock()
@@ -411,23 +441,14 @@ class Go2RtcSupervisor:
             try:
                 self._temp_dir = await run_blocking(self.hass, _prepare_sock_dir, self._temp_dir)
                 self._sock_path = str(Path(self._temp_dir) / "go2rtc.sock")
+                self._cfg_path = str(Path(self._temp_dir) / "go2rtc.yaml")
                 rtsp_port = await run_blocking(self.hass, _pick_loopback_port)
-
-                cfg_obj: dict[str, Any] = {
-                    "api": {"listen": "", "unix_listen": self._sock_path},
-                    "rtsp": {"listen": f"127.0.0.1:{rtsp_port}"},
-                    "webrtc": {"listen": ":0", "ice_servers": []},
-                    "hass": {"config": ""},
-                    "log": {"level": "warn"},
-                }
-                if ffmpeg:
-                    cfg_obj["ffmpeg"] = {"bin": ffmpeg}
-                cfg_json = json.dumps(cfg_obj, separators=(",", ":"))
+                await run_blocking(self.hass, _write_go2rtc_config, self._cfg_path, self._sock_path, rtsp_port, ffmpeg)
 
                 self._proc = await asyncio.create_subprocess_exec(
                     binary,
                     "-c",
-                    cfg_json,
+                    self._cfg_path,
                     cwd=self._temp_dir,
                     env={**os.environ, "GOMEMLIMIT": "48MiB", "GOGC": "50"},
                     stdout=asyncio.subprocess.DEVNULL,
@@ -538,14 +559,15 @@ class Go2RtcSupervisor:
             with contextlib.suppress(BaseException):
                 await stderr_task
         sock, self._sock_path = self._sock_path, None
+        cfg, self._cfg_path = self._cfg_path, None
         self._started_at = None
         self._registered_streams.clear()
         if remove_dir:
             tmp, self._temp_dir = self._temp_dir, None
             if tmp:
                 await run_blocking(self.hass, shutil.rmtree, tmp, True)
-        elif sock:
-            await run_blocking(self.hass, _unlink_quiet, sock)
+        elif sock or cfg:
+            await run_blocking(self.hass, _unlink_quiet, sock, cfg)
 
     async def async_stop(self) -> None:
         """Stop the supervised go2rtc process cleanly and reclaim all memory/temp files."""

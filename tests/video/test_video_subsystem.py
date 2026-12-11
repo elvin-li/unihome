@@ -1552,4 +1552,113 @@ def test_g2h_dtim_sleep_probe_retries_before_raising_telnet_error(monkeypatch):
     assert len(probe_calls) == 2
 
 
+def test_go2rtc_supervisor_uses_yaml_config_file_and_cleans_up_on_hibernate(monkeypatch):
+    import aiohttp
+    import stat
+
+    launched: list[tuple[Any, ...]] = []
+
+    class _FakeProc:
+        returncode = None
+        stderr = None
+
+        def terminate(self) -> None:
+            self.returncode = 0
+
+        async def wait(self) -> int:
+            return 0
+
+    async def _fake_exec(*args: Any, **_kw: Any) -> _FakeProc:
+        launched.append(args)
+        return _FakeProc()
+
+    class _FakeResp:
+        status = 200
+
+        async def __aenter__(self) -> _FakeResp:
+            return self
+
+        async def __aexit__(self, *_a: Any) -> None:
+            return None
+
+    class _FakeSession:
+        closed = False
+
+        def get(self, *_a: Any, **_kw: Any) -> _FakeResp:
+            return _FakeResp()
+
+        async def close(self) -> None:
+            self.closed = True
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", _fake_exec)
+    monkeypatch.setattr(aiohttp, "UnixConnector", lambda **_kw: object())
+    monkeypatch.setattr(aiohttp, "ClientSession", lambda **_kw: _FakeSession())
+
+    sup = Go2RtcSupervisor(
+        SimpleNamespace(async_create_task=asyncio.create_task, bus=None),
+        binary_path="/usr/bin/go2rtc",
+        ffmpeg_path="",
+    )
+
+    async def _run() -> None:
+        await sup.ensure_started()
+        assert len(launched) == 1
+        cmd = launched[0]
+        assert cmd[1] == "-c"
+        cfg_arg = str(cmd[2])
+        assert not cfg_arg.startswith("{")
+        assert cfg_arg.endswith("go2rtc.yaml")
+        cfg_path = Path(cfg_arg)
+        assert cfg_path.is_file()
+        assert stat.S_IMODE(cfg_path.stat().st_mode) == 0o600
+        assert "unix_listen:" in cfg_path.read_text(encoding="utf-8")
+
+        temp_dir = Path(sup._temp_dir or "")
+        await sup._cleanup_process(remove_dir=False)
+        assert not cfg_path.exists()
+        assert temp_dir.is_dir()
+
+        await sup.async_stop()
+        assert not temp_dir.exists()
+
+    asyncio.run(_run())
+
+
+def test_go2rtc_real_binary_put_multi_source_and_delete():
+    from custom_components.unihome.video.go2rtc import _find_binary
+
+    binary = _find_binary("go2rtc", ("/opt/homebrew/bin/go2rtc", "/usr/local/bin/go2rtc", "/usr/bin/go2rtc"))
+    if not binary:
+        pytest.skip("go2rtc binary not installed locally")
+
+    sup = Go2RtcSupervisor(
+        SimpleNamespace(async_create_task=asyncio.create_task, bus=None),
+        binary_path=binary,
+        ffmpeg_path="",
+    )
+
+    async def _run() -> None:
+        try:
+            sources = ["rtsp://127.0.0.1:554/main", "rtsp://127.0.0.1:554/sub"]
+            await sup.async_set_stream("cam_regression", sources)
+            session, base_url = await sup.ensure_started()
+            async with session.get(f"{base_url}/api/streams") as resp:
+                assert resp.status == 200
+                streams = await resp.json()
+            assert "cam_regression" in streams
+            producers = [p.get("url") for p in streams["cam_regression"].get("producers") or []]
+            assert producers == sources
+
+            await sup.async_delete_stream("cam_regression")
+            async with session.get(f"{base_url}/api/streams") as resp:
+                assert resp.status == 200
+                streams_after = await resp.json()
+            assert "cam_regression" not in streams_after
+        finally:
+            await sup.async_stop()
+
+    asyncio.run(_run())
+
+
+
 

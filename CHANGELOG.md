@@ -5,6 +5,11 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow publishes the section
 that matches the tag as the GitHub release notes.
 
+## [0.3.3] - 2026-12-11
+
+### Fixed
+- **`go2rtc` Stream Registration (`HTTP 400: config file disabled`) (`custom_components/unihome/video/go2rtc.py`, `tests/video/test_video_subsystem.py`)**: Launch supervised `go2rtc` with a private `0o600` temporary YAML config file (`go2rtc.yaml`, placed in `/dev/shm` on Linux) instead of inline JSON so `PUT /api/streams` (single and multi-source) and `DELETE /api/streams` succeed across `go2rtc` 1.9.x, unlink `go2rtc.yaml` during idle hibernation so stream credentials do not linger, and add unit plus real-binary regression tests.
+
 ## [0.3.2] - 2026-12-11
 
 ### Performance & Memory
