@@ -898,9 +898,13 @@ async def ws_sgcc_save(hass: HomeAssistant, connection: Any, msg: dict, rt: Any)
         "fresh_hours": max(1, min(48, raw_fresh)),
     }
     try:
+        explicit_pwd = bool(str(msg.get("password") or ""))
+        creds_changed = acct != stored.get("account") or pwd != stored.get("password")
         if saved != stored:
             update_entry_options(hass, rt.entry, sgcc=saved)
             rt.sgcc.start()
+        if explicit_pwd or creds_changed:
+            await rt.sgcc.async_clear_bad_password_cache()
         status = await rt.sgcc.async_status_payload()
     except (ValueError, TypeError) as err:
         connection.send_error(msg["id"], "invalid_args", str(err))

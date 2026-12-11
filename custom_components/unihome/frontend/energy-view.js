@@ -439,6 +439,29 @@ export function render({ data, busy, esc = _esc, icon, lang, draft, states, pane
 ${accts}</div>`;
 }
 
+async function _saveConfig(panel, WS, d, cur) {
+  const s = panel._s;
+  const prov = d.provider !== undefined ? d.provider : (cur.provider || "sgcc");
+  const r = await panel._ws(WS.SGCC_SAVE, {
+    enabled: d.enabled !== undefined ? !!d.enabled : !!cur.enabled,
+    provider: prov,
+    account: d.account !== undefined ? d.account : "",
+    password: d.password !== undefined ? d.password : "",
+    keep_password: !d.password && !!cur.has_password,
+    auth_token: d.auth_token !== undefined ? d.auth_token : "",
+    keep_token: !d.auth_token && !!cur.has_token,
+    tariff_override: d.tariff_override !== undefined ? d.tariff_override : (cur.tariff_override || ""),
+    fresh_hours: parseInt(d.fresh_hours !== undefined ? d.fresh_hours : cur.fresh_hours, 10) || 8,
+  });
+  if (r && r.sgcc) s.energy = r.sgcc;
+  if (s.lazyDraft) {
+    const keep = {};
+    if (d.cfg_open !== undefined) keep.cfg_open = d.cfg_open;
+    for (const k of Object.keys(d)) if (k.startsWith("acct_open_")) keep[k] = d[k];
+    s.lazyDraft.energy = keep;
+  }
+}
+
 export async function handleAction({ fn, ds, panel, WS }) {
   if (fn === "more_info") {
     return openMoreInfo(panel, ds && ds.eid);
@@ -453,25 +476,7 @@ export async function handleAction({ fn, ds, panel, WS }) {
   }
   if (fn === "save") {
     return busyCall(panel, "sgcc_save", async () => {
-      const prov = d.provider !== undefined ? d.provider : (cur.provider || "sgcc");
-      const r = await panel._ws(WS.SGCC_SAVE, {
-        enabled: d.enabled !== undefined ? !!d.enabled : !!cur.enabled,
-        provider: prov,
-        account: d.account !== undefined ? d.account : "",
-        password: d.password !== undefined ? d.password : "",
-        keep_password: !d.password && !!cur.has_password,
-        auth_token: d.auth_token !== undefined ? d.auth_token : "",
-        keep_token: !d.auth_token && !!cur.has_token,
-        tariff_override: d.tariff_override !== undefined ? d.tariff_override : (cur.tariff_override || ""),
-        fresh_hours: parseInt(d.fresh_hours !== undefined ? d.fresh_hours : cur.fresh_hours, 10) || 8,
-      });
-      if (r && r.sgcc) s.energy = r.sgcc;
-      if (s.lazyDraft) {
-        const keep = {};
-        if (d.cfg_open !== undefined) keep.cfg_open = d.cfg_open;
-        for (const k of Object.keys(d)) if (k.startsWith("acct_open_")) keep[k] = d[k];
-        s.lazyDraft.energy = keep;
-      }
+      await _saveConfig(panel, WS, d, cur);
       panel._toast(panel.t.saved);
     });
   }
@@ -499,9 +504,19 @@ export async function handleAction({ fn, ds, panel, WS }) {
   }
   if (fn === "sync") {
     return busyCall(panel, "sgcc_sync", async () => {
-      const r = await panel._ws(WS.SGCC_SYNC, { force: true });
-      if (r && r.status) s.energy = r.status;
-      panel._toast(panel.t.saved);
+      if (d.account || d.password || d.auth_token) {
+        await _saveConfig(panel, WS, d, cur);
+      }
+      try {
+        const r = await panel._ws(WS.SGCC_SYNC, { force: true });
+        if (r && r.status) s.energy = r.status;
+        panel._toast(panel.t.saved);
+      } catch (err) {
+        try {
+          s.energy = await panel._ws(WS.SGCC_STATUS);
+        } catch {}
+        throw err;
+      }
     });
   }
 }

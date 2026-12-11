@@ -15,7 +15,7 @@ import hmac
 import logging
 import struct
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -583,7 +583,9 @@ class EspHomeProxyClient:
         self._write_lock = asyncio.Lock()
         self._connected = False
         self._closing = False
+        self._peer_disconnecting = False
         self._disconnect_fired = False
+        self._ble_connected_addrs: set[int] = set()
 
         self.device_info_obj = EspHomeDeviceInfo(name=self.name, friendly_name=self.name)
         self.services: dict[str, EspHomeServiceDef] = {}
@@ -613,6 +615,10 @@ class EspHomeProxyClient:
     @property
     def connected(self) -> bool:
         return self._connected
+
+    @property
+    def ble_connected_addrs(self) -> frozenset[int]:
+        return frozenset(self._ble_connected_addrs)
 
     @property
     def supports_active_ble(self) -> bool:
@@ -659,7 +665,9 @@ class EspHomeProxyClient:
     async def connect(self, timeout: float = 10.0, *, login: bool = True) -> EspHomeDeviceInfo:
         del login
         self._closing = False
+        self._peer_disconnecting = False
         self._disconnect_fired = False
+        self._ble_connected_addrs.clear()
         self.connections_free = 0
         self.connections_limit = 0
         self.connections_reported = False
@@ -904,22 +912,13 @@ class EspHomeProxyClient:
             raise EspHomeApiError("not connected")
         if len(payload) > 65500:
             raise EspHomeApiError(f"payload too large: {len(payload)}")
-        writelines = getattr(self._writer, "writelines", None)
         if self._enc_cs is not None:
             data_hdr = _NOISE_DATA_HDR.pack(msg_type & 0xFFFF, len(payload) & 0xFFFF)
-            ct = self._enc_cs.encrypt_with_ad(b"", data_hdr + payload)
-            hdr = _ST_NOISE_FRAME_HDR.pack(0x01, len(ct) & 0xFFFF)
-            if callable(writelines):
-                writelines((hdr, ct))
-            else:
-                self._writer.write(hdr + ct)
+            ct = self._enc_cs.encrypt_with_ad(b"", data_hdr if not payload else data_hdr + payload)
+            self._writer.write(_ST_NOISE_FRAME_HDR.pack(0x01, len(ct) & 0xFFFF) + ct)
         else:
-            l_b = pb_encode_varint(len(payload))
-            t_b = pb_encode_varint(msg_type)
-            if callable(writelines):
-                writelines((b"\x00", l_b, t_b, payload))
-            else:
-                self._writer.write(b"\x00" + l_b + t_b + payload)
+            hdr = b"\x00" + pb_encode_varint(len(payload)) + pb_encode_varint(msg_type)
+            self._writer.write(hdr if not payload else hdr + payload)
 
     async def _write_and_drain(
         self,
@@ -1154,14 +1153,23 @@ class EspHomeProxyClient:
         payload = pb_field_varint(1, address) + pb_field_varint(2, handle) + pb_field_bytes(3, data, force=True)
         await self._await_gatt_ack(self._pending_write, (address, handle), MSG_BLE_GATT_WRITE_DESC_REQ, payload, timeout)
 
-    async def send_adv_mesh_pdu(self, net_pdu: bytes) -> bool:
-        """Invoke ESPHome ``send_mesh_pdu`` service to broadcast a raw ``0x2A`` Mesh ADV."""
+    async def send_adv_mesh_pdu(self, net_pdu: bytes | Sequence[bytes]) -> bool:
+        """Invoke ESPHome ``send_mesh_pdu`` service to broadcast one or more raw ``0x2A`` Mesh ADVs."""
         svc = self.services.get("send_mesh_pdu")
         if svc is None or not self._connected:
             return False
-        arg_pb = pb_field_str(4, net_pdu.hex(), force=True)
-        req_pb = pb_field_fixed32(1, svc.key, force=True) + pb_field_bytes(2, arg_pb)
-        await self._write_and_drain([(MSG_EXECUTE_SERVICE_REQ, req_pb)], timeout=5.0)
+        if isinstance(net_pdu, (bytes, bytearray)):
+            pdu_list: Sequence[bytes] = (bytes(net_pdu),)
+        else:
+            pdu_list = [bytes(p) for p in net_pdu]
+        if not pdu_list:
+            return False
+        svc_hdr = pb_field_fixed32(1, svc.key, force=True)
+        packets = [
+            (MSG_EXECUTE_SERVICE_REQ, svc_hdr + pb_field_bytes(2, pb_field_str(4, pdu.hex(), force=True)))
+            for pdu in pdu_list
+        ]
+        await self._write_and_drain(packets, timeout=5.0)
         return True
 
     async def execute_service(self, service: EspHomeServiceDef | str, data: dict[str, Any] | None = None) -> bool:
@@ -1170,6 +1178,9 @@ class EspHomeProxyClient:
         if svc is None or not self._connected:
             return False
         if svc.name == "send_mesh_pdu" and data:
+            pdus = data.get("net_pdus")
+            if isinstance(pdus, Sequence) and not isinstance(pdus, (bytes, bytearray, str)):
+                return await self.send_adv_mesh_pdu([bytes(p) for p in pdus])
             pdu = data.get("net_pdu")
             if isinstance(pdu, (bytes, bytearray)):
                 return await self.send_adv_mesh_pdu(bytes(pdu))
@@ -1234,7 +1245,7 @@ class EspHomeProxyClient:
             if self._ping_task is not None and not self._ping_task.done():
                 self._ping_task.cancel()
             writer = self._writer
-            if writer is not None and not self._closing:
+            if writer is not None and not self._closing and not self._peer_disconnecting:
                 self._writer = None
                 with contextlib.suppress(Exception):
                     writer.close()
@@ -1400,12 +1411,15 @@ class EspHomeProxyClient:
                 elif fnum == 3 and wtype == 2:
                     data_mv = val  # type: ignore[assignment]
             if self._on_gatt_notify is not None and addr and handle and data_mv is not None:
-                self._on_gatt_notify(self.name, addr, handle, bytes(data_mv))
+                with contextlib.suppress(Exception):
+                    self._on_gatt_notify(self.name, addr, handle, bytes(data_mv))
             return
         if msg_type == MSG_PING_REQ:
             self._spawn_bg(self._send_control_reply(MSG_PING_RESP, b""), name=f"esphome-pong-{self.name}")
             return
         if msg_type == MSG_DISCONNECT_REQ:
+            self._connected = False
+            self._peer_disconnecting = True
             self._spawn_bg(
                 self._send_control_reply(MSG_DISCONNECT_RESP, b"", close_after=True),
                 name=f"esphome-disc-resp-{self.name}",
@@ -1482,6 +1496,10 @@ class EspHomeProxyClient:
                 elif fnum == 4 and wtype == 0:
                     err = _to_i32(int(val))  # type: ignore[arg-type]
             self.last_ble_error = err
+            if conn:
+                self._ble_connected_addrs.add(addr)
+            else:
+                self._ble_connected_addrs.discard(addr)
             fut = self._pending_conn.pop(addr, None)
             if not conn:
                 self._fail_pending_addr(
@@ -1491,7 +1509,8 @@ class EspHomeProxyClient:
             if fut is not None and not fut.done():
                 fut.set_result((conn, mtu, err))
             elif not conn and self._on_gatt_notify is not None:
-                self._on_gatt_notify(self.name, addr, 0, b"")
+                with contextlib.suppress(Exception):
+                    self._on_gatt_notify(self.name, addr, 0, b"")
             return
         if msg_type == MSG_BLE_GATT_SERVICES_RESP:
             addr = 0
@@ -1573,11 +1592,16 @@ class EspHomeProxyClient:
         if self._pending_list_services is not None and not self._pending_list_services.done():
             self._pending_list_services.set_exception(exc)
 
-    async def _close_impl(self) -> None:
+    async def _close_impl(self, *, caller: asyncio.Task[Any] | None = None) -> None:
         self._closing = True
         self._connected = False
+        self._ble_connected_addrs.clear()
         self._fail_pending(EspHomeApiError("connection closed"))
-        tasks = [self._ping_task, self._rx_task, self._sub_watchdog_task, *self._bg_tasks]
+        tasks = [
+            t
+            for t in (self._ping_task, self._rx_task, self._sub_watchdog_task, *self._bg_tasks)
+            if t is not None and t is not caller
+        ]
         self._ping_task = None
         self._rx_task = None
         self._sub_watchdog_task = None
@@ -1588,4 +1612,5 @@ class EspHomeProxyClient:
         await cancel_tasks(tasks, exclude_current=True)
 
     async def close(self) -> None:
-        await finish_cleanup(self._close_impl(), grace=5.0)
+        caller = asyncio.current_task()
+        await finish_cleanup(self._close_impl(caller=caller), grace=5.0)

@@ -117,15 +117,16 @@ def _send_miio_udp_sync(ip: str, token: str, method: str, params_raw: str, timeo
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.settimeout(max(1.0, min(float(timeout), 10.0)))
     try:
-        sock.sendto(HELLO, (ip, PORT))
-        hello_data, _ = sock.recvfrom(4096)
+        sock.connect((ip, PORT))
+        sock.send(HELLO)
+        hello_data = sock.recv(4096)
         hello = parse_hello_reply(hello_data)
         if hello is None:
             return ShellResult(stdout="", stderr="miio UDP 54321: invalid hello reply", exit_code=1)
         codec = Codec(token)
         req = codec.pack(hello.did, hello.stamp, encode_request(1, method, params))
-        sock.sendto(req, (ip, PORT))
-        resp_data, _ = sock.recvfrom(65535)
+        sock.send(req)
+        resp_data = sock.recv(65535)
         _did, _stamp, plain = codec.unpack(resp_data)
         reply = decode_json(plain)
         if isinstance(reply, dict) and "error" in reply:

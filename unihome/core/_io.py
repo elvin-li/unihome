@@ -16,7 +16,17 @@ def _close_quietly(fd: int | None) -> None:
             os.close(fd)
 
 
-def _read_exact_nofollow(path: Path, expected_len: int) -> bytes | None:
+def _matches_existing_nofollow(
+    path: Path,
+    raw: bytes,
+    *,
+    mode: int,
+    fsync: bool,
+) -> bool:
+    """Return True if regular non-symlink *path* already has identical bytes."""
+    expected_len = len(raw)
+    if expected_len > 1024 * 1024:
+        return False
     flags = (
         os.O_RDONLY
         | getattr(os, "O_CLOEXEC", 0)
@@ -27,20 +37,34 @@ def _read_exact_nofollow(path: Path, expected_len: int) -> bytes | None:
         fd = os.open(path, flags)
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode) or st.st_size != expected_len:
-            return None
-        chunks: list[bytes] = []
-        rem = expected_len
-        while rem > 0:
-            part = os.read(fd, rem)
-            if not part:
-                break
-            chunks.append(part)
-            rem -= len(part)
-        if rem != 0:
-            return None
-        return chunks[0] if len(chunks) == 1 else b"".join(chunks)
+            return False
+        if expected_len == 0:
+            existing = b""
+        else:
+            chunks: list[bytes] = []
+            rem = expected_len
+            while rem > 0:
+                part = os.read(fd, rem)
+                if not part:
+                    break
+                chunks.append(part)
+                rem -= len(part)
+            if rem != 0:
+                return False
+            existing = chunks[0] if len(chunks) == 1 else b"".join(chunks)
+        if os.read(fd, 1):
+            return False
+        if existing != raw:
+            return False
+        if (st.st_mode & 0o777) != (mode & 0o777):
+            with contextlib.suppress(OSError, AttributeError):
+                os.fchmod(fd, mode)
+        if fsync:
+            with contextlib.suppress(OSError):
+                os.fsync(fd)
+        return True
     except OSError:
-        return None
+        return False
     finally:
         _close_quietly(fd)
 
@@ -76,11 +100,7 @@ def atomic_write_json(
         text += "\n"
     raw = text.encode("utf-8")
     if st is not None and stat.S_ISREG(st.st_mode) and st.st_size == len(raw):
-        existing = _read_exact_nofollow(target, len(raw))
-        if existing == raw:
-            if (st.st_mode & 0o777) != (mode & 0o777):
-                with contextlib.suppress(OSError, AttributeError):
-                    os.chmod(target, mode)
+        if _matches_existing_nofollow(target, raw, mode=mode, fsync=fsync):
             return target
     if st is None:
         target.parent.mkdir(parents=True, exist_ok=True)

@@ -312,12 +312,16 @@ export function renderCloud({ t, s, busy, opt, icon, esc = _esc, bn, zh }) {
   return `<style>${SUB_CSS}</style><div class="grid g2"><div class="card"><h2>${icon("account-circle-outline")}${t.cloud_status}<span class="sp"></span>${c.logged_in ? `<span class="pill ok">${t.logged_in}</span>` : `<span class="pill warn">${t.not_logged_in}</span>`}</h2><div class="kv">${c.logged_in ? `<span>${t.cloud_user}</span><span>${esc(c.user || "–")}</span>` : ""}<span>${t.cloud_region}</span><span>${esc(c.region || region)}</span>${c.logged_in ? `<span>${t.cloud_devices}</span><span class="num">${c.devices ?? "–"}</span><span>${t.cloud_last_sync}</span><span>${fmtAgo(c.last_sync, t)}</span>` : ""}</div><p class="muted">${t.cloud_fills}</p>${c.logged_in ? `<div class="acts"><button type="button" class="btn sm" data-a="nav" data-p="import">${icon("view-dashboard-outline", 15)}${esc(t.nav_import)}</button><button type="button" class="btn sm" data-a="cloud_logout" ${busy ? "disabled" : ""}>${zh ? "退出当前账号" : "Sign out"}</button></div>` : ""}${xhBlock}</div><div class="card"><h2>${icon("qrcode")}${c.logged_in ? t.cloud_relogin : t.cloud_login}</h2>${f ? flow : `<div class="form"><label>${t.cloud_region}<select data-bind="region">${Object.entries(REG_ZH).map(([r, l]) => opt(r, zh ? l : r, r === region)).join("")}</select></label><div class="acts"><button type="button" class="btn pri" data-a="cloud_start" data-method="qr" ${busy ? "disabled" : ""}>${busy ? icon("refresh", 16, "spin") : icon("qrcode", 16)}${t.cloud_login}</button>${(c.methods || []).includes("oauth") ? `<button type="button" class="btn" data-a="cloud_start" data-method="oauth" ${busy ? "disabled" : ""}>${t.cloud_oauth}</button>` : ""}</div><p class="muted" style="margin-top:10px;font-size:12px">${zh ? "提示：若同时保留官方/原版 xiaomi_home 在线，建议用「扫码登录」创建独立会话，避免共享 refresh_token 刷新互踢。" : "Tip: Scanning QR here creates an independent session so OAuth refresh_token rotation will not conflict with an active xiaomi_home integration."}</p></div>`}</div></div>${ecoDir}`;
 }
 
-export async function handleRootAction({ a, el, ds, panel, WS, eq, clone }) {
+export async function handleRootAction({ a, el, ds, panel, WS, eq, clone, csshArgs }) {
   const s = panel._s;
   const w = (tp, ex) => panel._ws(tp, ex);
   const so = (o) => w(WS.SETTINGS_SET, { options: o });
   const bws = (k, tp, ex) => panel._withBusy(k, () => w(tp, ex));
   const ok = () => panel._toast(panel.t.saved);
+  const hubOk = () => {
+    ok();
+    return panel._lp("hubs");
+  };
   switch (a) {
     case "wiz_open":
       s.wiz = panel._nw();
@@ -514,6 +518,108 @@ export async function handleRootAction({ a, el, ds, panel, WS, eq, clone }) {
     case "log_reload":
       await panel._lp("logs");
       return false;
+    case "gw_ctl": {
+      const r = await w(WS.GATEWAY_CONTROL, { gateway: ds.host, action: ds.act, dry_run: true });
+      s.gwCtl = { host: ds.host, action: ds.act, plan: r.plan };
+      return true;
+    }
+    case "gw_ctl_run": {
+      const g = s.gwCtl;
+      if (!g) return false;
+      const r = await w(WS.GATEWAY_CONTROL, { gateway: g.host, action: g.action, dry_run: false, confirm: g.action });
+      s.gwCtl = null;
+      panel._toast(r.ran ? panel.t.gw_sent : (r.reason || panel.t.error));
+      return true;
+    }
+    case "gw_ctl_close":
+      s.gwCtl = null;
+      return true;
+    case "cssh_pwd_vis":
+      s.csshShowPwd = !s.csshShowPwd;
+      return true;
+    case "cssh_probe": {
+      const c = panel._ec();
+      if (!c.host.trim()) return false;
+      s.csshProbe = await bws("cssh", WS.CENTRAL_SSH_PROBE, csshArgs(c));
+      return true;
+    }
+    case "cssh_save": {
+      const c = panel._ec();
+      if (!c.host.trim()) return false;
+      const r = await bws("cssh", WS.CENTRAL_SSH_SAVE, {
+        enabled: true,
+        ...csshArgs(c),
+        keep_password: !c.password && !!c.has_password,
+        mode: c.mode || "ssh_tunnel",
+        plaintext: c.plaintext !== false,
+      });
+      if (r?.central_ssh) s.cssh = panel._csh(r.central_ssh);
+      await hubOk();
+      return false;
+    }
+    case "cssh_clear": {
+      const r = await bws("cssh", WS.CENTRAL_SSH_CLEAR);
+      s.csshProbe = s.csshAdv = null;
+      s.csshShowPwd = false;
+      s.cssh = panel._csh(r?.central_ssh);
+      await hubOk();
+      return false;
+    }
+    case "chost_save": {
+      const ch = s.chost || {}, host = String(ch.host || "").trim();
+      if (!host) return false;
+      const port = parseInt(ch.port, 10) || 18883;
+      const r = await bws("chost", WS.CENTRAL_HOST_SAVE, { host, port });
+      s.chost = { host: "", port: 18883 };
+      panel._toast(r?.probed_port && r.probed_port !== port ? `${panel.t.saved} (:${r.probed_port})` : panel.t.saved);
+      await panel._lp("hubs");
+      return false;
+    }
+    case "chost_clear":
+      await bws("chost", WS.CENTRAL_HOST_CLEAR, ds.host ? { host: ds.host } : {});
+      await hubOk();
+      return false;
+    case "set_toggle": {
+      const isZh = ds.key === "zhonghong_enabled";
+      const raw = ds.key in (s.settings || {})
+        ? s.settings[ds.key]
+        : (isZh ? s.status?.hubs?.zhonghong?.enabled !== false : false);
+      const cur = !!raw && raw !== "off";
+      const r = await so({ [ds.key]: isZh ? !cur : (cur ? "off" : "auto") });
+      s.settings = r?.options || s.settings;
+      if (isZh) s.zhDraft = null;
+      await hubOk();
+      return false;
+    }
+    case "zh_save": {
+      const z = panel._zhCfg();
+      const r = await bws("zh", WS.SETTINGS_SET, {
+        options: {
+          zhonghong_enabled: z.en,
+          zhonghong_host: z.host.trim(),
+          zhonghong_transport: z.tr,
+          zhonghong_port: z.port,
+          zhonghong_gateway_addr: z.gw,
+        },
+      });
+      s.settings = r?.options || s.settings;
+      s.zhDraft = null;
+      await hubOk();
+      return false;
+    }
+    case "esp_save": {
+      const d = s.espDraft || {}, eco = s.eco?.esphome || {};
+      s.eco = await w(WS.ESPHOME_ACTION, {
+        action: "save_config",
+        enabled: !!(d.enabled ?? eco.enabled ?? true),
+        yaml_dir: d.yaml_dir ?? eco.yaml_dir ?? "",
+        idle_ttl_s: parseInt(d.idle_ttl_s ?? eco.idle_ttl_s, 10) || 120,
+        persistent: !!(d.persistent ?? eco.persistent ?? true),
+      });
+      s.espDraft = null;
+      ok();
+      return true;
+    }
     default:
       return false;
   }

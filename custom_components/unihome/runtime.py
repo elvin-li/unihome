@@ -3869,6 +3869,13 @@ class UniHomeRuntime:
                 row["ha_id"] = ha_id_val
             if vib_val:
                 row["vib"] = vib_val
+            for gkey in ("members", "group_members", "child_dids", "member_dids"):
+                raw_m = extra.get(gkey)
+                if not raw_m and isinstance(extra.get("extra"), Mapping):
+                    raw_m = extra["extra"].get(gkey)
+                if isinstance(raw_m, (list, tuple, set)) and raw_m:
+                    row["group_members"] = [str(x) for x in raw_m if x]
+                    break
         if info.urn:
             row["urn"] = info.urn
         if dev_cat == "lock" or ".lock." in m_low or ":lock:" in str(info.urn or "").lower():

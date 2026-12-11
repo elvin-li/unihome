@@ -5,6 +5,27 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow publishes the section
 that matches the tag as the GitHub release notes.
 
+## [0.3.4] - 2026-12-11
+
+### Added
+- **Devices Page View Preferences (#104)**: Added a「配置」/「Config」button on the Devices toolbar opening a browser-persisted (`localStorage` key `uh_dev_cfg_v1`) preferences modal:
+  - **Default Home (`默认显示家庭`)**: Auto-selects the preferred home on load for multi-home accounts (with automatic fallback if the saved home no longer exists).
+  - **Light Group Display (`灯组与单灯显示`)**: Switch between `全部灯光` (All lights), `隐藏灯组内单灯` (Hide single lights belonging to `group_members` or sharing a room with a light group), and `只显示灯组` (Light groups only); preserved light group member metadata in `cloud` / `runtime` device payloads.
+  - **Hide Switch Devices (`隐藏开关`)**: Option to hide switch cards in the main room list while keeping the explicit `switch` category chip functional.
+  - **Custom Room Ordering (`房间排序`)**: Interactive room ordering (`置顶` / `↑` / `↓` / reset) applied consistently to room sections and room filter chips, keeping unassigned devices last.
+
+### Changed
+- **ESPHome BLE Mesh Cluster, Multi-GATT & Co-TX (`v0.11.1`–`v0.12.5`)**:
+  - Absorbed deterministic multi-proxy cluster leader (`primary` / `secondary`) election, HA `esphome` advertising service role tracking, multi-GATT failover & standby promotion, RSSI-ranked ADV co-TX, proximity room topo cache (`cached_topo_key`), Mesh 2.0 / SIG Light HSL 16-bit color control, and command confirmation accounting.
+- **ESPHome BLE Mesh & HA Security/Memory/Reliability Audit Hardening (`v0.12.6`)**:
+  - `unihome/transports/esphome_mesh/api.py`: Added `ble_connected_addrs` live connection tracking, `_peer_disconnecting` disconnect race guard, safe callback suppression, and same-task self-deadlock guard in `_close_impl()` / `close()`.
+  - `unihome/transports/esphome_mesh/pool.py`: Added stale-client callback isolation across raw ADV / GATT notify / disconnect events, bounded LRU `_health_seeds` cache (`_MAX_HEALTH_SEEDS`), cleanup of removed proxies from candidate/backoff/RSSI/affinity/health-seed maps, healthy GATT-only owner preservation across ADV-TX selection, roam failover standby promotion, and `CancelledError` cleanup in `_dispatch_adv_tx`.
+  - `unihome/ble/`: Enforced segment size bound in `ProxyAssembler.feed`, evicted unkeyed passive BLE entries before keyed devices under memory pressure, clamped SEQ startup stride / prevented SEQ wrap reuse on the same IV Index, removed spurious IV-update state flip, hardened loop-read with `O_CLOEXEC` and `_matches_existing_nofollow`, switched miIO self-heal UDP probe to connected sockets, guarded proximity RSSI against `NaN`/`Inf`, and refreshed monotonic clocks per device in `async_check_and_heal`.
+
+### Fixed
+- **State Grid (SGCC) Bad-Password Cache (#103)**:
+  - Risk-control / SMS / captcha / lock prompts no longer poison the local bad-password cache (`badDigestMark`), re-saving credentials via `unihome/sgcc_save` clears any cached bad-password state, and clicking Sync automatically saves unsaved credential edits before syncing.
+
 ## [0.3.3] - 2026-12-11
 
 ### Fixed

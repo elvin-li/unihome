@@ -1581,13 +1581,15 @@ function renderMeshPoolCard(data, d, busy, s, esc, icon) {
     const isVoicePe = !!(p.assist_satellite || p.kind_hint === "esphome" || /voice|satellite|pe\b/i.test(`${label} ${pid}`));
     const freeSlots = p.connections_free ?? p.free_slots;
     const rssi = p.rssi ?? p.wifi_rssi;
+    const rolePill = p.role === "primary" ? `<span class="pill ok">${s.connected === "已连接" ? "主节点" : "Primary"}</span>` : (p.role === "secondary" ? `<span class="pill pri">${s.connected === "已连接" ? "备节点" : "Secondary"}</span>` : "");
     return `<div class="row">
       <div class="name">
         <b>${esc(label)}</b>
+        ${rolePill}
         ${isVoicePe ? ` <span class="pill pri">${esc(s.mp_voice_pe)}</span>` : ""}
         <span class="pill ${isActive || p.connected ? "ok" : ""}">${esc(s.mp_bearer_gatt)}</span>
         ${p.supports_adv_tx || pool.adv_tx ? `<span class="pill">${esc(s.mp_bearer_adv)}</span>` : ""}
-        <small>${p.host ? `<code>${esc(p.host)}:${esc(p.port ?? 6053)}</code>` : `<code>${esc(pid)}</code>`}${rssi != null ? ` · ${esc(s.mp_rssi)} <span class="num">${esc(rssi)} dBm</span>` : ""}${freeSlots != null ? ` · ${esc(s.mp_slots)} <span class="num">${esc(freeSlots)}</span>` : ""}</small>
+        <small>${p.host ? `<code>${esc(p.host)}:${esc(p.port ?? 6053)}</code>` : `<code>${esc(pid)}</code>`}${rssi != null ? ` · ${esc(s.mp_rssi)} <span class="num">${esc(rssi)} dBm</span>` : ""}${freeSlots != null ? ` · ${esc(s.mp_slots)} <span class="num">${esc(freeSlots)}</span>` : ""}${p.ema_ack_ms != null ? ` · <span class="num">${esc(p.ema_ack_ms)} ms</span>` : ""}${p.assigned_devices > 0 ? ` · <span class="num">${esc(p.assigned_devices)} ${esc(s.devices)}</span>` : ""}</small>
       </div>
       <div class="acts">
         <button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="mp_test" data-pid="${esc(pid)}" data-host="${esc(p.host || "")}" data-port="${esc(p.port ?? 6053)}" ${mpBusy ? "disabled" : ""}>${icon("magnify", 14)}${esc(s.mp_test)}</button>
@@ -1597,7 +1599,9 @@ function renderMeshPoolCard(data, d, busy, s, esc, icon) {
   }).join("") : `<p class="muted" style="margin:6px 0">${esc(s.mp_none)}</p>`;
 
   const vst = pool.command_verify_stats || null;
-  const vstLine = vst ? `<div class="meta-line" style="margin:0 0 8px"><span>${esc(s.mp_verify_stats)}:</span><span class="pill num">✓ ${esc(vst.confirmed ?? 0)}</span><span class="pill num">↻ ${esc(vst.retries ?? 0)}</span><span class="pill num">+${esc(vst.recovered ?? 0)}</span><span class="pill num">GET ${esc(vst.queries ?? 0)}</span>${vst.mismatches ? `<span class="pill warn num">! ${esc(vst.mismatches)}</span>` : ""}</div>` : "";
+  const gattCnt = Array.isArray(pool.gatt_sessions) ? pool.gatt_sessions.length : 0;
+  const epoch = pool.cluster?.epoch || 0;
+  const vstLine = vst ? `<div class="meta-line" style="margin:0 0 8px"><span>${esc(s.mp_verify_stats)}:</span><span class="pill num">✓ ${esc(vst.confirmed ?? 0)}</span><span class="pill num">↻ ${esc(vst.retries ?? 0)}</span><span class="pill num">+${esc(vst.recovered ?? 0)}</span><span class="pill num">GET ${esc(vst.queries ?? 0)}</span>${vst.mismatches ? `<span class="pill warn num">! ${esc(vst.mismatches)}</span>` : ""}${pool.avg_ack_ms != null ? `<span class="pill num">ACK ${esc(pool.avg_ack_ms)} ms</span>` : ""}${gattCnt > 1 ? `<span class="pill ok num">GATT ×${esc(gattCnt)}</span>` : ""}${epoch > 0 ? `<span class="pill num">E${esc(epoch)}</span>` : ""}</div>` : "";
   const autoJoin = d.mp_auto_join !== undefined ? !!d.mp_auto_join : (pool.auto_discover_join !== false);
   const autoRoom = d.mp_auto_room !== undefined ? !!d.mp_auto_room : (pool.auto_assign_room !== false);
   const selfHeal = d.mp_self_heal !== undefined ? !!d.mp_self_heal : (pool.ble_mesh_reset_self_heal !== false);

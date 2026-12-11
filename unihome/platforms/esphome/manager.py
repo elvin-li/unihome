@@ -1067,6 +1067,17 @@ class EspHomeManager:
             rt.last_active = time.monotonic()
             payload = dict(data or {})
             if service_name == "send_mesh_pdu" and callable(getattr(rt.client, "send_adv_mesh_pdu", None)):
+                raw_pdus = payload.get("net_pdus")
+                if isinstance(raw_pdus, (list, tuple)) and raw_pdus:
+                    pdu_list = [bytes(p) for p in raw_pdus]
+                    try:
+                        return bool(await rt.client.send_adv_mesh_pdu(pdu_list))
+                    except TypeError:
+                        ok_any = False
+                        for item in pdu_list:
+                            if await rt.client.send_adv_mesh_pdu(item):
+                                ok_any = True
+                        return ok_any
                 pdu_raw = payload.get("net_pdu")
                 if isinstance(pdu_raw, (bytes, bytearray)):
                     return bool(await rt.client.send_adv_mesh_pdu(bytes(pdu_raw)))

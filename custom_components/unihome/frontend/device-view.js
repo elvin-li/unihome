@@ -975,7 +975,7 @@ export function initDialog(dlg, panel) {
   dlg._uhInit = true;
   dlg.addEventListener("close", () => {
     stopAllHaWebRtc("dlg:");
-    if (panel._s.devDid) { panel._s.devDid = ""; panel._s.devTab = ""; }
+    if (panel._s.devDid || panel._s.devCfg) { panel._s.devDid = ""; panel._s.devTab = ""; panel._s.devCfg = 0; }
     if (panel._scrim) panel._scrim.hidden = true;
     dlg.classList?.remove("ios-sheet");
     dlg.replaceChildren();
@@ -2166,6 +2166,72 @@ export function renderDeviceDialog({ dev, panel, esc = _esc, icon, sparkline, lo
   </div>`;
 }
 
+function _orderedPrefsRooms(panel) {
+  const dp = panel?._dp || {};
+  const rooms = [...(panel?._s?.rooms || [])];
+  if (typeof panel?._rmCmp === "function") return rooms.sort((a, b) => panel._rmCmp(a, b));
+  const ro = Array.isArray(dp.ro) ? dp.ro : [];
+  return rooms.sort((a, b) => {
+    const ia = ro.indexOf(a), ib = ro.indexOf(b);
+    if ((ia >= 0 || ib >= 0) && ia !== ib) return (ia < 0 ? 1e9 : ia) - (ib < 0 ? 1e9 : ib);
+    return a.localeCompare(b, "zh-CN");
+  });
+}
+
+export function renderDevicePrefsDialog({ panel, esc = _esc, icon, lang }) {
+  const isZh = isZhLang(lang);
+  const dp = panel?._dp || { dh: "", lg: 0, hs: 0, ro: [] };
+  const homes = typeof panel?._homes === "function" ? panel._homes() : [];
+  const rooms = _orderedPrefsRooms(panel);
+  const lgModes = [
+    [0, isZh ? "全部灯光" : "All lights"],
+    [1, isZh ? "隐藏灯组内单灯" : "Hide grouped lights"],
+    [2, isZh ? "只显示灯组" : "Light groups only"],
+  ];
+  const homeSelect = homes.length > 0
+    ? `<div class="ios-row"><div class="ios-row-top"><div class="ios-ic">${icon("home-automation", 18)}</div><div class="ios-info"><b>${isZh ? "默认显示家庭" : "Default Home"}</b><small>${isZh ? "多家庭时打开设备页默认选中该家庭" : "Selected automatically on Devices view"}</small></div><select data-ch="dev_ctl" data-mode="prefs_home">${opt("", isZh ? "全部家庭" : "All homes", !dp.dh, false, esc)}${homes.map((h) => opt(h, h, dp.dh === h, false, esc)).join("")}</select></div></div>`
+    : `<div class="ios-row"><div class="ios-row-top"><div class="ios-ic">${icon("home-automation", 18)}</div><div class="ios-info"><b>${isZh ? "默认显示家庭" : "Default Home"}</b><small>${isZh ? "仅单个家庭时无需切换，已自动显示当前家庭" : "Single home detected; auto-selected"}</small></div></div></div>`;
+  const roomRows = rooms.length
+    ? rooms.map((rm, idx) => `<div class="ios-row"><div class="ios-row-top"><div class="ios-info"><b>${esc(rm)}</b></div><div class="acts" style="display:flex;gap:4px">
+        <button type="button" class="btn sm" data-a="lazy" data-mod="device" data-fn="prefs_room_move" data-room="${esc(rm)}" data-dir="top" ${idx === 0 ? "disabled" : ""} title="${isZh ? "置顶" : "Top"}">${isZh ? "置顶" : "Top"}</button>
+        <button type="button" class="ib" data-a="lazy" data-mod="device" data-fn="prefs_room_move" data-room="${esc(rm)}" data-dir="up" ${idx === 0 ? "disabled" : ""} aria-label="${isZh ? "上移" : "Move up"}">${icon("arrow-up", 16)}</button>
+        <button type="button" class="ib" data-a="lazy" data-mod="device" data-fn="prefs_room_move" data-room="${esc(rm)}" data-dir="down" ${idx === rooms.length - 1 ? "disabled" : ""} aria-label="${isZh ? "下移" : "Move down"}">${icon("arrow-down", 16)}</button>
+      </div></div></div>`).join("")
+    : `<div class="ios-row"><div class="ios-info"><small>${isZh ? "暂无已分配房间" : "No rooms found"}</small></div></div>`;
+
+  return `<div class="dlg-shell">
+    <div class="dlg-grab" aria-hidden="true"></div>
+    <div class="mi-topbar">
+      <div class="dlg-ic act">${icon("tune", 22)}</div>
+      <div class="dlg-hd-txt">
+        <h1 id="uh-dev-title">${isZh ? "设备页显示配置" : "Devices View Preferences"}</h1>
+        <div class="dlg-sub"><span>${isZh ? "本地保存于当前浏览器，随时可调整" : "Saved locally in this browser"}</span></div>
+      </div>
+      <button type="button" class="dlg-close" data-a="dev_close" title="${isZh ? "关闭" : "Close"}" aria-label="${isZh ? "关闭" : "Close"}">${icon("close", 18)}</button>
+    </div>
+    <div class="dlg-body">
+      <div class="ios-group">
+        <div class="ios-hd">${icon("home-automation", 15)}${isZh ? "家庭与设备过滤" : "Home & Device Filters"}</div>
+        ${homeSelect}
+        <div class="ios-row"><div class="ios-row-top"><div class="ios-ic">${icon("lightbulb", 18)}</div><div class="ios-info"><b>${isZh ? "灯组与单灯显示" : "Light Group Display"}</b><small>${isZh ? "隐藏已加入灯组或同房间灯组内的单灯，或只显示灯组" : "Hide member lights or show light groups only"}</small></div></div>
+          <div class="mi-seg-grid">${lgModes.map(([val, lbl]) => `<button type="button" class="mi-seg-btn ${Number(dp.lg || 0) === val ? "on" : ""}" data-a="lazy" data-mod="device" data-fn="prefs_lg" data-val="${val}">${esc(lbl)}</button>`).join("")}</div>
+        </div>
+        <div class="ios-row"><div class="ios-row-top"><div class="ios-ic">${icon("toggle-switch", 18)}</div><div class="ios-info"><b>${isZh ? "隐藏「开关」类设备" : "Hide Switch Devices"}</b><small>${isZh ? "默认隐藏开关卡片，点击分类标签仍可查看" : "Hide switch cards in room list; category filter still works"}</small></div>
+          <label><input type="checkbox" role="switch" class="sw" data-ch="dev_ctl" data-mode="prefs_hs" ${dp.hs ? "checked" : ""}></label>
+        </div></div>
+      </div>
+      <div class="ios-group">
+        <div class="ios-hd">${icon("view-dashboard-outline", 15)}${isZh ? "房间排序" : "Room Order"}<span style="flex:1"></span><button type="button" class="btn sm" data-a="lazy" data-mod="device" data-fn="prefs_room_reset">${isZh ? "恢复默认排序" : "Reset order"}</button></div>
+        ${roomRows}
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px">
+        <button type="button" class="btn sm" data-a="lazy" data-mod="device" data-fn="prefs_reset_all">${isZh ? "重置全部配置" : "Reset All"}</button>
+        <button type="button" class="btn sm pri" data-a="dev_close">${isZh ? "完成" : "Done"}</button>
+      </div>
+    </div>
+  </div>`;
+}
+
 function closeDlg(panel) {
   stopAllHaWebRtc("dlg:");
   panel._s.devDid = "";
@@ -2406,6 +2472,39 @@ export async function handleAction({ fn, el, ds, panel }) {
       panel._toast(s.sent);
       return panel._render();
     }
+    case "prefs_lg": {
+      const val = Math.max(0, Math.min(2, Number(ds.val) || 0));
+      panel._setDevPrefs?.({ lg: val });
+      panel._toast(s.saved);
+      return panel._render(1);
+    }
+    case "prefs_room_move": {
+      const room = ds.room || "";
+      const dir = ds.dir || "up";
+      const list = _orderedPrefsRooms(panel);
+      const idx = list.indexOf(room);
+      if (idx < 0) return;
+      if (dir === "top" && idx > 0) {
+        list.splice(idx, 1);
+        list.unshift(room);
+      } else if (dir === "up" && idx > 0) {
+        [list[idx - 1], list[idx]] = [list[idx], list[idx - 1]];
+      } else if (dir === "down" && idx < list.length - 1) {
+        [list[idx], list[idx + 1]] = [list[idx + 1], list[idx]];
+      } else return;
+      panel._setDevPrefs?.({ ro: list });
+      return panel._render(1);
+    }
+    case "prefs_room_reset":
+      panel._setDevPrefs?.({ ro: [] });
+      panel._toast(s.saved);
+      return panel._render(1);
+    case "prefs_reset_all":
+      panel._setDevPrefs?.({ dh: "", lg: 0, hs: 0, ro: [] });
+      panel._s.home = "";
+      panel._s.room = "";
+      panel._toast(s.saved);
+      return panel._render(1);
   }
 }
 
@@ -2453,5 +2552,15 @@ export async function handleChange({ el, ds, panel }) {
       setMiotCurVal(panel, ds.did, ds.siid, ds.piid, val);
       return panel._toast(s.saved);
     }
+    case "prefs_home":
+      panel._setDevPrefs?.({ dh: el.value || "" });
+      panel._s.home = el.value || "";
+      panel._s.room = "";
+      panel._toast(s.saved);
+      return panel._render(1);
+    case "prefs_hs":
+      panel._setDevPrefs?.({ hs: el.checked ? 1 : 0 });
+      panel._toast(s.saved);
+      return panel._render(1);
   }
 }

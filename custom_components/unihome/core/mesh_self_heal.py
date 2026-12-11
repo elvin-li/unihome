@@ -795,9 +795,10 @@ class MeshResetSelfHealer:
                 snap = snaps.get(mac)
                 if snap is None:
                     continue
-                if not force and (now - self._mac_cooldown.get(mac, -999.0)) < _MAC_COOLDOWN_S:
+                cur_now = time.monotonic()
+                if not force and (cur_now - self._mac_cooldown.get(mac, -999.0)) < _MAC_COOLDOWN_S:
                     continue
-                self._mac_cooldown[mac] = now
+                self._mac_cooldown[mac] = cur_now
                 chosen = await self._provision_via_best_gateway(hits)
                 if chosen is None:
                     continue

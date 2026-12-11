@@ -94,7 +94,7 @@
 
 ### 米家风格四合一弹窗与功能设置
 
-设备列表页支持**全部 / 本地 / 云端 / 离线**筛选、房间与设备类型标签页，支持深色模式与中英文无缝切换。点击任意设备卡片可打开四合一详情弹窗：
+设备列表页支持**全部 / 本地 / 云端 / 离线**筛选、房间与设备类型标签页，支持深色模式与中英文无缝切换，并提供「**配置**」弹窗自定义**默认显示家庭**（多家庭账号）、**灯组与单灯过滤**（全部 / 隐藏灯组内单灯 / 只显示灯组）、**隐藏开关类设备**及**自定义房间排序**（本地持久化）。点击任意设备卡片可打开四合一详情弹窗：
 
 * **设备控制**：覆盖灯具场景/亮度/色温调节、空调/除湿机/热水器温控与模式、童锁与上下电默认状态、小爱语音交互与快捷控制。
 * **功能设置**：即使对应配置实体尚未在 HA 中启用，仍可通过本地 MIoT RPC 直接读写提示音、指示灯、屏幕亮度、自定义动作与规格定制规则。
@@ -160,8 +160,8 @@
 
 * **冷启动导入与内存占用**：核心模块冷导入 `~31.4 ms`；`500` 台设备 / `2,500` 实体静默常驻内存（RSS）约 **`49.0 MB`**。
 * **端到端扇出与页面渲染**：500 实体事件端到端 `p99` 延迟 **`~1.5 ms`**；前端首次渲染 `~12.6 ms`，HA 状态变更局部刷新 **`~0.6 ms`**。
-* **精简包体**：前端核心脚本（`unihome-panel.js + i18n.js + mdi-icons.js`）`gzip -9` 仅 **`~51.6 KB（52,840 B）`**；内置 `15,185` 款 MIoT 机型词典（`miot_models.json.gz`，`77.0 KB`）与 Zigbee/BLE/Mesh 型号库（`xg3_devices.json.gz`，`39.2 KB`）；`v0.3.3` 完整发布包 `unihome.zip` 仅 **`~1.59 MB`（`1,668,278 B`）**。
-* **全量测试覆盖**：**`4,389+`** 项自动化单元与集成测试、`ruff` 静态检查、`hassfest` / `hacs` 校验与实时 HA 零阻塞告警校验。
+* **精简包体**：前端核心脚本（`unihome-panel.js + i18n.js + mdi-icons.js`）`gzip -9` 仅 **`~51.6 KB（52,835 B）`**；内置 `15,185` 款 MIoT 机型词典（`miot_models.json.gz`，`77.0 KB`）与 Zigbee/BLE/Mesh 型号库（`xg3_devices.json.gz`，`39.2 KB`）；`v0.3.4` 完整发布包 `unihome.zip` 仅 **`~1.60 MB`（`1,681,043 B`）**。
+* **全量测试覆盖**：**`4,400`** 项自动化单元与集成测试、`ruff` 静态检查、`hassfest` / `hacs` 校验与实时 HA 零阻塞告警校验。
 
 ### 安全、文档与许可
 
@@ -268,7 +268,7 @@ Under **Advanced -> Hubs & Gateways**, users with router SSH access can switch b
 
 ### 4-Tab Device Modal and Function Settings
 
-The devices page supports **All / Local / Cloud / Offline** filters, room and category tabs, dark mode, and seamless EN/ZH switching. Clicking any device card opens a 4-tab modal:
+The devices page supports **All / Local / Cloud / Offline** filters, room and category tabs, dark mode, seamless EN/ZH switching, and a **Config** modal for **Default Home** (multi-home accounts), **Light Group Display** (`All lights` / `Hide grouped lights` / `Light groups only`), **Hide Switches**, and **Custom Room Order** persisted locally in the browser. Clicking any device card opens a 4-tab modal:
 
 * **Device Control**: Lighting scenes, brightness, and color temperature; AC, dehumidifier, and water heater modes; child locks and power-on defaults; XiaoAI voice interaction and quick toggles.
 * **Function Settings**: Read and write buzzer, indicator LED, screen brightness, custom actions, and spec customization rules over local MIoT RPC even when optional HA configuration entities are disabled.
@@ -332,8 +332,8 @@ Measured via `python -m bench.gate` (`44/44` gates passing) and verified against
 
 * **Startup & Memory**: `startup.imports_ms ~31.4 ms`; `500` devices / `2,500` entities idle RSS **`~49.0 MB`**.
 * **Latency & Rendering**: `500`-entity fanout `p99 ~1.5 ms`; panel first render `~12.6 ms`; incremental HA state update **`~0.6 ms`**.
-* **Compact Bundle**: Core UI bundle (`unihome-panel.js + i18n.js + mdi-icons.js`) gzip-9 **`~51.6 KB` (`52,840 B`)**; bundled `15,185` MIoT model index (`miot_models.json.gz`, `77.0 KB`) and Zigbee/BLE/Mesh catalog (`xg3_devices.json.gz`, `39.2 KB`); `v0.3.3` full `unihome.zip` release package **`~1.59 MB` (`1,668,278 B`)**.
-* **Comprehensive Test Coverage**: **`4,389+`** automated unit and integration tests, `ruff` static analysis, `hassfest` / `hacs` validation, and zero-blocking-call HA runtime verification.
+* **Compact Bundle**: Core UI bundle (`unihome-panel.js + i18n.js + mdi-icons.js`) gzip-9 **`~51.6 KB` (`52,835 B`)**; bundled `15,185` MIoT model index (`miot_models.json.gz`, `77.0 KB`) and Zigbee/BLE/Mesh catalog (`xg3_devices.json.gz`, `39.2 KB`); `v0.3.4` full `unihome.zip` release package **`~1.60 MB` (`1,681,043 B`)**.
+* **Comprehensive Test Coverage**: **`4,400`** automated unit and integration tests, `ruff` static analysis, `hassfest` / `hacs` validation, and zero-blocking-call HA runtime verification.
 
 ### Safety, Documentation, and License
 

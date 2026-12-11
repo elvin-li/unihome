@@ -50,8 +50,47 @@ class MeshDeviceSpec:
     formats: dict[tuple[int, int], str] = field(default_factory=dict)
 
 
+_SINGLE_LIGHT_CATEGORIES = frozenset({"light", "dimmer", "cct_light", "rgb_light"})
+_SINGLE_LIGHT_SIG_PIIDS = {
+    "824E": 2,
+    "8260": 3,
+    "8266": 3,
+    "8278": 4,
+}
+
+
+def normalize_single_light_sig_rules(dev: MeshDeviceSpec) -> bool:
+    """Relocate stale sub-element SIG light rules onto primary light service ``siid=2``."""
+    if dev.category not in _SINGLE_LIGHT_CATEGORIES or not dev.learned_rules:
+        return False
+    changed = False
+    for old_key, r in list(dev.learned_rules.items()):
+        notify_u = r.notify.upper()
+        default_piid = _SINGLE_LIGHT_SIG_PIIDS.get(notify_u)
+        if default_piid is None:
+            continue
+        target_key = (2, default_piid)
+        if old_key == target_key:
+            continue
+        dev.learned_rules.pop(old_key, None)
+        dev.formats.pop(old_key, None)
+        existing = dev.learned_rules.get(target_key)
+        if existing is None or (existing.index == 0 and r.index > 0):
+            eff_fmt = r.fmt or ("uint8" if default_piid == 2 else ("uint16" if default_piid == 3 else "uint32"))
+            dev.learned_rules[target_key] = MeshRule(
+                siid=target_key[0],
+                piid=target_key[1],
+                fmt=eff_fmt,
+                index=r.index,
+                notify=notify_u,
+            )
+            dev.formats[target_key] = eff_fmt
+        changed = True
+    return changed
+
+
 def _read_json_capped(path: Path) -> dict[str, Any] | None:
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
     try:
         fd = os.open(path, flags)
     except OSError:
@@ -60,7 +99,16 @@ def _read_json_capped(path: Path) -> dict[str, Any] | None:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             return None
-        raw = os.read(fd, _MAX_STATE_BYTES + 1)
+        chunks: list[bytes] = []
+        total = 0
+        limit = _MAX_STATE_BYTES + 1
+        while total < limit:
+            part = os.read(fd, limit - total)
+            if not part:
+                break
+            chunks.append(part)
+            total += len(part)
+        raw = chunks[0] if len(chunks) == 1 else b"".join(chunks)
     except OSError:
         return None
     finally:
@@ -194,9 +242,7 @@ class MeshStateStore:
             if not self.keys_ready:
                 return self.seq
             step = max(1, int(stride))
-            bumped = (self.seq + step) & 0xFFFFFF
-            if bumped == 0:
-                bumped = 1
+            bumped = min(0xFFFFFF, self.seq + step)
             self.seq = bumped
             self._dirty = True
             if persist:
@@ -211,8 +257,8 @@ class MeshStateStore:
             if val == 0:
                 val = 1
             if val + n > 0xFFFFFF:
-                val = max(1, 0xFFFFFF - n)
-            self.seq = min(0xFFFFFF, val + n)
+                raise RuntimeError("SIG Mesh SEQ exhausted on current IV Index; trigger IV Update")
+            self.seq = val + n
             if ((self.seq - self._persisted_seq) & 0xFFFFFF) >= SEQ_PERSIST_STEP or self.iv_index != self._persisted_iv:
                 self._schedule_debounced_save()
             return val
@@ -244,8 +290,6 @@ class MeshStateStore:
                     self._schedule_urgent_save()
                 else:
                     self._dirty = True
-            elif iv_update and not self.iv_update_in_progress:
-                self.iv_update_in_progress = True
 
     def record_learned_rule(self, did: str, rule: MeshRule, *, learned_proto: str = "") -> None:
         with self._lock:
@@ -266,6 +310,7 @@ class MeshStateStore:
             if spec.mac:
                 with contextlib.suppress(ValueError):
                     spec.mac = normalize_mac(spec.mac)
+            normalize_single_light_sig_rules(spec)
             self.devices[spec.did] = spec
             self._addr_cache.clear()
             self._rev += 1
@@ -478,8 +523,9 @@ class MeshStateStore:
                     existing.formats.update(formats)
                     if not existing.learned_proto and item.get("learned_proto"):
                         existing.learned_proto = str(item["learned_proto"])
+                    normalize_single_light_sig_rules(existing)
                 else:
-                    self.devices[did] = MeshDeviceSpec(
+                    spec = MeshDeviceSpec(
                         did=did,
                         mac=str(item.get("mac") or ""),
                         pri_address=int(item.get("pri_address") or 0),
@@ -492,6 +538,8 @@ class MeshStateStore:
                         learned_rules=rules,
                         formats=formats,
                     )
+                    normalize_single_light_sig_rules(spec)
+                    self.devices[did] = spec
             self._addr_cache.clear()
             self._rev += 1
             self._persisted_seq = self.seq

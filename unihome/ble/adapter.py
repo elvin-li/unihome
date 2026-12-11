@@ -156,6 +156,8 @@ class MeshNode:
     did: str
     address: int
     formats: dict[tuple[int, int], str] = field(default_factory=dict)  # (siid, piid) -> MIoT format
+    ele_num: int = 1
+    category: str = ""
 
 
 @dataclass(slots=True)
@@ -216,6 +218,7 @@ class BleAdapter:
         "_devs",
         "_last_mesh_err_ts",
         "_mesh",
+        "_mesh_elem_idx",
         "_mesh_listeners",
         "_mesh_nodes",
         "_proxy_obs",
@@ -241,6 +244,7 @@ class BleAdapter:
         self._unknown_seen: dict[str, _UnknownRec] = {}
         self._mesh: meshmod.MeshDecoder | None = None
         self._mesh_nodes: dict[int, MeshNode] = {}
+        self._mesh_elem_idx: dict[int, int] = {}
         self._mesh_listeners: list[Callable[[meshmod.MeshMessage, str], None]] = []
         self._adv_listeners: list[tuple[Callable[[Advertisement], None], bool]] = []
         self._last_mesh_err_ts = -60.0
@@ -278,8 +282,8 @@ class BleAdapter:
         mac = normalize_mac(info.mac)
         self._devs.pop(mac, None)
         while len(self._devs) >= _MAX_DEVS:
-            old_mac, old_dev = next(iter(self._devs.items()))
-            del self._devs[old_mac]
+            old_mac = next((m for m, d in self._devs.items() if d.key is None), next(iter(self._devs)))
+            old_dev = self._devs.pop(old_mac)
             if not any(d.did == old_dev.did for d in self._devs.values()):
                 self._by_did.discard(old_dev.did)
             old_hub = hub_node_id(old_dev.hub_did or old_dev.did)
@@ -1020,7 +1024,18 @@ class BleAdapter:
     def set_mesh(self, decoder: meshmod.MeshDecoder, nodes: Iterable[MeshNode]) -> None:
         """Attach a Mesh network (keys come from the cloud sync, supplied by the daemon)."""
         self._mesh = decoder
-        self._mesh_nodes = {n.address: n for n in nodes}
+        nodes_list = list(nodes)
+        elem_nodes: dict[int, MeshNode] = {}
+        elem_idx_map: dict[int, int] = {}
+        for n in nodes_list:
+            span = max(1, min(16, int(getattr(n, "ele_num", 1) or 1)))
+            for idx in range(span):
+                addr = n.address + idx
+                if addr not in elem_nodes or idx == 0:
+                    elem_nodes[addr] = n
+                    elem_idx_map[addr] = idx
+        self._mesh_nodes = elem_nodes
+        self._mesh_elem_idx = elem_idx_map
 
     def ingest_mesh_pdu(
         self,
@@ -1051,6 +1066,7 @@ class BleAdapter:
             if node is None:
                 self.stats["unknown_device"] += 1
                 continue
+            elem_idx = self._mesh_elem_idx.get(m.src, 0)
             obs_key = adv_mac or node.did
             if adv_mac:
                 nmac = try_normalize_mac(adv_mac)
@@ -1061,14 +1077,21 @@ class BleAdapter:
                 if nmac:
                     self._unknown_seen.pop(nmac, None)
             self._record_proxy_obs(obs_key, source_node, rssi, ttl=m.ttl, won_dedup=True)
-            n += self._publish_mesh(node, m, source)
+            n += self._publish_mesh(node, m, source, elem_idx=elem_idx)
         return n
 
     def _publish_prop(self, did: str, siid: int, piid: int, value: Any, source: TransportKind) -> int:
         self.bus.publish(busmod.PROP, PropValue(PropKey(did, siid, piid), value, source=source))
         return 1
 
-    def _publish_mesh(self, node: MeshNode, m: meshmod.MeshMessage, source: TransportKind | None) -> int:
+    def _publish_mesh(
+        self,
+        node: MeshNode,
+        m: meshmod.MeshMessage,
+        source: TransportKind | None,
+        *,
+        elem_idx: int = 0,
+    ) -> int:
         src = source if source is not None else TransportKind.BLE
         d = m.data
         if m.kind == "miot_status":
@@ -1080,7 +1103,7 @@ class BleAdapter:
                                                  [{"raw": d["raw"].hex()}], source=src))
             return 1
         if m.kind == "onoff":
-            return self._publish_prop(node.did, 2, 1, d["on"], src)
+            return self._publish_prop(node.did, 2 + elem_idx, 1, d["on"], src)
         if m.kind == "lightness":
             return self._publish_prop(node.did, 2, 2, round(d["lightness"] * 100 / 65535), src)
         if m.kind == "ctl":

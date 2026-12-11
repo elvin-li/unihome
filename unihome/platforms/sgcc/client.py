@@ -262,13 +262,33 @@ def classify_login_failure(plain: dict[str, Any]) -> ApiError:
     result_code = str(srv.get("resultCode") or "")
     if code in ("11401", "RK001") or "RK001" in text:
         return ApiRateLimited(f"RK001 daily limit reached: {text}", code)
-    if result_code == "4006" or "新设备" in text or "短信" in text:
+    if result_code == "4006" or any(
+        tok in text
+        for tok in ("新设备", "短信", "验证码", "滑块", "图形", "风险", "风控", "锁定", "冻结", "账号安全", "账号异常")
+    ):
         return ApiNeedsHuman(f"verification required: {text}", code or result_code)
-    if result_code in ("0100", "0101") or "密码" in text or "账号" in text:
+    if result_code in ("0100", "0101") or any(
+        tok in text
+        for tok in ("密码错误", "密码不正确", "密码有误", "密码无效", "账号或密码", "用户名或密码", "账号不存在", "未注册")
+    ):
         return ApiAuthError(f"invalid account or password: {text}", code or result_code)
     if not plain:
         return ApiError("empty response from 95598", "cannot_connect")
     return ApiError(f"login incomplete: code={code} {text}", code)
+
+
+def clear_bad_password_cache(state_path: Path | str) -> bool:
+    """Clear any persisted ``badDigestMark`` in *state_path* so saved password changes can retry."""
+    target = Path(state_path)
+    try:
+        data = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(data, dict) or not data.get("badDigestMark"):
+        return False
+    data["badDigestMark"] = ""
+    atomic_write_json(target, data, indent=None, separators=(",", ":"))
+    return True
 
 
 def session_dead(plain: dict[str, Any]) -> bool:

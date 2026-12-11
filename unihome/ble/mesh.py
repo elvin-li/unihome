@@ -889,7 +889,7 @@ def mesh_values_match(
             return True
         if category in ("light", "dimmer", "cct_light", "rgb_light"):
             if piid == 2:
-                return abs(rf - tf) <= 2.0
+                return abs(rf - tf) <= max(2.0, abs(tf) * 0.02)
             if piid == 3:
                 return abs(rf - tf) <= 50.0
             if piid == 4:
@@ -1567,9 +1567,13 @@ class ProxyAssembler:
                 self.reset()
             return mtype, chunk[1:] if type(chunk) is bytes else bytes(chunk[1:])
         if sar == 1:
+            body = memoryview(chunk)[1:]
+            if len(body) > self.MAX:
+                self.reset()
+                return None
             self._type = mtype
             self._buf.clear()
-            self._buf.extend(memoryview(chunk)[1:])
+            self._buf.extend(body)
             self._started_at = time.monotonic()
             return None
         if self._type != mtype or not self._buf:

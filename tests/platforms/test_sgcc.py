@@ -253,3 +253,68 @@ async def test_sgcc_hub_init_does_not_read_disk_sync(tmp_path: Path, monkeypatch
     loaded = await hub.async_status_payload()
     assert loaded["last_sync_at"] == 1730000000.0
     await hub.async_close()
+
+
+@pytest.mark.asyncio
+async def test_sgcc_issue103_risk_classification_and_clear_bad_password_cache(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from unihome.platforms.sgcc import ApiNeedsHuman, classify_login_failure, client as sgcc_client
+    from unihome.platforms.sgcc.client import clear_bad_password_cache
+
+    # 1. Risk/verification messages containing "账号" must classify as ApiNeedsHuman, NOT ApiAuthError
+    e_slider = classify_login_failure({"code": "0", "data": {"srvrt": {"resultCode": "4009", "resultMessage": "为了您的账号安全，请完成滑块验证"}}})
+    assert isinstance(e_slider, ApiNeedsHuman)
+    e_sms = classify_login_failure({"code": "0", "data": {"srvrt": {"resultCode": "4008", "resultMessage": "账号异常，请使用短信验证"}}})
+    assert isinstance(e_sms, ApiNeedsHuman)
+    e_pwd = classify_login_failure({"code": "0", "data": {"srvrt": {"resultCode": "0100", "resultMessage": "密码错误"}}})
+    assert isinstance(e_pwd, ApiAuthError)
+
+    # 2. clear_bad_password_cache & SgccHub.async_clear_bad_password_cache unblock same-password retry
+    priv = 0xCAFEBABE1234567890
+    pub = smcrypto.sm2_public_from_private(priv)
+    monkeypatch.setattr(sgcc_client, "SERVER_PUBLIC_KEY", pub)
+    key_code = "0123456789abcdef0123456789abcdef"
+
+    def _enc_resp(obj: dict, k: str) -> tuple[int, str]:
+        return 200, json.dumps({"encryptData": smcrypto.sm4_encrypt_b64(json.dumps(obj), k)})
+
+    fail_first = True
+
+    def transport(method: str, url: str, headers: dict, body: bytes | None) -> tuple[int, str]:
+        if url.endswith("/c02/f02"):
+            req = json.loads(body.decode("utf-8"))
+            c = bytes.fromhex(req["skey"][2:])
+            lkey = bytes.fromhex(smcrypto.sm2_decrypt_raw(c, priv).decode("ascii")).decode("utf-8")
+            return _enc_resp({"code": "1", "data": {"bizrt": {"keyCode": key_code, "publicKey": pub}}}, lkey)
+        if fail_first:
+            return _enc_resp({"code": "0", "data": {"srvrt": {"resultCode": "0100", "resultMessage": "密码错误"}}}, key_code)
+        return _enc_resp(
+            {"code": "1", "data": {"bizrt": {"token": "tok_0123456789abcdef0123456789ab", "userInfo": [{"userId": "u1"}]}}},
+            key_code,
+        )
+
+    sess_path = tmp_path / "session.json"
+    api = SGCCApi("13800000000", "secret", transport=transport, state_path=sess_path, gap_range=(0.0, 0.0))
+    with pytest.raises(ApiAuthError):
+        api.login()
+    assert api.bad_digest_mark
+
+    api_blocked = SGCCApi("13800000000", "secret", transport=transport, state_path=sess_path, gap_range=(0.0, 0.0))
+    api_blocked.load_state()
+    with pytest.raises(ApiAuthError) as exc_info:
+        api_blocked.login()
+    assert exc_info.value.code == "bad_password_cached"
+
+    # Simulate user unlocking/fixing in app & re-saving credentials via SgccHub
+    rt = SimpleNamespace(option=lambda _k: {})
+    hub = SgccHub(SimpleNamespace(config=None), rt, data_dir=tmp_path)
+    hub.last_error = "cached bad password"
+    assert await hub.async_clear_bad_password_cache() is True
+    assert hub.last_error == ""
+    assert clear_bad_password_cache(sess_path) is False
+
+    fail_first = False
+    api_retry = SGCCApi("13800000000", "secret", transport=transport, state_path=sess_path, gap_range=(0.0, 0.0))
+    api_retry.load_state()
+    api_retry.login()
+    assert api_retry.token == "tok_0123456789abcdef0123456789ab"
+    await hub.async_close()

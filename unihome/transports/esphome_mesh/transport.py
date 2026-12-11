@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import asyncio
+import collections
 import contextlib
+import math
 import struct
 import time
 from collections.abc import Callable, Iterable, Mapping
@@ -22,8 +24,8 @@ from unihome.core.types import (
 from unihome.transports._common import mark_connected, mark_error
 from unihome.transports.base import DeviceOffline, NotSupported, Transport, TransportError
 
-from .pool import ActiveGattSession, EspHomeProxyPool, ProxyConfig
-from .state import MeshDeviceSpec, MeshRule, MeshStateStore
+from .pool import ActiveGattSession, EspHomeProxyPool, ProxyConfig, proxy_seeds_within_epsilon
+from .state import MeshDeviceSpec, MeshRule, MeshStateStore, normalize_single_light_sig_rules
 
 DEFAULT_ACK_TIMEOUT_S = 3.0
 _ST_HB_LE = struct.Struct("<HB")
@@ -85,7 +87,9 @@ def _encode_set_access(
         return dst, op + bytes([1 if bool(value) else 0, t]), "8204"
     if notify == "824E":
         op = meshmod.OP_LIGHTNESS_SET_UNACK if is_grp else meshmod.OP_LIGHTNESS_SET
-        return dst, op + meshmod._U16_LE.pack(_pct_to_lightness(int(value))) + bytes([t]), "824E"
+        raw_bri = int(value)
+        lightness_u16 = max(0, min(65535, raw_bri)) if (fmt == "uint16" and raw_bri > 100) else _pct_to_lightness(raw_bri)
+        return dst, op + meshmod._U16_LE.pack(lightness_u16) + bytes([t]), "824E"
     if notify in ("8266", "8260"):
         kelvin = max(800, min(20000, int(value)))
         op = meshmod.OP_CTL_TEMP_SET_UNACK if is_grp else meshmod.OP_CTL_TEMP_SET
@@ -205,7 +209,7 @@ class EspHomeMeshTransport(Transport):
         key_provider: Any | None = None,
         command_verify: bool = True,
         command_retries: int = 2,
-        verify_wait_s: float = 1.2,
+        verify_wait_s: float = 0.85,
         verify_get_wait_s: float = 1.2,
     ) -> None:
         super().__init__(bus)
@@ -226,6 +230,8 @@ class EspHomeMeshTransport(Transport):
             "queries": 0,
             "mismatches": 0,
         }
+        self._last_tx_meta: collections.OrderedDict[str, tuple[float, str]] = collections.OrderedDict()
+        self.avg_ack_ms: float | None = None
         self._write_locks: dict[str, asyncio.Lock] = {}
         self._stopped = False
         self.decoder: meshmod.MeshDecoder | None = None
@@ -276,11 +282,51 @@ class EspHomeMeshTransport(Transport):
         if self.decoder is None:
             return
         nodes = [
-            MeshNode(did=d.did, address=d.pri_address, formats=dict(d.formats))
+            MeshNode(
+                did=d.did,
+                address=d.pri_address,
+                formats=dict(d.formats),
+                ele_num=d.ele_num,
+                category=d.category,
+            )
             for d in self.state.devices.values()
             if d.pri_address > 0
         ]
         self.adapter.set_mesh(self.decoder, nodes)
+
+    def _record_last_tx(self, did: str, ts_mono: float, bearer: str) -> None:
+        if did in self._last_tx_meta:
+            self._last_tx_meta.move_to_end(did)
+        self._last_tx_meta[did] = (ts_mono, bearer)
+        while len(self._last_tx_meta) > 256:
+            self._last_tx_meta.popitem(last=False)
+
+    def _record_ack_rtt(self, did: str, ack_ms: float, *, bearer: str = "") -> None:
+        if not math.isfinite(ack_ms):
+            return
+        val = max(1.0, min(10000.0, float(ack_ms)))
+        self.avg_ack_ms = val if self.avg_ack_ms is None else (0.75 * self.avg_ack_ms + 0.25 * val)
+        self.pool.record_device_ack(did, val, bearer=bearer)
+
+    async def _dispatch_pool_pdus(
+        self,
+        pdus: list[bytes],
+        *,
+        target_did: str = "",
+        target_mac: str = "",
+        prefer_bearer: str = "",
+        retry_attempt: int = 0,
+    ) -> tuple[bool, str, str]:
+        try:
+            return await self.pool.send_mesh_pdus_detailed(
+                pdus,
+                target_did=target_did,
+                target_mac=target_mac,
+                prefer_bearer=prefer_bearer,
+                retry_attempt=retry_attempt,
+            )
+        except TypeError:
+            return await self.pool.send_mesh_pdus_detailed(pdus)
 
     def _learn_from_message(self, msg: meshmod.MeshMessage, _source_node: str) -> None:
         hit = self.state.device_by_address(msg.src)
@@ -330,6 +376,56 @@ class EspHomeMeshTransport(Transport):
                 self.state.record_learned_rule(
                     dev.did,
                     MeshRule(siid=2 + elem_idx, piid=1, fmt="bool", index=elem_idx, notify="8204"),
+                    learned_proto="sig",
+                )
+        elif msg.kind == "lightness":
+            rkey = (2, 2)
+            existing_rule = dev.learned_rules.get(rkey)
+            if (
+                existing_rule is None
+                or existing_rule.fmt != "uint8"
+                or existing_rule.index != elem_idx
+                or existing_rule.notify != "824E"
+                or dev.learned_proto != "sig"
+            ):
+                self.state.record_learned_rule(
+                    dev.did,
+                    MeshRule(siid=2, piid=2, fmt="uint8", index=elem_idx, notify="824E"),
+                    learned_proto="sig",
+                )
+        elif msg.kind == "ctl_temp":
+            rkey = (2, 3)
+            existing_rule = dev.learned_rules.get(rkey)
+            if (
+                existing_rule is None
+                or existing_rule.fmt != "uint16"
+                or existing_rule.index != elem_idx
+                or existing_rule.notify != "8266"
+                or dev.learned_proto != "sig"
+            ):
+                self.state.record_learned_rule(
+                    dev.did,
+                    MeshRule(siid=2, piid=3, fmt="uint16", index=elem_idx, notify="8266"),
+                    learned_proto="sig",
+                )
+        elif msg.kind == "ctl":
+            r_bri = dev.learned_rules.get((2, 2))
+            if r_bri is None or r_bri.notify != "824E" or (elem_idx > 0 and r_bri.index != elem_idx):
+                self.state.record_learned_rule(
+                    dev.did,
+                    MeshRule(siid=2, piid=2, fmt="uint8", index=elem_idx, notify="824E"),
+                    learned_proto="sig",
+                )
+            r_ct = dev.learned_rules.get((2, 3))
+            eff_ct_idx = (
+                r_ct.index
+                if (elem_idx == 0 and r_ct is not None and r_ct.notify in ("8260", "8266") and r_ct.index > 0)
+                else elem_idx
+            )
+            if r_ct is None or r_ct.notify != "8266" or r_ct.index != eff_ct_idx or dev.learned_proto != "sig":
+                self.state.record_learned_rule(
+                    dev.did,
+                    MeshRule(siid=2, piid=3, fmt="uint16", index=eff_ct_idx, notify="8266"),
                     learned_proto="sig",
                 )
         elif msg.kind == "light_hsl":
@@ -388,6 +484,9 @@ class EspHomeMeshTransport(Transport):
             ):
                 pending.matched = True
                 pending.event.set()
+                tx_meta = self._last_tx_meta.pop(dev.did, None)
+                if tx_meta is not None:
+                    self._record_ack_rtt(dev.did, (time.monotonic() - tx_meta[0]) * 1000.0, bearer=tx_meta[1])
 
     def _cancel_pending_verify(self, key: tuple[str, int, int]) -> None:
         prev = self._pending_cmd_verify.pop(key, None)
@@ -408,12 +507,22 @@ class EspHomeMeshTransport(Transport):
                 return
 
             retried_any = False
-            for _attempt in range(1, self.command_retries + 1):
-                if not _still_active() or pending.matched:
+            for attempt in range(1, self.command_retries + 1):
+                if pending.matched:
+                    self._cmd_verify_stats["confirmed"] += 1
+                    if retried_any:
+                        self._cmd_verify_stats["recovered"] += 1
+                    return
+                if not _still_active():
                     return
                 lock = self._write_locks.setdefault(pending.did, asyncio.Lock())
                 async with lock:
-                    if not _still_active() or pending.matched:
+                    if pending.matched:
+                        self._cmd_verify_stats["confirmed"] += 1
+                        if retried_any:
+                            self._cmd_verify_stats["recovered"] += 1
+                        return
+                    if not _still_active():
                         return
                     dev = self.state.devices.get(pending.did)
                     if dev is None or dev.pri_address <= 0 or meshmod.is_group_address(dev.pri_address):
@@ -424,11 +533,26 @@ class EspHomeMeshTransport(Transport):
                     pdus = self._build_pdus(dst, access)
                     if not pdus:
                         break
+                    retry_bearer = ""
+                    if attempt % 2 == 1:
+                        prev_meta = self._last_tx_meta.get(dev.did)
+                        prev_b = prev_meta[1] if prev_meta is not None else ""
+                        if prev_b == "gatt_proxy" and self.pool.has_adv_tx:
+                            retry_bearer = "adv_0x2a"
+                        elif prev_b == "adv_0x2a" and self.pool.has_active_gatt:
+                            retry_bearer = "gatt"
                     pending.received_any = False
-                    ok, _bearer, _detail = await self.pool.send_mesh_pdus_detailed(pdus)
+                    ok, r_bearer, _detail = await self._dispatch_pool_pdus(
+                        pdus,
+                        target_did=dev.did,
+                        target_mac=dev.mac,
+                        prefer_bearer=retry_bearer,
+                        retry_attempt=attempt,
+                    )
                     if ok:
                         retried_any = True
                         self._cmd_verify_stats["retries"] += 1
+                        self._record_last_tx(dev.did, time.monotonic(), r_bearer)
                 if pending.matched:
                     self._cmd_verify_stats["confirmed"] += 1
                     self._cmd_verify_stats["recovered"] += 1
@@ -442,12 +566,22 @@ class EspHomeMeshTransport(Transport):
                     self._cmd_verify_stats["recovered"] += 1
                     return
 
-            if not _still_active() or pending.matched:
+            if pending.matched:
+                self._cmd_verify_stats["confirmed"] += 1
+                if retried_any:
+                    self._cmd_verify_stats["recovered"] += 1
+                return
+            if not _still_active():
                 return
 
             lock = self._write_locks.setdefault(pending.did, asyncio.Lock())
             async with lock:
-                if not _still_active() or pending.matched:
+                if pending.matched:
+                    self._cmd_verify_stats["confirmed"] += 1
+                    if retried_any:
+                        self._cmd_verify_stats["recovered"] += 1
+                    return
+                if not _still_active():
                     return
                 dev = self.state.devices.get(pending.did)
                 if dev is None or dev.pri_address <= 0 or meshmod.is_group_address(dev.pri_address):
@@ -456,7 +590,9 @@ class EspHomeMeshTransport(Transport):
                 get_pdus = self._build_pdus(dst, access)
                 if get_pdus:
                     pending.received_any = False
-                    q_ok, _q_bearer, _q_detail = await self.pool.send_mesh_pdus_detailed(get_pdus)
+                    q_ok, _q_bearer, _q_detail = await self._dispatch_pool_pdus(
+                        get_pdus, target_did=dev.did, target_mac=dev.mac
+                    )
                     if q_ok:
                         self._cmd_verify_stats["queries"] += 1
 
@@ -491,10 +627,11 @@ class EspHomeMeshTransport(Transport):
                 self._pending_cmd_verify.pop(key, None)
 
     def verify_stats(self) -> dict[str, Any]:
-        """Return command ACK verification counters and configuration."""
+        """Return command ACK verification counters, EWMA ACK latency, and configuration."""
         return {
             "command_verify": self.command_verify,
             "command_retries": self.command_retries,
+            "avg_ack_ms": round(self.avg_ack_ms, 1) if self.avg_ack_ms is not None else None,
             "command_verify_stats": dict(self._cmd_verify_stats),
         }
 
@@ -565,7 +702,7 @@ class EspHomeMeshTransport(Transport):
             self._mgr_detach = None
         await self.pool.stop()
         seeds = self.pool.export_health_seeds()
-        if seeds and seeds != self.state.proxy_health_seeds:
+        if seeds and not proxy_seeds_within_epsilon(seeds, self.state.proxy_health_seeds):
             self.state.proxy_health_seeds = seeds
             self.state._dirty = True
         await self.state.flush(fsync=True)
@@ -632,7 +769,7 @@ class EspHomeMeshTransport(Transport):
             pdus = self._build_pdus(dst, access)
             fut = self.correlator.register(dst, k.siid, k.piid)
             t0 = time.monotonic()
-            ok, _bearer, detail = await self.pool.send_mesh_pdus_detailed(pdus)
+            ok, bearer, detail = await self._dispatch_pool_pdus(pdus, target_did=dev.did, target_mac=dev.mac)
             if not ok:
                 fut.cancel()
                 mark_error(self, detail)
@@ -643,6 +780,7 @@ class EspHomeMeshTransport(Transport):
                 raise DeviceOffline(f"mesh get timeout for {k.did} {k.siid}:{k.piid}", code=-704083036) from exc
             rtt_ms = (time.monotonic() - t0) * 1000.0
             self._record_rtt(rtt_ms, update_state=True)
+            self._record_ack_rtt(dev.did, rtt_ms, bearer=bearer)
             val = self._extract_reply_value(dev, k.siid, k.piid, reply)
             out.append(PropValue(key=k, value=val, code=0, source=self.kind))
         return out
@@ -744,7 +882,7 @@ class EspHomeMeshTransport(Transport):
             pdus = self._build_pdus(dst, access)
             t0 = time.monotonic()
             if is_grp:
-                ok, _bearer, detail = await self.pool.send_mesh_pdus_detailed(pdus)
+                ok, _bearer, detail = await self._dispatch_pool_pdus(pdus, target_did=dev.did, target_mac=dev.mac)
                 if not ok:
                     mark_error(self, detail)
                     raise TransportError(detail)
@@ -766,15 +904,17 @@ class EspHomeMeshTransport(Transport):
                 self._pending_cmd_verify[vkey] = pending
             handoff = False
             try:
-                ok, _bearer, detail = await self.pool.send_mesh_pdus_detailed(pdus)
+                ok, bearer, detail = await self._dispatch_pool_pdus(pdus, target_did=dev.did, target_mac=dev.mac)
                 if not ok:
                     fut.cancel()
                     mark_error(self, detail)
                     raise TransportError(detail)
+                self._record_last_tx(dev.did, t0, bearer)
                 code = 1
                 try:
                     reply = await asyncio.wait_for(fut, timeout=self.ack_timeout_s)
                     code = 0
+                    self._record_ack_rtt(dev.did, (time.monotonic() - t0) * 1000.0, bearer=bearer)
                     if pending is not None and not pending.matched:
                         rep_val = self._extract_reply_value(dev, pv.key.siid, pv.key.piid, reply)
                         pending.received_any = True
@@ -788,6 +928,7 @@ class EspHomeMeshTransport(Transport):
                 if pending is not None:
                     if pending.matched:
                         self._cmd_verify_stats["confirmed"] += 1
+                        self._last_tx_meta.pop(dev.did, None)
                     else:
                         vtask = asyncio.get_running_loop().create_task(
                             self._async_verify_command(pending),
@@ -826,7 +967,7 @@ class EspHomeMeshTransport(Transport):
         pdus = self._build_pdus(dev.pri_address, access)
         fut = self.correlator.register(dev.pri_address, call.siid, call.aiid)
         t0 = time.monotonic()
-        ok, bearer, detail = await self.pool.send_mesh_pdus_detailed(pdus)
+        ok, bearer, detail = await self._dispatch_pool_pdus(pdus, target_did=dev.did, target_mac=dev.mac)
         if not ok:
             fut.cancel()
             mark_error(self, detail)
@@ -837,6 +978,7 @@ class EspHomeMeshTransport(Transport):
             reply = await asyncio.wait_for(fut, timeout=self.ack_timeout_s)
             ack_data = dict(reply.data)
             code = 0
+            self._record_ack_rtt(dev.did, (time.monotonic() - t0) * 1000.0, bearer=bearer)
         except TimeoutError:
             code = 1
         rtt_ms = (time.monotonic() - t0) * 1000.0
@@ -961,6 +1103,8 @@ class EspHomeMeshTransport(Transport):
                 cat = raw_cat or _infer_mesh_category(existing.model, existing.category)
                 if cat and existing.category != cat:
                     existing.category = cat
+                    changed = True
+                if normalize_single_light_sig_rules(existing):
                     changed = True
             elif pri_addr > 0 or dkey is not None or norm_mac:
                 cat = raw_cat or _infer_mesh_category(model)

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import math
 import re
 import time
 from collections.abc import Mapping
@@ -12,6 +13,14 @@ from .. import _util
 from ..const import DOMAIN
 
 _NORM_ROOM_RE = re.compile(r"[\s_\-·・/\\()（）]+")
+
+
+def _finite_rssi(raw: Any) -> float | None:
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        fval = float(raw)
+        if math.isfinite(fval):
+            return fval
+    return None
 
 
 def is_ble_or_mesh_device(info: Any) -> bool:
@@ -130,7 +139,11 @@ def _accumulate_adapter_scores(
             for node_id, obs in obs_map.items():
                 if not node_id or getattr(obs, "last_seen", 0.0) < cutoff:
                     continue
-                rssi = float(getattr(obs, "rssi_ewma", getattr(obs, "last_rssi", -75.0)))
+                rssi = _finite_rssi(getattr(obs, "rssi_ewma", None))
+                if rssi is None:
+                    rssi = _finite_rssi(getattr(obs, "last_rssi", None))
+                if rssi is None:
+                    continue
                 if node_id not in scores or rssi > scores[node_id]:
                     scores[node_id] = rssi
 
@@ -150,7 +163,11 @@ def _collect_proxy_rssi(rt: Any, mac: str, did: str, *, max_age_s: float = 600.0
                 continue
             if _util.norm_mac_colon(str(bmac)) != norm_mac:
                 continue
-            rssi = float(getattr(cand, "ema_rssi", None) or getattr(cand, "rssi", -75.0))
+            rssi = _finite_rssi(getattr(cand, "ema_rssi", None))
+            if rssi is None:
+                rssi = _finite_rssi(getattr(cand, "rssi", None))
+            if rssi is None:
+                continue
             if pkey not in scores or rssi > scores[pkey]:
                 scores[pkey] = rssi
     return scores
@@ -288,9 +305,9 @@ def _nearby_device_vote(
             if not proom:
                 continue
             p_extra = getattr(peer, "extra", None) or {}
-            prssi = p_extra.get("rssi")
-            if isinstance(prssi, (int, float)) and not isinstance(prssi, bool):
-                weight = 1.0 / (1.0 + abs(float(prssi) - target_rssi) / 8.0)
+            prssi = _finite_rssi(p_extra.get("rssi"))
+            if prssi is not None:
+                weight = 1.0 / (1.0 + abs(prssi - target_rssi) / 8.0)
             else:
                 weight = 0.6
             votes[proom] = votes.get(proom, 0.0) + weight
@@ -307,7 +324,11 @@ def _nearby_device_vote(
                 nmac = _util.norm_mac_colon(str(bmac))
                 if not nmac:
                     continue
-                rssi = float(getattr(cand, "ema_rssi", None) or getattr(cand, "rssi", -75.0))
+                rssi = _finite_rssi(getattr(cand, "ema_rssi", None))
+                if rssi is None:
+                    rssi = _finite_rssi(getattr(cand, "rssi", None))
+                if rssi is None:
+                    continue
                 by_p = cands_by_mac.setdefault(nmac, {})
                 if pkey not in by_p or rssi > by_p[pkey]:
                     by_p[pkey] = rssi
@@ -358,14 +379,18 @@ def _best_gateway_receiver(rt: Any, info: Any) -> tuple[str, float] | None:
         if not gw_did:
             continue
         raw_rssi = (getattr(bdev, "extra", None) or {}).get("rssi")
-        rssi = float(raw_rssi) if isinstance(raw_rssi, (int, float)) and not isinstance(raw_rssi, bool) else -75.0
+        rssi = _finite_rssi(raw_rssi)
+        if rssi is None:
+            rssi = -75.0
         if best is None or rssi > best[1]:
             best = (str(gw_did), rssi)
     if best is None:
         pdid = str(getattr(info, "parent_did", "") or "").strip()
         if pdid and pdid != did and pdid != "0":
             raw_rssi = (getattr(info, "extra", None) or {}).get("rssi")
-            rssi = float(raw_rssi) if isinstance(raw_rssi, (int, float)) and not isinstance(raw_rssi, bool) else -80.0
+            rssi = _finite_rssi(raw_rssi)
+            if rssi is None:
+                rssi = -80.0
             best = (pdid, rssi)
     return best
 

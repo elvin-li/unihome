@@ -30,12 +30,14 @@ from .pool import (
     ActiveGattSession,
     BreakerState,
     ConnectionBackoff,
+    DeviceProxyAffinity,
     EspHomeProxyPool,
     ProxyCandidate,
     ProxyCircuitBreaker,
     ProxyConfig,
     ProxyHealth,
     SharedProxyAdapter,
+    proxy_seeds_within_epsilon,
 )
 from .state import (
     CONTROLLER_RPL_DEFAULT,
@@ -67,6 +69,7 @@ __all__ = [
     "ActiveGattSession",
     "BreakerState",
     "ConnectionBackoff",
+    "DeviceProxyAffinity",
     "EspHomeApiError",
     "EspHomeDeviceInfo",
     "EspHomeMeshTransport",
@@ -88,4 +91,5 @@ __all__ = [
     "SharedProxyAdapter",
     "create_transport",
     "decode_noise_psk",
+    "proxy_seeds_within_epsilon",
 ]

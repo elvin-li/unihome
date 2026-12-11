@@ -282,6 +282,13 @@ class SgccHub:
             lambda: self._make_csg_auth_api().login_with_sms(phone, code, password)
         )
 
+    async def async_clear_bad_password_cache(self) -> bool:
+        """Clear cached SGCC bad-password mark so re-saved credentials can attempt login."""
+        from unihome.platforms.sgcc.client import clear_bad_password_cache
+
+        self.last_error = ""
+        return bool(await self._run_blocking(clear_bad_password_cache, self._session_path))
+
     def _flush_store_sync(self) -> None:
         save_fn = getattr(self._store, "save", None)
         if callable(save_fn):
