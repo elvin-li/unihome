@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 from collections.abc import Mapping
 from typing import Any
@@ -307,12 +306,8 @@ async def ws_central_host_save(hass: HomeAssistant, connection: Any, msg: dict, 
         if isinstance(h, dict) and h.get("host") != host
     ]
     hosts.append({"host": host, "port": port, "name": name, "manual": True})
-    before_tasks = set(getattr(hass, "_tasks", ()))
     try:
         update_entry_options(hass, rt.entry, central_hosts=hosts)
-        new_tasks = [t for t in getattr(hass, "_tasks", ()) if t not in before_tasks]
-        if new_tasks:
-            await asyncio.gather(*new_tasks, return_exceptions=True)
     except Exception as e:
         _fail(connection, msg, e)
         return

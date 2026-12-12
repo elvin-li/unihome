@@ -2,18 +2,12 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-import contextlib
 import time
 from typing import Any
 
 from unihome.core.bus import EventBus
 from unihome.core.types import PropValue, TransportKind
-from unihome.platforms._lan_common import (
-    BaseLanPlatformTransport,
-    ManagedLanDevice,
-    norm_mac_colon,
-    norm_mac_compact,
-)
+from unihome.platforms._lan_common import BaseLanPlatformTransport, ManagedLanDevice
 
 from . import converter as C
 from . import protocol as P
@@ -25,6 +19,7 @@ class BroadlinkTransport(BaseLanPlatformTransport):
 
     kind = TransportKind.MIIO_LAN
     platform_name = "broadlink"
+    _close_on_offline = True
 
     def __init__(
         self,
@@ -35,21 +30,7 @@ class BroadlinkTransport(BaseLanPlatformTransport):
         clock: Callable[[], float] = time.monotonic,
         create_endpoint: Callable[..., Any] | None = None,
     ) -> None:
-        cfg_list = [configs] if isinstance(configs, BroadlinkConfig) else list(configs)
-        first = cfg_list[0] if cfg_list else None
-        instance_id = (
-            f"broadlink:{first.host}:{first.port}"
-            if len(cfg_list) == 1 and first is not None
-            else "broadlink:lan"
-        )
-        super().__init__(
-            bus,
-            instance_id=instance_id,
-            spec_loader=spec_loader,
-            confirm_window=first.confirm_window if first is not None else 6.0,
-            poll_interval=first.poll_interval if first is not None else 4.0,
-            clock=clock,
-        )
+        cfg_list = self._init_configs(bus, configs, BroadlinkConfig, spec_loader=spec_loader, clock=clock)
         self._ac_converter = C.CONVERTER_AC
         self._plug_converter = C.CONVERTER_PLUG
         self._register_specs()
@@ -83,19 +64,6 @@ class BroadlinkTransport(BaseLanPlatformTransport):
         self._register_specs()
         await super().start()
 
-    async def stop(self) -> None:
-        await super().stop()
-        for dev in self._devices.values():
-            client: BroadlinkLanClient | None = dev.meta.get("client")
-            if client is not None:
-                with contextlib.suppress(Exception):
-                    await client.close()
-
-    async def _on_device_offline(self, dev: ManagedLanDevice) -> None:
-        client: BroadlinkLanClient | None = dev.meta.get("client")
-        if client is not None:
-            await client.close()
-
     async def _poll_device(self, dev: ManagedLanDevice) -> None:
         client: BroadlinkLanClient = dev.meta["client"]
         cfg: BroadlinkConfig = dev.meta["config"]
@@ -103,12 +71,9 @@ class BroadlinkTransport(BaseLanPlatformTransport):
         if not client.mac:
             await client.hello()
         payload = await client.refresh()
-        rtt_ms = max(0.0, (self._clock() - t0) * 1000.0)
-        self._record_rtt(rtt_ms, alpha=0.3, clock=self._clock)
+        self._record_rtt_since(t0)
 
-        if client.mac:
-            dev.info.mac = norm_mac_colon(client.mac)
-            dev.info.extra["mac"] = norm_mac_compact(client.mac)
+        self._update_dev_mac(dev, client.mac)
         if client.name and not cfg.name:
             dev.info.name = client.name
         dev.info.extra["devtype"] = client.devtype
@@ -146,8 +111,7 @@ class BroadlinkTransport(BaseLanPlatformTransport):
             )
             t0 = self._clock()
             applied = await client.set_ac_state(next_state)
-            rtt_ms = max(0.0, (self._clock() - t0) * 1000.0)
-            self._record_rtt(rtt_ms, alpha=0.3, clock=self._clock)
+            self._record_rtt_since(t0)
             dev.meta["state"] = applied
             prop_values, _ = self._ac_converter.decode(applied, device=dev.info)
             self._apply_reported(
@@ -159,8 +123,7 @@ class BroadlinkTransport(BaseLanPlatformTransport):
         cmd = self._plug_converter.encode_set(dev.info.did, items, device=dev.info)
         t0 = self._clock()
         plug = await client.set_power(bool(cmd["power"]))
-        rtt_ms = max(0.0, (self._clock() - t0) * 1000.0)
-        self._record_rtt(rtt_ms, alpha=0.3, clock=self._clock)
+        self._record_rtt_since(t0)
         dev.meta["state"] = plug
         prop_values, _ = self._plug_converter.decode(plug, device=dev.info)
         self._apply_reported(

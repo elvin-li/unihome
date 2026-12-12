@@ -82,7 +82,7 @@ function makeVideoEl(eid) {
 
 // 1. Test device-view.js async render + zero-RTT get_client_config skip + video-only muted start + early ICE + audio upgrade
 let dlgVid = null;
-let dlgBadge = { textContent: "正在唤醒并建立 P2P/WebRTC 直通..." };
+let dlgBadge = { textContent: "正在唤醒并建立 P2P/WebRTC 直通...", hidden: false };
 let dlgMuteBtn = { lastChild: { nodeType: 3, nodeValue: "开启声音" } };
 let dlgInnerHtml = "initial";
 const dlgObj = {
@@ -160,7 +160,22 @@ pc1.oniceconnectionstatechange();
 assert.ok(dlgVid.srcObject, "srcObject attached");
 assert.equal(dlgVid.srcObject.getTracks().length, 1);
 assert.equal(dlgVid.disableRemotePlayback, true);
-assert.equal(dlgBadge.textContent, "WebRTC 原画直通 · 免转码");
+assert.equal(dlgBadge.textContent, "");
+assert.equal(dlgBadge.hidden, true, "live WebRTC video badge must hide so camera timestamp is unobstructed");
+const liveDlgHtml = Dev.renderDeviceDialog({
+  dev: {
+    did: "video_g2h",
+    name: "主卧G2H",
+    online: true,
+    entities: [{ key: "cam", entity_id: "camera.aqara_g2h_f30a", platform: "camera", primary: true }],
+  },
+  panel: { ...panel, _devs: [] },
+  icon: () => "<svg/>",
+  lang: "zh-Hans",
+  draft: { ...devDraft, rtc_eid: "camera.aqara_g2h_f30a", rtc_state: "live" },
+});
+assert.ok(liveDlgHtml.includes('<span class="mi-cam-badge" hidden></span>'), "live dialog markup must keep badge hidden");
+assert.ok(!liveDlgHtml.includes("WebRTC 原画直通"), "live dialog markup must not render top-left overlay text");
 const firstStream = dlgVid.srcObject;
 
 // Simulate a background panel re-render replacing <video> DOM element
@@ -215,7 +230,7 @@ assert.equal(unsubCount, 3);
 
 // 2. Test ecosystems-view.js async render (vid mounts after _render)
 let ecoVid = null;
-const ecoPill = { textContent: "" };
+const ecoPill = { textContent: "", hidden: false, style: {} };
 const ecoPanel = {
   _s: {
     lazyDraft: panel._s.lazyDraft,

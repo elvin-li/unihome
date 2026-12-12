@@ -6,60 +6,30 @@ from collections.abc import Mapping
 from typing import Any
 
 from unihome.core.bus import EventBus
-from unihome.core.types import TransportKind
 from unihome.platforms._lan_common import (
-    coerce_port,
+    SimpleLanPlatformMixin,
+    coerce_strict_port,
+    expand_exports,
     extract_spec_loader,
     make_platform_getattr,
+    normalize_lan_device_entry,
     normalize_lan_platform_options,
 )
 from unihome.platforms.base import (
-    DeviceCatalog,
-    DeviceModel,
     DiscoveredHub,
     DiscoveryContext,
     Platform,
-    TransportSpec,
 )
 from unihome.transports.base import Transport
 
-_EXPORTS: dict[str, tuple[str, str]] = {
-    "WizConfig": (".client", "WizConfig"),
-    "WizLanClient": (".client", "WizLanClient"),
-    "probe_wiz_lan": (".client", "probe_wiz_lan"),
-    "DID_PREFIX": (".converter", "DID_PREFIX"),
-    "MODEL": (".converter", "MODEL"),
-    "SPEC_DOC": (".converter", "SPEC_DOC"),
-    "URN": (".converter", "URN"),
-    "WIZ_SCENES": (".converter", "WIZ_SCENES"),
-    "WizConverter": (".converter", "WizConverter"),
-    "DEFAULT_PORT": (".protocol", "DEFAULT_PORT"),
-    "WizDiscoveryInfo": (".protocol", "WizDiscoveryInfo"),
-    "WizProtocolError": (".protocol", "WizProtocolError"),
-    "async_discover_wiz": (".protocol", "async_discover_wiz"),
-    "WizTransport": (".transport", "WizTransport"),
-}
+_EXPORTS = expand_exports({
+    ".client": ("WizConfig", "WizLanClient", "probe_wiz_lan"),
+    ".converter": ("DID_PREFIX", "MODEL", "SPEC_DOC", "URN", "WIZ_SCENES", "WizConverter"),
+    ".protocol": ("DEFAULT_PORT", "WizDiscoveryInfo", "WizProtocolError", "async_discover_wiz"),
+    ".transport": ("WizTransport",),
+})
 
-__all__ = [
-    "DEFAULT_PORT",
-    "DID_PREFIX",
-    "MODEL",
-    "SPEC_DOC",
-    "URN",
-    "WIZ_SCENES",
-    "WizConfig",
-    "WizConverter",
-    "WizDiscoveryInfo",
-    "WizLanClient",
-    "WizPlatform",
-    "WizProtocolError",
-    "WizTransport",
-    "WizUdpDiscovery",
-    "async_discover_wiz",
-    "entry_platform_options",
-    "platform",
-    "probe_wiz_lan",
-]
+__all__ = sorted({*_EXPORTS, "WizPlatform", "WizUdpDiscovery", "entry_platform_options", "platform"})
 
 _PASSTHROUGH_KEYS = (
     "mac",
@@ -114,72 +84,34 @@ class WizUdpDiscovery:
         ]
 
 
-class WizPlatform(Platform):
+class WizPlatform(SimpleLanPlatformMixin, Platform):
     """UniHome platform plugin for WiZ Smart Lighting over local UDP LAN."""
 
     name = "wiz"
     title = "WiZ"
-    version = "1"
 
     def __init__(self) -> None:
         from .converter import CONVERTER, MODEL
 
-        self._converter = CONVERTER
-        self._specs = (
-            TransportSpec(
-                "lan",
-                TransportKind.MIIO_LAN,
-                self._make_lan,
-                local=True,
-                push=True,
-                requires=("host",),
-                description="WiZ Smart Lighting local UDP 38899 JSON LAN protocol",
-            ),
+        self._setup_single_lan(
+            CONVERTER,
+            transport_desc="WiZ Smart Lighting local UDP 38899 JSON LAN protocol",
+            discovery=(WizUdpDiscovery(),),
+            model=MODEL,
+            model_name="WiZ Smart Light",
+            vendor="WiZ",
+            family="Light",
+            protocol="udp",
         )
-        self._discovery = (WizUdpDiscovery(),)
-        self._catalog = DeviceCatalog(
-            (
-                DeviceModel(
-                    model=MODEL,
-                    name="WiZ Smart Light",
-                    vendor="WiZ",
-                    role="device",
-                    family="Light",
-                    protocol="udp",
-                    transports=("lan",),
-                    converter=self._converter.name,
-                    verified=True,
-                ),
-            )
-        )
-
-    def transports(self) -> tuple[TransportSpec, ...]:
-        return self._specs
-
-    def discovery(self) -> tuple[WizUdpDiscovery, ...]:
-        return self._discovery
-
-    def catalog(self) -> DeviceCatalog:
-        return self._catalog
-
-    def converters(self) -> dict[str, Any]:
-        return {self._converter.name: self._converter}
 
     def _make_lan(self, bus: EventBus, opts: Mapping[str, Any], providers: Any) -> Transport:
         from .client import WizConfig
         from .protocol import DEFAULT_PORT
         from .transport import WizTransport
 
-        raw_port = opts.get("port")
-        if raw_port not in (None, "") and not isinstance(raw_port, bool):
-            p_check = int(raw_port)
-            if not 1 <= p_check <= 65535:
-                raise ValueError(f"wiz port out of range: {p_check}")
-        port = coerce_port(raw_port, DEFAULT_PORT)
-
         cfg = WizConfig(
             host=str(opts["host"]).strip(),
-            port=port,
+            port=coerce_strict_port(opts.get("port"), DEFAULT_PORT, "wiz"),
             mac=str(opts.get("mac") or "").strip(),
             device_id=str(opts.get("device_id") or "").strip(),
             model=str(opts.get("model") or "").strip(),
@@ -194,19 +126,7 @@ class WizPlatform(Platform):
 def _normalize_device_entry(raw: Mapping[str, Any]) -> dict[str, Any] | None:
     from .protocol import DEFAULT_PORT
 
-    if raw.get("enabled") is False:
-        return None
-    host = str(raw.get("host") or "").strip()
-    if not host:
-        return None
-    entry: dict[str, Any] = {
-        "host": host,
-        "port": coerce_port(raw.get("port"), DEFAULT_PORT),
-    }
-    for k in _PASSTHROUGH_KEYS:
-        if k in raw and raw[k] not in (None, ""):
-            entry[k] = raw[k]
-    return entry
+    return normalize_lan_device_entry(raw, default_port=DEFAULT_PORT, passthrough_keys=_PASSTHROUGH_KEYS)
 
 
 def entry_platform_options(options: Mapping[str, Any]) -> dict[str, Any] | None:

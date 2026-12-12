@@ -12,8 +12,8 @@ import aiohttp
 
 from unihome.net.engine import configure_tcp_socket, safe_close_writer
 from unihome.platforms._lan_common import (
+    LanHttpSessionMixin,
     format_http_base_url,
-    make_lan_http_session,
     norm_mac_compact,
 )
 
@@ -59,7 +59,7 @@ def _check_err_code(section: Mapping[str, Any], context: str) -> None:
         raise P.TpLinkProtocolError(f"TP-Link {context} failed: error_code={section['error_code']}")
 
 
-class TpLinkLanClient:
+class TpLinkLanClient(LanHttpSessionMixin):
     """Async local LAN client for TP-Link Kasa (XOR TCP 9999) and Tapo (KLAP v2 HTTP)."""
 
     __slots__ = (
@@ -187,19 +187,6 @@ class TpLinkLanClient:
         ) as resp:
             raw = await resp.read()
             return resp.status, raw, seq, klap
-
-    def _get_session(self) -> aiohttp.ClientSession:
-        if self._session is None or self._session.closed:
-            self._session = make_lan_http_session(timeout=self.cfg.timeout)
-            self._owns_session = True
-        return self._session
-
-    async def close(self) -> None:
-        """Close owned HTTP session if created for Tapo KLAP requests."""
-        if self._owns_session and self._session is not None and not self._session.closed:
-            await self._session.close()
-        if self._owns_session:
-            self._session = None
 
     async def _send_klap(self, payload: Mapping[str, Any]) -> dict[str, Any]:
         session = self._get_session()

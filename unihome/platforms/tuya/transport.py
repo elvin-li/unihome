@@ -32,14 +32,10 @@ class TuyaTransport(BaseLanPlatformTransport):
         clock: Callable[[], float] = time.monotonic,
         open_connection: Callable[..., Any] | None = None,
     ) -> None:
-        cfg_list = list(configs)
-        if len(cfg_list) == 1:
-            instance_id = f"tuya:{cfg_list[0].host}:{cfg_list[0].port}"
-        else:
-            instance_id = "tuya:lan"
-        super().__init__(
+        cfg_list = self._init_configs(
             bus,
-            instance_id=instance_id,
+            configs,
+            TuyaDeviceConfig,
             spec_loader=spec_loader,
             confirm_window=confirm_window,
             poll_interval=poll_interval,

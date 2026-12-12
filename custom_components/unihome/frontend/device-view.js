@@ -1,7 +1,7 @@
 // Lazy-loaded device control and settings dialog view.
-import { COMMON_STATE_ZH, copyText, ensureStyle, esc as _esc, fieldHtml, fmtEventTime, fmtFloat, fmtIsoFinishTime, fmtLocalFullTime, fmtMs, fmtOptionLabel, fmtStep, fmtUnit, haFormatState, hasValState, isIsoTimestamp, isZhLang, lazyDraft, openMoreInfo, opt, pickLocale, rangeSlider, setHaWebRtcMuted, sliderPct, startHaWebRtc, stopAllHaWebRtc, stopHaWebRtc, syncHaWebRtcVideo } from "./view-utils.js";
+import { COMMON_STATE_ZH, copyText, ensureStyle, esc as _esc, fieldHtml, fmtBytes, fmtEventTime, fmtFloat, fmtIsoFinishTime, fmtLocalFullTime, fmtMs, fmtOptionLabel, fmtScaledValUnit, fmtStep, fmtUnit, fmtUptime, haFormatState, hasValState, isIsoTimestamp, isZhLang, lazyDraft, openMoreInfo, opt, pickLocale, rangeSlider, setHaWebRtcMuted, sliderPct, startHaWebRtc, stopAllHaWebRtc, stopHaWebRtc, syncHaWebRtcVideo } from "./view-utils.js";
 
-export { fmtUnit };
+export { fmtBytes, fmtScaledValUnit, fmtUnit, fmtUptime };
 
 const L = {
   zh: {
@@ -55,7 +55,6 @@ const L = {
     cam_stream: "原生详情",
     cam_webrtc_play: "实况直通 (WebRTC)",
     cam_webrtc_stop: "停止推流",
-    cam_webrtc_live: "WebRTC 原画直通 · 免转码",
     cam_webrtc_connecting: "正在唤醒并建立 P2P/WebRTC 直通…",
     cam_webrtc_idle: "待机零占用（点击播放才唤醒建连）",
     cam_mute: "静音",
@@ -232,7 +231,6 @@ const L = {
     cam_stream: "Native Player",
     cam_webrtc_play: "Live WebRTC",
     cam_webrtc_stop: "Stop Stream",
-    cam_webrtc_live: "WebRTC Lossless Passthrough",
     cam_webrtc_connecting: "Waking device & connecting WebRTC…",
     cam_webrtc_idle: "Zero idle overhead (connects on play)",
     cam_mute: "Mute",
@@ -624,7 +622,8 @@ dialog.dev-dlg::backdrop{background:rgba(15,23,42,.38);backdrop-filter:blur(4px)
 .mi-cam-wrap{position:relative;border-radius:14px;overflow:hidden;border:1px solid var(--uh-div);background:#0b1220;aspect-ratio:16/9;display:flex;align-items:center;justify-content:center}
 .mi-cam-img,.mi-cam-video{width:100%;height:100%;object-fit:cover;display:block;cursor:pointer;background:#0b1220}
 .mi-cam-overlay{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:12px;text-align:center;color:#e2e8f0;background:linear-gradient(180deg,rgba(15,23,42,.35),rgba(15,23,42,.72))}
-.mi-cam-badge{position:absolute;top:10px;inset-inline-start:10px;z-index:2;padding:3px 9px;border-radius:999px;font-size:11px;font-weight:600;background:rgba(15,23,42,.74);color:#f8fafc;backdrop-filter:blur(4px)}
+.mi-cam-badge{position:absolute;top:10px;inset-inline-start:10px;z-index:2;padding:3px 9px;border-radius:999px;font-size:11px;font-weight:600;background:rgba(15,23,42,.74);color:#f8fafc;backdrop-filter:blur(4px);pointer-events:none}
+.mi-cam-badge[hidden]{display:none !important}
 .mi-ptz{display:grid;grid-template-columns:repeat(3,36px);gap:4px;justify-content:center}
 .mi-resn-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:8px}
 .mi-resn{border:1px solid var(--uh-div);border-radius:12px;padding:10px 12px;background:color-mix(in oklab,var(--uh-s0) 72%,var(--uh-s1));display:grid;gap:8px}
@@ -1065,9 +1064,12 @@ function buildHeroStrip(dev, sensEnts, panel, esc, icon, isZh, hasHeroCtl, plat)
     if (se.platform === "event" || isIsoTimestamp(val)) {
       return `<span class="mi-metric" title="${esc(fmtLocalFullTime(val))}">${icon(entIcon(se), 14, "muted")}<span>${esc(seName)}</span><b>${esc(fmtEventTime(val, isZh) || fmtState(val, isZh))}</b></span>`;
     }
-    const unit = fmtUnit(sa.unit_of_measurement || se.unit || "", isZh);
+    const rawUnit = sa.unit_of_measurement || se.unit || "";
+    const scaled = fmtScaledValUnit(val, rawUnit, se, isZh);
+    const unit = scaled ? scaled.unit : fmtUnit(rawUnit, isZh);
+    const valTxt = scaled ? scaled.val : fmtState(val, isZh);
     const sep = unit && /^[\u4e00-\u9fffA-Za-z]/.test(unit) ? " " : "";
-    return `<span class="mi-metric">${icon(entIcon(se), 14, "muted")}<span>${esc(seName)}</span><b>${esc(fmtState(val, isZh))}${sep}${esc(unit)}</b></span>`;
+    return `<span class="mi-metric">${icon(entIcon(se), 14, "muted")}<span>${esc(seName)}</span><b>${esc(valTxt)}${sep}${esc(unit)}</b></span>`;
   }).join("");
   return pills ? `<div class="mi-metric-strip">${pills}</div>` : "";
 }
@@ -1077,12 +1079,12 @@ function renderRtcStageBox(camEid, name, draft, panel, s, esc, icon, { isZh }) {
   const isRtc = draft.rtc_eid === camEid;
   const rtcSt = isRtc ? (draft.rtc_state || "connecting") : "idle";
   const rtcErr = isRtc ? (draft.rtc_err || "") : "";
-  const badgeTxt = rtcSt === "live" ? s.cam_webrtc_live : (rtcSt === "error" ? (rtcErr || "Error") : (isRtc ? s.cam_webrtc_connecting : s.cam_webrtc_idle));
+  const badgeTxt = isRtc ? (rtcSt === "error" ? (rtcErr || "Error") : (rtcSt === "live" ? "" : s.cam_webrtc_connecting)) : "";
   const camSrc = draft.cam_ts ? `/api/camera_proxy/${encodeURIComponent(camEid)}?t=${draft.cam_ts}` : "";
   const muted = draft.rtc_muted !== false;
   if (isRtc) syncHaWebRtcVideo(`dlg:${camEid}`, muted);
   return `<div class="mi-cam-wrap">
-    <span class="mi-cam-badge">${esc(badgeTxt)}</span>
+    <span class="mi-cam-badge"${badgeTxt ? "" : " hidden"}>${esc(badgeTxt)}</span>
     ${isRtc
       ? `<video class="mi-cam-video" id="uh-dlg-rtc-video" data-rtc-eid="${esc(camEid)}" width="1280" height="720" ${camSrc ? `poster="${esc(camSrc)}" ` : ""}autoplay playsinline ${muted ? "muted" : ""} controls preload="none"></video>`
       : `${camSrc ? `<img class="mi-cam-img" src="${esc(camSrc)}" alt="${esc(name || "")}" data-a="lazy" data-mod="device" data-fn="rtc_start" data-eid="${esc(camEid)}">` : ""}<div class="mi-cam-overlay"${camSrc ? ' style="background:linear-gradient(180deg,rgba(15,23,42,.1),rgba(15,23,42,.62))"' : ""}><button type="button" class="btn pri" data-a="lazy" data-mod="device" data-fn="rtc_start" data-eid="${esc(camEid)}">${icon("play", 16)}${esc(s.cam_webrtc_play)}</button>${isZh ? `<small style="opacity:.88">${esc(s.cam_webrtc_idle)}</small>` : ""}</div>`}
@@ -1584,10 +1586,25 @@ export function renderAirQualityStage(dev, sensEnts, ctlEnts, featEnts, panel, s
     else if (/tvoc/.test(txt)) thrs.tvoc = { val: rv, unit: unit || "ppb" };
   }
 
+  const upEnt = [...(sensEnts || []), ...((dev && dev.entities) || [])].find(
+    (e) => !e.disabled && (e.device_class === "duration" || /\buptime\b|运行时间/i.test(`${e.key || ""} ${e.entity_id || ""} ${e.name || ""}`))
+  );
+  const upSt = upEnt ? entState(panel, upEnt) : null;
+  const upRaw = upSt && hasValState(upSt.state) ? upSt.state : upEnt?.cur_val;
+  const upNum = hasValState(upRaw) && Number.isFinite(Number(upRaw)) ? Number(upRaw) : null;
+  const upUnit = String(upSt?.attributes?.unit_of_measurement || upEnt?.unit || "s").trim().toLowerCase();
+  const uptimeSec = upNum == null ? null : (
+    upUnit.startsWith("min") || upUnit === "分钟" ? upNum * 60
+      : upUnit.startsWith("h") || upUnit === "小时" ? upNum * 3600
+        : upUnit.startsWith("d") || upUnit === "天" ? upNum * 86400
+          : upNum
+  );
+  const co2Warming = !!dev.online && (uptimeSec == null || uptimeSec < 300);
+
   const order = ["co2", "pm25", "tvoc", "pm10", "pm1", "temp", "hum"];
   const usedEnts = new Set();
   const cards = [];
-  let worstTier = -1, worstRec = null, okCnt = 0, issueCnt = 0, warmupCo2 = false;
+  let worstTier = -1, worstRec = null, okCnt = 0, issueCnt = 0, warmupCo2 = false, noDataCo2 = false;
 
   for (const kind of order) {
     const e = byKind.get(kind);
@@ -1602,8 +1619,17 @@ export function renderAirQualityStage(dev, sensEnts, ctlEnts, featEnts, panel, s
       : { ic: "water-percent", zh: "湿度", en: "Humidity" });
     const title = isZh ? sp.zh : sp.en;
     if (!valid) {
-      if (kind === "co2" && dev.online) warmupCo2 = true;
-      cards.push({ kind, e, title, sp, valid: false, dispVal: "–", unit, evalRes: { tier: -1, lbl: kind === "co2" && dev.online ? (isZh ? "预热中" : "Warming") : "–", color: "var(--uh-sec)", pos: 0, env: kind === "temp" || kind === "hum" } });
+      let missLbl = "–";
+      if (kind === "co2" && dev.online) {
+        if (co2Warming) {
+          warmupCo2 = true;
+          missLbl = isZh ? "预热中" : "Warming";
+        } else {
+          noDataCo2 = true;
+          missLbl = isZh ? "无读数" : "No Data";
+        }
+      }
+      cards.push({ kind, e, title, sp, valid: false, dispVal: "–", unit, evalRes: { tier: -1, lbl: missLbl, color: "var(--uh-sec)", pos: 0, env: kind === "temp" || kind === "hum" } });
       continue;
     }
     const num = Number(rawStr);
@@ -1627,7 +1653,8 @@ export function renderAirQualityStage(dev, sensEnts, ctlEnts, featEnts, panel, s
   const verdict = !dev.online
     ? (isZh ? "设备离线 · 等待重连" : "Device offline · Waiting reconnect")
     : worstTier < 0
-      ? (warmupCo2 ? (isZh ? "传感器预热采集数据中…" : "Sensors warming up…") : (isZh ? "等待传感器上报" : "Waiting for readings"))
+      ? (warmupCo2 ? (isZh ? "传感器预热采集数据中…" : "Sensors warming up…")
+        : (noDataCo2 ? (isZh ? "CO₂ 传感器未上报读数" : "CO₂ sensor not reporting") : (isZh ? "等待传感器上报" : "Waiting for readings")))
       : gradeTier >= 2 && worstRec
         ? (isZh ? `${worstRec.title} ${worstRec.ev.lbl} (${worstRec.val} ${worstRec.unit}) · ${worstRec.sp.advZh}` : `${worstRec.title} ${worstRec.ev.lbl} (${worstRec.val} ${worstRec.unit}) · ${worstRec.sp.advEn}`)
         : gradeTier === 1
@@ -1652,6 +1679,7 @@ export function renderAirQualityStage(dev, sensEnts, ctlEnts, featEnts, panel, s
           <span class="pill ok num">${esc(isZh ? `正常 ${okCnt}` : `${okCnt} OK`)}</span>
           ${issueCnt ? `<span class="pill warn num">${esc(isZh ? `异常 ${issueCnt}` : `${issueCnt} Alert`)}</span>` : ""}
           ${warmupCo2 ? `<span class="pill warn">${esc(isZh ? "CO₂ 预热中" : "CO₂ Warming")}</span>` : ""}
+          ${noDataCo2 ? `<span class="pill err">${esc(isZh ? "CO₂ 无读数" : "CO₂ No Data")}</span>` : ""}
         </div>
       </div>
     </div>
@@ -1923,14 +1951,12 @@ export function renderDeviceDialog({ dev, panel, esc = _esc, icon, sparkline, lo
         const { evTxt, fullTitle, evBadge } = fmtEventParts(rawVal, sa, isZh, esc);
         body = `<span class="mi-ev-txt"${fullTitle ? ` title="${esc(fullTitle)}"` : ""}>${esc(evTxt)}</span>${evBadge}`;
       } else {
+        const rawUnit = sa.unit_of_measurement || e.unit || "";
+        const scaled = fmtScaledValUnit(rawVal, rawUnit, e, isZh);
         const isFan = /fan|wind|风速|风量|风档/i.test(`${e.key || ""} ${e.name || ""}`);
-        let val = isFan ? fmtFanMode(rawVal, isZh, panel, e.entity_id) : fmtState(rawVal, isZh, e.option_labels || null, panel, e.entity_id);
-        let unit = hasValState(rawVal) ? fmtUnit(sa.unit_of_measurement || e.unit || "", isZh) : "";
-        if (unit === "B/s" && hasValState(rawVal) && !isNaN(Number(rawVal)) && Number(rawVal) >= 1024) {
-          const n = Number(rawVal), mb = n >= 1048576;
-          val = (n / (mb ? 1048576 : 1024)).toFixed(1);
-          unit = mb ? "MB/s" : "KB/s";
-        } else if (isZh && isRouterDev && !unit && hasValState(rawVal) && /连接设备/.test(e.name || "")) unit = "台";
+        let val = scaled ? scaled.val : (isFan ? fmtFanMode(rawVal, isZh, panel, e.entity_id) : fmtState(rawVal, isZh, e.option_labels || null, panel, e.entity_id));
+        let unit = scaled ? scaled.unit : (hasValState(rawVal) ? fmtUnit(rawUnit, isZh) : "");
+        if (!scaled && isZh && isRouterDev && !unit && hasValState(rawVal) && /连接设备/.test(e.name || "")) unit = "台";
         const unitSuffix = unit && !String(val).trim().endsWith(unit) ? ` <small class="muted" style="font-size:13px;font-weight:500">${esc(unit)}</small>` : "";
         body = `${esc(val)}${unitSuffix}`;
       }
@@ -1939,7 +1965,9 @@ export function renderDeviceDialog({ dev, panel, esc = _esc, icon, sparkline, lo
     const diagRow = (e) => {
       const ss = entState(panel, e), sa = ss.attributes || {};
       const rawVal = hasValState(ss.state) ? ss.state : (e.cur_val != null ? String(e.cur_val) : ss.state);
-      const unit = hasValState(rawVal) ? fmtUnit(sa.unit_of_measurement || e.unit || "", isZh) : "";
+      const rawUnit = sa.unit_of_measurement || e.unit || "";
+      const scaled = fmtScaledValUnit(rawVal, rawUnit, e, isZh);
+      const unit = scaled ? scaled.unit : (hasValState(rawVal) ? fmtUnit(rawUnit, isZh) : "");
       const faultPill = isFaultEnt(e) ? renderFaultPill(rawVal, isZh, esc) : "";
       let rightVal = "";
       if (faultPill) rightVal = faultPill;
@@ -1947,7 +1975,7 @@ export function renderDeviceDialog({ dev, panel, esc = _esc, icon, sparkline, lo
         const { evTxt, fullTitle, evBadge } = fmtEventParts(rawVal, sa, isZh, esc);
         rightVal = `${evBadge}<span class="dev-val num mi-ev-txt"${fullTitle ? ` title="${esc(fullTitle)}"` : ""}>${esc(evTxt)}</span>`;
       } else {
-        const valTxt = fmtState(rawVal, isZh, e.option_labels || null, panel, e.entity_id);
+        const valTxt = scaled ? scaled.val : fmtState(rawVal, isZh, e.option_labels || null, panel, e.entity_id);
         const unitSuffix = unit && !String(valTxt).trim().endsWith(unit) ? ` ${esc(unit)}` : "";
         rightVal = `<span class="dev-val num">${esc(valTxt)}${unitSuffix}</span>`;
       }
@@ -2025,8 +2053,8 @@ export function renderDeviceDialog({ dev, panel, esc = _esc, icon, sparkline, lo
         <h1 id="uh-dev-title">${esc(dev.name || dev.did)}</h1>
         <div class="dlg-sub">
           <span>${esc(dev.room || s.room_none)}</span>
-          <span class="pill ${dev.online ? "ok" : "err"}">${esc(dev.online ? s.online : s.offline)}</span>
-          ${dev.path ? `<span class="badge ${locCode}" title="${esc(whyText)}">${esc(pathLabel(dev.path))}${dev.p50_ms != null ? ` · ${fmtMs(dev.p50_ms)} ${esc(s.ms)}` : ""}</span>` : ""}
+          <span class="pill ${dev.online ? "ok" : (dev.pending_reset ? "warn" : "err")}">${esc(dev.online ? s.online : (dev.pending_reset ? (isZh ? "已重置 · 待重绑自愈" : "Reset · Pending Rebind") : s.offline))}</span>
+          ${dev.path && !dev.pending_reset ? `<span class="badge ${locCode}" title="${esc(whyText)}">${esc(pathLabel(dev.path))}${dev.p50_ms != null ? ` · ${fmtMs(dev.p50_ms)} ${esc(s.ms)}` : ""}</span>` : ""}
         </div>
       </div>
       <button type="button" id="uh-dev-fav" class="dlg-fav ${isFav ? "on" : ""}" data-a="fav" data-did="${esc(dev.did)}" aria-pressed="${isFav}" title="${esc(s.fav)}" aria-label="${esc(s.fav)}">${isFav ? icon("check", 17) : icon("plus", 17)}</button>
@@ -2039,6 +2067,7 @@ export function renderDeviceDialog({ dev, panel, esc = _esc, icon, sparkline, lo
       }).join("")}
     </div>
     <div class="dlg-body">
+      ${dev.pending_reset ? `<div class="banner warn" style="margin:12px 14px 0;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap"><span>${esc(isZh ? "已检测到设备恢复出厂并冻结保存名称、房间、实体 ID 与开关设置。请在米家 App 同账号重新添加，系统将自动完成自愈恢复。" : "Factory reset detected; name, room, entity IDs, and switch settings are frozen. Re-add in Mi Home under the same account to auto-restore.")}</span><button type="button" class="btn sm pri" data-a="lazy" data-mod="root" data-fn="ble_self_heal">${icon("refresh", 14)}${esc(isZh ? "立即同步恢复" : "Sync & Restore")}</button></div>` : ""}
       ${tabs.map(([id]) => `<div role="tabpanel" id="uh-tp-${id}" aria-labelledby="uh-tab-${id}" ${id === activeTab ? "" : "hidden"}>${id === activeTab ? activeBody : ""}</div>`).join("")}
     </div>
   </div>`;
@@ -2186,7 +2215,11 @@ export async function handleAction({ fn, el, ds, panel }) {
         const curVid = panel._dlg?.querySelector?.("#uh-dlg-rtc-video");
         if (!curVid || curVid.dataset?.rtcEid !== camEid) return;
         const badge = curVid.closest?.(".mi-cam-wrap")?.querySelector?.(".mi-cam-badge");
-        if (badge) badge.textContent = stName === "live" ? s.cam_webrtc_live : (stName === "error" ? (errMsg || "Error") : s.cam_webrtc_connecting);
+        if (badge) {
+          const txt = stName === "live" ? "" : (stName === "error" ? (errMsg || "Error") : s.cam_webrtc_connecting);
+          badge.textContent = txt;
+          badge.hidden = !txt;
+        }
       }, `dlg:${camEid}`, { muted: draft.rtc_muted !== false });
       return;
     }

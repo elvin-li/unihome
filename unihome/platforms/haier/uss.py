@@ -802,6 +802,34 @@ def _encode_command_for_target(
     raise NotSupported(f"haier uSS attribute not writable: {attr}")
 
 
+def _drain_uss_frames(buf: bytearray, *, stop_type: int | None = None) -> list[UssMessage]:
+    out: list[UssMessage] = []
+    if not buf:
+        return out
+    pos = 0
+    mv = memoryview(buf)
+    try:
+        while pos < len(mv):
+            sub = mv[pos:]
+            try:
+                msg, consumed = decode_uss(sub)
+            except HaierProtocolError as err:
+                if "incomplete" in str(err):
+                    break
+                raise
+            finally:
+                sub.release()
+            pos += consumed
+            out.append(msg)
+            if stop_type is not None and msg.info_type == stop_type:
+                break
+    finally:
+        mv.release()
+        if pos:
+            del buf[:pos]
+    return out
+
+
 async def _read_uss_until(
     reader: asyncio.StreamReader,
     buf: bytearray,
@@ -811,27 +839,9 @@ async def _read_uss_until(
 ) -> UssMessage:
     deadline = time.monotonic() + max(0.1, float(timeout))
     while True:
-        if buf:
-            pos = 0
-            mv = memoryview(buf)
-            try:
-                while pos < len(mv):
-                    sub = mv[pos:]
-                    try:
-                        msg, consumed = decode_uss(sub)
-                    except HaierProtocolError as err:
-                        if "incomplete" in str(err):
-                            break
-                        raise
-                    finally:
-                        sub.release()
-                    pos += consumed
-                    if msg.info_type == expect_type:
-                        return msg
-            finally:
-                mv.release()
-                if pos:
-                    del buf[:pos]
+        for msg in _drain_uss_frames(buf, stop_type=expect_type):
+            if msg.info_type == expect_type:
+                return msg
         rem = deadline - time.monotonic()
         if rem <= 0:
             raise TimeoutError(f"timed out waiting for uSS info_type={expect_type}")
@@ -930,41 +940,23 @@ async def _uss_session(
             passive_wait_until = min(deadline, time.monotonic() + 0.5)
 
             while True:
-                if buf:
-                    pos = 0
-                    mv = memoryview(buf)
-                    try:
-                        while pos < len(mv):
-                            sub = mv[pos:]
-                            try:
-                                msg, consumed = decode_uss(sub)
-                            except HaierProtocolError as err:
-                                if "incomplete" in str(err):
-                                    break
-                                raise
-                            finally:
-                                sub.release()
-                            pos += consumed
-                            if len(msg.payload) < 48:
-                                continue
-                            _, body = biz_decrypt(msg.payload, local_key)
-                            parts = _epp_frame_parts(body)
-                            if parts is not None and parts[0] == EPP_FRAME_TYPE_REFUSED:
-                                refused = True
-                                continue
-                            decoded = _decode_status_for_target(
-                                body, model=model, category=category, _parts=parts
-                            )
-                            if decoded is not None:
-                                ft = parts[0] if parts is not None else 0
-                                if ft == 0x02 or (ft != 0x06 and cached_attrs is not None):
-                                    live_attrs = decoded
-                                elif cached_attrs is None:
-                                    cached_attrs = decoded
-                    finally:
-                        mv.release()
-                        if pos:
-                            del buf[:pos]
+                for msg in _drain_uss_frames(buf):
+                    if len(msg.payload) < 48:
+                        continue
+                    _, body = biz_decrypt(msg.payload, local_key)
+                    parts = _epp_frame_parts(body)
+                    if parts is not None and parts[0] == EPP_FRAME_TYPE_REFUSED:
+                        refused = True
+                        continue
+                    decoded = _decode_status_for_target(
+                        body, model=model, category=category, _parts=parts
+                    )
+                    if decoded is not None:
+                        ft = parts[0] if parts is not None else 0
+                        if ft == 0x02 or (ft != 0x06 and cached_attrs is not None):
+                            live_attrs = decoded
+                        elif cached_attrs is None:
+                            cached_attrs = decoded
 
                 if live_attrs is not None or (not auto_queried and cached_attrs is not None):
                     break
@@ -1418,58 +1410,40 @@ class HaierUssSession:
 
     async def _read_loop(self, reader: asyncio.StreamReader, buf: bytearray, initial_ev: asyncio.Event) -> None:
         while not self._stopped:
-            if buf:
-                pos = 0
-                mv = memoryview(buf)
-                try:
-                    while pos < len(mv):
-                        sub = mv[pos:]
-                        try:
-                            msg, consumed = decode_uss(sub)
-                        except HaierProtocolError as err:
-                            if "incomplete" in str(err):
-                                break
-                            raise
-                        finally:
-                            sub.release()
-                        pos += consumed
-                        self._last_rx_at = self._clock()
-                        if msg.info_type == INFO_HEARTBEAT_RESP:
-                            if self._hb_fut is not None and not self._hb_fut.done():
-                                self._hb_fut.set_result(self._last_rx_at)
-                            continue
-                        if msg.info_type != INFO_BIZ or len(msg.payload) < 48:
-                            continue
-                        _, body = biz_decrypt(msg.payload, self.local_key)
-                        self._last_biz_at = self._last_rx_at
-                        if self._biz_waiters:
-                            self._notify_biz_waiters()
-                        parts = _epp_frame_parts(body)
-                        if parts is not None and parts[0] == EPP_FRAME_TYPE_REFUSED:
-                            if self._cmd_fut is not None and not self._cmd_fut.done():
-                                self._cmd_fut.set_exception(
-                                    HaierProtocolError("haier appliance refused outbound command")
-                                )
-                            continue
-                        decoded = _decode_status_for_target(
-                            body, model=self.model, category=self.category, _parts=parts
+            for msg in _drain_uss_frames(buf):
+                self._last_rx_at = self._clock()
+                if msg.info_type == INFO_HEARTBEAT_RESP:
+                    if self._hb_fut is not None and not self._hb_fut.done():
+                        self._hb_fut.set_result(self._last_rx_at)
+                    continue
+                if msg.info_type != INFO_BIZ or len(msg.payload) < 48:
+                    continue
+                _, body = biz_decrypt(msg.payload, self.local_key)
+                self._last_biz_at = self._last_rx_at
+                if self._biz_waiters:
+                    self._notify_biz_waiters()
+                parts = _epp_frame_parts(body)
+                if parts is not None and parts[0] == EPP_FRAME_TYPE_REFUSED:
+                    if self._cmd_fut is not None and not self._cmd_fut.done():
+                        self._cmd_fut.set_exception(
+                            HaierProtocolError("haier appliance refused outbound command")
                         )
-                        if decoded is not None:
-                            ft = parts[0] if parts is not None else 0
-                            self._attrs.update(decoded)
-                            self._ready_ev.set()
-                            initial_ev.set()
-                            if self._on_status is not None:
-                                with contextlib.suppress(Exception):
-                                    self._on_status(decoded, ft)
-                            if self._cmd_fut is not None and not self._cmd_fut.done() and (ft == 0x02 or ft != 0x06):
-                                self._cmd_fut.set_result(dict(decoded) if self._on_status is not None else decoded)
-                finally:
-                    mv.release()
-                    if pos:
-                        del buf[:pos]
-                        if not buf and buf.__sizeof__() > 8192:
-                            buf = bytearray()
+                    continue
+                decoded = _decode_status_for_target(
+                    body, model=self.model, category=self.category, _parts=parts
+                )
+                if decoded is not None:
+                    ft = parts[0] if parts is not None else 0
+                    self._attrs.update(decoded)
+                    self._ready_ev.set()
+                    initial_ev.set()
+                    if self._on_status is not None:
+                        with contextlib.suppress(Exception):
+                            self._on_status(decoded, ft)
+                    if self._cmd_fut is not None and not self._cmd_fut.done() and (ft == 0x02 or ft != 0x06):
+                        self._cmd_fut.set_result(dict(decoded) if self._on_status is not None else decoded)
+            if not buf and buf.__sizeof__() > 8192:
+                buf = bytearray()
 
             chunk = await reader.read(4096)
             if not chunk:

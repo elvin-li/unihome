@@ -262,18 +262,26 @@ class CentralMipsTransport(Transport):
         else:
             _LOG.debug("central_mips %s (%d): %s", context, n, exc)
 
+    def _do_connect(self, err_ctx: str) -> Any:
+        async def _run() -> bool:
+            try:
+                await self._connect_once()
+                self._connected_at = time.monotonic()
+                self._on_connect_success()
+                return True
+            except Exception as exc:
+                self._on_connect_failure(err_ctx, exc)
+                return False
+
+        return _run()
+
     async def start(self) -> None:
         """Make one connection attempt, then keep the link up in the background."""
         self._stopping = False
         if not self.config.enabled:
             self.state = "disabled"
             return
-        try:
-            await self._connect_once()
-            self._connected_at = time.monotonic()
-            self._on_connect_success()
-        except Exception as exc:
-            self._on_connect_failure("first connect failed", exc)
+        await self._do_connect("first connect failed")
         if not self._stopping and (self._supervisor is None or self._supervisor.done()):
             self._supervisor = asyncio.create_task(self._supervise(), name="central-mips-supervisor")
 
@@ -299,12 +307,7 @@ class CentralMipsTransport(Transport):
                     label = "SSH fast-link ready" if upgrade == "ssh" else "certificate renewed"
                     await self._drop(label, publish=False)
                     self.state = "idle"
-                    try:
-                        await self._connect_once()
-                        self._connected_at = time.monotonic()
-                        self._on_connect_success()
-                    except Exception as exc:
-                        self._on_connect_failure(f"reconnect ({label}) failed", exc)
+                    if not await self._do_connect(f"reconnect ({label}) failed"):
                         backoff.failed()
                     continue
                 session_s = max(0.0, time.monotonic() - self._connected_at) if self._connected_at else 0.0
@@ -328,12 +331,7 @@ class CentralMipsTransport(Transport):
                 await waiter(wait, since=self._cert_gen)
             else:
                 await asyncio.sleep(wait if wait is not None else self._rmax)
-            try:
-                await self._connect_once()
-                self._connected_at = time.monotonic()
-                self._on_connect_success()
-            except Exception as exc:
-                self._on_connect_failure("reconnect failed", exc)
+            if not await self._do_connect("reconnect failed"):
                 backoff.failed()
 
     async def _probe_ssh_upgrade(self) -> bool:

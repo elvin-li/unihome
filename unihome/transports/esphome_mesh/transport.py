@@ -229,7 +229,11 @@ class EspHomeMeshTransport(Transport):
             "recovered": 0,
             "queries": 0,
             "mismatches": 0,
+            "unacked": 0,
         }
+        self._heard_dids: set[str] = set()
+        self._unreachable_dids: set[str] = set()
+        self._reset_dids: set[str] = set()
         self._last_tx_meta: collections.OrderedDict[str, tuple[float, str]] = collections.OrderedDict()
         self.avg_ack_ms: float | None = None
         self._write_locks: dict[str, asyncio.Lock] = {}
@@ -260,6 +264,31 @@ class EspHomeMeshTransport(Transport):
         self._mgr_detach: Callable[[], None] | None = None
         self._sync_mesh_to_adapter()
         self._unsub_mesh_learn = self.adapter.add_mesh_listener(self._learn_from_message)
+
+    def is_device_confirmed_online(self, did: str) -> bool:
+        return did in self._heard_dids and did not in self._unreachable_dids and did not in self._reset_dids
+
+    def _mark_device_heard(self, did: str) -> None:
+        self._heard_dids.add(did)
+        self._unreachable_dids.discard(did)
+        self._reset_dids.discard(did)
+
+    def mark_device_unreachable(self, did: str, *, emit: bool = False) -> None:
+        if did and (emit or did not in self._heard_dids):
+            self._heard_dids.discard(did)
+            self._unreachable_dids.add(did)
+            if emit:
+                self.bus.publish(AVAILABILITY, AvailEvent(did, False, self.kind, origin=self))
+
+    def mark_device_reset(self, did: str) -> None:
+        if did:
+            self._reset_dids.add(did)
+            self._heard_dids.discard(did)
+            self.bus.publish(AVAILABILITY, AvailEvent(did, False, self.kind, origin=self))
+
+    def clear_device_reset(self, did: str) -> None:
+        self._reset_dids.discard(did)
+        self._unreachable_dids.discard(did)
 
     def _build_decoder(self) -> meshmod.MeshDecoder:
         dev_keys = {
@@ -408,6 +437,7 @@ class EspHomeMeshTransport(Transport):
         elif msg.kind == "light_hsl":
             _ensure_sig_rule(2, 4, "uint32", elem_idx, "8278")
         self._record_verify_message(dev, elem_idx, msg)
+        self._mark_device_heard(dev.did)
         self.bus.publish(AVAILABILITY, AvailEvent(dev.did, True, self.kind, origin=self))
 
     def _check_verify_prop(self, dev: MeshDeviceSpec, siid: int, piid: int, val: Any) -> None:
@@ -559,6 +589,9 @@ class EspHomeMeshTransport(Transport):
                         source=self.kind,
                     ),
                 )
+            elif not _confirm_if_matched() and not pending.received_any and _still_active():
+                self._cmd_verify_stats["unacked"] += 1
+                self.mark_device_unreachable(pending.did, emit=True)
         except asyncio.CancelledError:
             return
         finally:
@@ -577,7 +610,7 @@ class EspHomeMeshTransport(Transport):
     def _on_gatt_connected(self, _sess: ActiveGattSession) -> None:
         mark_connected(self)
         for d in self.state.devices.values():
-            if d.pri_address > 0:
+            if d.pri_address > 0 and d.did not in self._reset_dids and d.did not in self._unreachable_dids:
                 self.bus.publish(AVAILABILITY, AvailEvent(d.did, True, self.kind, origin=self))
 
     def _on_gatt_disconnected(self) -> None:
@@ -600,6 +633,8 @@ class EspHomeMeshTransport(Transport):
 
     async def start(self) -> None:
         self._stopped = False
+        if self.state.path is not None and not getattr(self.state, "_loaded", False):
+            await asyncio.to_thread(self.state.load)
         if self.state.proxy_health_seeds:
             self.pool.import_health_seeds(self.state.proxy_health_seeds)
         if self._key_provider is not None:
@@ -620,7 +655,7 @@ class EspHomeMeshTransport(Transport):
         infos = await self.list_devices()
         self.bus.publish(DEVICES, DevicesEvent(self.kind, infos, origin=self))
         for info in infos:
-            self.bus.publish(AVAILABILITY, AvailEvent(info.did, True, self.kind, origin=self))
+            self.bus.publish(AVAILABILITY, AvailEvent(info.did, bool(info.online), self.kind, origin=self))
 
     async def stop(self) -> None:
         self._stopped = True
@@ -659,14 +694,14 @@ class EspHomeMeshTransport(Transport):
                 name=d.did,
                 mac=d.mac or None,
                 protocol="mesh",
-                online=online,
+                online=False if (d.did in self._reset_dids or d.did in self._unreachable_dids) else online,
             )
             for d in self.state.devices.values()
         ]
 
     def can_reach(self, did: str) -> bool:
         dev = self.state.devices.get(did)
-        return dev is not None and dev.pri_address > 0 and self.state.keys_ready
+        return dev is not None and dev.pri_address > 0 and self.state.keys_ready and did not in self._reset_dids
 
     def _build_pdus(self, dst: int, access: bytes) -> list[bytes]:
         if self.decoder is None:
@@ -716,7 +751,9 @@ class EspHomeMeshTransport(Transport):
             try:
                 reply = await asyncio.wait_for(fut, timeout=self.ack_timeout_s)
             except TimeoutError as exc:
+                self.mark_device_unreachable(k.did, emit=True)
                 raise DeviceOffline(f"mesh get timeout for {k.did} {k.siid}:{k.piid}", code=-704083036) from exc
+            self._mark_device_heard(dev.did)
             rtt_ms = (time.monotonic() - t0) * 1000.0
             self._record_rtt(rtt_ms, update_state=True)
             self._record_ack_rtt(dev.did, rtt_ms, bearer=bearer)
@@ -814,6 +851,8 @@ class EspHomeMeshTransport(Transport):
         out: list[PropValue] = []
         for pv in values:
             dev = self._require_device(pv.key.did)
+            if dev.did in self._reset_dids:
+                raise DeviceOffline(f"mesh device reset: {dev.did}", code=-704083036)
             is_grp = meshmod.is_group_address(dev.pri_address)
             dst, access, _notify = _encode_set_access(
                 dev, pv.key.siid, pv.key.piid, pv.value, self.state.next_tid()
@@ -853,6 +892,7 @@ class EspHomeMeshTransport(Transport):
                 try:
                     reply = await asyncio.wait_for(fut, timeout=self.ack_timeout_s)
                     code = 0
+                    self._mark_device_heard(dev.did)
                     self._record_ack_rtt(dev.did, (time.monotonic() - t0) * 1000.0, bearer=bearer)
                     if pending is not None and not pending.matched:
                         rep_val = self._extract_reply_value(dev, pv.key.siid, pv.key.piid, reply)
@@ -862,7 +902,12 @@ class EspHomeMeshTransport(Transport):
                             rep_val, pv.value, category=dev.category, piid=pv.key.piid
                         ):
                             pending.matched = True
-                except TimeoutError:
+                except TimeoutError as exc:
+                    if dev.did in self._unreachable_dids:
+                        raise DeviceOffline(
+                            f"mesh set timeout for {dev.did} {pv.key.siid}:{pv.key.piid}",
+                            code=-704083036,
+                        ) from exc
                     code = 1  # Accepted asynchronously over Mesh bearer
                 if pending is not None:
                     if pending.matched:
@@ -917,6 +962,7 @@ class EspHomeMeshTransport(Transport):
             reply = await asyncio.wait_for(fut, timeout=self.ack_timeout_s)
             ack_data = dict(reply.data)
             code = 0
+            self._mark_device_heard(dev.did)
             self._record_ack_rtt(dev.did, (time.monotonic() - t0) * 1000.0, bearer=bearer)
         except TimeoutError:
             code = 1
@@ -1120,6 +1166,7 @@ def create_transport(
             net_key=bytes.fromhex(str(opts["net_key"])) if opts.get("net_key") else b"",
             app_key=bytes.fromhex(str(opts["app_key"])) if opts.get("app_key") else b"",
             iv_index=int(opts.get("iv_index") or 0),
+            auto_load=False,
         )
     proxies = [
         ProxyConfig(

@@ -14,7 +14,8 @@ from dataclasses import dataclass, field
 from typing import Any, TypeVar
 
 from unihome.core.bus import AVAILABILITY, DEVICES, PROP, AvailEvent, DevicesEvent, EventBus
-from unihome.core.types import ActionCall, DeviceInfo, PropKey, PropValue, TransportKind
+from unihome.core.types import ActionCall, DeviceInfo, Event, PropKey, PropValue, TransportKind
+from unihome.core.values import safe_bool
 from unihome.net.engine import make_lazy_getattr, record_connected
 from unihome.transports.base import NotSupported, Transport, TransportError
 
@@ -77,6 +78,103 @@ def make_lan_http_session(*, timeout: float = 5.0) -> Any:
     )
 
 
+class LanHttpSessionMixin:
+    """Shared lazy ``aiohttp.ClientSession`` lifecycle for single-host LAN HTTP clients."""
+
+    __slots__ = ()
+    _session: Any
+    _owns_session: bool
+    cfg: Any
+
+    def _get_session(self) -> Any:
+        if self._session is None or self._session.closed:
+            self._session = make_lan_http_session(timeout=self.cfg.timeout)
+            self._owns_session = True
+        return self._session
+
+    async def close(self) -> None:
+        if self._owns_session and self._session is not None and not self._session.closed:
+            await self._session.close()
+        if self._owns_session:
+            self._session = None
+
+
+def coerce_bool(value: Any, *, strict: bool = False) -> bool:
+    """Coerce wire/UI value to ``bool`` (optionally raising ``ValueError``)."""
+    if isinstance(value, bool):
+        return value
+    parsed = safe_bool(value)
+    if parsed is not None:
+        return parsed
+    if strict:
+        raise ValueError(f"invalid boolean value: {value!r}")
+    return False if isinstance(value, str) else bool(value)
+
+
+def opt_int(raw: Any, default: int | None = None) -> int | None:
+    """Parse optional rounded int from JSON wire value."""
+    if raw is None or raw == "" or isinstance(raw, bool):
+        return int(raw) if isinstance(raw, bool) else default
+    try:
+        return round(float(raw))
+    except (TypeError, ValueError):
+        return default
+
+
+def cached_spec_doc(
+    ns: dict[str, Any], key: str, builder: Callable[[], dict[str, Any]], *, alias: str = ""
+) -> dict[str, Any]:
+    """Lazily build and cache a spec dict in module globals *ns*."""
+    doc = ns.get(key)
+    if doc is None:
+        doc = builder()
+        ns[key] = doc
+        if alias:
+            ns[alias] = doc
+    return doc
+
+
+def cached_light_spec_doc(
+    ns: dict[str, Any],
+    key: str,
+    *,
+    urn: str,
+    vendor_tag: str,
+    description: str,
+    ct_range: tuple[int, int, int] | None,
+    has_brightness: bool = True,
+    has_rgb: bool = True,
+    alias: str = "",
+) -> dict[str, Any]:
+    """Lazily build and cache a ``light_spec_doc`` in module globals *ns*."""
+    return cached_spec_doc(
+        ns,
+        key,
+        lambda: light_spec_doc(
+            urn=urn,
+            vendor_tag=vendor_tag,
+            description=description,
+            has_brightness=has_brightness,
+            ct_range=ct_range,
+            has_rgb=has_rgb,
+        ),
+        alias=alias,
+    )
+
+
+def make_lazy_spec_getattr(
+    mod_name: str, ns: dict[str, Any], builders: Mapping[str, Callable[[], dict[str, Any]]]
+) -> Callable[[str], Any]:
+    """Build module ``__getattr__`` for lazily-generated ``SPEC_DOC*`` dicts."""
+    def _getattr(name: str) -> Any:
+        fn = builders.get(name)
+        if fn is not None:
+            return cached_spec_doc(ns, name, fn)
+        raise AttributeError(f"module {mod_name!r} has no attribute {name!r}")
+
+    return _getattr
+
+
 def format_http_base_url(host: str, port: int, *, tls: bool = False) -> str:
     """Format an IPv4/IPv6/hostname HTTP(S) base URL."""
     clean = host.strip().strip("[]")
@@ -108,6 +206,159 @@ def coerce_port(val: Any, default: int) -> int:
     except (TypeError, ValueError):
         return default
     return p if 1 <= p <= 65535 else default
+
+
+def coerce_strict_port(raw_port: Any, default_port: int, name: str) -> int:
+    """Validate optional explicit port in ``1..65535`` (raising ``ValueError``), else ``default_port``."""
+    if raw_port not in (None, "") and not isinstance(raw_port, bool):
+        p_check = int(raw_port)
+        if not 1 <= p_check <= 65535:
+            raise ValueError(f"{name} port out of range: {p_check}")
+    return coerce_port(raw_port, default_port)
+
+
+class SimpleLanPlatformMixin:
+    """Shared static accessors for LAN Platform subclasses."""
+
+    version = "1"
+    _specs: tuple[Any, ...] = ()
+    _discovery: tuple[Any, ...] = ()
+    _catalog: Any = None
+    _converters: Mapping[str, Any] = {}
+
+    def _make_lan(self, bus: EventBus, opts: Mapping[str, Any], providers: Any) -> Transport:
+        raise NotImplementedError
+
+    def _setup_lan(
+        self,
+        converters: Mapping[str, Any],
+        *,
+        transport_desc: str,
+        discovery: tuple[Any, ...],
+        models: Iterable[Any],
+        requires: tuple[str, ...] = ("host",),
+        push: bool = True,
+    ) -> None:
+        from unihome.platforms.base import DeviceCatalog, TransportSpec
+
+        self._converters = dict(converters)
+        self._specs = (
+            TransportSpec(
+                "lan",
+                TransportKind.MIIO_LAN,
+                self._make_lan,
+                local=True,
+                push=push,
+                requires=requires,
+                description=transport_desc,
+            ),
+        )
+        self._discovery = discovery
+        self._catalog = DeviceCatalog(tuple(models))
+
+    def _setup_single_lan(
+        self,
+        converter: Any,
+        *,
+        transport_desc: str,
+        discovery: tuple[Any, ...],
+        model: str,
+        model_name: str,
+        vendor: str,
+        family: str,
+        protocol: str,
+        requires: tuple[str, ...] = ("host",),
+        push: bool = True,
+        verified: bool = True,
+    ) -> None:
+        from unihome.platforms.base import DeviceModel
+
+        self._setup_lan(
+            {converter.name: converter},
+            transport_desc=transport_desc,
+            discovery=discovery,
+            requires=requires,
+            push=push,
+            models=(
+                DeviceModel(
+                    model=model,
+                    name=model_name,
+                    vendor=vendor,
+                    role="device",
+                    family=family,
+                    protocol=protocol,
+                    transports=("lan",),
+                    converter=converter.name,
+                    verified=verified,
+                ),
+            ),
+        )
+
+    def transports(self) -> tuple[Any, ...]:
+        return self._specs
+
+    def discovery(self) -> tuple[Any, ...]:
+        return self._discovery
+
+    def catalog(self) -> Any:
+        return self._catalog
+
+    def converters(self) -> dict[str, Any]:
+        return dict(self._converters)
+
+
+def expand_exports(groups: Mapping[str, Sequence[str]]) -> dict[str, tuple[str, str]]:
+    """Expand ``{'.submod': ('SymA', ...)}`` into a lazy-export lookup dict."""
+    return {sym: (mod, sym) for mod, syms in groups.items() for sym in syms}
+
+
+def make_prefixed_did(prefix: str, ident: str) -> str:
+    """Return ``<prefix><id>`` without duplicating *prefix*."""
+    pfx = prefix if prefix.endswith(":") else f"{prefix}:"
+    clean = str(ident or "").strip()
+    return clean if clean.startswith(pfx) else f"{pfx}{clean}"
+
+
+class BaseLanConverter:
+    """Shared ``decode`` helper for converters implementing ``decode_map``."""
+
+    __slots__ = ()
+
+    name = ""
+    _did_prefix = ""
+    _fallback_did_keys: tuple[str, ...] = ("mac",)
+    _decode_payload: Callable[[Mapping[str, Any]], dict[tuple[int, int], Any]] | None = None
+
+    def decode_map(
+        self,
+        payload: Any,
+        *,
+        device: DeviceInfo | None = None,
+    ) -> dict[tuple[int, int], Any]:
+        del device
+        if self._decode_payload is None or not isinstance(payload, Mapping):
+            return {}
+        return self._decode_payload(payload)
+
+    def _fallback_did(self, payload: Any) -> str:
+        raw = (
+            next((payload.get(k) for k in self._fallback_did_keys if payload.get(k)), "unknown")
+            if isinstance(payload, Mapping)
+            else "unknown"
+        )
+        return make_prefixed_did(self._did_prefix, str(raw or "unknown"))
+
+    def decode(
+        self,
+        payload: Any,
+        *,
+        device: DeviceInfo | None = None,
+    ) -> tuple[list[PropValue], list[Event]]:
+        props = self.decode_map(payload, device=device)
+        if not props:
+            return [], []
+        did = device.did if device is not None else self._fallback_did(payload)
+        return props_map_to_values(did, props, source=TransportKind.MIIO_LAN), []
 
 
 def normalize_lan_device_entry(
@@ -916,6 +1167,8 @@ class BaseLanPlatformTransport(Transport):
 
     kind = TransportKind.MIIO_LAN
     platform_name = ""
+    _clear_external_on_stop = False
+    _close_on_offline = False
 
     def __init__(
         self,
@@ -950,6 +1203,115 @@ class BaseLanPlatformTransport(Transport):
         self._wake_poll: asyncio.Event | None = None
         self._bg_tasks: set[asyncio.Task[Any]] = set()
         self._last_op_rtt_ms: dict[str, float] = {}
+        self._external_session: Any = None
+        self._owned_session: Any = None
+
+    def _init_configs(
+        self,
+        bus: EventBus,
+        configs: Any,
+        cfg_cls: type[Any],
+        *,
+        spec_loader: Any = None,
+        default_confirm: float = 6.0,
+        default_poll: float = 4.0,
+        confirm_window: float | None = None,
+        poll_interval: float | None = None,
+        readback_delay: float = 0.8,
+        clock: Callable[[], float] = time.monotonic,
+        multi_suffix: str = ":lan",
+    ) -> list[Any]:
+        cfg_list = [configs] if isinstance(configs, cfg_cls) else list(configs)
+        first = cfg_list[0] if cfg_list else None
+        instance_id = (
+            f"{self.platform_name}:{first.host}:{first.port}"
+            if (len(cfg_list) == 1 or multi_suffix == "") and first is not None
+            else f"{self.platform_name}{multi_suffix}"
+        )
+        BaseLanPlatformTransport.__init__(
+            self,
+            bus,
+            instance_id=instance_id,
+            spec_loader=spec_loader,
+            confirm_window=(
+                confirm_window
+                if confirm_window is not None
+                else (getattr(first, "confirm_window", default_confirm) if first is not None else default_confirm)
+            ),
+            poll_interval=(
+                poll_interval
+                if poll_interval is not None
+                else (getattr(first, "poll_interval", default_poll) if first is not None else default_poll)
+            ),
+            post_write_readback_delay=readback_delay,
+            clock=clock,
+        )
+        return cfg_list
+
+    def _record_rtt_since(self, t0: float) -> float:
+        rtt_ms = max(0.0, (self._clock() - t0) * 1000.0)
+        self._record_rtt(rtt_ms, alpha=0.3, clock=self._clock)
+        return rtt_ms
+
+    @staticmethod
+    def _update_dev_mac(dev: ManagedLanDevice, raw_mac: str, *, lower_compact: bool = False) -> None:
+        if raw_mac:
+            compact = norm_mac_compact(raw_mac)
+            dev.info.mac = norm_mac_colon(raw_mac)
+            dev.info.extra["mac"] = compact.lower() if lower_compact else compact
+
+    async def _attach_owned_http_session(
+        self,
+        clients_and_timeouts: Sequence[tuple[Any, float]],
+        *,
+        external_attr: bool = False,
+    ) -> None:
+        if self._external_session is not None or self._owned_session is not None or not clients_and_timeouts:
+            return
+        max_timeout = max(max(0.5, float(t)) for _, t in clients_and_timeouts)
+        self._owned_session = make_lan_http_session(timeout=max_timeout)
+        for client, _ in clients_and_timeouts:
+            sess = getattr(client, "_session", None)
+            if external_attr:
+                if sess is not None and sess is not getattr(client, "_external_session", None) and not sess.closed:
+                    with contextlib.suppress(Exception):
+                        await sess.close()
+                client._external_session = self._owned_session
+                client._session = self._owned_session
+            else:
+                owns = bool(getattr(client, "_owns_session", False))
+                if owns and sess is not None and not sess.closed:
+                    with contextlib.suppress(Exception):
+                        await sess.close()
+                if sess is None or sess.closed or owns:
+                    client._session = self._owned_session
+                    client._owns_session = False
+
+    async def _close_clients(
+        self,
+        clients: Iterable[Any] | None = None,
+        *,
+        clear_external: bool = False,
+    ) -> None:
+        target_clients = (
+            [dev.meta.get("client") for dev in self._devices.values()]
+            if clients is None
+            else list(clients)
+        )
+        for client in target_clients:
+            if client is None:
+                continue
+            with contextlib.suppress(Exception):
+                await client.close()
+            if self._owned_session is not None and getattr(client, "_session", None) is self._owned_session:
+                client._session = None
+                if clear_external:
+                    client._external_session = None
+        if self._owned_session is not None:
+            sess = self._owned_session
+            self._owned_session = None
+            with contextlib.suppress(Exception):
+                await sess.close()
 
     def pop_op_rtt_ms(self, did: str) -> float | None:
         """Return and clear the latest wire RTT (ms) measured for *did*."""
@@ -978,7 +1340,10 @@ class BaseLanPlatformTransport(Transport):
         register_platform_spec(self._spec_loader, urn, doc, model)
 
     async def _on_device_offline(self, dev: ManagedLanDevice) -> None:
-        return
+        if self._close_on_offline:
+            client = dev.meta.get("client")
+            if client is not None:
+                await client.close()
 
     def _wake_poller(self) -> None:
         if self._wake_poll is not None:
@@ -1205,6 +1570,7 @@ class BaseLanPlatformTransport(Transport):
         self._last_op_rtt_ms.clear()
         self.health.state = "disabled"
         self.health.connected = False
+        await self._close_clients(clear_external=self._clear_external_on_stop)
 
     async def get_props(self, keys: Iterable[PropKey]) -> list[PropValue]:
         key_list = list(keys)

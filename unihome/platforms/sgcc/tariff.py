@@ -272,7 +272,12 @@ def select_tariff(
     if province.startswith("35"):
         return FUJIAN_EV_TOU if sort_code == "02" else FUJIAN_RESIDENT_TOU
     if province.startswith(("csg_03", "csg_09")):
-        return GD_RESIDENT_SUMMER if 5 <= dt.date.today().month <= 10 else GD_RESIDENT_WINTER
+        mnum = dt.date.today().month
+        if months:
+            latest = max((str(m.get("month") or "") for m in months), default="")
+            if len(latest) >= 2 and latest[-2:].isdigit() and 1 <= int(latest[-2:]) <= 12:
+                mnum = int(latest[-2:])
+        return GD_RESIDENT_SUMMER if 5 <= mnum <= 10 else GD_RESIDENT_WINTER
     for prefix, preset in _PROVINCE_TARIFFS.items():
         if province.startswith(prefix):
             return preset

@@ -1212,6 +1212,8 @@ class MqttClient:
         self.last_error = ""
         lost = loop.create_future()
         s.on_close = lambda exc: lost.done() or lost.set_result(exc)
+        if not s.connected and not lost.done():
+            lost.set_result(s.close_reason)
         err: BaseException | None = None
         try:
             if not self.ready_after_restore:

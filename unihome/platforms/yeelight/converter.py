@@ -4,12 +4,14 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-from unihome.core.types import ActionCall, DeviceInfo, Event, PropKey, PropValue, TransportKind
+from unihome.core.types import ActionCall, DeviceInfo, PropKey, PropValue
 from unihome.platforms._lan_common import (
-    light_spec_doc,
+    BaseLanConverter,
+    cached_light_spec_doc,
+    make_lazy_spec_getattr,
     norm_mac_colon,
     norm_mac_compact,
-    props_map_to_values,
+    opt_int,
 )
 
 from . import protocol as P
@@ -26,18 +28,14 @@ COLOR = (2, 4)
 
 def get_spec_doc() -> dict[str, Any]:
     """Lazily build and cache the Yeelight Wi-Fi Light ``SPEC_DOC``."""
-    doc = globals().get("SPEC_DOC")
-    if doc is None:
-        doc = light_spec_doc(
-            urn=URN,
-            vendor_tag=VENDOR_TAG,
-            description="Yeelight Wi-Fi Light",
-            has_brightness=True,
-            ct_range=(1700, 6500, 1),
-            has_rgb=True,
-        )
-        globals()["SPEC_DOC"] = doc
-    return doc
+    return cached_light_spec_doc(
+        globals(),
+        "SPEC_DOC",
+        urn=URN,
+        vendor_tag=VENDOR_TAG,
+        description="Yeelight Wi-Fi Light",
+        ct_range=(1700, 6500, 1),
+    )
 
 
 def make_did(identifier: str) -> str:
@@ -81,18 +79,7 @@ def device_info(
     )
 
 
-def _parse_int(raw: Any) -> int | None:
-    if raw is None or isinstance(raw, bool):
-        return None
-    if isinstance(raw, (int, float)):
-        return round(raw)
-    text = str(raw).strip()
-    if not text:
-        return None
-    try:
-        return round(float(text))
-    except ValueError:
-        return None
+_parse_int = opt_int
 
 
 def decode_payload(payload: Mapping[str, Any]) -> dict[tuple[int, int], Any]:
@@ -154,35 +141,16 @@ def encode_prop_command(prop: tuple[int, int], value: Any) -> tuple[str, tuple[A
     raise ValueError(f"property {prop[0]}.{prop[1]} is unsupported")
 
 
-class YeelightConverter:
+class YeelightConverter(BaseLanConverter):
     """:class:`unihome.platforms.base.Converter` for Yeelight Wi-Fi lights."""
 
     __slots__ = ()
 
     name = "yeelight_lan"
+    _decode_payload = staticmethod(decode_payload)
 
-    def decode_map(
-        self,
-        payload: Any,
-        *,
-        device: DeviceInfo | None = None,
-    ) -> dict[tuple[int, int], Any]:
-        del device
-        if not isinstance(payload, Mapping):
-            return {}
-        return decode_payload(payload)
-
-    def decode(
-        self,
-        payload: Any,
-        *,
-        device: DeviceInfo | None = None,
-    ) -> tuple[list[PropValue], list[Event]]:
-        props = self.decode_map(payload, device=device)
-        if not props:
-            return [], []
-        did = device.did if device is not None else make_did(str(payload.get("id") or "unknown"))
-        return props_map_to_values(did, props, source=TransportKind.MIIO_LAN), []
+    def _fallback_did(self, payload: Any) -> str:
+        return make_did(str(payload.get("id") or "unknown") if isinstance(payload, Mapping) else "unknown")
 
     def encode_set(
         self,
@@ -208,11 +176,7 @@ class YeelightConverter:
 
 CONVERTER = YeelightConverter()
 
-
-def __getattr__(name: str) -> Any:
-    if name == "SPEC_DOC":
-        return get_spec_doc()
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+__getattr__ = make_lazy_spec_getattr(__name__, globals(), {"SPEC_DOC": get_spec_doc})
 
 
 def __dir__() -> list[str]:

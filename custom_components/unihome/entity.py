@@ -624,16 +624,20 @@ class UniHomeEntity(Entity):
 
     async def async_will_remove_from_hass(self) -> None:
         self._cancel_coalesce()
+        self._release_manager_object()
         await super().async_will_remove_from_hass()
 
-    def add_to_platform_abort(self) -> None:
-        """Release disabled entity reference from EntityManager when HA aborts platform add."""
+    def _release_manager_object(self) -> None:
         mgr = getattr(getattr(self, "rt", None), "manager", None)
         objs = getattr(mgr, "objects", None)
         if isinstance(objs, dict):
             uid = getattr(self, "_attr_unique_id", None)
             if uid is not None and objs.get(uid) is self:
                 objs.pop(uid, None)
+
+    def add_to_platform_abort(self) -> None:
+        """Release disabled entity reference from EntityManager when HA aborts platform add."""
+        self._release_manager_object()
         sup = getattr(super(), "add_to_platform_abort", None)
         if callable(sup):
             sup()

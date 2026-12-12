@@ -6,76 +6,31 @@ import contextlib
 from typing import Any
 
 from unihome.core.bus import EventBus
-from unihome.core.types import TransportKind
 from unihome.platforms._lan_common import (
-    coerce_port,
+    SimpleLanPlatformMixin,
+    coerce_strict_port,
+    expand_exports,
     extract_spec_loader,
     make_platform_getattr,
+    normalize_lan_device_entry,
     normalize_lan_platform_options,
 )
 from unihome.platforms.base import (
-    DeviceCatalog,
     DeviceModel,
     DiscoveredHub,
     DiscoveryContext,
     Platform,
-    TransportSpec,
 )
 from unihome.transports.base import Transport
 
-_EXPORTS: dict[str, tuple[str, str]] = {
-    "TpLinkConfig": (".client", "TpLinkConfig"),
-    "TpLinkLanClient": (".client", "TpLinkLanClient"),
-    "probe_tplink_lan": (".client", "probe_tplink_lan"),
-    "DID_PREFIX": (".converter", "DID_PREFIX"),
-    "MODEL_BULB": (".converter", "MODEL_BULB"),
-    "MODEL_PLUG": (".converter", "MODEL_PLUG"),
-    "SPEC_DOC_BULB": (".converter", "SPEC_DOC_BULB"),
-    "SPEC_DOC_PLUG": (".converter", "SPEC_DOC_PLUG"),
-    "URN_BULB": (".converter", "URN_BULB"),
-    "URN_PLUG": (".converter", "URN_PLUG"),
-    "TpLinkConverter": (".converter", "TpLinkConverter"),
-    "DEFAULT_PORT": (".protocol", "DEFAULT_PORT"),
-    "KLAP_PORT": (".protocol", "KLAP_PORT"),
-    "KlapSession": (".protocol", "KlapSession"),
-    "TpLinkAuthError": (".protocol", "TpLinkAuthError"),
-    "TpLinkDiscoveryInfo": (".protocol", "TpLinkDiscoveryInfo"),
-    "TpLinkProtocolError": (".protocol", "TpLinkProtocolError"),
-    "async_discover_tplink": (".protocol", "async_discover_tplink"),
-    "klap_auth_hash": (".protocol", "klap_auth_hash"),
-    "xor_decrypt": (".protocol", "xor_decrypt"),
-    "xor_encrypt": (".protocol", "xor_encrypt"),
-    "TpLinkTransport": (".transport", "TpLinkTransport"),
-}
+_EXPORTS = expand_exports({
+    ".client": ("TpLinkConfig", "TpLinkLanClient", "probe_tplink_lan"),
+    ".converter": ("DID_PREFIX", "MODEL_BULB", "MODEL_PLUG", "SPEC_DOC_BULB", "SPEC_DOC_PLUG", "URN_BULB", "URN_PLUG", "TpLinkConverter"),
+    ".protocol": ("DEFAULT_PORT", "KLAP_PORT", "KlapSession", "TpLinkAuthError", "TpLinkDiscoveryInfo", "TpLinkProtocolError", "async_discover_tplink", "klap_auth_hash", "xor_decrypt", "xor_encrypt"),
+    ".transport": ("TpLinkTransport",),
+})
 
-__all__ = [
-    "DEFAULT_PORT",
-    "DID_PREFIX",
-    "KLAP_PORT",
-    "MODEL_BULB",
-    "MODEL_PLUG",
-    "SPEC_DOC_BULB",
-    "SPEC_DOC_PLUG",
-    "URN_BULB",
-    "URN_PLUG",
-    "KlapSession",
-    "TpLinkAuthError",
-    "TpLinkConfig",
-    "TpLinkConverter",
-    "TpLinkDiscoveryInfo",
-    "TpLinkLanClient",
-    "TpLinkMdnsDiscovery",
-    "TpLinkPlatform",
-    "TpLinkProtocolError",
-    "TpLinkTransport",
-    "async_discover_tplink",
-    "entry_platform_options",
-    "klap_auth_hash",
-    "platform",
-    "probe_tplink_lan",
-    "xor_decrypt",
-    "xor_encrypt",
-]
+__all__ = sorted({*_EXPORTS, "TpLinkMdnsDiscovery", "TpLinkPlatform", "entry_platform_options", "platform"})
 
 _PASSTHROUGH_KEYS = (
     "username",
@@ -156,31 +111,20 @@ class TpLinkMdnsDiscovery:
         return list(hubs.values())
 
 
-class TpLinkPlatform(Platform):
+class TpLinkPlatform(SimpleLanPlatformMixin, Platform):
     """UniHome platform plugin for TP-Link Kasa and Tapo LAN devices."""
 
     name = "tplink"
     title = "TP-Link"
-    version = "1"
 
     def __init__(self) -> None:
         from .converter import CONVERTER, MODEL_BULB, MODEL_PLUG
 
-        self._converter = CONVERTER
-        self._specs = (
-            TransportSpec(
-                "lan",
-                TransportKind.MIIO_LAN,
-                self._make_lan,
-                local=True,
-                push=True,
-                requires=("host",),
-                description="TP-Link Kasa (TCP 9999 XOR) and Tapo (KLAP v2 HTTP) local LAN",
-            ),
-        )
-        self._discovery = (TpLinkMdnsDiscovery(),)
-        self._catalog = DeviceCatalog(
-            (
+        self._setup_lan(
+            {CONVERTER.name: CONVERTER},
+            transport_desc="TP-Link Kasa (TCP 9999 XOR) and Tapo (KLAP v2 HTTP) local LAN",
+            discovery=(TpLinkMdnsDiscovery(),),
+            models=(
                 DeviceModel(
                     model=MODEL_PLUG,
                     name="TP-Link Smart Plug / Outlet",
@@ -189,7 +133,7 @@ class TpLinkPlatform(Platform):
                     family="Plug",
                     protocol="wifi",
                     transports=("lan",),
-                    converter=self._converter.name,
+                    converter=CONVERTER.name,
                     verified=True,
                 ),
                 DeviceModel(
@@ -200,23 +144,11 @@ class TpLinkPlatform(Platform):
                     family="Light",
                     protocol="wifi",
                     transports=("lan",),
-                    converter=self._converter.name,
+                    converter=CONVERTER.name,
                     verified=True,
                 ),
-            )
+            ),
         )
-
-    def transports(self) -> tuple[TransportSpec, ...]:
-        return self._specs
-
-    def discovery(self) -> tuple[TpLinkMdnsDiscovery, ...]:
-        return self._discovery
-
-    def catalog(self) -> DeviceCatalog:
-        return self._catalog
-
-    def converters(self) -> dict[str, Any]:
-        return {self._converter.name: self._converter}
 
     def _make_lan(self, bus: EventBus, opts: Mapping[str, Any], providers: Any) -> Transport:
         from . import protocol as P
@@ -225,12 +157,7 @@ class TpLinkPlatform(Platform):
 
         protocol = str(opts.get("protocol") or "").strip().lower()
         default_port = P.KLAP_PORT if protocol in ("klap", "tapo") else P.DEFAULT_PORT
-        raw_port = opts.get("port")
-        if raw_port not in (None, "") and not isinstance(raw_port, bool):
-            p_check = int(raw_port)
-            if not 1 <= p_check <= 65535:
-                raise ValueError(f"tplink port out of range: {p_check}")
-        port = coerce_port(raw_port, default_port)
+        port = coerce_strict_port(opts.get("port"), default_port, "tplink")
 
         cfg = TpLinkConfig(
             host=str(opts["host"]).strip(),
@@ -253,21 +180,9 @@ class TpLinkPlatform(Platform):
 def _normalize_device_entry(raw: Mapping[str, Any]) -> dict[str, Any] | None:
     from . import protocol as P
 
-    if raw.get("enabled") is False:
-        return None
-    host = str(raw.get("host") or "").strip()
-    if not host:
-        return None
     protocol = str(raw.get("protocol") or "").strip().lower()
     default_port = P.KLAP_PORT if protocol in ("klap", "tapo") else P.DEFAULT_PORT
-    entry: dict[str, Any] = {
-        "host": host,
-        "port": coerce_port(raw.get("port"), default_port),
-    }
-    for key in _PASSTHROUGH_KEYS:
-        if key in raw and raw[key] not in (None, ""):
-            entry[key] = raw[key]
-    return entry
+    return normalize_lan_device_entry(raw, default_port=default_port, passthrough_keys=_PASSTHROUGH_KEYS)
 
 
 def entry_platform_options(options: Mapping[str, Any]) -> dict[str, Any] | None:

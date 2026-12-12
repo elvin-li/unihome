@@ -222,15 +222,14 @@ def test_login_needs_human_is_fatal_and_sets_cooldown(server: FakeServer, tmp_pa
 
 
 def test_login_second_step_failure_and_unknown_error(server: FakeServer, tmp_path: Path) -> None:
-    server.routes[cl.LOGIN_API] = lambda n, _b: (
-        server.enc({"code": "RK1003"}, KEY_CODE)
-        if n == 1
-        else server.enc({"code": "55", "message": "weird"}, KEY_CODE)
-    )
+    server.routes[cl.LOGIN_API] = server.enc({"code": "55", "message": "weird"}, KEY_CODE)
     api = make_api(server, tmp_path)
     with pytest.raises(ApiError, match="login incomplete") as exc:
         api.login()
     assert not isinstance(exc.value, (ApiAuthError, ApiNeedsHuman, ApiRateLimited))
+    server.routes[cl.LOGIN_API] = server.enc({"code": "RK1003", "message": "captcha"}, KEY_CODE)
+    with pytest.raises(ApiError, match="RK1003"):
+        make_api(server, tmp_path / "rk").login()
     # empty body decrypts to {}: classified as cannot_connect
     server.routes[cl.LOGIN_API] = (200, "{}")
     with pytest.raises(ApiError) as exc2:

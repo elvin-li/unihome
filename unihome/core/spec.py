@@ -1134,6 +1134,8 @@ class SpecLoader:
             if cached:
                 self._apply_index(cached["models"] if "models" in cached else cached["instances"])
                 self._index_loaded_at = now  # stale; retry after ttl
+            elif self._fetcher is not None:
+                self._index_loaded_at = now - self._index_ttl + 300.0  # negative cache failed index fetch 5m
 
     def _apply_index(self, items: list[dict[str, Any]] | dict[str, str]) -> dict[str, str]:
         if isinstance(items, dict):

@@ -589,8 +589,8 @@ class SGCCApi:
         if not self.key_code:
             raise ApiError(f"handshake failed: code={plain.get('code')}", str(plain.get("code") or ""))
 
-    def _login_body(self, with_answer: bool) -> dict[str, Any]:
-        body: dict[str, Any] = {
+    def _login_body(self) -> dict[str, Any]:
+        return {
             "params": {
                 "uscInfo": dict(USC_INFO),
                 "quInfo": {
@@ -604,10 +604,6 @@ class SGCCApi:
                 },
             }
         }
-        if with_answer:
-            body["complexSliderRet"] = 0
-            body["complexSliderType"] = "clickImg"
-        return body
 
     def login(self) -> None:
         if not self.account or not self._digest:
@@ -624,14 +620,8 @@ class SGCCApi:
             self.handshake()
             self.logins += 1
             ts = int(self._clock() * 1000)
-            plain = self._post(LOGIN_API, self._login_body(False), ts)
+            plain = self._post(LOGIN_API, self._login_body(), ts)
             biz = payload_of(plain)
-            if not biz.get("token"):
-                code = str(plain.get("code") or "")
-                if code not in ("RK1003", "RK007", "RK008"):
-                    self._fail_login(plain)
-                plain = self._post(LOGIN_API, self._login_body(True), ts + 1)
-                biz = payload_of(plain)
             if not biz.get("token"):
                 self._fail_login(plain)
         except ApiError as exc:
@@ -864,7 +854,7 @@ class SGCCApi:
                         "BkAuth08": "f03",
                     },
                     "source": "SGAPP",
-                    "target": "32101",
+                    "target": self._pro(acct),
                     "uscInfo": dict(USC_INFO),
                     "quInfo": {"userId": self.user_id},
                     "token": self.token,

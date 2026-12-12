@@ -200,6 +200,7 @@ class TransportRouter:
         for t in transports:
             self.add_transport(t)
         self._breakers: dict[tuple[str, str], CircuitBreaker] = {}
+        self._breakers_by_did: dict[str, set[tuple[str, str]]] = {}
         self._transport_breakers: dict[str, CircuitBreaker] = {}
         self._path_stats: dict[tuple[str, str], PathStats] = {}
         self._name_stats: dict[str, PathStats] = {}
@@ -402,8 +403,8 @@ class TransportRouter:
         self._pins.pop(did, None)
         self._read_count.pop(did, None)
         self._cloud_miss.pop(did, None)
-        for k in [k for k in self._breakers if k[1] == did]:
-            del self._breakers[k]
+        for k in self._breakers_by_did.pop(did, ()):
+            self._breakers.pop(k, None)
         for k in [k for k in self._path_stats if k[1] == did]:
             del self._path_stats[k]
         for k in [k for k in self._op_stats if k[1] == did]:
@@ -515,8 +516,9 @@ class TransportRouter:
                 self._order_cache.pop((did, op), None)
             self._read_count.pop(did, None)
             self._cloud_miss.pop(did, None)
-        for k in [k for k in self._breakers if k[1] in evict]:
-            del self._breakers[k]
+        for did in evict:
+            for k in self._breakers_by_did.pop(did, ()):
+                self._breakers.pop(k, None)
         for k in [k for k in self._path_stats if k[1] in evict]:
             del self._path_stats[k]
         for k in [k for k in self._op_stats if k[1] in evict]:
@@ -571,6 +573,7 @@ class TransportRouter:
                 self._clock, jitter=c.breaker_jitter,
             )
             self._breakers[k] = b
+            self._breakers_by_did.setdefault(did, set()).add(k)
             self._bump_did(did)
             self._touch_did(did)
         return b
@@ -2915,8 +2918,12 @@ class TransportRouter:
                 if tbr is not None:
                     tbr.record_success()
                 recovered_any = False
-                for (bn, bd), br in list(self._breakers.items()):
-                    if bd == did and (bn == base_n or bn.startswith(base_n + "@")):
+                for k in list(self._breakers_by_did.get(did, ())):
+                    bn = k[0]
+                    if bn == base_n or bn.startswith(base_n + "@"):
+                        br = self._breakers.get(k)
+                        if br is None:
+                            continue
                         if br.state is not BreakerState.CLOSED:
                             recovered_any = True
                         br.record_success()

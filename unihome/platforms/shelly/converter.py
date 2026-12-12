@@ -5,13 +5,16 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
-from unihome.core.types import ActionCall, DeviceInfo, Event, PropKey, PropValue, TransportKind
+from unihome.core.types import ActionCall, DeviceInfo, PropKey, PropValue
 from unihome.platforms._lan_common import (
-    light_spec_doc,
+    BaseLanConverter,
+    cached_light_spec_doc,
+    cached_spec_doc,
+    make_lazy_spec_getattr,
+    make_prefixed_did,
     norm_mac_colon,
     norm_mac_compact,
     plug_spec_doc,
-    props_map_to_values,
 )
 
 from . import protocol as P
@@ -42,41 +45,34 @@ LIGHT_COLOR = (2, 4)
 
 def get_plug_spec_doc() -> dict[str, Any]:
     """Lazily build and cache ``PLUG_SPEC_DOC``."""
-    doc = globals().get("PLUG_SPEC_DOC")
-    if doc is None:
-        doc = plug_spec_doc(
+    return cached_spec_doc(
+        globals(),
+        "PLUG_SPEC_DOC",
+        lambda: plug_spec_doc(
             urn=URN_PLUG,
             vendor_tag=VENDOR_TAG,
             description="Shelly LAN Smart Plug / Switch",
             has_power_meter=True,
-        )
-        globals()["PLUG_SPEC_DOC"] = doc
-        globals()["SPEC_DOC"] = doc
-    return doc
+        ),
+        alias="SPEC_DOC",
+    )
 
 
 def get_light_spec_doc() -> dict[str, Any]:
     """Lazily build and cache ``LIGHT_SPEC_DOC``."""
-    doc = globals().get("LIGHT_SPEC_DOC")
-    if doc is None:
-        doc = light_spec_doc(
-            urn=URN_LIGHT,
-            vendor_tag=VENDOR_TAG,
-            description="Shelly LAN Light / Dimmer",
-            has_brightness=True,
-            ct_range=(2700, 6500, 1),
-            has_rgb=True,
-        )
-        globals()["LIGHT_SPEC_DOC"] = doc
-    return doc
+    return cached_light_spec_doc(
+        globals(),
+        "LIGHT_SPEC_DOC",
+        urn=URN_LIGHT,
+        vendor_tag=VENDOR_TAG,
+        description="Shelly LAN Light / Dimmer",
+        ct_range=(2700, 6500, 1),
+    )
 
 
 def make_did(ident: str) -> str:
     """Return a ``shelly:<id>`` device identifier."""
-    clean = str(ident or "").strip()
-    if clean.startswith(DID_PREFIX):
-        return clean
-    return f"{DID_PREFIX}{clean}"
+    return make_prefixed_did(DID_PREFIX, ident)
 
 
 def model_for_kind(kind: str) -> tuple[str, str]:
@@ -143,7 +139,7 @@ def _float_if_present(val: Any) -> float | None:
         return None
 
 
-class ShellyConverter:
+class ShellyConverter(BaseLanConverter):
     """Pure converter mapping Shelly Gen1/Gen2/Gen3 payloads <-> UniHome PropValue."""
 
     __slots__ = ()
@@ -186,18 +182,9 @@ class ShellyConverter:
             self._decode_plug_map(status, props)
         return props
 
-    def decode(
-        self,
-        payload: Any,
-        *,
-        device: DeviceInfo | None = None,
-    ) -> tuple[list[PropValue], list[Event]]:
-        props = self.decode_map(payload, device=device)
-        if not props:
-            return [], []
-        info = payload.get("info") if isinstance(payload.get("info"), Mapping) else {}
-        did = device.did if device is not None else make_did(str(info.get("device_id") or "0"))
-        return props_map_to_values(did, props, source=TransportKind.MIIO_LAN), []
+    def _fallback_did(self, payload: Any) -> str:
+        info = payload.get("info") if isinstance(payload, Mapping) and isinstance(payload.get("info"), Mapping) else {}
+        return make_did(str(info.get("device_id") or "0"))
 
     def _decode_plug_map(self, status: Mapping[str, Any], out: dict[tuple[int, int], Any]) -> None:
         sw = status.get("switch:0")
@@ -338,13 +325,11 @@ class ShellyConverter:
 
 CONVERTER = ShellyConverter()
 
-
-def __getattr__(name: str) -> Any:
-    if name in ("PLUG_SPEC_DOC", "SPEC_DOC"):
-        return get_plug_spec_doc()
-    if name == "LIGHT_SPEC_DOC":
-        return get_light_spec_doc()
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+__getattr__ = make_lazy_spec_getattr(
+    __name__,
+    globals(),
+    {"PLUG_SPEC_DOC": get_plug_spec_doc, "SPEC_DOC": get_plug_spec_doc, "LIGHT_SPEC_DOC": get_light_spec_doc},
+)
 
 
 def __dir__() -> list[str]:

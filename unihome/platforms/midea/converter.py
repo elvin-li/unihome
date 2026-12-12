@@ -6,8 +6,16 @@ from dataclasses import asdict
 from typing import Any
 
 from unihome.core.types import ActionCall, DeviceInfo, Event, PropKey, PropValue, TransportKind
-from unihome.core.values import safe_bool
-from unihome.platforms._lan_common import RO, RW, climate_spec_doc, parse_prefixed_did, spec_prop
+from unihome.platforms._lan_common import (
+    RO,
+    RW,
+    cached_spec_doc,
+    climate_spec_doc,
+    coerce_bool,
+    make_lazy_spec_getattr,
+    parse_prefixed_did,
+    spec_prop,
+)
 
 from . import protocol as P
 
@@ -124,27 +132,16 @@ def _build_spec_doc_cc() -> dict[str, Any]:
 
 
 def _get_spec_doc_ac() -> dict[str, Any]:
-    doc = globals().get("SPEC_DOC_AC")
-    if doc is None:
-        doc = _build_spec_doc_ac()
-        globals()["SPEC_DOC_AC"] = doc
-    return doc
+    return cached_spec_doc(globals(), "SPEC_DOC_AC", _build_spec_doc_ac)
 
 
 def _get_spec_doc_cc() -> dict[str, Any]:
-    doc = globals().get("SPEC_DOC_CC")
-    if doc is None:
-        doc = _build_spec_doc_cc()
-        globals()["SPEC_DOC_CC"] = doc
-    return doc
+    return cached_spec_doc(globals(), "SPEC_DOC_CC", _build_spec_doc_cc)
 
 
-def __getattr__(name: str) -> Any:
-    if name == "SPEC_DOC_AC":
-        return _get_spec_doc_ac()
-    if name == "SPEC_DOC_CC":
-        return _get_spec_doc_cc()
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+__getattr__ = make_lazy_spec_getattr(
+    __name__, globals(), {"SPEC_DOC_AC": _build_spec_doc_ac, "SPEC_DOC_CC": _build_spec_doc_cc}
+)
 
 
 def make_did(ident: int | str) -> str:
@@ -223,11 +220,7 @@ def _normalize_ac_fan(raw: int) -> int:
     return P.ACFanSpeed.HIGH
 
 
-def _to_bool(val: Any) -> bool:
-    parsed = safe_bool(val)
-    if parsed is not None:
-        return parsed
-    return False if isinstance(val, str) else bool(val)
+_to_bool = coerce_bool
 
 
 def ac_state_to_props(state: P.ACState) -> dict[tuple[int, int], Any]:

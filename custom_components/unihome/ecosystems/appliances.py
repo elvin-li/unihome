@@ -337,10 +337,23 @@ def _infer_bridged_category(name: str, model: str, ents: list[Mapping[str, Any]]
         return "oven"
     if any(k in txt for k in ("fridge", "freezer", "冰箱", "冷柜")):
         return "fridge"
-    for e in ents:
-        dom = str(e.get("domain") or e.get("platform") or "").lower()
-        if dom in ("climate", "water_heater", "vacuum", "media_player", "humidifier", "fan", "light", "switch"):
+    active = [
+        e for e in ents
+        if e.get("entity_category") not in ("config", "diagnostic") and not e.get("disabled")
+    ] or ents
+    doms = [str(e.get("domain") or e.get("platform") or "").lower() for e in active]
+    for dom in ("climate", "water_heater", "vacuum", "media_player", "humidifier", "fan", "cover", "lock"):
+        if dom in doms:
             return dom
+    if any(k in txt for k in ("plug", "outlet", "strip", "插座", "插线板", "插排", "排插")) and "switch" in doms:
+        return "plug"
+    for e in active:
+        dom = str(e.get("domain") or e.get("platform") or "").lower()
+        ename = f"{e.get('key') or ''} {e.get('name') or ''} {e.get('entity_id') or ''}".lower()
+        if dom == "light" and not any(k in ename for k in ("指示灯", "状态灯", "背光", "indicator", "status_led", "backlight")):
+            return "light"
+    if "switch" in doms:
+        return "switch"
     return "appliance"
 
 

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-import contextlib
 import time
 from typing import Any
 
@@ -15,7 +14,6 @@ from unihome.platforms._lan_common import (
     CODE_NO_DATA,
     BaseLanPlatformTransport,
     ManagedLanDevice,
-    make_lan_http_session,
     norm_mac_colon,
     norm_mac_compact,
 )
@@ -43,24 +41,9 @@ class ShellyTransport(BaseLanPlatformTransport):
         session: aiohttp.ClientSession | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        cfg_list = [configs] if isinstance(configs, ShellyConfig) else list(configs)
-        first = cfg_list[0] if cfg_list else None
-        instance_id = (
-            f"shelly:{first.host}:{first.port}"
-            if len(cfg_list) == 1 and first is not None
-            else "shelly:lan"
-        )
-        super().__init__(
-            bus,
-            instance_id=instance_id,
-            spec_loader=spec_loader,
-            confirm_window=first.confirm_window if first is not None else 6.0,
-            poll_interval=first.poll_interval if first is not None else 4.0,
-            clock=clock,
-        )
+        cfg_list = self._init_configs(bus, configs, ShellyConfig, spec_loader=spec_loader, clock=clock)
         self._converter = C.CONVERTER
         self._external_session = session
-        self._owned_session: aiohttp.ClientSession | None = None
         self._register_specs()
         for cfg in cfg_list:
             client = ShellyLanClient(cfg, session=session)
@@ -83,42 +66,17 @@ class ShellyTransport(BaseLanPlatformTransport):
         self._register_spec(C.URN_LIGHT, C.get_light_spec_doc, C.MODEL_LIGHT)
 
     async def start(self) -> None:
-        if self._external_session is None and self._owned_session is None and self._devices:
-            max_timeout = max(
-                max(0.5, float(dev.meta["config"].timeout))
-                for dev in self._devices.values()
-            )
-            self._owned_session = make_lan_http_session(timeout=max_timeout)
-            for dev in self._devices.values():
-                client: ShellyLanClient = dev.meta["client"]
-                if client._owns_session and client._session is not None and not client._session.closed:
-                    with contextlib.suppress(Exception):
-                        await client._session.close()
-                if client._session is None or client._session.closed or client._owns_session:
-                    client._session = self._owned_session
-                    client._owns_session = False
+        await self._attach_owned_http_session(
+            [(dev.meta["client"], dev.meta["config"].timeout) for dev in self._devices.values()]
+        )
         await super().start()
-
-    async def stop(self) -> None:
-        await super().stop()
-        for dev in self._devices.values():
-            client: ShellyLanClient = dev.meta["client"]
-            with contextlib.suppress(Exception):
-                await client.close()
-            if self._owned_session is not None and client._session is self._owned_session:
-                client._session = None
-        if self._owned_session is not None:
-            sess = self._owned_session
-            self._owned_session = None
-            with contextlib.suppress(Exception):
-                await sess.close()
 
     async def _poll_device(self, dev: ManagedLanDevice) -> None:
         client: ShellyLanClient = dev.meta["client"]
         cfg: ShellyConfig = dev.meta["config"]
         t0 = self._clock()
         payload = await client.refresh()
-        self._record_rtt(max(0.0, (self._clock() - t0) * 1000.0), alpha=0.3, clock=self._clock)
+        self._record_rtt_since(t0)
 
         info = payload.get("info") if isinstance(payload.get("info"), dict) else {}
         status = payload.get("status") if isinstance(payload.get("status"), dict) else {}
@@ -192,7 +150,7 @@ class ShellyTransport(BaseLanPlatformTransport):
                 )
             else:
                 await client.set_switch(channel, on=bool(params.get("on")))
-        self._record_rtt(max(0.0, (self._clock() - t0) * 1000.0), alpha=0.3, clock=self._clock)
+        self._record_rtt_since(t0)
 
         valid_set = (
             _SUPPORTED_LIGHT_PROPS

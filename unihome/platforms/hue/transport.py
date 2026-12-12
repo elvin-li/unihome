@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Mapping, Sequence
-import contextlib
 import time
 from typing import Any
 
@@ -12,11 +11,7 @@ import aiohttp
 from unihome.core.bus import EventBus
 from unihome.core.types import PropValue, TransportKind
 from unihome.net.engine import record_connected
-from unihome.platforms._lan_common import (
-    BaseLanPlatformTransport,
-    ManagedLanDevice,
-    make_lan_http_session,
-)
+from unihome.platforms._lan_common import BaseLanPlatformTransport, ManagedLanDevice
 from unihome.transports.base import TransportError
 
 from . import converter as C
@@ -38,27 +33,14 @@ class HueTransport(BaseLanPlatformTransport):
         session: aiohttp.ClientSession | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        cfg_list = [configs] if isinstance(configs, HueConfig) else list(configs)
-        first = cfg_list[0] if cfg_list else None
-        instance_id = (
-            f"hue:{first.host}:{first.port}"
-            if len(cfg_list) == 1 and first is not None
-            else "hue:lan"
-        )
-        super().__init__(
-            bus,
-            instance_id=instance_id,
-            spec_loader=spec_loader,
-            confirm_window=first.confirm_window if first is not None else 6.0,
-            poll_interval=first.poll_interval if first is not None else 15.0,
-            clock=clock,
+        cfg_list = self._init_configs(
+            bus, configs, HueConfig, spec_loader=spec_loader, default_poll=15.0, clock=clock
         )
         self._converter = C.CONVERTER
         self._register_spec(C.URN, C.get_spec_doc, C.MODEL)
         self._sync_lock = asyncio.Lock()
         self._last_sync_at = 0.0
         self._external_session = session
-        self._owned_session: aiohttp.ClientSession | None = None
         self._bridges: list[tuple[HueConfig, HueBridgeClient]] = []
         self._bridge_sync: list[tuple[int, float]] = []
         for cfg in cfg_list:
@@ -133,8 +115,7 @@ class HueTransport(BaseLanPlatformTransport):
     async def _sync_bridge(self, cfg: HueConfig, client: HueBridgeClient) -> None:
         t0 = self._clock()
         lights = await client.get_lights()
-        rtt_ms = max(0.0, (self._clock() - t0) * 1000.0)
-        self._record_rtt(rtt_ms, alpha=0.3, clock=self._clock)
+        self._record_rtt_since(t0)
         record_connected(self.health, clock=self._clock)
         for light in lights:
             self._upsert_light(cfg, client, light)
@@ -181,36 +162,20 @@ class HueTransport(BaseLanPlatformTransport):
             self._last_sync_at = self._clock()
 
     async def start(self) -> None:
-        if self._external_session is None and self._owned_session is None and self._bridges:
-            max_timeout = max(max(0.5, float(cfg.timeout)) for cfg, _ in self._bridges)
-            self._owned_session = make_lan_http_session(timeout=max_timeout)
-            for _cfg, client in self._bridges:
-                if (
-                    client._session is not None
-                    and client._session is not client._external_session
-                    and not client._session.closed
-                ):
-                    with contextlib.suppress(Exception):
-                        await client._session.close()
-                client._external_session = self._owned_session
-                client._session = self._owned_session
+        await self._attach_owned_http_session(
+            [(client, cfg.timeout) for cfg, client in self._bridges],
+            external_attr=True,
+        )
         await super().start()
         await self._sync_all_bridges()
 
     async def stop(self) -> None:
         await super().stop()
+        clients: list[HueBridgeClient] = []
         for idx, (_cfg, client) in enumerate(self._bridges):
             self._bridge_sync[idx] = (0, 0.0)
-            with contextlib.suppress(Exception):
-                await client.close()
-            if self._owned_session is not None and client._session is self._owned_session:
-                client._session = None
-                client._external_session = None
-        if self._owned_session is not None:
-            sess = self._owned_session
-            self._owned_session = None
-            with contextlib.suppress(Exception):
-                await sess.close()
+            clients.append(client)
+        await self._close_clients(clients, clear_external=True)
 
     async def _run_poll_cycle(self) -> None:
         if self._clock() - self._last_sync_at < 0.5:
@@ -222,8 +187,7 @@ class HueTransport(BaseLanPlatformTransport):
         light_id: str = dev.meta["light_id"]
         t0 = self._clock()
         light = await client.get_light(light_id)
-        rtt_ms = max(0.0, (self._clock() - t0) * 1000.0)
-        self._record_rtt(rtt_ms, alpha=0.3, clock=self._clock)
+        self._record_rtt_since(t0)
         reported = self._converter.decode_map(light, device=dev.info)
         if reported:
             self._apply_reported(dev, reported)
@@ -249,8 +213,7 @@ class HueTransport(BaseLanPlatformTransport):
             raise TransportError(str(exc)) from None
         t0 = self._clock()
         await client.set_light_state(light_id, body)
-        rtt_ms = max(0.0, (self._clock() - t0) * 1000.0)
-        self._record_rtt(rtt_ms, alpha=0.3, clock=self._clock)
+        self._record_rtt_since(t0)
         return {(pv.key.siid, pv.key.piid): 0 for pv in items}
 
     def snapshot(self) -> dict[str, Any]:

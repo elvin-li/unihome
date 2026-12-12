@@ -205,6 +205,7 @@ class Hub:
         self._device_listeners: tuple[Callable[[DeviceInfo, bool], None], ...] = ()
         self._spec_listeners: tuple[Callable[[str, DeviceSpec], None], ...] = ()
         self._unsubs: list[Callable[[], None]] = []
+        self._avail_origins: dict[int, Any] = {}
 
     # ------------------------------------------------------------ lifecycle
 
@@ -433,13 +434,44 @@ class Hub:
         origin: Any = None,
     ) -> bool:
         key: Any = (source, id(origin)) if origin is not None else source
+        if origin is not None and callable(getattr(origin, "is_device_confirmed_online", None)):
+            self._avail_origins[id(origin)] = origin
         online = bool(online)
         avail = rec.availability
         cleared = avail.pop(None, None) is not None if source is not None else False
-        if not cleared and avail.get(key) is online:
+        if (
+            not cleared
+            and avail.get(key) is online
+            and not (source is TransportKind.ESPHOME_MESH and online and rec.info.online is False)
+        ):
             return False
         avail[key] = online
-        merged = online if len(avail) == 1 else any(avail.values())
+        if len(avail) == 1:
+            merged = online
+        else:
+            has_confirmed = False
+            unconfirmed_mesh: list[Any] = []
+            for k, v in avail.items():
+                if v is not True:
+                    continue
+                is_mesh = k is TransportKind.ESPHOME_MESH or (
+                    isinstance(k, tuple) and k[0] is TransportKind.ESPHOME_MESH
+                )
+                orig = self._avail_origins.get(k[1]) if (is_mesh and isinstance(k, tuple)) else None
+                if orig is not None and not orig.is_device_confirmed_online(rec.info.did):
+                    unconfirmed_mesh.append(orig)
+                else:
+                    has_confirmed = True
+            if has_confirmed:
+                merged = True
+            elif any(v is False for v in avail.values()):
+                merged = False
+                for orig in unconfirmed_mesh:
+                    mark = getattr(orig, "mark_device_unreachable", None)
+                    if callable(mark):
+                        mark(rec.info.did, emit=False)
+            else:
+                merged = any(avail.values())
         if rec.info.online != merged:
             rec.info.online = merged
             return True

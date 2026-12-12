@@ -5,80 +5,30 @@ from collections.abc import Mapping
 from typing import Any
 
 from unihome.core.bus import EventBus
-from unihome.core.types import TransportKind
 from unihome.platforms._lan_common import (
+    SimpleLanPlatformMixin,
+    expand_exports,
     extract_spec_loader,
     make_platform_getattr,
     normalize_lan_device_entry,
     normalize_lan_platform_options,
 )
 from unihome.platforms.base import (
-    DeviceCatalog,
-    DeviceModel,
     DiscoveredHub,
     DiscoveryContext,
     Platform,
-    TransportSpec,
 )
 from unihome.transports.base import Transport
 
-_EXPORTS: dict[str, tuple[str, str]] = {
-    "CipherV1": (".cipher", "CipherV1"),
-    "CipherV2": (".cipher", "CipherV2"),
-    "GENERIC_KEY_V1": (".cipher", "GENERIC_KEY_V1"),
-    "GENERIC_KEY_V2": (".cipher", "GENERIC_KEY_V2"),
-    "create_cipher": (".cipher", "create_cipher"),
-    "GreeConfig": (".client", "GreeConfig"),
-    "GreeLanClient": (".client", "GreeLanClient"),
-    "async_discover_gree": (".client", "async_discover_gree"),
-    "probe_gree_lan": (".client", "probe_gree_lan"),
-    "DID_PREFIX": (".converter", "DID_PREFIX"),
-    "GreeConverter": (".converter", "GreeConverter"),
-    "MODEL": (".converter", "MODEL"),
-    "SPEC_DOC": (".converter", "SPEC_DOC"),
-    "URN": (".converter", "URN"),
-    "decode_status": (".converter", "decode_status"),
-    "encode_commands": (".converter", "encode_commands"),
-    "ALL_PROBE_COLS": (".protocol", "ALL_PROBE_COLS"),
-    "CORE_COLS": (".protocol", "CORE_COLS"),
-    "DEFAULT_PORT": (".protocol", "DEFAULT_PORT"),
-    "EXT_COLS": (".protocol", "EXT_COLS"),
-    "GreeDeviceDiscovery": (".protocol", "GreeDeviceDiscovery"),
-    "GreeSubDevice": (".protocol", "GreeSubDevice"),
-    "SUB_GATEWAY_MIDS": (".protocol", "SUB_GATEWAY_MIDS"),
-    "GreeTransport": (".transport", "GreeTransport"),
-}
+_EXPORTS = expand_exports({
+    ".cipher": ("CipherV1", "CipherV2", "GENERIC_KEY_V1", "GENERIC_KEY_V2", "create_cipher"),
+    ".client": ("GreeConfig", "GreeLanClient", "async_discover_gree", "probe_gree_lan"),
+    ".converter": ("DID_PREFIX", "GreeConverter", "MODEL", "SPEC_DOC", "URN", "decode_status", "encode_commands"),
+    ".protocol": ("ALL_PROBE_COLS", "CORE_COLS", "DEFAULT_PORT", "EXT_COLS", "GreeDeviceDiscovery", "GreeSubDevice", "SUB_GATEWAY_MIDS"),
+    ".transport": ("GreeTransport",),
+})
 
-__all__ = [
-    "ALL_PROBE_COLS",
-    "CORE_COLS",
-    "DEFAULT_PORT",
-    "DID_PREFIX",
-    "EXT_COLS",
-    "GENERIC_KEY_V1",
-    "GENERIC_KEY_V2",
-    "MODEL",
-    "SPEC_DOC",
-    "SUB_GATEWAY_MIDS",
-    "URN",
-    "CipherV1",
-    "CipherV2",
-    "GreeConfig",
-    "GreeConverter",
-    "GreeDeviceDiscovery",
-    "GreeDiscovery",
-    "GreeLanClient",
-    "GreePlatform",
-    "GreeSubDevice",
-    "GreeTransport",
-    "async_discover_gree",
-    "create_cipher",
-    "decode_status",
-    "encode_commands",
-    "entry_platform_options",
-    "platform",
-    "probe_gree_lan",
-]
+__all__ = sorted({*_EXPORTS, "GreeDiscovery", "GreePlatform", "entry_platform_options", "platform"})
 
 
 _DEFAULT_PORT = 7000
@@ -127,57 +77,29 @@ class GreeDiscovery:
         ]
 
 
-class GreePlatform(Platform):
+class GreePlatform(SimpleLanPlatformMixin, Platform):
     """UniHome platform plugin for Gree local LAN (UDP 7000) devices."""
 
-    __slots__ = ("_catalog", "_converter", "_discovery", "_specs")
+    __slots__ = ("_catalog", "_converters", "_discovery", "_specs")
 
     name = "gree"
     title = "Gree"
-    version = "1"
 
     def __init__(self) -> None:
         from .converter import CONVERTER, MODEL
 
-        self._specs = (
-            TransportSpec(
-                "lan",
-                TransportKind.MIIO_LAN,
-                self._make_lan,
-                local=True,
-                push=False,
-                requires=("host",),
-                description="Gree Wi-Fi local LAN protocol (UDP 7000)",
-            ),
+        self._setup_single_lan(
+            CONVERTER,
+            transport_desc="Gree Wi-Fi local LAN protocol (UDP 7000)",
+            discovery=(GreeDiscovery(),),
+            push=False,
+            model=MODEL,
+            model_name="Gree Wi-Fi Air Conditioner",
+            vendor="Gree",
+            family="AC",
+            protocol="wifi",
+            verified=False,
         )
-        self._discovery = (GreeDiscovery(),)
-        self._converter = CONVERTER
-        self._catalog = DeviceCatalog(
-            (
-                DeviceModel(
-                    model=MODEL,
-                    name="Gree Wi-Fi Air Conditioner",
-                    vendor="Gree",
-                    role="device",
-                    family="AC",
-                    protocol="wifi",
-                    transports=("lan",),
-                    converter=self._converter.name,
-                ),
-            )
-        )
-
-    def transports(self) -> tuple[TransportSpec, ...]:
-        return self._specs
-
-    def discovery(self) -> tuple[GreeDiscovery, ...]:
-        return self._discovery
-
-    def catalog(self) -> DeviceCatalog:
-        return self._catalog
-
-    def converters(self) -> dict[str, Any]:
-        return {self._converter.name: self._converter}
 
     def _make_lan(self, bus: EventBus, opts: Mapping[str, Any], providers: Any) -> Transport:
         from .client import GreeConfig

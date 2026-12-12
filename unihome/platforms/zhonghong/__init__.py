@@ -19,41 +19,23 @@ from typing import Any
 
 from unihome.core.bus import EventBus
 from unihome.core.types import TransportKind
-from unihome.platforms._lan_common import extract_spec_loader, resolve_lazy_export
+from unihome.platforms._lan_common import (
+    SimpleLanPlatformMixin,
+    expand_exports,
+    extract_spec_loader,
+    resolve_lazy_export,
+)
 from unihome.platforms.base import DeviceCatalog, DeviceModel, Platform, TransportSpec
 from unihome.transports.base import Transport
 
-_EXPORTS: dict[str, tuple[str, str]] = {
-    "ZhongHongClient": (".client", "ZhongHongClient"),
-    "ZhongHongConfig": (".client", "ZhongHongConfig"),
-    "ZhongHongUdpClient": (".client", "ZhongHongUdpClient"),
-    "MODEL": (".converter", "MODEL"),
-    "SPEC_DOC": (".converter", "SPEC_DOC"),
-    "URN": (".converter", "URN"),
-    "ZhongHongConverter": (".converter", "ZhongHongConverter"),
-    "UnitFault": (".protocol", "UnitFault"),
-    "query_faults": (".protocol", "query_faults"),
-    "ZhongHongTransport": (".transport", "ZhongHongTransport"),
-    "register_spec": (".transport", "register_spec"),
-}
+_EXPORTS = expand_exports({
+    ".client": ("ZhongHongClient", "ZhongHongConfig", "ZhongHongUdpClient"),
+    ".converter": ("MODEL", "SPEC_DOC", "URN", "ZhongHongConverter"),
+    ".protocol": ("UnitFault", "query_faults"),
+    ".transport": ("ZhongHongTransport", "register_spec"),
+})
 
-__all__ = [
-    "MODEL",
-    "SPEC_DOC",
-    "URN",
-    "UnitFault",
-    "ZhongHongClient",
-    "ZhongHongConfig",
-    "ZhongHongConverter",
-    "ZhongHongPlatform",
-    "ZhongHongTransport",
-    "ZhongHongUdpClient",
-    "entry_platform_options",
-    "platform",
-    "protocol",
-    "query_faults",
-    "register_spec",
-]
+__all__ = sorted({*_EXPORTS, "ZhongHongPlatform", "entry_platform_options", "platform", "protocol"})
 
 #: keys of the per-gateway transport options
 _TIMING_KEYS = (
@@ -99,10 +81,9 @@ def _units(raw: Any) -> list[tuple[int, int, str, str]]:
     return [u for u in out if 0 <= u[0] <= 255 and 0 <= u[1] <= 255]
 
 
-class ZhongHongPlatform(Platform):
+class ZhongHongPlatform(SimpleLanPlatformMixin, Platform):
     name = "zhonghong"
     title = "ZhongHong VRF"
-    version = "1"
 
     def __init__(self) -> None:
         from .converter import MODEL, ZhongHongConverter
@@ -127,7 +108,8 @@ class ZhongHongPlatform(Platform):
                 description="ZhongHong VRF gateway, one persistent TCP socket (9999)",
             ),
         )
-        self._converter = ZhongHongConverter()
+        conv = ZhongHongConverter()
+        self._converters = {conv.name: conv}
         self._catalog = DeviceCatalog((
             DeviceModel(
                 model=MODEL,
@@ -137,18 +119,9 @@ class ZhongHongPlatform(Platform):
                 family="VRF",
                 protocol="rs485",
                 transports=("udp", "tcp"),
-                converter=self._converter.name,
+                converter=conv.name,
             ),
         ))
-
-    def transports(self) -> tuple[TransportSpec, ...]:
-        return self._specs
-
-    def catalog(self) -> DeviceCatalog:
-        return self._catalog
-
-    def converters(self) -> dict[str, Any]:
-        return {self._converter.name: self._converter}
 
     def _build(
         self,

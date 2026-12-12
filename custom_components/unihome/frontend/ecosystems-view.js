@@ -13,7 +13,9 @@ import {
   fmtFloat,
   fmtIsoFinishTime,
   fmtOptionLabel,
+  fmtScaledValUnit,
   fmtUnit,
+  fmtUptime,
   hasValState,
   isZhLang,
   lazyDraft,
@@ -877,15 +879,6 @@ function ecoPillCls(val) {
   return "";
 }
 
-function fmtUptime(sec, isZh = false) {
-  if (sec == null) return "–";
-  const s = Number(sec);
-  if (!Number.isFinite(s)) return String(sec);
-  if (s >= 86400) return isZh ? `${Math.floor(s / 86400)}天 ${Math.floor((s % 86400) / 3600)}小时` : `${Math.floor(s / 86400)}d ${Math.floor((s % 86400) / 3600)}h`;
-  if (s >= 3600) return isZh ? `${Math.floor(s / 3600)}小时 ${Math.floor((s % 3600) / 60)}分` : `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`;
-  return isZh ? `${Math.round(s)}秒` : `${Math.round(s)}s`;
-}
-
 function renderEntityControl(e, s, esc, icon, isZh) {
   if (!e || !e.entity_id) return "";
   if (e.domain === "light" || e.domain === "switch") {
@@ -1143,9 +1136,10 @@ function renderUnifiedCameras(data, hd, busy, s, { esc, icon, isZh, rtcEid = "",
     ]);
 
     if (isPlaying) syncHaWebRtcVideo(`eco:${activeEid}`, true);
+    const rtcBadge = rtcSt === "live" ? "" : (rtcSt === "error" ? (rtcErr || "Error") : (isZh ? "WebRTC 连接中…" : "Connecting WebRTC…"));
     const liveBox = isPlaying
       ? `<div style="position:relative;border-radius:12px;overflow:hidden;border:1px solid var(--uh-div);background:#0b1220;aspect-ratio:16/9;margin:8px 0">
-          <span class="pill" style="position:absolute;top:8px;inset-inline-start:8px;z-index:2;background:rgba(15,23,42,.76);color:#f8fafc">${esc(rtcSt === "live" ? "WebRTC 原画直通" : (rtcSt === "error" ? (rtcErr || "Error") : "WebRTC 连接中…"))}</span>
+          <span class="pill" style="position:absolute;top:8px;inset-inline-start:8px;z-index:2;background:rgba(15,23,42,.76);color:#f8fafc;pointer-events:none${rtcBadge ? "" : ";display:none"}">${esc(rtcBadge)}</span>
           <video id="uh-eco-rtc-video" data-rtc-eid="${esc(activeEid)}" width="1280" height="720" autoplay playsinline muted controls preload="none" style="width:100%;height:100%;object-fit:cover;display:block"></video>
         </div>`
       : "";
@@ -1626,6 +1620,7 @@ function renderMeshPoolCard(data, d, busy, s, esc, icon) {
   const joinRes = d.mesh_join_res || null;
   const healRes = d.mesh_heal_res || null;
   const healHist = Array.isArray(healRes?.history) ? healRes.history : (Array.isArray(pool.ble_self_heal_history) ? pool.ble_self_heal_history : []);
+  const pendingManual = Array.isArray(healRes?.pending_manual) ? healRes.pending_manual : (Array.isArray(pool.ble_self_heal_pending) ? pool.ble_self_heal_pending : []);
   const cands = Array.isArray(d.mesh_cands) ? d.mesh_cands : (Array.isArray(pool.discovered_candidates) ? pool.discovered_candidates : []);
   const candBlock = cands.length ? `<div class="sub-card mb10"><div class="sub-card-body">
     <div class="eco-sub-hdr">${esc(s.mp_cand_title)} (${esc(cands.length)})</div>
@@ -1659,6 +1654,7 @@ function renderMeshPoolCard(data, d, busy, s, esc, icon) {
     </div>
     ${joinRes ? bannerHtml(icon, "ok", esc(`${s.mp_action_ok}: +${joinRes.joined_count ?? 0} ${s.devices} · ${joinRes.assigned_rooms ?? 0} ${s.mp_auto_room.split("（")[0]}`), { style: "margin:0 0 8px" }) : ""}
     ${healRes && !healHist.length ? bannerHtml(icon, "", esc(`${s.mp_self_heal_btn}: ${healRes.healed_count ?? 0} / ${healRes.scanned_unprovisioned ?? 0}`), { style: "margin:0 0 8px" }) : ""}
+    ${pendingManual.length ? bannerHtml(icon, "warn", esc(`${pendingManual.map((x) => x.name || x.mac).join("、")} (Mesh 1.0)`), { style: "margin:0 0 8px" }) : ""}
     ${healBanner}${candBlock}
     ${pool.last_gatt_error ? bannerHtml(icon, "warn", esc(pool.last_gatt_error), { style: "margin:0 0 8px", cls: "eco-err-msg" }) : ""}
     ${testRes ? bannerHtml(icon, testRes.reachable ? "ok" : "err", `<b>${esc(testRes.reachable ? s.probe_ok : s.probe_fail)}</b>${testRes.host ? ` <code>${esc(testRes.host)}:${esc(testRes.port ?? 6053)}</code>` : ""}${testRes.reachable && testRes.rtt_ms != null ? ` · <span class="num">${esc(testRes.rtt_ms)} ms</span>` : ""}`, { style: "margin:0 0 8px" }) : ""}
@@ -1918,8 +1914,10 @@ export function renderEcosystems({ data, busy, esc = _esc, icon, lang, espDraft,
       const ms = Object.entries(n.metrics || {}).map(([k, m]) => {
         const label = s.metrics[k] || (m && m.name) || k;
         const raw = m && m.value !== undefined ? m.value : null;
-        const unit = hasValState(raw) ? fmtUnit(m && m.unit, isZh) : "";
-        const val = k === "uptime" ? fmtUptime(raw, isZh) : `${raw == null || raw === "" ? "–" : fmtEcoState(raw, isZh)}${unit ? ` ${unit}` : ""}`;
+        const rawUnit = (m && m.unit) || "";
+        const scaled = hasValState(raw) ? fmtScaledValUnit(raw, rawUnit, { key: k, name: label, unit: rawUnit }, isZh) : null;
+        const unit = scaled ? scaled.unit : (hasValState(raw) ? fmtUnit(rawUnit, isZh) : "");
+        const val = k === "uptime" ? fmtUptime(raw, isZh) : `${raw == null || raw === "" ? "–" : (scaled ? scaled.val : fmtEcoState(raw, isZh))}${unit ? ` ${unit}` : ""}`;
         return `<div class="kv"><span title="${esc(label)}">${esc(label)}</span><span class="num" title="${esc(val)}">${esc(val)}</span></div>`;
       }).join("");
       const swList = n.switches || [];
@@ -1931,8 +1929,9 @@ export function renderEcosystems({ data, busy, esc = _esc, icon, lang, espDraft,
       }).join("");
       const haFallback = !ms && (n.ha_entities || []).length
         ? n.ha_entities.slice(0, 6).map((e) => {
-          const unit = hasValState(e.state) ? fmtUnit(e.unit, isZh) : "";
-          const val = `${fmtEcoState(e.state, isZh)}${unit ? ` ${unit}` : ""}`;
+          const scaled = hasValState(e.state) ? fmtScaledValUnit(e.state, e.unit, e, isZh) : null;
+          const unit = scaled ? scaled.unit : (hasValState(e.state) ? fmtUnit(e.unit, isZh) : "");
+          const val = `${scaled ? scaled.val : fmtEcoState(e.state, isZh)}${unit ? ` ${unit}` : ""}`;
           return `<div class="kv"><span title="${esc(e.name || "–")}">${esc(e.name || "–")}</span><span class="num" title="${esc(val)}">${esc(val)}</span></div>`;
         }).join("")
         : "";
@@ -2175,6 +2174,8 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
   const d = lazyDraft(panel, "ecosystems");
   const eco = (s.eco = s.eco || {});
   const locStr = loc(panel._effLang && panel._effLang());
+  const ecoWs = (protocol, action, extra) => panel._ws(WS.ECOSYSTEM_ACTION, { protocol, action, ...extra });
+  const espWs = (action, extra) => panel._ws(WS.ESPHOME_ACTION, { action, ...extra });
 
   if (fn === "eco_tab") {
     const nextTab = (ds && ds.tab) || "";
@@ -2244,7 +2245,13 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
         d.eco_rtc_err = errMsg || "";
         const curVid = panel.shadowRoot?.querySelector?.("#uh-eco-rtc-video");
         const pill = curVid?.parentElement?.querySelector?.(".pill");
-        if (pill) pill.textContent = stName === "live" ? "WebRTC 原画直通" : (stName === "error" ? (errMsg || "Error") : "WebRTC 连接中…");
+        if (pill) {
+          const zh = isZhLang(panel._effLang?.());
+          const txt = stName === "live" ? "" : (stName === "error" ? (errMsg || "Error") : (zh ? "WebRTC 连接中…" : "Connecting WebRTC…"));
+          pill.textContent = txt;
+          pill.hidden = !txt;
+          if (pill.style) pill.style.display = txt ? "" : "none";
+        }
       },
       `eco:${eid}`,
     );
@@ -2291,11 +2298,7 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
       }
       panel._xmQrPolling = true;
       try {
-        const pr = await panel._ws(WS.ECOSYSTEM_ACTION, {
-          protocol: "video",
-          action: "xm_qr_poll",
-          config: { login_id: d.xm_login_id },
-        });
+        const pr = await ecoWs("video", "xm_qr_poll", { config: { login_id: d.xm_login_id } });
         if (pr && pr.video) eco.video = pr.video;
         if (pr && pr.status === "pending") {
           if (pr.expires_in) d.xm_expires_in = pr.expires_in;
@@ -2385,7 +2388,7 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
         stopXmQrPoll();
         for (const k of ["xm_qr_img", "xm_login_id", "xm_login_url", "xm_expires_in", ...(all ? ["xm_qr_err", "xm_verify_id", "xm_2fa_target", "vid_xm_2fa_code"] : [])]) delete d[k];
       };
-      const r = await panel._ws(WS.ECOSYSTEM_ACTION, { protocol: "video", action: act, config: cfg });
+      const r = await ecoWs("video", act, { config: cfg });
       if (r && r.video) eco.video = r.video;
       if (fn === "vid_xm_qr" && r) {
         delete d.xm_qr_err;
@@ -2443,11 +2446,7 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
     try { if (typeof globalThis.open === "function") popup = globalThis.open("about:blank", "_blank"); } catch (_) {}
     return busyCall(panel, "hc_lan", async () => {
       try {
-        const r = await panel._ws(WS.ECOSYSTEM_ACTION, {
-          protocol: "lan_brands",
-          action: "hc_oauth_start",
-          config: { region: d.hc_region || "cn" },
-        });
+        const r = await ecoWs("lan_brands", "hc_oauth_start", { config: { region: d.hc_region || "cn" } });
         const authUrl = (r && (r.authorize_url || r.url)) || "";
         if (authUrl) {
           d.hc_oauth_url = authUrl;
@@ -2476,9 +2475,7 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
   }
   if (fn === "hc_oauth_submit") {
     return busyCall(panel, "hc_lan", async () => {
-      const r = await panel._ws(WS.ECOSYSTEM_ACTION, {
-        protocol: "lan_brands",
-        action: "hc_oauth_submit",
+      const r = await ecoWs("lan_brands", "hc_oauth_submit", {
         config: {
           region: d.hc_region || "cn",
           state: d.hc_state || "",
@@ -2495,9 +2492,7 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
   }
   if (fn === "hc_import_profile") {
     return busyCall(panel, "hc_lan", async () => {
-      const r = await panel._ws(WS.ECOSYSTEM_ACTION, {
-        protocol: "lan_brands",
-        action: "hc_import_profile",
+      const r = await ecoWs("lan_brands", "hc_import_profile", {
         config: { content: String(d.hc_profile_raw || "").trim() },
       });
       if (r && r.lan_brands) eco.lan_brands = r.lan_brands;
@@ -2512,7 +2507,7 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
     return busyCall(panel, "esp_refresh", async () => {
       const enabled = s.eco && s.eco.esphome && s.eco.esphome.enabled !== false;
       const r = enabled
-        ? await panel._ws(WS.ESPHOME_ACTION, { action: "refresh" })
+        ? await espWs("refresh")
         : await panel._ws(WS.ECOSYSTEMS);
       if (r && r.payload) s.eco = r.payload;
       else if (r && r.esphome) s.eco = r;
@@ -2522,7 +2517,7 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
   if (fn === "esp_upgrade_core") {
     return busyCall(panel, "esp_core", async () => {
       try {
-        const r = await panel._ws(WS.ESPHOME_ACTION, { action: "upgrade_core" });
+        const r = await espWs("upgrade_core");
         if (r && r.payload) s.eco = r.payload;
         const bef = r && r.result && r.result.before && r.result.before.cli_version;
         const aft = r && r.result && r.result.after && r.result.after.cli_version;
@@ -2543,15 +2538,26 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
   ) {
     return busyCall(panel, "esp_yaml", async () => {
       delete d.esp_yaml_err;
+      const applyYamlRes = (r, onOk) => {
+        if (r && r.ok !== false) {
+          onOk?.(r);
+          if (Array.isArray(r.files)) d.esp_yaml_files = r.files;
+          if (r.payload) s.eco = r.payload;
+          panel._invalidateDevs?.();
+          panel._toast(panel.t.saved);
+        } else {
+          d.esp_yaml_err = (r && r.error) || locStr.probe_fail;
+        }
+      };
       if (fn === "esp_yaml_list") {
-        const r = await panel._ws(WS.ESPHOME_ACTION, { action: "yaml_list" });
+        const r = await espWs("yaml_list");
         d.esp_yaml_files = (r && Array.isArray(r.files)) ? r.files : [];
         return;
       }
       if (fn === "esp_yaml_open") {
         const file = String((ds && ds.file) || "").trim();
         if (!file) return;
-        const r = await panel._ws(WS.ESPHOME_ACTION, { action: "yaml_read", filename: file });
+        const r = await espWs("yaml_read", { filename: file });
         if (r && r.ok !== false) {
           d.esp_yaml_file = r.filename || file;
           d.esp_yaml_content = String(r.content || "");
@@ -2565,63 +2571,31 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
         let file = String(d.esp_yaml_new_name || "").trim();
         if (!file) return;
         if (!file.endsWith(".yaml") && !file.endsWith(".yml")) file += ".yaml";
-        const r = await panel._ws(WS.ESPHOME_ACTION, {
-          action: "yaml_save",
-          filename: file,
-          template: d.esp_yaml_tpl || "esp32_ble_mesh",
-          create_only: true,
-        });
-        if (r && r.ok !== false) {
-          d.esp_yaml_file = r.filename || file;
-          d.esp_yaml_content = String(r.content || "");
-          d.esp_yaml_new_name = "";
-          if (Array.isArray(r.files)) d.esp_yaml_files = r.files;
-          if (r.payload) s.eco = r.payload;
-          panel._invalidateDevs?.();
-          panel._toast(panel.t.saved);
-        } else {
-          d.esp_yaml_err = (r && r.error) || locStr.probe_fail;
-        }
+        applyYamlRes(
+          await espWs("yaml_save", { filename: file, template: d.esp_yaml_tpl || "esp32_ble_mesh", create_only: true }),
+          (r) => { d.esp_yaml_file = r.filename || file; d.esp_yaml_content = String(r.content || ""); d.esp_yaml_new_name = ""; },
+        );
         return;
       }
       if (fn === "esp_yaml_save") {
         const file = String(d.esp_yaml_file || "").trim();
         if (!file) return;
-        const r = await panel._ws(WS.ESPHOME_ACTION, {
-          action: "yaml_save",
-          filename: file,
-          content: String(d.esp_yaml_content || ""),
-        });
-        if (r && r.ok !== false) {
-          if (Array.isArray(r.files)) d.esp_yaml_files = r.files;
-          if (r.payload) s.eco = r.payload;
-          panel._invalidateDevs?.();
-          panel._toast(panel.t.saved);
-        } else {
-          d.esp_yaml_err = (r && r.error) || locStr.probe_fail;
-        }
+        applyYamlRes(await espWs("yaml_save", { filename: file, content: String(d.esp_yaml_content || "") }));
         return;
       }
       if (fn === "esp_yaml_validate") {
         const file = String((ds && ds.file) || d.esp_yaml_file || "").trim();
         if (!file) return;
-        const r = await panel._ws(WS.ESPHOME_ACTION, { action: "yaml_validate", filename: file });
-        d.esp_yaml_val = r || { ok: false, error: locStr.probe_fail };
+        d.esp_yaml_val = (await espWs("yaml_validate", { filename: file })) || { ok: false, error: locStr.probe_fail };
         return;
       }
       if (fn === "esp_yaml_delete") {
         const file = String((ds && ds.file) || "").trim();
         if (!file) return;
-        const r = await panel._ws(WS.ESPHOME_ACTION, { action: "yaml_delete", filename: file });
-        if (r && r.ok !== false) {
-          if (Array.isArray(r.files)) d.esp_yaml_files = r.files;
-          if (r.payload) s.eco = r.payload;
-          if (d.esp_yaml_file === file) { delete d.esp_yaml_file; delete d.esp_yaml_content; }
-          panel._invalidateDevs?.();
-          panel._toast(panel.t.saved);
-        } else {
-          d.esp_yaml_err = (r && r.error) || locStr.probe_fail;
-        }
+        applyYamlRes(
+          await espWs("yaml_delete", { filename: file }),
+          () => { if (d.esp_yaml_file === file) { delete d.esp_yaml_file; delete d.esp_yaml_content; } },
+        );
       }
     });
   }
@@ -2634,12 +2608,12 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
   if (fn === "esp_scan_nodes" || fn === "esp_add_node" || fn === "esp_add_cand" || fn === "esp_remove_node") {
     return busyCall(panel, "esp_core", async () => {
       if (fn === "esp_scan_nodes") {
-        const r = await panel._ws(WS.ESPHOME_ACTION, { action: "scan_nodes" });
+        const r = await espWs("scan_nodes");
         d.esp_scan_cands = (r && Array.isArray(r.candidates)) ? r.candidates : [];
         return;
       }
       if (fn === "esp_remove_node") {
-        const r = await panel._ws(WS.ESPHOME_ACTION, { action: "remove_node", node_id: (ds && ds.node) || "", host: (ds && ds.host) || "" });
+        const r = await espWs("remove_node", { node_id: (ds && ds.node) || "", host: (ds && ds.host) || "" });
         if (r && r.payload) s.eco = r.payload;
         delete d.esp_scan_cands;
         panel._invalidateDevs?.();
@@ -2649,7 +2623,7 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
       const host = fn === "esp_add_cand" ? String((ds && ds.host) || "").trim() : String(d.esp_add_host || "").trim();
       if (!host) return;
       const port = fn === "esp_add_cand" ? (parseInt((ds && ds.port) || 6053, 10) || 6053) : (parseInt(d.esp_add_port !== undefined ? d.esp_add_port : 6053, 10) || 6053);
-      const args = { action: "add_node", host, port };
+      const args = { host, port };
       if (fn === "esp_add_cand") {
         if (ds.nid) args.node_id = ds.nid;
         if (ds.name) args.friendly_name = ds.name;
@@ -2658,7 +2632,7 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
         if (String(d.esp_add_name || "").trim()) args.friendly_name = String(d.esp_add_name).trim();
         if (String(d.esp_add_psk || "").trim()) args.noise_psk = String(d.esp_add_psk).trim();
       }
-      const r = await panel._ws(WS.ESPHOME_ACTION, args);
+      const r = await espWs("add_node", args);
       if (r && r.payload) s.eco = r.payload;
       if (fn === "esp_add_node") {
         d.esp_add_host = ""; d.esp_add_name = ""; d.esp_add_psk = "";
@@ -2672,12 +2646,12 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
     const id = ds && ds.node;
     if (!id) return;
     return busyCall(panel, `esp:${id}`, async () => {
-      const args = { action: fn.slice(4), node_id: id };
+      const args = { node_id: id };
       if (fn === "esp_switch") {
         args.entity = ds.ent;
         args.state = ds.next === "1";
       }
-      const r = await panel._ws(WS.ESPHOME_ACTION, args);
+      const r = await espWs(fn.slice(4), args);
       const list = s.eco && s.eco.esphome && s.eco.esphome.nodes;
       if (r && r.node && Array.isArray(list)) {
         const i = list.findIndex((n) => n.node_id === id);
@@ -2695,9 +2669,7 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
         const nextOn = ds.next === "1";
         const enabledVal = pid === "aqara" ? (nextOn ? "auto" : "off") : nextOn;
         if (pid === "aqara") d.aqara_enabled = enabledVal;
-        const res = await panel._ws(WS.ECOSYSTEM_ACTION, {
-          protocol: pid,
-          action: "toggle",
+        const res = await ecoWs(pid, "toggle", {
           enabled: enabledVal,
           config: collectProtoConfig(pid, panel),
         });
@@ -2705,9 +2677,9 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
         panel._toast(panel.t.saved);
       } else if (fn === "proto_save") {
         const cfg = collectProtoConfig(pid, panel);
-        const payload = { protocol: pid, action: "save", config: cfg };
-        if (pid === "aqara" && cfg.enabled !== undefined) payload.enabled = cfg.enabled;
-        const res = await panel._ws(WS.ECOSYSTEM_ACTION, payload);
+        const extra = { config: cfg };
+        if (pid === "aqara" && cfg.enabled !== undefined) extra.enabled = cfg.enabled;
+        const res = await ecoWs(pid, "save", extra);
         if (res) {
           s.eco = res;
           if (pid === "aqara") delete d.aqara_password;
@@ -2715,7 +2687,7 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
         panel._toast(panel.t.saved);
       } else if (fn === "proto_probe") {
         const cfg = collectProtoConfig(pid, panel);
-        const res = await panel._ws(WS.ECOSYSTEM_ACTION, { protocol: pid, action: "probe", config: cfg });
+        const res = await ecoWs(pid, "probe", { config: cfg });
         (s.protoProbe = s.protoProbe || {})[pid] = res;
       }
     });
@@ -2763,34 +2735,34 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
   if (fn.startsWith("mp_")) {
     return busyCall(panel, "mesh_pool", async () => {
       if (fn === "mp_scan") {
-        const r = await panel._ws(WS.ESPHOME_ACTION, { action: "scan_proxies" });
+        const r = await espWs("scan_proxies");
         if (r && Array.isArray(r.proxies)) d.mesh_proxies = r.proxies;
         d.mesh_res = { label: "scan_proxies" };
       } else if (fn === "mp_add") {
         const host = String(d.mp_host || "").trim();
         if (!host) return;
         const port = parseInt(d.mp_port !== undefined ? d.mp_port : 6053, 10) || 6053;
-        const payload = { action: "add_proxy", host, port };
+        const payload = { host, port };
         if (String(d.mp_name || "").trim()) payload.name = String(d.mp_name).trim();
         if (String(d.mp_psk || "").trim()) payload.noise_psk = String(d.mp_psk).trim();
-        const r = await panel._ws(WS.ESPHOME_ACTION, payload);
+        const r = await espWs("add_proxy", payload);
         if (r && Array.isArray(r.proxies)) d.mesh_proxies = r.proxies;
         d.mp_host = ""; d.mp_name = ""; d.mp_psk = "";
         panel._toast(panel.t.saved);
       } else if (fn === "mp_remove") {
-        const r = await panel._ws(WS.ESPHOME_ACTION, { action: "remove_proxy", proxy_id: ds.pid || "", host: ds.host || "" });
+        const r = await espWs("remove_proxy", { proxy_id: ds.pid || "", host: ds.host || "" });
         if (r && Array.isArray(r.proxies)) d.mesh_proxies = r.proxies;
         panel._toast(panel.t.saved);
       } else if (fn === "mp_test") {
-        d.mesh_test = await panel._ws(WS.ESPHOME_ACTION, { action: "test_proxy", proxy_id: ds.pid || "", host: ds.host || "", port: parseInt(ds.port || 6053, 10) || 6053 });
+        d.mesh_test = await espWs("test_proxy", { proxy_id: ds.pid || "", host: ds.host || "", port: parseInt(ds.port || 6053, 10) || 6053 });
       } else if (fn === "mp_sync_keys" || fn === "mp_rotate_addr" || fn === "mp_reconnect_gatt") {
         const act = `mesh_${fn.slice(3)}`;
-        await panel._ws(WS.ESPHOME_ACTION, { action: act });
+        await espWs(act);
         d.mesh_res = { label: act };
         panel._toast(locStr.mp_action_ok);
       } else if (fn === "mp_discover_join" || fn === "mp_self_heal") {
         const isJoin = fn === "mp_discover_join";
-        const r = await panel._ws(WS.ESPHOME_ACTION, { action: isJoin ? "ble_discover_join" : "ble_self_heal" });
+        const r = await espWs(isJoin ? "ble_discover_join" : "ble_self_heal");
         if (isJoin) {
           d.mesh_join_res = r;
           if (r && Array.isArray(r.candidates)) d.mesh_cands = r.candidates;
@@ -2872,22 +2844,13 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
         const flt = mbCurrentFilter(cfg, d);
         const uiPreset = d.mb_preset || "google_safe";
         const reqPreset = uiPreset === "custom" ? "all_safe" : (uiPreset === "non_homekit" ? "google_safe" : uiPreset);
-        const r = await panel._ws(WS.ECOSYSTEM_ACTION, {
-          protocol: "matter_bridge",
-          action: "quick_setup",
-          preset: reqPreset,
-          areas: flt.areas,
-        });
+        const r = await ecoWs("matter_bridge", "quick_setup", { preset: reqPreset, areas: flt.areas });
         d.mb_quick = r;
         if (r && r.detected) d.mb_detect = r.detected;
         if (r && r.summary) (s.eco = s.eco || {}).matter_bridge = r.summary;
         if (r && r.ok) {
           if (uiPreset === "non_homekit" && flt.exclude_entities.length) {
-            await panel._ws(WS.ECOSYSTEM_ACTION, {
-              protocol: "matter_bridge",
-              action: "save",
-              config: { filter: { ...flt, domains: ["light", "switch", "climate", "cover", "fan"] } },
-            });
+            await ecoWs("matter_bridge", "save", { config: { filter: { ...flt, domains: ["light", "switch", "climate", "cover", "fan"] } } });
           }
           try {
             const ov = await panel._ws((WS && WS.BRIDGE_OVERVIEW) || "unihome/bridge_overview");
@@ -2897,11 +2860,11 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
         }
       } else if (fn === "mb_toggle") {
         const nextEn = el && typeof el.checked === "boolean" ? el.checked : !cfg.enabled;
-        const r = await panel._ws(WS.ECOSYSTEM_ACTION, { protocol: "matter_bridge", action: "toggle", enabled: nextEn });
+        const r = await ecoWs("matter_bridge", "toggle", { enabled: nextEn });
         if (r) s.eco = r;
         panel._toast(panel.t.saved);
       } else if (fn === "mb_detect") {
-        d.mb_detect = await panel._ws(WS.ECOSYSTEM_ACTION, { protocol: "matter_bridge", action: "detect" });
+        d.mb_detect = await ecoWs("matter_bridge", "detect");
       } else if (fn === "mb_save") {
         const patch = {
           backend: d.mb_backend !== undefined ? d.mb_backend : (cfg.backend || "auto"),
@@ -2916,37 +2879,29 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
         };
         if (d.mb_clear_token) patch.clear_auth_token = true;
         else if (d.mb_auth_token) patch.auth_token = d.mb_auth_token;
-        const r = await panel._ws(WS.ECOSYSTEM_ACTION, { protocol: "matter_bridge", action: "save", config: patch });
+        const r = await ecoWs("matter_bridge", "save", { config: patch });
         if (r) s.eco = r;
         delete d.mb_auth_token;
         delete d.mb_clear_token;
         panel._toast(panel.t.saved);
       } else if (fn === "mb_probe") {
-        const r = await panel._ws(WS.ECOSYSTEM_ACTION, { protocol: "matter_bridge", action: "probe" });
+        const r = await ecoWs("matter_bridge", "probe");
         d.mb_probe = r;
         if (r && r.summary) (s.eco = s.eco || {}).matter_bridge = r.summary;
       } else if (fn === "mb_create" || fn === "mb_update" || fn === "mb_delete" || fn === "mb_control") {
         const act = fn === "mb_create" ? "create" : fn === "mb_update" ? "update" : fn === "mb_delete" ? "delete" : "control";
-        const msg = { protocol: "matter_bridge", action: act };
-        if (ds.bid) msg.bridge_id = ds.bid;
-        if (act === "control") msg.bridge_action = ds.bact || "restart";
-        const r = await panel._ws(WS.ECOSYSTEM_ACTION, msg);
+        const extra = {};
+        if (ds.bid) extra.bridge_id = ds.bid;
+        if (act === "control") extra.bridge_action = ds.bact || "restart";
+        const r = await ecoWs("matter_bridge", act, extra);
         if (r && r.probe) d.mb_probe = { ...(d.mb_probe || {}), probe: r.probe };
         panel._toast(panel.t.saved);
       } else if (fn === "mb_preview") {
-        d.mb_preview = await panel._ws(WS.ECOSYSTEM_ACTION, {
-          protocol: "matter_bridge",
-          action: "preview",
-          config: { filter: mbCurrentFilter(cfg, d) },
-        });
+        d.mb_preview = await ecoWs("matter_bridge", "preview", { config: { filter: mbCurrentFilter(cfg, d) } });
       } else if (fn === "mb_google_sync") {
-        d.mb_sync_res = await panel._ws(WS.ECOSYSTEM_ACTION, { protocol: "matter_bridge", action: "google_sync" });
+        d.mb_sync_res = await ecoWs("matter_bridge", "google_sync");
       } else if (fn === "mb_export") {
-        d.mb_export = await panel._ws(WS.ECOSYSTEM_ACTION, {
-          protocol: "matter_bridge",
-          action: "export",
-          target: ds.target || "hamh",
-        });
+        d.mb_export = await ecoWs("matter_bridge", "export", { target: ds.target || "hamh" });
       }
     });
   }
@@ -2955,7 +2910,7 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
   if (fn === "lan_scan" || fn === "lan_connect_ready" || fn === "lan_import_ha") {
     return busyCall(panel, "lan_brands", async () => {
       const act = fn.slice(4);
-      const r = await panel._ws(WS.ECOSYSTEM_ACTION, { protocol: "lan_brands", action: act });
+      const r = await ecoWs("lan_brands", act);
       if (r) {
         if (r.scan) {
           d.lan_scan = {
@@ -3010,7 +2965,7 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
         name: String((ds && ds.name) || d.lb_name || "").trim(),
         bridge_id: String((ds && ds.devid) || d.lb_dev_id || "").trim(),
       };
-      const r = await panel._ws(WS.ECOSYSTEM_ACTION, { protocol: "lan_brands", action: "hue_pair", brand: "hue", config: cfg });
+      const r = await ecoWs("lan_brands", "hue_pair", { brand: "hue", config: cfg });
       d.lan_probe = r ? { ...r, brand: "hue" } : null;
       if (r && r.lan_brands) {
         eco.lan_brands = r.lan_brands;
@@ -3033,7 +2988,7 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
         brand: b, host: ds.host || "", port: parseInt(ds.port || ((LAN_BRAND_META[b] && LAN_BRAND_META[b].port) || 7000), 10),
         name: ds.name || "", device_id: ds.devid || "", mac: ds.mac || "", model: ds.model || "", version: ds.ver || "",
       };
-      const r = await panel._ws(WS.ECOSYSTEM_ACTION, { protocol: "lan_brands", action: "save", brand: b, config: cfg });
+      const r = await ecoWs("lan_brands", "save", { brand: b, config: cfg });
       if (r && r.lan_brands) eco.lan_brands = r.lan_brands;
       syncLanScan(r, b, cfg.host);
       panel._toast(panel.t.saved);
@@ -3041,9 +2996,7 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
   }
   if (fn === "lan_delete") {
     return busyCall(panel, "lan_brands", async () => {
-      const r = await panel._ws(WS.ECOSYSTEM_ACTION, {
-        protocol: "lan_brands", action: "delete", brand: ds.brand || "", config: { host: ds.host || "", device_id: ds.devid || "" },
-      });
+      const r = await ecoWs("lan_brands", "delete", { brand: ds.brand || "", config: { host: ds.host || "", device_id: ds.devid || "" } });
       if (r && r.lan_brands) eco.lan_brands = r.lan_brands;
       delete d.lan_scan;
       panel._toast(panel.t.saved);
@@ -3067,7 +3020,7 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
         else if (d.lb_key) cfg.key = d.lb_key;
       }
       const act = fn === "lan_probe" ? "probe" : "save";
-      const r = await panel._ws(WS.ECOSYSTEM_ACTION, { protocol: "lan_brands", action: act, brand: b, config: cfg });
+      const r = await ecoWs("lan_brands", act, { brand: b, config: cfg });
       if (act === "probe") {
         d.lan_probe = r && !r.brand ? { ...r, brand: b } : r;
         if (ds && ds.host) d.lb_open = true;

@@ -6,11 +6,12 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from unihome.core.types import ActionCall, DeviceInfo, Event, PropKey, PropValue, TransportKind
-from unihome.core.values import safe_bool
 from unihome.platforms._lan_common import (
     RO,
     RW,
     climate_spec_doc,
+    coerce_bool,
+    make_lazy_spec_getattr,
     norm_mac_colon,
     norm_mac_compact,
     spec_prop,
@@ -120,12 +121,7 @@ def _build_spec_doc() -> dict[str, Any]:
     )
 
 
-def __getattr__(name: str) -> Any:
-    if name == "SPEC_DOC":
-        val = _build_spec_doc()
-        globals()["SPEC_DOC"] = val
-        return val
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+__getattr__ = make_lazy_spec_getattr(__name__, globals(), {"SPEC_DOC": _build_spec_doc})
 
 _BRP_MODE_FROM_WIRE: dict[str, int] = {
     "0": 0,
@@ -376,9 +372,7 @@ def encode_prop_update(
 ) -> dict[str, str]:
     """Encode one MIoT-shaped property write into Daikin ``set_control_info`` fields."""
     if prop == ON:
-        parsed = safe_bool(value)
-        flag = (False if isinstance(value, str) else bool(value)) if parsed is None else parsed
-        return {"pow": "1" if flag else "0"}
+        return {"pow": "1" if coerce_bool(value) else "0"}
 
     if prop == MODE:
         code = _coerce_code(value, _MODE_NAME_TO_CODE, _BRP_MODE_TO_WIRE, "mode")

@@ -5,15 +5,18 @@ from collections.abc import Iterable, Mapping
 import colorsys
 from typing import Any
 
-from unihome.core.types import ActionCall, DeviceInfo, Event, PropKey, PropValue, TransportKind
+from unihome.core.types import ActionCall, DeviceInfo, PropKey, PropValue
 from unihome.core.values import safe_bool, safe_float
 from unihome.platforms._lan_common import (
-    light_spec_doc,
+    BaseLanConverter,
+    cached_light_spec_doc,
+    cached_spec_doc,
+    coerce_bool,
+    make_lazy_spec_getattr,
     norm_mac_colon,
     norm_mac_compact,
     parse_prefixed_did,
     plug_spec_doc,
-    props_map_to_values,
 )
 
 from . import protocol as P
@@ -48,32 +51,28 @@ _MODEL_URNS: dict[str, str] = {
 
 def get_spec_doc_plug() -> dict[str, Any]:
     """Lazily build and cache ``SPEC_DOC_PLUG``."""
-    doc = globals().get("SPEC_DOC_PLUG")
-    if doc is None:
-        doc = plug_spec_doc(
+    return cached_spec_doc(
+        globals(),
+        "SPEC_DOC_PLUG",
+        lambda: plug_spec_doc(
             urn=URN_PLUG,
             vendor_tag=VENDOR_TAG,
             description="TP-Link Smart Plug / Outlet",
             has_power_meter=True,
-        )
-        globals()["SPEC_DOC_PLUG"] = doc
-    return doc
+        ),
+    )
 
 
 def get_spec_doc_bulb() -> dict[str, Any]:
     """Lazily build and cache ``SPEC_DOC_BULB``."""
-    doc = globals().get("SPEC_DOC_BULB")
-    if doc is None:
-        doc = light_spec_doc(
-            urn=URN_BULB,
-            vendor_tag=VENDOR_TAG,
-            description="TP-Link Smart Bulb",
-            has_brightness=True,
-            ct_range=(2500, 9000, 1),
-            has_rgb=True,
-        )
-        globals()["SPEC_DOC_BULB"] = doc
-    return doc
+    return cached_light_spec_doc(
+        globals(),
+        "SPEC_DOC_BULB",
+        urn=URN_BULB,
+        vendor_tag=VENDOR_TAG,
+        description="TP-Link Smart Bulb",
+        ct_range=(2500, 9000, 1),
+    )
 
 
 def normalize_model(model: str | None, *, is_bulb: bool | None = None) -> str:
@@ -307,21 +306,13 @@ def decode_payload(
     return out
 
 
-def _coerce_bool(value: Any) -> bool:
-    if isinstance(value, bool):
-        return value
-    parsed = safe_bool(value)
-    if parsed is not None:
-        return parsed
-    raise ValueError(f"invalid boolean value: {value!r}")
-
-
-class TpLinkConverter:
+class TpLinkConverter(BaseLanConverter):
     """:class:`unihome.platforms.base.Converter` for TP-Link Smart Plugs and Bulbs."""
 
     __slots__ = ()
 
     name = "tplink"
+    _did_prefix = DID_PREFIX
 
     def decode_map(
         self,
@@ -337,18 +328,6 @@ class TpLinkConverter:
         elif device is not None and device.model:
             is_bulb = normalize_model(device.model) == MODEL_BULB
         return decode_payload(payload, is_bulb=is_bulb)
-
-    def decode(
-        self,
-        payload: Any,
-        *,
-        device: DeviceInfo | None = None,
-    ) -> tuple[list[PropValue], list[Event]]:
-        props = self.decode_map(payload, device=device)
-        if not props:
-            return [], []
-        did = device.did if device is not None else make_did(str(payload.get("mac") or "unknown"))
-        return props_map_to_values(did, props, source=TransportKind.MIIO_LAN), []
 
     def encode_set(
         self,
@@ -368,7 +347,7 @@ class TpLinkConverter:
             for pv in items:
                 prop = (pv.key.siid, pv.key.piid)
                 if prop == PLUG_ON:
-                    cmd["relay_state"] = _coerce_bool(pv.value)
+                    cmd["relay_state"] = coerce_bool(pv.value, strict=True)
                 else:
                     raise ValueError(f"unsupported/read-only plug property {prop[0]}.{prop[1]} on {did}")
             if not cmd:
@@ -379,7 +358,7 @@ class TpLinkConverter:
         for pv in items:
             prop = (pv.key.siid, pv.key.piid)
             if prop == LIGHT_ON:
-                light_cmd["on"] = _coerce_bool(pv.value)
+                light_cmd["on"] = coerce_bool(pv.value, strict=True)
             elif prop == LIGHT_BRIGHTNESS:
                 num = safe_float(pv.value)
                 if num is None:
@@ -424,13 +403,11 @@ class TpLinkConverter:
 
 CONVERTER = TpLinkConverter()
 
-
-def __getattr__(name: str) -> Any:
-    if name == "SPEC_DOC_PLUG":
-        return get_spec_doc_plug()
-    if name == "SPEC_DOC_BULB":
-        return get_spec_doc_bulb()
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+__getattr__ = make_lazy_spec_getattr(
+    __name__,
+    globals(),
+    {"SPEC_DOC_PLUG": get_spec_doc_plug, "SPEC_DOC_BULB": get_spec_doc_bulb},
+)
 
 
 def __dir__() -> list[str]:

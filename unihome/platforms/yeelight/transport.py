@@ -1,7 +1,6 @@
 """UniHome persistent TCP + push transport for Yeelight Wi-Fi lights."""
 from __future__ import annotations
 
-import contextlib
 import time
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
@@ -29,20 +28,8 @@ class YeelightTransport(BaseLanPlatformTransport):
         open_connection: Callable[..., Any] | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        cfg_list = [configs] if isinstance(configs, YeelightConfig) else list(configs)
-        first = cfg_list[0] if cfg_list else None
-        instance_id = (
-            f"yeelight:{first.host}:{first.port}"
-            if len(cfg_list) == 1 and first is not None
-            else "yeelight:lan"
-        )
-        super().__init__(
-            bus,
-            instance_id=instance_id,
-            spec_loader=spec_loader,
-            confirm_window=first.confirm_window if first is not None else 6.0,
-            poll_interval=first.poll_interval if first is not None else 6.0,
-            clock=clock,
+        cfg_list = self._init_configs(
+            bus, configs, YeelightConfig, spec_loader=spec_loader, default_poll=6.0, clock=clock
         )
         self._converter = C.CONVERTER
         self._register_spec(C.URN, C.get_spec_doc, C.MODEL)
@@ -77,20 +64,12 @@ class YeelightTransport(BaseLanPlatformTransport):
         if mdev is not None and self._started:
             self._set_online(mdev, False)
 
-    async def stop(self) -> None:
-        await super().stop()
-        for dev in self._devices.values():
-            client: YeelightLanClient = dev.meta["client"]
-            with contextlib.suppress(Exception):
-                await client.close()
-
     async def _poll_device(self, dev: ManagedLanDevice) -> None:
         client: YeelightLanClient = dev.meta["client"]
         cfg: YeelightConfig = dev.meta["config"]
         t0 = self._clock()
         props = await client.get_prop()
-        rtt_ms = max(0.0, (self._clock() - t0) * 1000.0)
-        self._record_rtt(rtt_ms, alpha=0.3, clock=self._clock)
+        self._record_rtt_since(t0)
 
         raw_name = str(props.get("name") or "").strip()
         if raw_name and not cfg.name:
@@ -109,8 +88,7 @@ class YeelightTransport(BaseLanPlatformTransport):
         t0 = self._clock()
         for method, args in commands:
             await client.call(method, args)
-        rtt_ms = max(0.0, (self._clock() - t0) * 1000.0)
-        self._record_rtt(rtt_ms, alpha=0.3, clock=self._clock)
+        self._record_rtt_since(t0)
         return {(pv.key.siid, pv.key.piid): 0 for pv in items}
 
     def snapshot(self) -> dict[str, Any]:

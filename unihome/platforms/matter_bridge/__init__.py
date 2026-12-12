@@ -4,71 +4,15 @@ from __future__ import annotations
 
 from typing import Any
 
-_EXPORTS: dict[str, tuple[str, str]] = {
-    "DEFAULT_HAMH_URL": (".client", "DEFAULT_HAMH_URL"),
-    "DEFAULT_MATTERBRIDGE_URL": (".client", "DEFAULT_MATTERBRIDGE_URL"),
-    "BridgeEndpointProbe": (".client", "BridgeEndpointProbe"),
-    "MatterBridgeClient": (".client", "MatterBridgeClient"),
-    "MatterBridgeClientError": (".client", "MatterBridgeClientError"),
-    "detect_local_bridge_servers": (".client", "detect_local_bridge_servers"),
-    "normalize_bridge_url": (".client", "normalize_bridge_url"),
-    "PairingInfo": (".commissioning", "PairingInfo"),
-    "compute_manual_pairing_code": (".commissioning", "compute_manual_pairing_code"),
-    "encode_qr_matrix": (".commissioning", "encode_qr_matrix"),
-    "encode_qr_payload": (".commissioning", "encode_qr_payload"),
-    "format_manual_code": (".commissioning", "format_manual_code"),
-    "generate_pairing_info": (".commissioning", "generate_pairing_info"),
-    "render_qr_svg": (".commissioning", "render_qr_svg"),
-    "validate_discriminator": (".commissioning", "validate_discriminator"),
-    "validate_passcode": (".commissioning", "validate_passcode"),
-    "verhoeff_check_digit": (".commissioning", "verhoeff_check_digit"),
-    "verhoeff_validate": (".commissioning", "verhoeff_validate"),
-    "DOMAIN_TO_MATTER": (".mapper", "DOMAIN_TO_MATTER"),
-    "BridgeFilter": (".mapper", "BridgeFilter"),
-    "EntitySnapshot": (".mapper", "EntitySnapshot"),
-    "MappedEndpoint": (".mapper", "MappedEndpoint"),
-    "MatterClusterSpec": (".mapper", "MatterClusterSpec"),
-    "build_export_config": (".mapper", "build_export_config"),
-    "build_filter_preview": (".mapper", "build_filter_preview"),
-    "export_google_assistant_yaml": (".mapper", "export_google_assistant_yaml"),
-    "export_hamh_bridge_config": (".mapper", "export_hamh_bridge_config"),
-    "export_matterbridge_config": (".mapper", "export_matterbridge_config"),
-    "map_entities_to_endpoints": (".mapper", "map_entities_to_endpoints"),
-    "map_entity_to_matter": (".mapper", "map_entity_to_matter"),
-}
+from unihome.platforms._lan_common import expand_exports
 
-__all__ = [
-    "DEFAULT_HAMH_URL",
-    "DEFAULT_MATTERBRIDGE_URL",
-    "DOMAIN_TO_MATTER",
-    "BridgeEndpointProbe",
-    "BridgeFilter",
-    "EntitySnapshot",
-    "MappedEndpoint",
-    "MatterBridgeClient",
-    "MatterBridgeClientError",
-    "MatterClusterSpec",
-    "PairingInfo",
-    "build_export_config",
-    "build_filter_preview",
-    "compute_manual_pairing_code",
-    "detect_local_bridge_servers",
-    "encode_qr_matrix",
-    "encode_qr_payload",
-    "export_google_assistant_yaml",
-    "export_hamh_bridge_config",
-    "export_matterbridge_config",
-    "format_manual_code",
-    "generate_pairing_info",
-    "map_entities_to_endpoints",
-    "map_entity_to_matter",
-    "normalize_bridge_url",
-    "render_qr_svg",
-    "validate_discriminator",
-    "validate_passcode",
-    "verhoeff_check_digit",
-    "verhoeff_validate",
-]
+_EXPORTS = expand_exports({
+    ".client": ("DEFAULT_HAMH_URL", "DEFAULT_MATTERBRIDGE_URL", "BridgeEndpointProbe", "MatterBridgeClient", "MatterBridgeClientError", "detect_local_bridge_servers", "normalize_bridge_url"),
+    ".commissioning": ("PairingInfo", "compute_manual_pairing_code", "encode_qr_matrix", "encode_qr_payload", "format_manual_code", "generate_pairing_info", "render_qr_svg", "validate_discriminator", "validate_passcode", "verhoeff_check_digit", "verhoeff_validate"),
+    ".mapper": ("DOMAIN_TO_MATTER", "BridgeFilter", "EntitySnapshot", "MappedEndpoint", "MatterClusterSpec", "build_export_config", "build_filter_preview", "export_google_assistant_yaml", "export_hamh_bridge_config", "export_matterbridge_config", "map_entities_to_endpoints", "map_entity_to_matter"),
+})
+
+__all__ = sorted(_EXPORTS)
 
 
 def __getattr__(name: str) -> Any:

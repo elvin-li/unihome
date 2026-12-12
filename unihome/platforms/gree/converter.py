@@ -5,12 +5,14 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from unihome.core.types import ActionCall, DeviceInfo, Event, PropKey, PropValue, TransportKind
-from unihome.core.values import safe_bool
 from unihome.platforms._lan_common import (
     RW,
     climate_spec_doc,
+    coerce_bool,
+    make_lazy_spec_getattr,
     norm_mac_colon,
     norm_mac_compact,
+    opt_int,
     parse_prefixed_did,
     spec_prop,
 )
@@ -115,12 +117,7 @@ def _build_spec_doc() -> dict[str, Any]:
     )
 
 
-def __getattr__(name: str) -> Any:
-    if name == "SPEC_DOC":
-        val = _build_spec_doc()
-        globals()["SPEC_DOC"] = val
-        return val
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+__getattr__ = make_lazy_spec_getattr(__name__, globals(), {"SPEC_DOC": _build_spec_doc})
 
 
 def make_did(mac_or_host: str) -> str:
@@ -168,15 +165,7 @@ def make_device_info(
     )
 
 
-def _as_int(value: Any, default: int | None = None) -> int | None:
-    if value is None or value == "":
-        return default
-    if isinstance(value, bool):
-        return int(value)
-    try:
-        return round(float(value))
-    except (TypeError, ValueError):
-        return default
+_as_int = opt_int
 
 
 def _as_float(value: Any) -> float | None:
@@ -188,11 +177,7 @@ def _as_float(value: Any) -> float | None:
         return None
 
 
-def _as_bool(value: Any) -> bool:
-    parsed = safe_bool(value)
-    if parsed is not None:
-        return parsed
-    return False if isinstance(value, str) else bool(value)
+_as_bool = coerce_bool
 
 
 def decode_status_with_state(
@@ -251,11 +236,9 @@ def decode_status_with_state(
         set_val = _as_float(raw_set)
         if set_val is not None and set_val > 0:
             rec = 1 if (_as_int(status.get("TemRec"), 0) or 0) != 0 else 0
-            if effective_un == 1:
-                f_val = set_val + (0.5 if rec else 0.0)
-                props[PROP_TARGET_TEMP] = round((f_val - 32.0) * 5.0 / 9.0 * 2.0) / 2.0
-            else:
-                props[PROP_TARGET_TEMP] = round(set_val + (0.5 if rec else 0.0), 1)
+            props[PROP_TARGET_TEMP] = round(
+                set_val + (0.5 if rec and effective_un == 0 else 0.0), 1
+            )
 
     # Indoor temperature priority: InTem (when non-zero or TemSen invalid) / TemSen
     temsen_val, next_offset = decode_temsen(status.get("TemSen"), next_offset)
@@ -333,12 +316,12 @@ def encode_commands(
             elif "StTem" in active_set:
                 cmd["StTem"] = round(temp_c)
             else:
+                snapped = round(temp_c * 2.0) / 2.0
                 if tem_un == 1:
                     f_half = round((temp_c * 9.0 / 5.0 + 32.0) * 2.0) / 2.0
-                    set_tem = int(f_half)
-                    tem_rec = 1 if (f_half - set_tem) >= 0.5 else 0
+                    set_tem = round(temp_c)
+                    tem_rec = 1 if (f_half - int(f_half)) >= 0.5 else 0
                 else:
-                    snapped = round(temp_c * 2.0) / 2.0
                     set_tem = int(snapped)
                     tem_rec = 1 if abs(snapped - set_tem - 0.5) < 1e-6 else 0
                 cmd["SetTem"] = set_tem

@@ -9,12 +9,7 @@ from typing import Any
 
 from unihome.core.bus import EventBus
 from unihome.core.types import PropValue, TransportKind
-from unihome.platforms._lan_common import (
-    BaseLanPlatformTransport,
-    ManagedLanDevice,
-    norm_mac_colon,
-    norm_mac_compact,
-)
+from unihome.platforms._lan_common import BaseLanPlatformTransport, ManagedLanDevice
 
 from . import converter as C
 from .client import WizConfig, WizLanClient
@@ -35,21 +30,7 @@ class WizTransport(BaseLanPlatformTransport):
         create_datagram_endpoint: Callable[..., Any] | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        cfg_list = [configs] if isinstance(configs, WizConfig) else list(configs)
-        first = cfg_list[0] if cfg_list else None
-        instance_id = (
-            f"wiz:{first.host}:{first.port}"
-            if len(cfg_list) == 1 and first is not None
-            else "wiz:lan"
-        )
-        super().__init__(
-            bus,
-            instance_id=instance_id,
-            spec_loader=spec_loader,
-            confirm_window=first.confirm_window if first is not None else 6.0,
-            poll_interval=first.poll_interval if first is not None else 4.0,
-            clock=clock,
-        )
+        cfg_list = self._init_configs(bus, configs, WizConfig, spec_loader=spec_loader, clock=clock)
         self._converter = C.CONVERTER
         self._register_spec(C.URN, C.get_spec_doc, C.MODEL)
         for cfg in cfg_list:
@@ -64,13 +45,6 @@ class WizTransport(BaseLanPlatformTransport):
             )
             self._register_device(info, meta={"client": client, "config": cfg})
 
-    async def stop(self) -> None:
-        await super().stop()
-        for dev in self._devices.values():
-            client: WizLanClient = dev.meta["client"]
-            with contextlib.suppress(Exception):
-                await client.close()
-
     async def _poll_device(self, dev: ManagedLanDevice) -> None:
         client: WizLanClient = dev.meta["client"]
         t0 = self._clock()
@@ -78,13 +52,9 @@ class WizTransport(BaseLanPlatformTransport):
         if not client.system_config:
             with contextlib.suppress(Exception):
                 await client.get_system_config()
-        rtt_ms = max(0.0, (self._clock() - t0) * 1000.0)
-        self._record_rtt(rtt_ms, alpha=0.3, clock=self._clock)
+        self._record_rtt_since(t0)
 
-        raw_mac = client.mac or str(pilot.get("mac") or "")
-        if raw_mac:
-            dev.info.mac = norm_mac_colon(raw_mac)
-            dev.info.extra["mac"] = norm_mac_compact(raw_mac).lower()
+        self._update_dev_mac(dev, client.mac or str(pilot.get("mac") or ""), lower_compact=True)
         if client.model:
             dev.info.extra["module_name"] = client.model
         if client.fw_version:
@@ -102,8 +72,7 @@ class WizTransport(BaseLanPlatformTransport):
         params = self._converter.encode_set(dev.info.did, items, device=dev.info)
         t0 = self._clock()
         await client.set_pilot(**params)
-        rtt_ms = max(0.0, (self._clock() - t0) * 1000.0)
-        self._record_rtt(rtt_ms, alpha=0.3, clock=self._clock)
+        self._record_rtt_since(t0)
         return {(pv.key.siid, pv.key.piid): 0 for pv in items}
 
     def snapshot(self) -> dict[str, Any]:

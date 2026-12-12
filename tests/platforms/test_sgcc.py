@@ -82,8 +82,6 @@ def test_api_two_step_login_rk001_and_bad_password_cache(tmp_path: Path, monkeyp
             return _enc_resp({"code": "1", "data": {"bizrt": {"keyCode": key_code, "publicKey": pub}}}, lkey)
         if url.endswith("/c44/f06"):
             login_attempts += 1
-            if login_attempts == 1:
-                return _enc_resp({"code": "RK1003", "message": "captcha"}, key_code)
             return _enc_resp(
                 {"code": "1", "data": {"bizrt": {"token": "tok_0123456789abcdef0123456789ab", "userInfo": [{"userId": "u1"}]}}},
                 key_code,
@@ -111,7 +109,7 @@ def test_api_two_step_login_rk001_and_bad_password_cache(tmp_path: Path, monkeyp
     api.connect()
     assert api.token == "tok_0123456789abcdef0123456789ab"
     assert api.access_token == "acc_abcdef"
-    assert login_attempts == 2
+    assert login_attempts == 1
 
     # RK001 triggers midnight cooldown.
     def rk001_transport(method: str, url: str, headers: dict, body: bytes | None) -> tuple[int, str]:

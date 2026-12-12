@@ -142,6 +142,58 @@ export function fmtUnit(u, isZh) {
   return UNIT_ZH[low] || s;
 }
 
+export function fmtUptime(sec, isZh = false) {
+  if (sec == null || sec === "") return "–";
+  const s = Number(sec);
+  if (!Number.isFinite(s)) return String(sec);
+  const total = Math.max(0, Math.round(s));
+  if (total >= 86400) {
+    const d = Math.floor(total / 86400), h = Math.floor((total % 86400) / 3600);
+    return isZh ? (h ? `${d}天 ${h}小时` : `${d}天`) : (h ? `${d}d ${h}h` : `${d}d`);
+  }
+  if (total >= 3600) {
+    const h = Math.floor(total / 3600), m = Math.floor((total % 3600) / 60);
+    return isZh ? (m ? `${h}小时 ${m}分` : `${h}小时`) : (m ? `${h}h ${m}m` : `${h}h`);
+  }
+  if (total >= 60) {
+    const m = Math.floor(total / 60), r = total % 60;
+    return isZh ? (r ? `${m}分 ${r}秒` : `${m}分钟`) : (r ? `${m}m ${r}s` : `${m}m`);
+  }
+  return isZh ? `${total}秒` : `${total}s`;
+}
+
+export function fmtBytes(bytes) {
+  if (bytes == null || bytes === "") return null;
+  const n = Number(bytes), a = Math.abs(n);
+  if (!Number.isFinite(n) || a < 1024) return null;
+  if (a >= 1073741824) return { val: (n / 1073741824).toFixed(2), unit: "GB" };
+  if (a >= 1048576) return { val: (n / 1048576).toFixed(1), unit: "MB" };
+  return { val: (n / 1024).toFixed(1), unit: "KB" };
+}
+
+const _SEC_UNIT_RE = /^(?:s|sec|secs|second|seconds|秒)$/i;
+const _BYTE_UNIT_RE = /^(?:b|bytes?)$/i;
+
+export function fmtScaledValUnit(rawVal, rawUnit, ent, isZh) {
+  if (!hasValState(rawVal)) return null;
+  const n = Number(rawVal);
+  if (!Number.isFinite(n)) return null;
+  const u = String(rawUnit ?? "").trim();
+  if (_BYTE_UNIT_RE.test(u)) return fmtBytes(n);
+  if (u.toLowerCase() === "b/s" && Math.abs(n) >= 1024) {
+    const mb = Math.abs(n) >= 1048576;
+    return { val: (n / (mb ? 1048576 : 1024)).toFixed(1), unit: mb ? "MB/s" : "KB/s" };
+  }
+  if (
+    _SEC_UNIT_RE.test(u)
+    && n >= 60
+    && (ent?.device_class === "duration" || /\buptime\b|runtime|运行时间|开机时长/i.test(`${ent?.key || ""} ${ent?.entity_id || ""} ${ent?.name || ""}`))
+  ) {
+    return { val: fmtUptime(n, isZh), unit: "" };
+  }
+  return null;
+}
+
 export function fmtTs(ts, neverLabel = "–", opts = { hour12: false }) {
   if (!ts) return neverLabel;
   const d = new Date(ts * 1000);

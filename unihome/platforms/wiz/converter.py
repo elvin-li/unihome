@@ -5,13 +5,15 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
-from unihome.core.types import ActionCall, DeviceInfo, Event, PropKey, PropValue, TransportKind
+from unihome.core.types import ActionCall, DeviceInfo, PropKey, PropValue
 from unihome.platforms._lan_common import (
     RW,
+    BaseLanConverter,
+    cached_spec_doc,
     light_spec_doc,
+    make_lazy_spec_getattr,
     norm_mac_colon,
     norm_mac_compact,
-    props_map_to_values,
     spec_prop,
 )
 
@@ -80,9 +82,10 @@ _SCENE_NAME_TO_ID.update(
 
 def get_spec_doc() -> dict[str, Any]:
     """Lazily build and cache the WiZ Smart Light ``SPEC_DOC``."""
-    doc = globals().get("SPEC_DOC")
-    if doc is None:
-        doc = light_spec_doc(
+    return cached_spec_doc(
+        globals(),
+        "SPEC_DOC",
+        lambda: light_spec_doc(
             urn=URN,
             vendor_tag=VENDOR_TAG,
             description="WiZ Smart Light",
@@ -105,9 +108,8 @@ def get_spec_doc() -> dict[str, Any]:
                     },
                 ),
             ),
-        )
-        globals()["SPEC_DOC"] = doc
-    return doc
+        ),
+    )
 
 
 def make_did(identifier: str) -> str:
@@ -266,35 +268,14 @@ def encode_prop_update(prop: tuple[int, int], value: Any) -> dict[str, Any]:
     raise ValueError(f"property {prop[0]}.{prop[1]} is unsupported")
 
 
-class WizConverter:
+class WizConverter(BaseLanConverter):
     """:class:`unihome.platforms.base.Converter` for WiZ Smart Lighting."""
 
     __slots__ = ()
 
     name = "wiz_lan"
-
-    def decode_map(
-        self,
-        payload: Any,
-        *,
-        device: DeviceInfo | None = None,
-    ) -> dict[tuple[int, int], Any]:
-        del device
-        if not isinstance(payload, Mapping):
-            return {}
-        return decode_payload(payload)
-
-    def decode(
-        self,
-        payload: Any,
-        *,
-        device: DeviceInfo | None = None,
-    ) -> tuple[list[PropValue], list[Event]]:
-        props = self.decode_map(payload, device=device)
-        if not props:
-            return [], []
-        did = device.did if device is not None else make_did(str(payload.get("mac") or "unknown"))
-        return props_map_to_values(did, props, source=TransportKind.MIIO_LAN), []
+    _did_prefix = DID_PREFIX
+    _decode_payload = staticmethod(decode_payload)
 
     def encode_set(
         self,
@@ -326,11 +307,7 @@ class WizConverter:
 
 CONVERTER = WizConverter()
 
-
-def __getattr__(name: str) -> Any:
-    if name == "SPEC_DOC":
-        return get_spec_doc()
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+__getattr__ = make_lazy_spec_getattr(__name__, globals(), {"SPEC_DOC": get_spec_doc})
 
 
 def __dir__() -> list[str]:

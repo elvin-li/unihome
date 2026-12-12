@@ -401,7 +401,12 @@ async def _async_options_updated(hass: HomeAssistant, entry: UniHomeConfigEntry)
             if getattr(rt, "ai", None) is not None:
                 await _ensure_ai_agent(hass, entry, rt)
         return
-    await hass.config_entries.async_reload(entry.entry_id)
+    dom = hass.data.setdefault(DOMAIN, {})
+    lock = dom.get("_reload_lock")
+    if not isinstance(lock, asyncio.Lock):
+        lock = dom["_reload_lock"] = asyncio.Lock()
+    async with lock:
+        await hass.config_entries.async_reload(entry.entry_id)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: UniHomeConfigEntry) -> bool:

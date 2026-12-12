@@ -5,62 +5,29 @@ from collections.abc import Mapping
 from typing import Any
 
 from unihome.core.bus import EventBus
-from unihome.core.types import TransportKind
 from unihome.platforms._lan_common import (
+    SimpleLanPlatformMixin,
     coerce_port,
+    expand_exports,
     extract_spec_loader,
     make_platform_getattr,
     normalize_lan_platform_options,
 )
 from unihome.platforms.base import (
-    DeviceCatalog,
     DeviceModel,
     DiscoveredHub,
     DiscoveryContext,
     Platform,
-    TransportSpec,
 )
 from unihome.transports.base import Transport
 
-_EXPORTS: dict[str, tuple[str, str]] = {
-    "TuyaDeviceConfig": (".client", "TuyaDeviceConfig"),
-    "TuyaDiscoveredDevice": (".client", "TuyaDiscoveredDevice"),
-    "TuyaLanClient": (".client", "TuyaLanClient"),
-    "async_discover_tuya": (".client", "async_discover_tuya"),
-    "probe_tuya_lan": (".client", "probe_tuya_lan"),
-    "CLIMATE_SPEC_DOC": (".converter", "CLIMATE_SPEC_DOC"),
-    "COVER_SPEC_DOC": (".converter", "COVER_SPEC_DOC"),
-    "MODEL_CLIMATE": (".converter", "MODEL_CLIMATE"),
-    "MODEL_COVER": (".converter", "MODEL_COVER"),
-    "MODEL_SWITCH": (".converter", "MODEL_SWITCH"),
-    "SWITCH_SPEC_DOC": (".converter", "SWITCH_SPEC_DOC"),
-    "TuyaClimateConverter": (".converter", "TuyaClimateConverter"),
-    "TuyaCoverConverter": (".converter", "TuyaCoverConverter"),
-    "TuyaSwitchConverter": (".converter", "TuyaSwitchConverter"),
-    "TuyaTransport": (".transport", "TuyaTransport"),
-}
+_EXPORTS = expand_exports({
+    ".client": ("TuyaDeviceConfig", "TuyaDiscoveredDevice", "TuyaLanClient", "async_discover_tuya", "probe_tuya_lan"),
+    ".converter": ("CLIMATE_SPEC_DOC", "COVER_SPEC_DOC", "MODEL_CLIMATE", "MODEL_COVER", "MODEL_SWITCH", "SWITCH_SPEC_DOC", "TuyaClimateConverter", "TuyaCoverConverter", "TuyaSwitchConverter"),
+    ".transport": ("TuyaTransport",),
+})
 
-__all__ = [
-    "CLIMATE_SPEC_DOC",
-    "COVER_SPEC_DOC",
-    "MODEL_CLIMATE",
-    "MODEL_COVER",
-    "MODEL_SWITCH",
-    "SWITCH_SPEC_DOC",
-    "TuyaClimateConverter",
-    "TuyaCoverConverter",
-    "TuyaDeviceConfig",
-    "TuyaDiscoveredDevice",
-    "TuyaLanClient",
-    "TuyaPlatform",
-    "TuyaSwitchConverter",
-    "TuyaTransport",
-    "TuyaUdpDiscovery",
-    "async_discover_tuya",
-    "entry_platform_options",
-    "platform",
-    "probe_tuya_lan",
-]
+__all__ = sorted({*_EXPORTS, "TuyaPlatform", "TuyaUdpDiscovery", "entry_platform_options", "platform"})
 
 
 class TuyaUdpDiscovery:
@@ -102,12 +69,11 @@ class TuyaUdpDiscovery:
         ]
 
 
-class TuyaPlatform(Platform):
+class TuyaPlatform(SimpleLanPlatformMixin, Platform):
     """UniHome platform plugin for Tuya Local LAN appliances."""
 
     name = "tuya"
     title = "Tuya Local"
-    version = "1"
 
     def __init__(self) -> None:
         from .converter import (
@@ -117,63 +83,44 @@ class TuyaPlatform(Platform):
             MODEL_SWITCH,
         )
 
-        self._converters = {c.name: c for c in CONVERTERS.values()}
-        self._specs = (
-            TransportSpec(
-                "lan",
-                TransportKind.MIIO_LAN,
-                self._make_lan,
-                local=True,
-                push=True,
-                requires=("host", "device_id", "local_key"),
-                description="Tuya Local LAN protocol (TCP 6668, v3.1/v3.3/v3.4/v3.5)",
+        self._setup_lan(
+            {c.name: c for c in CONVERTERS.values()},
+            transport_desc="Tuya Local LAN protocol (TCP 6668, v3.1/v3.3/v3.4/v3.5)",
+            discovery=(TuyaUdpDiscovery(),),
+            requires=("host", "device_id", "local_key"),
+            models=(
+                DeviceModel(
+                    model=MODEL_SWITCH,
+                    name="Tuya LAN Switch / Smart Plug",
+                    vendor="Tuya",
+                    role="device",
+                    protocol="wifi",
+                    transports=("lan",),
+                    converter="tuya_switch",
+                    verified=True,
+                ),
+                DeviceModel(
+                    model=MODEL_CLIMATE,
+                    name="Tuya LAN Thermostat / Air Conditioner",
+                    vendor="Tuya",
+                    role="device",
+                    protocol="wifi",
+                    transports=("lan",),
+                    converter="tuya_climate",
+                    verified=True,
+                ),
+                DeviceModel(
+                    model=MODEL_COVER,
+                    name="Tuya LAN Curtain / Cover",
+                    vendor="Tuya",
+                    role="device",
+                    protocol="wifi",
+                    transports=("lan",),
+                    converter="tuya_cover",
+                    verified=True,
+                ),
             ),
         )
-        self._discovery = (TuyaUdpDiscovery(),)
-        self._catalog = DeviceCatalog((
-            DeviceModel(
-                model=MODEL_SWITCH,
-                name="Tuya LAN Switch / Smart Plug",
-                vendor="Tuya",
-                role="device",
-                protocol="wifi",
-                transports=("lan",),
-                converter="tuya_switch",
-                verified=True,
-            ),
-            DeviceModel(
-                model=MODEL_CLIMATE,
-                name="Tuya LAN Thermostat / Air Conditioner",
-                vendor="Tuya",
-                role="device",
-                protocol="wifi",
-                transports=("lan",),
-                converter="tuya_climate",
-                verified=True,
-            ),
-            DeviceModel(
-                model=MODEL_COVER,
-                name="Tuya LAN Curtain / Cover",
-                vendor="Tuya",
-                role="device",
-                protocol="wifi",
-                transports=("lan",),
-                converter="tuya_cover",
-                verified=True,
-            ),
-        ))
-
-    def transports(self) -> tuple[TransportSpec, ...]:
-        return self._specs
-
-    def discovery(self) -> tuple[TuyaUdpDiscovery, ...]:
-        return self._discovery
-
-    def catalog(self) -> DeviceCatalog:
-        return self._catalog
-
-    def converters(self) -> dict[str, Any]:
-        return dict(self._converters)
 
     def _make_lan(self, bus: EventBus, opts: Mapping[str, Any], providers: Any) -> Transport:
         from .client import TuyaDeviceConfig

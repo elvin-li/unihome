@@ -5,52 +5,30 @@ from collections.abc import Mapping
 from typing import Any
 
 from unihome.core.bus import EventBus
-from unihome.core.types import TransportKind
 from unihome.platforms._lan_common import (
+    SimpleLanPlatformMixin,
+    expand_exports,
     extract_spec_loader,
     normalize_lan_platform_options,
     resolve_lazy_export,
 )
 from unihome.platforms.base import (
-    DeviceCatalog,
     DeviceModel,
     DiscoveredHub,
     DiscoveryContext,
     Platform,
-    TransportSpec,
 )
 from unihome.transports.base import Transport
 
-_EXPORTS: dict[str, tuple[str, str]] = {
-    "HomeConnectConfig": (".client", "HomeConnectConfig"),
-    "HomeConnectLanClient": (".client", "HomeConnectLanClient"),
-    "probe_homeconnect_lan": (".client", "probe_homeconnect_lan"),
-    "DID_PREFIX": (".converter", "DID_PREFIX"),
-    "MODEL": (".converter", "MODEL"),
-    "SPEC_DOC": (".converter", "SPEC_DOC"),
-    "URN": (".converter", "URN"),
-    "HomeConnectConverter": (".converter", "HomeConnectConverter"),
-    "DEFAULT_AES_PORT": (".protocol", "DEFAULT_AES_PORT"),
-    "DEFAULT_TLS_PORT": (".protocol", "DEFAULT_TLS_PORT"),
-    "HCAesCipher": (".protocol", "HCAesCipher"),
-    "HomeConnectAuthError": (".protocol", "HomeConnectAuthError"),
-    "HomeConnectDiscoveryInfo": (".protocol", "HomeConnectDiscoveryInfo"),
-    "HomeConnectProtocolError": (".protocol", "HomeConnectProtocolError"),
-    "async_discover_homeconnect": (".protocol", "async_discover_homeconnect"),
-    "parse_feature_and_description_xml": (".protocol", "parse_feature_and_description_xml"),
-    "parse_profile_upload": (".protocol", "parse_profile_upload"),
-    "async_fetch_cloud_profiles": (".cloud", "async_fetch_cloud_profiles"),
-    "start_oauth_pkce": (".cloud", "start_oauth_pkce"),
-    "HomeConnectTransport": (".transport", "HomeConnectTransport"),
-}
+_EXPORTS = expand_exports({
+    ".client": ("HomeConnectConfig", "HomeConnectLanClient", "probe_homeconnect_lan"),
+    ".converter": ("DID_PREFIX", "MODEL", "SPEC_DOC", "URN", "HomeConnectConverter"),
+    ".protocol": ("DEFAULT_AES_PORT", "DEFAULT_TLS_PORT", "HCAesCipher", "HomeConnectAuthError", "HomeConnectDiscoveryInfo", "HomeConnectProtocolError", "async_discover_homeconnect", "parse_feature_and_description_xml", "parse_profile_upload"),
+    ".cloud": ("async_fetch_cloud_profiles", "start_oauth_pkce"),
+    ".transport": ("HomeConnectTransport",),
+})
 
-__all__ = [
-    *list(_EXPORTS),
-    "HomeConnectMdnsDiscovery",
-    "HomeConnectPlatform",
-    "entry_platform_options",
-    "platform",
-]
+__all__ = sorted({*_EXPORTS, "HomeConnectMdnsDiscovery", "HomeConnectPlatform", "entry_platform_options", "platform"})
 
 _PASSTHROUGH_KEYS = (
     "psk",
@@ -113,31 +91,22 @@ class HomeConnectMdnsDiscovery:
         ]
 
 
-class HomeConnectPlatform(Platform):
+class HomeConnectPlatform(SimpleLanPlatformMixin, Platform):
     """UniHome platform plugin for Bosch / Siemens Home Connect LAN WebSocket."""
 
     name = "homeconnect"
     title = "Home Connect"
-    version = "1"
 
     def __init__(self) -> None:
         from .converter import MODEL, HomeConnectConverter
 
-        self._converter = HomeConnectConverter()
-        self._specs = (
-            TransportSpec(
-                "lan",
-                TransportKind.MIIO_LAN,
-                self._make_lan,
-                local=True,
-                push=True,
-                requires=("host", "psk"),
-                description="Bosch / Siemens Home Connect local WebSocket (TLS-PSK :443 / AES :80)",
-            ),
-        )
-        self._discovery = (HomeConnectMdnsDiscovery(),)
-        self._catalog = DeviceCatalog(
-            (
+        conv = HomeConnectConverter()
+        self._setup_lan(
+            {conv.name: conv},
+            transport_desc="Bosch / Siemens Home Connect local WebSocket (TLS-PSK :443 / AES :80)",
+            discovery=(HomeConnectMdnsDiscovery(),),
+            requires=("host", "psk"),
+            models=(
                 DeviceModel(
                     model=MODEL,
                     name="Home Connect LAN Appliance",
@@ -146,23 +115,11 @@ class HomeConnectPlatform(Platform):
                     family="Appliance",
                     protocol="homeconnect",
                     transports=("lan",),
-                    converter=self._converter.name,
+                    converter=conv.name,
                     verified=True,
                 ),
-            )
+            ),
         )
-
-    def transports(self) -> tuple[TransportSpec, ...]:
-        return self._specs
-
-    def discovery(self) -> tuple[HomeConnectMdnsDiscovery, ...]:
-        return self._discovery
-
-    def catalog(self) -> DeviceCatalog:
-        return self._catalog
-
-    def converters(self) -> dict[str, Any]:
-        return {self._converter.name: self._converter}
 
     def _make_lan(self, bus: EventBus, opts: Mapping[str, Any], providers: Any) -> Transport:
         from .client import HomeConnectConfig

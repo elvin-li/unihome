@@ -11,18 +11,19 @@ import math
 import random
 import re
 import time
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
 
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.dispatcher import async_dispatcher_send
 
 from . import _util
 from .core import badge as bdg
 from .core import display as disp
 from .core import filters as flt
 from .core import stack_adapter as sa
-from .const import DOMAIN, LOG_BUFFER, PANEL_URL_PATH, PUSH_COALESCE_S, fast_copy, hidden_tabs_from_options, merged_options
+from .const import DOMAIN, LOG_BUFFER, MESH_GATEWAY_MODEL_TOKENS, PANEL_URL_PATH, PUSH_COALESCE_S, fast_copy, hidden_tabs_from_options, merged_options
 from .entity import EntityManager, UniHomeEntity
 from .core.latency_store import async_load_seeds, async_save_seeds
 from .core.redact import scrub
@@ -68,14 +69,7 @@ _BRIDGED_PROTOCOLS = frozenset({
     "apple_tv",
     "sonos",
 })
-_MESH_GATEWAY_MODEL_TOKENS = (
-    "router.rd08",
-    "router.be",
-    ".gateway.",
-    ".wifispeaker.",
-    ".soundbox.",
-    "xiaomi.hub.",
-)
+_MESH_GATEWAY_MODEL_TOKENS = MESH_GATEWAY_MODEL_TOKENS
 _BRAND_TRANSPORT_PREFIXES = frozenset({
     "haier",
     "zhonghong",
@@ -130,6 +124,122 @@ def find_switch_flex_prop(spec: Any, model: str = "") -> tuple[int, int, Any] | 
     return None
 
 DeviceCb = Callable[[str, Any], None]
+
+
+_MAJOR_PLATFORMS = (
+    "climate",
+    "water_heater",
+    "humidifier",
+    "fan",
+    "cover",
+    "media_player",
+    "alarm_control_panel",
+)
+_APPLIANCE_HINTS = (
+    "dishwasher",
+    "washer",
+    "dryer",
+    "fridge",
+    "freezer",
+    "oven",
+    "hood",
+    "cooker",
+    "health-pot",
+    "health_pot",
+    "water-purifier",
+    "waterpuri",
+    "fish-tank",
+    "fishbowl",
+    "kettle",
+    "coffee",
+    "sterilizer",
+    "pet-feeder",
+    "litter-box",
+    "timer",
+)
+
+
+def _infer_device_category(model: str, urn: str, ent_rows: Sequence[Mapping[str, Any]]) -> str:
+    """Infer a canonical panel device category without letting config/indicator entities hijack it."""
+    active_main = [
+        er for er in ent_rows
+        if er.get("entity_category") not in ("config", "diagnostic") and not er.get("disabled")
+    ]
+    primary = (
+        next((er for er in active_main if er.get("primary")), None)
+        or next(
+            (er for er in ent_rows if er.get("primary") and er.get("entity_category") not in ("config", "diagnostic")),
+            None,
+        )
+        or next(
+            (er for er in active_main if er.get("device_class") not in ("battery", "signal_strength")),
+            None,
+        )
+        or (active_main[0] if active_main else (ent_rows[0] if ent_rows else None))
+    )
+    m_low = (model or "").lower()
+    u_low = (urn or "").lower()
+    if (
+        any(k in m_low for k in (".router.", "minet", "gateway", ".hub.", ".gw"))
+        or any(k in u_low for k in (":gateway:", ":router:", ":hub:"))
+    ):
+        return "gateway"
+    if (
+        any(k in m_low for k in ("camera", ".cam", "cateye", "doorbell"))
+        or any(k in u_low for k in (":camera:", ":video-doorbell:"))
+        or any(e.get("platform") == "camera" for e in active_main)
+    ):
+        return "camera"
+    if (
+        ".lock." in m_low
+        or ":lock:" in u_low
+        or any(e.get("platform") == "lock" for e in active_main)
+    ):
+        return "lock"
+    if (
+        ".vacuum." in m_low
+        or ".mop." in m_low
+        or ":vacuum:" in u_low
+        or ":mopping-machine:" in u_low
+        or any(e.get("platform") == "vacuum" for e in active_main)
+    ):
+        return "vacuum"
+    prim_plat = primary.get("platform") if primary else None
+    if prim_plat in _MAJOR_PLATFORMS:
+        return str(prim_plat)
+    for plat in _MAJOR_PLATFORMS:
+        if any(e.get("platform") == plat for e in active_main):
+            return plat
+    if (
+        "plug" in m_low
+        or "outlet" in m_low
+        or ":outlet:" in u_low
+        or ":plug:" in u_low
+        or (prim_plat == "switch" and primary and primary.get("device_class") == "outlet")
+    ):
+        return "plug"
+    if (
+        any(k in m_low for k in ("occupy", "presence", "motion", "magnet", "flood", "leak", "sensor_smoke"))
+        or any(
+            k in u_low
+            for k in (
+                ":occupancy-sensor:",
+                ":motion-sensor:",
+                ":magnet-sensor:",
+                ":submersion-sensor:",
+                ":smoke-sensor:",
+                ":gas-sensor:",
+            )
+        )
+    ):
+        return "binary_sensor"
+    if ".remote." in m_low or ":remote-control:" in u_low:
+        return "event"
+    if any(k in u_low or k in m_low for k in _APPLIANCE_HINTS):
+        return "other"
+    if prim_plat in ("light", "switch", "sensor", "binary_sensor", "event", "button"):
+        return str(prim_plat)
+    return "other"
 
 
 class _DidUnsub:
@@ -470,6 +580,8 @@ class UniHomeRuntime:
         self.supervisor.start()
         self.sgcc.start()
         self.apply_ble_discovery_options()
+        if self.option("ble_mesh_reset_self_heal", True):
+            self._spawn(self.mesh_self_healer.async_load())
         self.start_ble_mesh_self_heal_watchdog()
         if getattr(self, "video", None) is not None:
             self.video.start()
@@ -931,39 +1043,27 @@ class UniHomeRuntime:
             except Exception:
                 _LOG.debug("poll notify for %s failed", did)
 
-        async def _poll_one(did: str) -> int:
+        async def _run_poll_op(fn_call: Any, label: str, ok_ret: int, did: str) -> int:
             async with sem:
                 try:
-                    res = await self.hub.refresh(did)
+                    res = await fn_call()
                 except Exception as e:
-                    _LOG.debug("poll of %s failed: %s", did, type(e).__name__)
+                    _LOG.debug("%s of %s failed: %s", label, did, type(e).__name__)
                     _back_off(did)
                     return 0
                 if res and not any(getattr(pv, "code", -1) == 0 for pv in res):
-                    # every prop came back with an error code (an offline device answers
-                    # -704042011 for each): the read "worked" but got nothing, so it backs
-                    # off like a failed one instead of costing a cloud call every interval
                     _back_off(did)
                     return 0
                 poll_backoff.pop(did, None)
                 _notify_read(did, res or ())
-                return 1
+                return ok_ret
 
-        async def _meter_one(did: str, keys: list[Any]) -> int:
-            async with sem:
-                meter_at[did] = time.monotonic()
-                try:
-                    res = await self.hub.get_props(keys)
-                except Exception as e:
-                    _LOG.debug("meter read of %s failed: %s", did, type(e).__name__)
-                    _back_off(did)
-                    return 0
-                if res and not any(getattr(pv, "code", -1) == 0 for pv in res):
-                    _back_off(did)
-                    return 0
-                poll_backoff.pop(did, None)
-                _notify_read(did, res or ())
-                return 0
+        def _poll_one(did: str) -> Any:
+            return _run_poll_op(lambda: self.hub.refresh(did), "poll", 1, did)
+
+        def _meter_one(did: str, keys: list[Any]) -> Any:
+            meter_at[did] = time.monotonic()
+            return _run_poll_op(lambda: self.hub.get_props(keys), "meter read", 0, did)
 
         results = await asyncio.gather(
             *(_poll_one(did) for did in eligible),
@@ -1081,7 +1181,7 @@ class UniHomeRuntime:
         ent_listeners = getattr(self, "_ent_listeners", None)
         if ent_listeners is not None:
             ent_listeners.clear()
-        if hasattr(self, "_pending_props"):
+        if getattr(self, "_pending_props", None):
             self._pending_props.clear()
         self._prop_notify_scheduled = False
         if getattr(self, "_ble_discover_handle", None) is not None:
@@ -1142,8 +1242,11 @@ class UniHomeRuntime:
             if cache_obj is not None:
                 cache_obj.clear()
         router = getattr(getattr(self, "stack", None), "router", None)
-        if router is not None and getattr(self, "hass", None) is not None:
-            await async_save_seeds(self.hass, router)
+        try:
+            if router is not None and getattr(self, "hass", None) is not None:
+                await async_save_seeds(self.hass, router)
+        except Exception:
+            _LOG.debug("saving latency seeds during stop failed")
         try:
             await sa.maybe_await(self.stack.stop())
         finally:
@@ -1528,12 +1631,15 @@ class UniHomeRuntime:
             if getattr(self, "_stopped", False) or not self.option("ble_mesh_reset_self_heal", True):
                 return
             acct = getattr(self, "account", None)
-            if acct is not None and getattr(acct, "api", None) is not None and self._has_mesh_gateway_candidate():
+            cur_pending = bool(getattr(getattr(self, "_mesh_self_healer", None), "_pending_reset_macs", None))
+            if acct is not None and getattr(acct, "api", None) is not None and (cur_pending or self._has_mesh_gateway_candidate()):
                 self._spawn(self.mesh_self_healer.async_check_and_heal(force=False))
             if not getattr(self, "_stopped", False):
                 self.start_ble_mesh_self_heal_watchdog(interval_s=interval_s)
 
-        self._self_heal_watchdog = loop.call_later(max(15.0, float(interval_s)), _tick)
+        has_pending = bool(getattr(getattr(self, "_mesh_self_healer", None), "_pending_reset_macs", None))
+        delay_s = 25.0 if has_pending else max(15.0, float(interval_s))
+        self._self_heal_watchdog = loop.call_later(delay_s, _tick)
 
     def stop_ble_mesh_self_heal_watchdog(self) -> None:
         """Cancel pending BLE Mesh reset self-heal timer handles."""
@@ -1590,6 +1696,7 @@ class UniHomeRuntime:
             if self.option("ble_mesh_reset_self_heal", True) and acct is not None and getattr(acct, "api", None) is not None:
                 norm_mac = _util.norm_mac_colon(rec.get("mac") or "")
                 if self._is_known_mac(norm_mac):
+                    self.mesh_self_healer.note_reset_detected(norm_mac)
                     self.schedule_ble_mesh_self_heal(target_mac=norm_mac, delay_s=1.5)
             return
         if not self.option("ble_auto_discover_join", True):
@@ -1746,6 +1853,13 @@ class UniHomeRuntime:
             for did in joined_dids:
                 with contextlib.suppress(Exception):
                     await self.async_add_device(did, force_retry=True)
+            if self.option("ble_mesh_reset_self_heal", True):
+                with contextlib.suppress(Exception):
+                    await self.mesh_self_healer.async_restore_rebound_devices(
+                        added_dids=cand_dids,
+                        updated_keys=int(sync_res.get("updated_keys") or 0),
+                        updated_key_dids=sync_res.get("updated_key_dids") or (),
+                    )
             assigned = 0
             if (joined_dids or force) and getattr(self, "entry", None) is not None and self.option("auto_assign_ble_mesh_room", True):
                 assigned = await self.async_assign_ble_mesh_room(joined_dids if joined_dids else None)
@@ -2243,6 +2357,11 @@ class UniHomeRuntime:
         poll_backoff = getattr(self, "_poll_backoff", None)
         if poll_backoff is not None:
             poll_backoff.pop(did, None)
+        healer = getattr(self, "_mesh_self_healer", None)
+        forget_fn = getattr(healer, "forget_device", None) if healer is not None else None
+        if callable(forget_fn):
+            info = self.hub.device(did)
+            forget_fn(did=did, mac=str(getattr(info, "mac", "") or ""))
         dirty = getattr(self, "_dirty", None)
         if dirty is not None:
             dirty.discard(did)
@@ -2711,6 +2830,11 @@ class UniHomeRuntime:
                         cb("prop", pair)
                     except Exception:
                         _LOG.exception("entity update failed for %s", did)
+        if self.hass is not None and not getattr(self.hass, "is_stopping", False):
+            sig = f"{DOMAIN}_push_{did}"
+            for pair in pair_list:
+                with contextlib.suppress(Exception):
+                    async_dispatcher_send(self.hass, sig, "prop", pair)
         if self._panel_subs:
             state_only = getattr(self, "_dirty_state_only", None)
             if did not in self._dirty and state_only is not None:
@@ -2755,6 +2879,13 @@ class UniHomeRuntime:
                     cb(kind, payload)
                 except Exception:
                     _LOG.exception("entity update failed for %s", did)
+        if (
+            kind in ("event", "prop")
+            and self.hass is not None
+            and not getattr(self.hass, "is_stopping", False)
+        ):
+            with contextlib.suppress(Exception):
+                async_dispatcher_send(self.hass, f"{DOMAIN}_push_{did}", kind, payload)
         if self._panel_subs:
             state_only = getattr(self, "_dirty_state_only", None)
             if kind in ("prop", "avail", "route", "event", "cloud_stat"):
@@ -3385,6 +3516,11 @@ class UniHomeRuntime:
                 if getattr(self, "_mesh_self_healer", None) is not None
                 else []
             ),
+            "ble_self_heal_pending": (
+                self._mesh_self_healer._pending_manual_rows()
+                if getattr(self, "_mesh_self_healer", None) is not None
+                else []
+            ),
         }
 
     @callback
@@ -3768,9 +3904,12 @@ class UniHomeRuntime:
                 chosen_kind = "ble"
                 chosen_p50 = None
                 promoted_ble = True
+        healer = getattr(self, "_mesh_self_healer", None)
+        pending_reset = bool(healer is not None and healer.is_pending_reset_did(did))
         state_row: dict[str, Any] = {
             "did": did,
             "online": self.available(did),
+            "pending_reset": pending_reset,
             "path": chosen_path,
             "kind": chosen_kind,
             "p50_ms": chosen_p50,
@@ -3859,12 +3998,7 @@ class UniHomeRuntime:
         )
         ent_rows = self.manager.entity_rows(did, _ent_reg=_ent_reg)
         grp_counts = disp.tally_entity_groups(ent_rows)
-        primary = next((er for er in ent_rows if er.get("primary")), ent_rows[0] if ent_rows else None)
-        m_low = (info.model or "").lower()
-        if ".router." in m_low or "minet" in m_low or "gateway" in m_low or ".hub." in m_low:
-            dev_cat = "gateway"
-        else:
-            dev_cat = (primary.get("platform") if primary else None) or "other"
+        dev_cat = _infer_device_category(info.model or "", str(info.urn or ""), ent_rows)
         dev_name, dev_room = self._reg_name_and_room(did, info, _dev_reg=_dev_reg, _area_reg=_area_reg)
         extra = getattr(info, "extra", None) or {}
         dev_home = str(extra.get("home") or extra.get("home_name") or "").strip() if isinstance(extra, Mapping) else ""
@@ -3902,7 +4036,7 @@ class UniHomeRuntime:
                     break
         if info.urn:
             row["urn"] = info.urn
-        if dev_cat == "lock" or ".lock." in m_low or ":lock:" in str(info.urn or "").lower():
+        if dev_cat == "lock" or ".lock." in str(info.model or "").lower() or ":lock:" in str(info.urn or "").lower():
             video = getattr(self, "video", None)
             if video is not None:
                 lc_eid = video.resolve_lock_camera_entity(did, dev_room)
@@ -4040,6 +4174,9 @@ class UniHomeRuntime:
         return None if pv is None else pv.value
 
     def available(self, did: str) -> bool:
+        healer = getattr(self, "mesh_self_healer", None)
+        if healer is not None and healer.is_pending_reset_did(did):
+            return False
         info = self.hub.device(did)
         if info is None:
             return False
@@ -4522,24 +4659,19 @@ def get_device_by_did(dev_reg: Any, did: str, config_entry_id: str | None = None
     if callable(by_ident):
         return by_ident((DOMAIN, did), config_entry_id)
     get_devs = getattr(dev_reg, "async_get_devices", None)
+    rows: Any = None
     if callable(get_devs):
+        rows = get_devs(identifiers={(DOMAIN, did)}) or ()
+    elif getattr(dev_reg, "devices", None) is not None and "async_get_device" not in getattr(dev_reg, "__dict__", {}):
+        rows = (d for d in _util.iter_device_entries(dev_reg) if (DOMAIN, did) in (getattr(d, "identifiers", None) or ()))
+    if rows is not None:
         fallback = None
-        for d in get_devs(identifiers={(DOMAIN, did)}) or ():
+        for d in rows:
             ceids = _util.device_config_entry_ids(d)
             if not config_entry_id or config_entry_id in ceids:
                 return d
             if fallback is None:
                 fallback = d
-        return fallback
-    if getattr(dev_reg, "devices", None) is not None and "async_get_device" not in getattr(dev_reg, "__dict__", {}):
-        fallback = None
-        for d in _util.iter_device_entries(dev_reg):
-            if (DOMAIN, did) in (getattr(d, "identifiers", None) or ()):
-                ceids = _util.device_config_entry_ids(d)
-                if not config_entry_id or config_entry_id in ceids:
-                    return d
-                if fallback is None:
-                    fallback = d
         return fallback
     fn = getattr(dev_reg, "async_get_device", None)
     return fn(identifiers={(DOMAIN, did)}) if callable(fn) else None

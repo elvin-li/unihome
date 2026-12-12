@@ -24,6 +24,7 @@ import dataclasses
 import importlib
 import ipaddress
 import logging
+import sys
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
@@ -311,6 +312,30 @@ class SourceUnavailable(FactoryUnavailable):
     """The factory found its source gone (e.g. a cloud session without the OAuth part)."""
 
 
+def _preload_modules_sync(names: Iterable[str]) -> None:
+    """Import modules off the event loop so HA never warns on loop-thread imports."""
+    for name in names:
+        with contextlib.suppress(ImportError):
+            importlib.import_module(name)
+
+
+def _instance_key(kind: TransportKind, topts: Mapping[str, Any]) -> str:
+    if kind is TransportKind.GATEWAY_ROOT:
+        return str(topts.get("gateway_did") or topts.get("host") or "")
+    if kind is TransportKind.CENTRAL_MIPS:
+        host = str(topts.get("host") or "").strip()
+        port = topts.get("port")
+        if host:
+            return f"{host}:{port or ''}"
+        hubs = topts.get("hubs")
+        if isinstance(hubs, list) and hubs and isinstance(hubs[0], Mapping):
+            return f"{hubs[0].get('host') or ''}:{hubs[0].get('port') or ''}"
+        ssh = topts.get("ssh")
+        if isinstance(ssh, Mapping):
+            return f"ssh:{ssh.get('host') or ''}:{ssh.get('port') or ''}"
+    return kind.value
+
+
 def _import(modname: str) -> Any:
     try:
         return importlib.import_module(modname)
@@ -524,6 +549,7 @@ class Stack:
         self.platforms: list[dict[str, Any]] = []      # transports built from options["platforms"]
         self._lock = asyncio.Lock()
         self._spec_unsub: Callable[[], None] | None = None
+        self._built_keys: dict[TransportKind, set[str]] = {}
 
     def _on_hub_spec(self, did: str, spec: Any) -> None:
         """Backfill resolved MIoT URNs onto seeded ``gateway_root`` devices and populate Mesh formats."""
@@ -700,7 +726,10 @@ class Stack:
         if explicit is False:
             st.enabled, st.source, st.reason, st.error = False, "config", "switched off", ""
             return []
-        if only_new and st.enabled and not st.error:
+        if only_new and st.enabled and not st.error and kind not in (
+            TransportKind.GATEWAY_ROOT,
+            TransportKind.CENTRAL_MIPS,
+        ):
             return []
         found, reason, extra, devices = await self._detect(kind)
         if explicit is None and not found:
@@ -723,10 +752,16 @@ class Stack:
         else:
             instances = [base]
         factory = self.parts.factories.get(kind, default_factory)
+        seen = self._built_keys.setdefault(kind, set())
+        if only_new and seen:
+            instances = [t for t in instances if _instance_key(kind, t) not in seen]
+            if not instances:
+                return []
         built: list[Any] = []
         errors: list[str] = []
         unavailable: FactoryUnavailable | None = None
         for topts in instances:
+            key = _instance_key(kind, topts)
             providers = self._central_providers(topts) if kind is TransportKind.CENTRAL_MIPS else self.providers
             prio = topts.pop("priority", None) if kind is TransportKind.GATEWAY_ROOT else None
             ctx = BuildContext(kind, self.bus, topts, providers, devices)
@@ -739,9 +774,14 @@ class Stack:
                 _LOG.warning("transport %s could not be built: %s", kind.value, type(exc).__name__)
                 errors.append(f"{type(exc).__name__}: {exc}")
                 continue
+            seen.add(key)
             if isinstance(prio, int) and not isinstance(prio, bool):
                 self.instance_priority[id(transport)] = prio
             built.append(transport)
+        if only_new and not built and seen:
+            if errors:
+                st.error = "; ".join(errors)
+            return []
         if built:
             st.enabled, st.source, st.reason = True, ("config" if explicit else "auto"), reason
             st.error = "; ".join(errors)
@@ -845,8 +885,28 @@ class Stack:
                         sync_fn()
         return await self.rescan()
 
+    async def _preload_modules(self, kinds: Iterable[TransportKind] = (), *, extra: Iterable[str] = ()) -> None:
+        needed: list[str] = []
+        seen: set[str] = set()
+        for kind in kinds:
+            if kind in self.parts.factories:
+                continue
+            if (self.options.get("transports") or {}).get(kind, {}).get("enabled") is False:
+                continue
+            mod = TRANSPORT_MODULES.get(kind)
+            if mod and mod not in sys.modules and mod not in seen:
+                seen.add(mod)
+                needed.append(mod)
+        for mod in extra:
+            if mod and mod not in sys.modules and mod not in seen:
+                seen.add(mod)
+                needed.append(mod)
+        if needed:
+            await asyncio.to_thread(_preload_modules_sync, needed)
+
     async def _build_all(self, *, only_new: bool) -> list[Any]:
         kinds = [kind for kind in TransportKind if kind is not TransportKind.BLE]
+        await self._preload_modules(kinds)
         batches = await asyncio.gather(*(self._build_transport(kind, only_new=only_new) for kind in kinds))
         return [tr for batch in batches for tr in batch]
 
@@ -1061,6 +1121,12 @@ async def build_stack(options: Mapping[str, Any] | None, bus: EventBus,
     providers = providers or Providers()
     stack = Stack(options=opts, bus=bus, providers=providers, parts=parts)
     stack.warnings.extend(warnings)
+    preload_extra: list[str] = ["unihome.router", "unihome.core.hub", "unihome.account_providers"]
+    if opts.get("ble", {}).get("enabled", True):
+        preload_extra.append("unihome.ble")
+    if opts.get("platforms"):
+        preload_extra.append("unihome.platforms")
+    await stack._preload_modules(extra=preload_extra)
 
     stack.transports = await stack._build_all(only_new=False)
     stack.transports.extend(await _build_platforms_async(stack))

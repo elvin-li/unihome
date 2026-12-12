@@ -255,12 +255,13 @@ def has_bleak() -> bool:
 class BleakSource:
     """Passive scanner. ``scanner_factory`` lets tests inject a fake instead of ``bleak``."""
 
-    __slots__ = ("_factory", "_last_err_ts", "_scanner", "adapter", "running")
+    __slots__ = ("_factory", "_last_err_ts", "_scanner", "_uuid_mac", "adapter", "running")
 
     def __init__(self, adapter: BleAdapter, *, scanner_factory: Callable[..., Any] | None = None) -> None:
         self.adapter = adapter
         self._factory = scanner_factory
         self._scanner: Any = None
+        self._uuid_mac: dict[str, str] = {}
         self.running = False
         self._last_err_ts = -60.0
 
@@ -287,6 +288,18 @@ class BleakSource:
                 mesh_sdata[u16] = bytes(v)
             else:
                 bthome_items.append((u16, bytes(v)))
+        if not mac and addr:
+            if (
+                raw_fe95 is not None
+                and len(raw_fe95) >= 11
+                and (int.from_bytes(raw_fe95[0:2], "little") & 0x0010)
+            ):
+                mac = mac_str_from_le(bytes(raw_fe95[5:11]))
+                if len(self._uuid_mac) >= 512:
+                    self._uuid_mac.pop(next(iter(self._uuid_mac)))
+                self._uuid_mac[addr] = mac
+            else:
+                mac = self._uuid_mac.get(addr, "")
         if raw_fe95 is not None:
             self.adapter.ingest_mibeacon(bytes(raw_fe95), rssi_val, fallback_mac=mac)
         for u16, bth_raw in bthome_items:

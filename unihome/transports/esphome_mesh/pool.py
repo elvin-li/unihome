@@ -656,6 +656,8 @@ class EspHomeProxyPool:
         self._cluster_epoch: int = 0
         self._cluster_elected_at: float = 0.0
         self._cluster_reason: str = ""
+        self._cluster_cache_ts: float = 0.0
+        self._cluster_cache_fp: Any = None
         self._connect_lock = asyncio.Lock()
         self._tx_lock = asyncio.Lock()
         self._gatt_wake = asyncio.Event()
@@ -666,6 +668,7 @@ class EspHomeProxyPool:
         self._attached_managers: list[Any] = []
         self._tracked_addr_cache_key: tuple[int, int, int, int] | None = None
         self._tracked_addr_cache_val: frozenset[int] = frozenset()
+        self._tracked_mac_cache_val: frozenset[str] = frozenset()
         self._mesh_unsub: Callable[[], None] | None = None
         self._adv_unsub: Callable[[], None] | None = None
         self._in_adapter_forward = False
@@ -678,7 +681,7 @@ class EspHomeProxyPool:
         if self._mesh_unsub is None:
             self._mesh_unsub = self.adapter.add_mesh_listener(self._on_decoded_mesh_message)
 
-    def _tracked_addr_ints(self) -> frozenset[int]:
+    def _refresh_tracked_cache(self) -> tuple[frozenset[int], frozenset[str]]:
         keys_obj = getattr(self.adapter, "keys", None)
         by_mac = getattr(keys_obj, "_by_mac", None)
         devs_obj = getattr(self.adapter, "_devs", None)
@@ -691,26 +694,38 @@ class EspHomeProxyPool:
             st_rev,
         )
         if cache_key == self._tracked_addr_cache_key:
-            return self._tracked_addr_cache_val
+            return self._tracked_addr_cache_val, self._tracked_mac_cache_val
         addrs: set[int] = set()
+        macs: set[str] = set()
         if isinstance(by_mac, Mapping):
             for mac in by_mac:
                 if mac:
+                    macs.add(str(mac).strip().upper())
                     with contextlib.suppress(ValueError):
                         addrs.add(_mac_to_int(mac))
         if isinstance(devs_obj, Mapping):
             for mac in devs_obj:
                 if mac:
+                    macs.add(str(mac).strip().upper())
                     with contextlib.suppress(ValueError):
                         addrs.add(_mac_to_int(mac))
         for dev in st_devs.values():
             if dev.mac:
+                macs.add(dev.mac.strip().upper())
                 with contextlib.suppress(ValueError):
                     addrs.add(_mac_to_int(dev.mac))
-        frozen = frozenset(addrs)
+        frozen_addrs = frozenset(addrs)
+        frozen_macs = frozenset(macs)
         self._tracked_addr_cache_key = cache_key
-        self._tracked_addr_cache_val = frozen
-        return frozen
+        self._tracked_addr_cache_val = frozen_addrs
+        self._tracked_mac_cache_val = frozen_macs
+        return frozen_addrs, frozen_macs
+
+    def _tracked_addr_ints(self) -> frozenset[int]:
+        return self._refresh_tracked_cache()[0]
+
+    def _tracked_macs(self) -> frozenset[str]:
+        return self._refresh_tracked_cache()[1]
 
     def _on_adapter_adv(self, adv: Advertisement) -> None:
         if self._in_adapter_forward or not adv.mesh_proxy:
@@ -811,6 +826,25 @@ class EspHomeProxyPool:
             self._cluster_scores.clear()
             self._cluster_reason = "no_proxies"
             return ("", "")
+
+        fp = tuple(
+            (
+                k,
+                bool((cl := self._clients.get(k)) is not None and getattr(cl, "connected", False)),
+                self._breakers[k].state if k in self._breakers else None,
+                bool(getattr(cl, "supports_adv_tx", False)) if cl is not None else False,
+                int(getattr(cl, "connections_free", 0) or 0) if cl is not None else 0,
+                bool(getattr(cl, "subscription_conflict", False)) if cl is not None else False,
+            )
+            for k in all_keys
+        )
+        if (
+            now is None
+            and self._cluster_primary
+            and self._cluster_cache_fp == fp
+            and (t - self._cluster_cache_ts) < 1.0
+        ):
+            return (self._cluster_primary, self._cluster_secondary)
 
         rssi_cutoff = t - _AFFINITY_STALE_S
         covered_devices: dict[str, int] = {}
@@ -930,6 +964,8 @@ class EspHomeProxyPool:
         self._cluster_primary = new_pri
         self._cluster_secondary = new_sec
         self._cluster_roles = roles
+        self._cluster_cache_ts = t
+        self._cluster_cache_fp = fp
         return (new_pri, new_sec)
 
     def _promote_primary_session(self) -> ActiveGattSession | None:
@@ -1681,7 +1717,13 @@ class EspHomeProxyPool:
             h.observe_rssi(adv.rssi)
             if adv.mac:
                 norm_mac = adv.mac.strip().upper()
-                self.observe_device_rssi(norm_mac, snode, adv.rssi, now=now)
+                if (
+                    adv.mesh_proxy is not None
+                    or adv.mibeacon is not None
+                    or norm_mac in self._device_proxy_rssi
+                    or norm_mac in self._tracked_macs()
+                ):
+                    self.observe_device_rssi(norm_mac, snode, adv.rssi, now=now)
         mesh_proxy = adv.mesh_proxy
         nearby_entry: _NearbyProxy | None = None
         if mesh_proxy and snode and adv.mac:
@@ -2258,6 +2300,15 @@ class EspHomeProxyPool:
                     self._breaker_for(cand.proxy_key).record_failure()
                     return False
                 sess.rssi = cand.rssi
+                prev_sess = self._sessions.get(cand.proxy_key)
+                if (
+                    prev_sess is not None
+                    and prev_sess.ble_addr_int != sess.ble_addr_int
+                    and getattr(client, "connected", False)
+                    and hasattr(client, "ble_disconnect")
+                ):
+                    with contextlib.suppress(Exception):
+                        await asyncio.wait_for(client.ble_disconnect(prev_sess.ble_addr_int), timeout=2.0)
                 self._sessions[cand.proxy_key] = sess
                 became_primary = self._session is None
                 if became_primary:
@@ -2273,10 +2324,23 @@ class EspHomeProxyPool:
                 return True
             except asyncio.CancelledError:
                 self._clear_session(proxy_key=cand.proxy_key, notify=False)
+                if (
+                    getattr(client, "connected", False)
+                    and hasattr(client, "ble_disconnect")
+                    and addr_int in (getattr(client, "ble_connected_addrs", None) or ())
+                ):
+                    _spawn_bg_task(self._bg_tasks, client.ble_disconnect(addr_int), name=f"gatt-cancel-disc:{cand.proxy_key}")
                 raise
             except Exception as exc:
                 self.last_gatt_error = f"{cand.proxy_key} -> {cand.ble_mac}: {exc}"
                 self._clear_session(proxy_key=cand.proxy_key, notify=False)
+                if (
+                    getattr(client, "connected", False)
+                    and hasattr(client, "ble_disconnect")
+                    and addr_int in (getattr(client, "ble_connected_addrs", None) or ())
+                ):
+                    with contextlib.suppress(Exception):
+                        await asyncio.wait_for(client.ble_disconnect(addr_int), timeout=1.5)
                 self._record_cand_failure(cand.proxy_key, cand.ble_mac)
                 health.record_outcome(False)
                 self._breaker_for(cand.proxy_key).record_failure()
@@ -2702,9 +2766,9 @@ class EspHomeProxyPool:
                                 failed_cand = (sess.proxy_key, sess.ble_mac)
                             self._clear_session(proxy_key=sess.proxy_key, notify=True)
                             self._record_cand_failure(sess.proxy_key, sess.ble_mac)
-                            if primary:
+                            if getattr(client, "connected", False) and hasattr(client, "ble_disconnect"):
                                 with contextlib.suppress(Exception):
-                                    await client.ble_disconnect(sess.ble_addr_int)
+                                    await asyncio.wait_for(client.ble_disconnect(sess.ble_addr_int), timeout=2.0)
                 return None
 
             hit = await _attempt_sessions(primary=True)

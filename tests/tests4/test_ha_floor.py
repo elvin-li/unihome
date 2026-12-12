@@ -173,3 +173,12 @@ def test_no_entity_attr_in_slots() -> None:
                             if isinstance(elt, ast.Constant) and isinstance(elt.value, str) and elt.value.startswith("_attr_"):
                                 offenders.append(f"{path.relative_to(COMPONENT)}:{node.name}.{elt.value}")
     assert not offenders, offenders
+
+
+def test_stack_preloads_transport_modules_off_loop() -> None:
+    """``unihome.stack`` must pre-import transport modules off-loop before instantiating transports."""
+    stack_src = (ROOT / "unihome" / "stack.py").read_text(encoding="utf-8")
+    assert "_preload_modules_sync" in stack_src
+    assert "asyncio.to_thread(_preload_modules_sync" in stack_src
+    assert "await stack._preload_modules(" in stack_src
+    assert "await self._preload_modules(" in stack_src

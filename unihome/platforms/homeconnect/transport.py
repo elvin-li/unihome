@@ -31,19 +31,13 @@ class HomeConnectTransport(BaseLanPlatformTransport):
         ws_connect: Callable[..., Awaitable[Any]] | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        cfg_list = [configs] if isinstance(configs, HomeConnectConfig) else list(configs)
-        first = cfg_list[0] if cfg_list else None
-        instance_id = (
-            f"homeconnect:{first.host}:{first.port}"
-            if len(cfg_list) == 1 and first is not None
-            else "homeconnect:lan"
-        )
-        super().__init__(
+        cfg_list = self._init_configs(
             bus,
-            instance_id=instance_id,
+            configs,
+            HomeConnectConfig,
             spec_loader=spec_loader,
-            confirm_window=first.confirm_window if first is not None else 8.0,
-            poll_interval=first.poll_interval if first is not None else 120.0,
+            default_confirm=8.0,
+            default_poll=120.0,
             clock=clock,
         )
         self._register_spec(C.URN, C.SPEC_DOC, C.MODEL)
@@ -106,13 +100,6 @@ class HomeConnectTransport(BaseLanPlatformTransport):
                 meta={"client": client, "config": cfg, "converter": conv},
             )
             dev_ref["dev"] = mdev
-
-    async def stop(self) -> None:
-        await super().stop()
-        for dev in self._devices.values():
-            client: HomeConnectLanClient = dev.meta["client"]
-            with contextlib.suppress(Exception):
-                await client.close()
 
     async def _ensure_connected(self, dev: ManagedLanDevice) -> list[dict[str, Any]]:
         client: HomeConnectLanClient = dev.meta["client"]
@@ -186,9 +173,7 @@ class HomeConnectTransport(BaseLanPlatformTransport):
             else:
                 await client.set_value(uid, wire_val)
         if steps:
-            wire_ms = max(0.0, (self._clock() - t0) * 1000.0)
-            self._record_rtt(wire_ms, alpha=0.3, clock=self._clock)
-            self._last_op_rtt_ms[dev.info.did] = wire_ms
+            self._last_op_rtt_ms[dev.info.did] = self._record_rtt_since(t0)
         return {(pv.key.siid, pv.key.piid): 0 for pv in items}
 
     async def call_action(self, call: ActionCall) -> dict[str, Any]:
@@ -208,9 +193,7 @@ class HomeConnectTransport(BaseLanPlatformTransport):
             await client.start_program(uid, arg)
         else:
             await client.run_command(uid, arg)
-        wire_ms = max(0.0, (self._clock() - t0) * 1000.0)
-        self._record_rtt(wire_ms, alpha=0.3, clock=self._clock)
-        self._last_op_rtt_ms[dev.info.did] = wire_ms
+        self._last_op_rtt_ms[dev.info.did] = self._record_rtt_since(t0)
         return {"ok": True}
 
     def snapshot(self) -> dict[str, Any]:

@@ -25,6 +25,15 @@ PANEL_STATIC_URL = "/unihome_static"
 PANEL_ICON = "mdi:home-automation"   # docs/ui.md
 PANEL_TITLE = "UniHome"
 PANEL_HIDEABLE_TABS: tuple[str, ...] = ("energy", "ecosystems", "migrate", "ai")
+MESH_GATEWAY_MODEL_TOKENS: tuple[str, ...] = (
+    ".router.",
+    "router.rd08",
+    "router.be",
+    ".gateway.",
+    ".wifispeaker.",
+    ".soundbox.",
+    "xiaomi.hub.",
+)
 
 SERVICE_SEND_COMMAND = "send_command"
 SERVICE_CALL_ACTION = "call_action"

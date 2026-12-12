@@ -8,51 +8,18 @@ from typing import Any
 
 from unihome.core.bus import EventBus
 from unihome.core.types import TransportKind
-from unihome.platforms._lan_common import extract_spec_loader, resolve_lazy_export
+from unihome.platforms._lan_common import expand_exports, extract_spec_loader, resolve_lazy_export
 from unihome.platforms.base import DeviceCatalog, DeviceModel, Platform, TransportSpec
 from unihome.transports.base import Transport
 
-_EXPORTS: dict[str, tuple[str, str]] = {
-    "profile_descriptors": (".profiles", "profile_descriptors"),
-    "profile_from_digital_model": (".profiles", "profile_from_digital_model"),
-    "profile_spec_doc": (".profiles", "profile_spec_doc"),
-    "register_profile": (".profiles", "register_profile"),
-    "UHOME_PORT": (".protocol", "UHOME_PORT"),
-    "HaierLanClient": (".transport", "HaierLanClient"),
-    "HaierLanConfig": (".transport", "HaierLanConfig"),
-    "HaierLanTransport": (".transport", "HaierLanTransport"),
-    "probe_haier_lan": (".transport", "probe_haier_lan"),
-    "INFO_HEARTBEAT": (".uss", "INFO_HEARTBEAT"),
-    "INFO_HEARTBEAT_RESP": (".uss", "INFO_HEARTBEAT_RESP"),
-    "HaierUssSession": (".uss", "HaierUssSession"),
-    "LocalKeyRotatedError": (".uss", "LocalKeyRotatedError"),
-    "UDiscoveryInfo": (".uss", "UDiscoveryInfo"),
-    "async_udiscovery_query": (".uss", "async_udiscovery_query"),
-    "async_udiscovery_sweep": (".uss", "async_udiscovery_sweep"),
-    "fetch_china_local_key": (".uss", "fetch_china_local_key"),
-}
+_EXPORTS = expand_exports({
+    ".profiles": ("profile_descriptors", "profile_from_digital_model", "profile_spec_doc", "register_profile"),
+    ".protocol": ("UHOME_PORT",),
+    ".transport": ("HaierLanClient", "HaierLanConfig", "HaierLanTransport", "probe_haier_lan"),
+    ".uss": ("INFO_HEARTBEAT", "INFO_HEARTBEAT_RESP", "HaierUssSession", "LocalKeyRotatedError", "UDiscoveryInfo", "async_udiscovery_query", "async_udiscovery_sweep", "fetch_china_local_key"),
+})
 
-__all__ = [
-    "INFO_HEARTBEAT",
-    "INFO_HEARTBEAT_RESP",
-    "UHOME_PORT",
-    "HaierLanClient",
-    "HaierLanConfig",
-    "HaierLanTransport",
-    "HaierPlatform",
-    "HaierUssSession",
-    "LocalKeyRotatedError",
-    "UDiscoveryInfo",
-    "async_udiscovery_query",
-    "async_udiscovery_sweep",
-    "fetch_china_local_key",
-    "platform",
-    "probe_haier_lan",
-    "profile_descriptors",
-    "profile_from_digital_model",
-    "profile_spec_doc",
-    "register_profile",
-]
+__all__ = sorted({*_EXPORTS, "HaierPlatform", "platform"})
 
 
 class HaierPlatform(Platform):

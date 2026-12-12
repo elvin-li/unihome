@@ -646,6 +646,28 @@ try {
   assert.equal(Dev.fmtUnit("hr", true), "小时");
   assert.equal(Dev.fmtUnit("d", true), "天");
   assert.equal(Dev.fmtUnit("min", false), "min");
+  assert.equal(Dev.fmtScaledValUnit("9904", "s", { device_class: "duration", name: "Uptime 运行时间" }, true).val, "2小时 45分");
+  assert.equal(Dev.fmtScaledValUnit("1024", "s", { device_class: "duration", name: "Uptime 运行时间" }, true).val, "17分 4秒");
+  assert.deepEqual(Dev.fmtScaledValUnit("117080", "B", { name: "Free Heap 可用内存" }, true), { val: "114.3", unit: "KB" });
+  assert.deepEqual(Dev.fmtScaledValUnit("90112", "B", { name: "Max Block 最大连续内存" }, true), { val: "88.0", unit: "KB" });
+  assert.deepEqual(Dev.fmtScaledValUnit("95632", "B", { name: "Free DRAM 可用数据内存" }, true), { val: "93.4", unit: "KB" });
+
+  // CO2 warmup label only applies during <300s uptime; >=300s shows CO2 无读数
+  const aqEnts = [
+    { key: "co2", platform: "sensor", device_class: "carbon_dioxide", name: "CO2", entity_id: "sensor.aq_co2", unit: "ppm" },
+    { key: "tvoc", platform: "sensor", device_class: "volatile_organic_compounds_parts", name: "TVOC", entity_id: "sensor.aq_tvoc", unit: "ppb" },
+    { key: "uptime", platform: "sensor", device_class: "duration", entity_category: "diagnostic", name: "Uptime 运行时间", entity_id: "sensor.aq_up", unit: "s" },
+  ];
+  const aqDev = { did: "daikin2", name: "大金空气检测仪 2", model: "DAIKIN.BRY88AB151K", protocol: "esphome", online: true, entities: aqEnts };
+  hass.states["sensor.aq_co2"] = { state: "unavailable", attributes: { unit_of_measurement: "ppm" } };
+  hass.states["sensor.aq_tvoc"] = { state: "43", attributes: { unit_of_measurement: "ppb" } };
+  hass.states["sensor.aq_up"] = { state: "60", attributes: { unit_of_measurement: "s" } };
+  const aqWarm = Dev.renderAirQualityStage(aqDev, aqEnts.slice(0, 2), [], [], el, P.STR?.zh || {}, P.esc, P.icon, true);
+  assert.match(aqWarm.html, /CO₂ 预热中/);
+  hass.states["sensor.aq_up"] = { state: "9904", attributes: { unit_of_measurement: "s" } };
+  const aqStalled = Dev.renderAirQualityStage(aqDev, aqEnts.slice(0, 2), [], [], el, P.STR?.zh || {}, P.esc, P.icon, true);
+  assert.match(aqStalled.html, /CO₂ 无读数/);
+  assert.doesNotMatch(aqStalled.html, /预热中/);
   const delayDev = {
     did: "d_min", name: "DelayLamp", model: "yeelink.light.ceiling22", room: "客厅", protocol: "wifi", online: true, path: "xiaomihub", kind: "xiaomihub",
     entities: [
@@ -1327,6 +1349,11 @@ try {
   assert.match(cloudHtml, /data-p="ecosystems"/);
   assert.match(cloudHtml, /data-p="energy"/);
   assert.match(cloudHtml, /data-p="ai"/);
+
+  // Horizontal filter strip affordance & desktop mouse-scroll regression checks
+  assert.match(src, /animation-timeline:scroll\(self inline\)/);
+  assert.match(src, /const sl=el\.scrollLeft\|\|0/);
+  assert.match(src, /"wheel",e=>.*scrollLeft\+=e\.deltaY/);
 }
 
 console.log("panel smoke ok");

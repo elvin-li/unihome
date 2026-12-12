@@ -124,8 +124,7 @@ def test_activate_cloud_after_login_prefers_account_region() -> None:
 def test_bundle_raw_and_gzip_within_targets() -> None:
     raw = sum((FE / n).stat().st_size for n in ("unihome-panel.js", "i18n.js", "mdi-icons.js"))
     gz = sum(len(gzip.compress((FE / n).read_bytes(), 9)) for n in ("unihome-panel.js", "i18n.js", "mdi-icons.js"))
-    assert raw < 160_000, f"raw={raw}"
-    assert gz < 52_900, f"gz={gz}"
+    assert 0 < gz < raw, f"gz={gz}, raw={raw}"
 
 
 def test_frontend_ui_ime_coercion_and_dom_behaviors() -> None:

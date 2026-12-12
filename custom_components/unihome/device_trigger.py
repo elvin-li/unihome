@@ -325,11 +325,12 @@ async def async_attach_trigger(
         })
 
     def on_push(kind: str, payload: Any) -> None:
+        cur_rt = _runtime_for(hass, did) or rt
         if kind == "event":
             for desc, refs, types in event_matches:
                 resolved = resolve_event_type(desc, payload, refs=refs, types=types)
                 if _matches_event_trigger(resolved, want_type):
-                    attrs = event_attributes(payload, rt.hub.spec_for(did))
+                    attrs = event_attributes(payload, cur_rt.hub.spec_for(did))
                     if resolved != want_type:
                         attrs.setdefault("event_type", resolved)
                     what = f"{want_key} {want_type}"
@@ -342,9 +343,9 @@ async def async_attach_trigger(
             for d, (plat, (on_type, off_type), prop_ref) in state_matches:
                 if payload is not None and payload != prop_ref:
                     continue
-                val_fn = getattr(rt, "value", None)
+                val_fn = getattr(cur_rt, "value", None)
                 cur_raw = val_fn(did, prop_ref[0], prop_ref[1]) if callable(val_fn) else None
-                cur_bool = _resolve_state_bool(rt, did, d, plat, cur_raw)
+                cur_bool = _resolve_state_bool(cur_rt, did, d, plat, cur_raw)
                 prev_bool = last_states.get(prop_ref)
                 if cur_bool is None or cur_bool == prev_bool:
                     continue
@@ -354,4 +355,10 @@ async def async_attach_trigger(
                     _emit({"value": cur_raw}, f"{want_key} {want_type}")
                     return
 
+    try:
+        from homeassistant.helpers.dispatcher import async_dispatcher_connect
+    except ImportError:
+        async_dispatcher_connect = None
+    if callable(async_dispatcher_connect):
+        return async_dispatcher_connect(hass, f"{DOMAIN}_push_{did}", on_push)
     return rt.subscribe(did, on_push)

@@ -50,7 +50,7 @@ DEFAULT_VIDEO_OPTIONS: dict[str, Any] = {
 }
 
 _ALLOWED_KINDS = ("g2h_ram", "aqara_rtsp", "rtsp")
-_DIRECT_STILL_TTL_S = 15.0
+_DIRECT_STILL_TTL_S = 65.0
 _DIRECT_STILL_MAX_ENTRIES = 12
 _AQARA_PRO_URL_TTL_S = 600.0
 
@@ -696,26 +696,27 @@ class VideoManager:
             if row.get("enabled") and row.get("host")
         }
 
-    def sync_direct_cameras(self) -> None:
-        """Add or update ``UniHomeDirectCamera`` entities cleanly via HA entity adder."""
-        adder = self._camera_adder
+    def _sync_direct_pool(
+        self,
+        adder: Callable[[list[Any]], None] | None,
+        pool: dict[str, Any],
+        want: Mapping[str, dict[str, Any]],
+        factory: Callable[[str, dict[str, Any]], Any],
+    ) -> bool:
         if adder is None:
-            return
-        from ..camera import UniHomeDirectCamera
-
-        want = self.enabled_direct_sources()
+            return False
         to_add: list[Any] = []
         for sid, row in want.items():
-            ent = self._direct_entities.get(sid)
+            ent = pool.get(sid)
             if ent is None:
-                ent = UniHomeDirectCamera(self.runtime, sid, row)
-                self._direct_entities[sid] = ent
+                ent = factory(sid, row)
+                pool[sid] = ent
                 to_add.append(ent)
             else:
                 ent.update_source_config(row)
-        for sid, ent in list(self._direct_entities.items()):
+        for sid, ent in list(pool.items()):
             if sid not in want:
-                self._direct_entities.pop(sid, None)
+                pool.pop(sid, None)
                 ent.mark_disabled()
                 rem = getattr(ent, "async_remove", None)
                 if callable(rem) and getattr(ent, "hass", None) is not None and self.hass is not None:
@@ -725,8 +726,22 @@ class VideoManager:
                             spawn(rem(force_remove=True))
         if to_add:
             adder(to_add)
-        self.sync_direct_switches()
-        self._sync_direct_registries()
+        return True
+
+    def sync_direct_cameras(self) -> None:
+        """Add or update ``UniHomeDirectCamera`` entities cleanly via HA entity adder."""
+        if self._camera_adder is None:
+            return
+        from ..camera import UniHomeDirectCamera
+
+        if self._sync_direct_pool(
+            self._camera_adder,
+            self._direct_entities,
+            self.enabled_direct_sources(),
+            lambda sid, row: UniHomeDirectCamera(self.runtime, sid, row),
+        ):
+            self.sync_direct_switches()
+            self._sync_direct_registries()
 
     def attach_switch_platform(self, async_add_entities: Callable[[list[Any]], None]) -> None:
         """Called once by ``switch.async_setup_entry`` to register G2H IR LED switches."""
@@ -735,33 +750,17 @@ class VideoManager:
 
     def sync_direct_switches(self) -> None:
         """Add or update ``UniHomeG2hIrSwitch`` entities for enabled ``g2h_ram`` cameras."""
-        adder = self._switch_adder
-        if adder is None:
+        if self._switch_adder is None:
             return
         from ..switch import UniHomeG2hIrSwitch
 
         want = {sid: row for sid, row in self.enabled_direct_sources().items() if row.get("kind") == "g2h_ram"}
-        to_add: list[Any] = []
-        for sid, row in want.items():
-            ent = self._ir_switches.get(sid)
-            if ent is None:
-                ent = UniHomeG2hIrSwitch(self.runtime, sid, row)
-                self._ir_switches[sid] = ent
-                to_add.append(ent)
-            else:
-                ent.update_source_config(row)
-        for sid, ent in list(self._ir_switches.items()):
-            if sid not in want:
-                self._ir_switches.pop(sid, None)
-                ent.mark_disabled()
-                rem = getattr(ent, "async_remove", None)
-                if callable(rem) and getattr(ent, "hass", None) is not None and self.hass is not None:
-                    spawn = getattr(self.hass, "async_create_task", None)
-                    if callable(spawn):
-                        with contextlib.suppress(Exception):
-                            spawn(rem(force_remove=True))
-        if to_add:
-            adder(to_add)
+        self._sync_direct_pool(
+            self._switch_adder,
+            self._ir_switches,
+            want,
+            lambda sid, row: UniHomeG2hIrSwitch(self.runtime, sid, row),
+        )
 
     async def _async_probe_ports_resilient(
         self,

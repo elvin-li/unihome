@@ -20,6 +20,7 @@ class MideaTransport(BaseLanPlatformTransport):
 
     kind = TransportKind.MIIO_LAN
     platform_name = "midea"
+    _close_on_offline = True
 
     def __init__(
         self,
@@ -33,20 +34,14 @@ class MideaTransport(BaseLanPlatformTransport):
         open_connection: Callable[..., Any] | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        cfg_list = [configs] if isinstance(configs, MideaConfig) else list(configs)
-        first = cfg_list[0] if cfg_list else None
-        instance_id = (
-            f"midea:{first.host}:{first.port}"
-            if len(cfg_list) == 1 and first is not None
-            else "midea:lan"
-        )
-        super().__init__(
+        cfg_list = self._init_configs(
             bus,
-            instance_id=instance_id,
+            configs,
+            MideaConfig,
             spec_loader=spec_loader,
             confirm_window=confirm_window,
             poll_interval=poll_interval,
-            post_write_readback_delay=readback_delay,
+            readback_delay=readback_delay,
             clock=clock,
         )
         self._register_spec(C.URN_AC, C._build_spec_doc_ac, C.MODEL_AC)
@@ -79,24 +74,11 @@ class MideaTransport(BaseLanPlatformTransport):
                 meta={"client": client, "config": cfg, "last_state": None},
             )
 
-    async def stop(self) -> None:
-        await super().stop()
-        for dev in self._devices.values():
-            client: MideaLanClient = dev.meta["client"]
-            with contextlib.suppress(Exception):
-                await client.close()
-
-    async def _on_device_offline(self, dev: ManagedLanDevice) -> None:
-        client: MideaLanClient | None = dev.meta.get("client")
-        if client is not None:
-            await client.close()
-
     async def _poll_device(self, dev: ManagedLanDevice) -> None:
         client: MideaLanClient = dev.meta["client"]
         t0 = self._clock()
         state = await client.query_state()
-        rtt_ms = max(0.0, (self._clock() - t0) * 1000.0)
-        self._record_rtt(rtt_ms, alpha=0.3, clock=self._clock)
+        self._record_rtt_since(t0)
 
         dev.meta["last_state"] = state
         if isinstance(state, P.CCState):
@@ -129,8 +111,7 @@ class MideaTransport(BaseLanPlatformTransport):
 
         t0 = self._clock()
         responses = await client.send_frame(frame)
-        rtt_ms = max(0.0, (self._clock() - t0) * 1000.0)
-        self._record_rtt(rtt_ms, alpha=0.3, clock=self._clock)
+        self._record_rtt_since(t0)
 
         for raw in reversed(responses):
             with contextlib.suppress(Exception):

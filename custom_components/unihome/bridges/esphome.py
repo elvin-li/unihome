@@ -67,8 +67,14 @@ _TAIL_DIGITS_RE = re.compile(r"(\d+)$")
 _CO2_RE = re.compile(r"carbon_dioxide|\bco2\b", re.I)
 _PM25_RE = re.compile(r"pm25|pm2_5|pm2\.5", re.I)
 _AQ_MODEL_RE = re.compile(r"bry88ab151k|air[_.\s-]?(?:sensor|monitor)|空气检测", re.I)
-_AUX_SWITCH_RE = re.compile(r"adaptive|led|indicator|lock|child|restart|指示灯|童锁|采样", re.I)
-_PLUG_HINT_RE = re.compile(r"plug|strip|outlet|socket|排插|插座|插排", re.I)
+_AUX_SWITCH_RE = re.compile(r"adaptive|led|indicator|lock|child|restart|指示灯|童锁|按键锁|采样|key[_ -]?lock|btn[_ -]?lock|button[_ -]?lock", re.I)
+_AUX_LIGHT_RE = re.compile(
+    r"指示灯|状态灯|背光|按键灯|电源灯|信号灯|提示灯|wifi\s*灯|"
+    r"\b(?:indicator|status[_ -]?led|backlight|power[_ -]?led|wifi[_ -]?led|sys(?:tem)?[_ -]?led|btn[_ -]?led|led[_ -]?(?:status|indicator|power|wifi|ring))\b",
+    re.I,
+)
+_PLUG_HINT_RE = re.compile(r"plug|strip|outlet|socket|power[_ -]?strip|powerbar|排插|插座|插排|插线板|接线板|拖线板", re.I)
+_MAJOR_CTL_PLATFORMS = ("climate", "water_heater", "humidifier", "fan", "cover", "lock", "vacuum", "camera", "media_player")
 _UNLOADING_ENTRY_STATES = frozenset({"loaded", "unload_in_progress", "setup_in_progress"})
 
 __all__ = [
@@ -206,6 +212,7 @@ def esphome_kind_for_info(info: Any) -> tuple[str, str] | None:
 
 
 _UPDATE_UNIQUE_ID_KEY = "firmware"
+_FIRMWARE_UID_NAME = _UPDATE_UNIQUE_ID_KEY
 
 
 def esphome_unique_id(mac: str, esp_kind: str, name_or_obj: str) -> str:
@@ -388,7 +395,7 @@ class _EspBaseEntity(Entity):
         self._removed: bool = False
 
     def _can_write_state(self) -> bool:
-        if self._removed or self.hass is None:
+        if self._removed or self.hass is None or getattr(self, "enabled", True) is False:
             return False
         reg_entry = getattr(self, "registry_entry", None)
         if reg_entry is not None and (
@@ -396,6 +403,13 @@ class _EspBaseEntity(Entity):
         ):
             return False
         return True
+
+    def add_to_platform_abort(self) -> None:
+        self._removed = True
+        self._bridge.on_entity_removed(self)
+        sup = getattr(super(), "add_to_platform_abort", None)
+        if callable(sup):
+            sup()
 
     async def async_added_to_hass(self) -> None:
         self._removed = False
@@ -2731,6 +2745,8 @@ class EspHomeHaBridge:
                     ruid = str(getattr(reg_entry, "unique_id", "") or "")
                     if not ruid.startswith(mac_prefix) or ruid not in present_uids:
                         continue
+                    if getattr(reg_entry, "hidden_by", None) == er.RegistryEntryHider.INTEGRATION:
+                        ent_reg.async_update_entity(reg_entry.entity_id, hidden_by=None)
                     if getattr(reg_entry, "disabled_by", None) == er.RegistryEntryDisabler.INTEGRATION:
                         ent_reg.async_update_entity(reg_entry.entity_id, disabled_by=None)
                         self._added_uids.discard(ruid)
@@ -3100,7 +3116,6 @@ class EspHomeHaBridge:
                 or bool(_AQ_MODEL_RE.search(f"{model} {disp_name}"))
             )
             dev_type = "sensor"
-            category = ""
             if is_aq:
                 dev_type = "sensor"
                 category = "air_monitor"
@@ -3111,28 +3126,49 @@ class EspHomeHaBridge:
                 ctl_cands = [
                     e
                     for e in ent_rows
-                    if e["platform"] in ("climate", "fan", "humidifier", "water_heater", "cover", "lock", "light", "switch")
+                    if e["platform"] in (*_MAJOR_CTL_PLATFORMS, "light", "switch")
                     and e["entity_category"] not in ("config", "diagnostic")
                     and not e["disabled"]
                 ]
-                main_ctl = next((e for e in ctl_cands if e["platform"] != "switch"), None)
-                if main_ctl is not None:
-                    dev_type = main_ctl["platform"]
-                    main_ctl["primary"] = True
-                elif ctl_cands:
-                    relays = [
-                        e
-                        for e in ctl_cands
-                        if not _AUX_SWITCH_RE.search(f"{e['key']} {e['name']}")
-                    ] or ctl_cands[:1]
-                    for r in relays:
+                major_ctl = next((e for e in ctl_cands if e["platform"] in _MAJOR_CTL_PLATFORMS), None)
+                real_relays = [
+                    e
+                    for e in ctl_cands
+                    if e["platform"] == "switch" and not _AUX_SWITCH_RE.search(f"{e['key']} {e['name']}")
+                ]
+                real_lights = [
+                    e
+                    for e in ctl_cands
+                    if e["platform"] == "light" and not _AUX_LIGHT_RE.search(f"{e['key']} {e['name']}")
+                ]
+                is_plug = bool(_PLUG_HINT_RE.search(f"{disp_name} {model} {nid}"))
+                if major_ctl is not None:
+                    dev_type = major_ctl["platform"]
+                    major_ctl["primary"] = True
+                elif is_plug and real_relays:
+                    dev_type = "plug"
+                    for r in real_relays:
                         r["primary"] = True
-                    dev_type = "plug" if _PLUG_HINT_RE.search(f"{disp_name} {model} {nid}") else "switch"
+                elif real_lights:
+                    dev_type = "light"
+                    real_lights[0]["primary"] = True
+                elif real_relays:
+                    dev_type = "plug" if is_plug else "switch"
+                    for r in real_relays:
+                        r["primary"] = True
+                elif ctl_cands:
+                    first_ctl = ctl_cands[0]
+                    dev_type = "plug" if (is_plug and first_ctl["platform"] == "switch") else first_ctl["platform"]
+                    first_ctl["primary"] = True
                 else:
-                    sens0 = next((e for e in ent_rows if e["entity_category"] not in ("config", "diagnostic") and not e["disabled"]), None)
+                    sens0 = next(
+                        (e for e in ent_rows if e["entity_category"] not in ("config", "diagnostic") and not e["disabled"]),
+                        None,
+                    )
                     if sens0 is not None:
                         dev_type = sens0["platform"]
                         sens0["primary"] = True
+                category = dev_type
 
             connected = self._manager.is_connected(nid)
             online = bool(connected or any_avail)

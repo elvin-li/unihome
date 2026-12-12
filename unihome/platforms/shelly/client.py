@@ -13,7 +13,7 @@ from urllib.parse import urlencode
 
 import aiohttp
 
-from unihome.platforms._lan_common import format_http_base_url, make_lan_http_session
+from unihome.platforms._lan_common import LanHttpSessionMixin, format_http_base_url
 
 from . import protocol as P
 
@@ -41,7 +41,7 @@ class ShellyConfig:
     confirm_window: float = 6.0
 
 
-class ShellyLanClient:
+class ShellyLanClient(LanHttpSessionMixin):
     """Async local LAN client supporting Shelly Gen2/Gen3 RPC and Gen1 REST APIs."""
 
     __slots__ = (
@@ -83,12 +83,6 @@ class ShellyLanClient:
     def _base_url(self) -> str:
         return self._base
 
-    def _get_session(self) -> aiohttp.ClientSession:
-        if self._session is None or self._session.closed:
-            self._session = make_lan_http_session(timeout=self.cfg.timeout)
-            self._owns_session = True
-        return self._session
-
     def _cached_basic_auth(self, user: str) -> str:
         if self._basic_auth is None:
             self._basic_auth = _basic_auth_header(user, self.cfg.password)
@@ -105,12 +99,6 @@ class ShellyLanClient:
         ha1 = hash_fn(f"{user}:{realm}:{self.cfg.password}".encode()).hexdigest()
         self._digest_ha1 = (key, ha1)
         return ha1
-
-    async def close(self) -> None:
-        if self._owns_session and self._session is not None and not self._session.closed:
-            await self._session.close()
-        if self._owns_session:
-            self._session = None
 
     async def _request_json(
         self,

@@ -882,9 +882,10 @@ class HaierCloudWsSession:
         try:
             while not self._stopped:
                 had_auth = True
+                t0 = time.monotonic()
                 try:
                     had_auth = await self._connect_once()
-                    if had_auth:
+                    if had_auth and (time.monotonic() - t0) >= 30.0:
                         backoff = 5.0
                 except asyncio.CancelledError:
                     raise

@@ -21,35 +21,17 @@ from typing import Any
 
 from unihome.core.bus import EventBus
 from unihome.core.types import DeviceInfo, TransportKind
-from unihome.platforms._lan_common import make_platform_getattr
+from unihome.platforms._lan_common import expand_exports, make_platform_getattr
 from unihome.platforms.base import DeviceCatalog, Platform, TransportSpec
 from unihome.transports.base import Transport
 
-_EXPORTS: dict[str, tuple[str, str]] = {
-    "AqaraCloudApi": (".cloud", "AqaraCloudApi"),
-    "AqaraCloudTransport": (".cloud", "AqaraCloudTransport"),
-    "UnconfiguredAqaraCloud": (".cloud", "UnconfiguredAqaraCloud"),
-    "LumiLanConverter": (".converters", "LumiLanConverter"),
-    "LumiZigbeeConverter": (".converters", "LumiZigbeeConverter"),
-    "AqaraLanConfig": (".lan", "AqaraLanConfig"),
-    "AqaraLanTransport": (".lan", "AqaraLanTransport"),
-    "UdpLanSocket": (".lan", "UdpLanSocket"),
-    "lan_key": (".lan", "lan_key"),
-}
+_EXPORTS = expand_exports({
+    ".cloud": ("AqaraCloudApi", "AqaraCloudTransport", "UnconfiguredAqaraCloud"),
+    ".converters": ("LumiLanConverter", "LumiZigbeeConverter"),
+    ".lan": ("AqaraLanConfig", "AqaraLanTransport", "UdpLanSocket", "lan_key"),
+})
 
-__all__ = [
-    "AqaraCloudApi",
-    "AqaraCloudTransport",
-    "AqaraLanConfig",
-    "AqaraLanTransport",
-    "AqaraPlatform",
-    "LumiLanConverter",
-    "LumiZigbeeConverter",
-    "UdpLanSocket",
-    "UnconfiguredAqaraCloud",
-    "lan_key",
-    "platform",
-]
+__all__ = sorted({*_EXPORTS, "AqaraPlatform", "platform"})
 
 
 def _provider(providers: Any, name: str) -> Any:

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import functools
 import inspect
 import logging
@@ -168,6 +170,19 @@ def _resolve_rt(
     return need_rt(hass, connection, msg, attr=attr)
 
 
+async def _wait_reload(hass: HomeAssistant) -> None:
+    dom = getattr(hass, "data", None)
+    if not isinstance(dom, Mapping):
+        return
+    bucket = dom.get(DOMAIN)
+    lock = bucket.get("_reload_lock") if isinstance(bucket, Mapping) else None
+    if isinstance(lock, asyncio.Lock) and lock.locked():
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(5.0):
+                async with lock:
+                    pass
+
+
 def make_ws_cmd(
     cmd_type: str,
     fields: Mapping[Any, Any] | None = None,
@@ -191,6 +206,7 @@ def make_ws_cmd(
             if use_async:
 
                 async def _wrapped(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+                    await _wait_reload(hass)
                     rt = _resolve_rt(fn, hass, connection, msg, attr=attr)
                     if rt is not None:
                         await fn(hass, connection, msg, rt)
@@ -201,6 +217,14 @@ def make_ws_cmd(
                     rt = _resolve_rt(fn, hass, connection, msg, attr=attr)
                     if rt is not None:
                         fn(hass, connection, msg, rt)
+
+            functools.update_wrapper(_wrapped, fn)
+            _wrapped.__dict__.pop("__wrapped__", None)
+        elif use_async:
+
+            async def _wrapped(hass: HomeAssistant, connection: Any, msg: dict) -> None:
+                await _wait_reload(hass)
+                await fn(hass, connection, msg)
 
             functools.update_wrapper(_wrapped, fn)
             _wrapped.__dict__.pop("__wrapped__", None)

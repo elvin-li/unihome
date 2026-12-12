@@ -1,7 +1,6 @@
 """UniHome local LAN transport for Gree Wi-Fi air conditioners and commercial panels."""
 from __future__ import annotations
 
-import contextlib
 import time
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
@@ -38,17 +37,16 @@ class GreeTransport(BaseLanPlatformTransport):
         confirm_delay: float = 0.4,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        cfg_list = [configs] if isinstance(configs, GreeConfig) else list(configs)
-        first = cfg_list[0] if cfg_list else None
-        instance_id = f"gree:{first.host}:{first.port}" if first is not None else "gree"
-        super().__init__(
+        cfg_list = self._init_configs(
             bus,
-            instance_id=instance_id,
+            configs,
+            GreeConfig,
             spec_loader=spec_loader,
             confirm_window=confirm_window,
             poll_interval=poll_interval,
-            post_write_readback_delay=confirm_delay,
+            readback_delay=confirm_delay,
             clock=clock,
+            multi_suffix="",
         )
         self._clients: list[GreeLanClient] = [GreeLanClient(cfg) for cfg in cfg_list]
         self._placeholder_dids: dict[int, str] = {}
@@ -184,9 +182,7 @@ class GreeTransport(BaseLanPlatformTransport):
 
     async def stop(self) -> None:
         await super().stop()
-        for client in self._clients:
-            with contextlib.suppress(Exception):
-                await client.close()
+        await self._close_clients(self._clients)
 
     async def _on_device_offline(self, dev: ManagedLanDevice) -> None:
         client: GreeLanClient | None = dev.meta.get("client")
@@ -199,8 +195,7 @@ class GreeTransport(BaseLanPlatformTransport):
         if not client.bound:
             t0 = self._clock()
             devs = await self._connect_client(client)
-            rtt_ms = max(0.0, (self._clock() - t0) * 1000.0)
-            self._record_rtt(rtt_ms, alpha=0.3, clock=self._clock)
+            self._record_rtt_since(t0)
             self._apply_initial_statuses(client, devs)
             for real_dev in devs:
                 if real_dev.online is not True:
@@ -208,8 +203,7 @@ class GreeTransport(BaseLanPlatformTransport):
             return
         t0 = self._clock()
         raw = await client.get_status(target_mac)
-        rtt_ms = max(0.0, (self._clock() - t0) * 1000.0)
-        self._record_rtt(rtt_ms, alpha=0.3, clock=self._clock)
+        self._record_rtt_since(t0)
         cols = list(client.active_cols.get(target_mac, ()))
         if cols:
             dev.info.extra["active_cols"] = cols

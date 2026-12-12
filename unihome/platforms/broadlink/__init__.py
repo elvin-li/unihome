@@ -5,66 +5,30 @@ from collections.abc import Mapping
 from typing import Any
 
 from unihome.core.bus import EventBus
-from unihome.core.types import TransportKind
 from unihome.platforms._lan_common import (
+    SimpleLanPlatformMixin,
+    expand_exports,
     extract_spec_loader,
     make_platform_getattr,
     normalize_lan_device_entry,
     normalize_lan_platform_options,
 )
 from unihome.platforms.base import (
-    DeviceCatalog,
     DeviceModel,
     DiscoveredHub,
     DiscoveryContext,
     Platform,
-    TransportSpec,
 )
 from unihome.transports.base import Transport
 
-_EXPORTS: dict[str, tuple[str, str]] = {
-    "BroadlinkConfig": (".client", "BroadlinkConfig"),
-    "BroadlinkDiscoveryInfo": (".client", "BroadlinkDiscoveryInfo"),
-    "BroadlinkLanClient": (".client", "BroadlinkLanClient"),
-    "async_discover_broadlink": (".client", "async_discover_broadlink"),
-    "probe_broadlink_lan": (".client", "probe_broadlink_lan"),
-    "BroadlinkAcConverter": (".converter", "BroadlinkAcConverter"),
-    "BroadlinkPlugConverter": (".converter", "BroadlinkPlugConverter"),
-    "DID_PREFIX": (".converter", "DID_PREFIX"),
-    "MODEL_AC": (".converter", "MODEL_AC"),
-    "MODEL_PLUG": (".converter", "MODEL_PLUG"),
-    "SPEC_DOC_AC": (".converter", "SPEC_DOC_AC"),
-    "SPEC_DOC_PLUG": (".converter", "SPEC_DOC_PLUG"),
-    "URN_AC": (".converter", "URN_AC"),
-    "URN_PLUG": (".converter", "URN_PLUG"),
-    "BROADLINK_PORT": (".protocol", "BROADLINK_PORT"),
-    "BroadlinkProtocolError": (".protocol", "BroadlinkProtocolError"),
-    "BroadlinkTransport": (".transport", "BroadlinkTransport"),
-}
+_EXPORTS = expand_exports({
+    ".client": ("BroadlinkConfig", "BroadlinkDiscoveryInfo", "BroadlinkLanClient", "async_discover_broadlink", "probe_broadlink_lan"),
+    ".converter": ("BroadlinkAcConverter", "BroadlinkPlugConverter", "DID_PREFIX", "MODEL_AC", "MODEL_PLUG", "SPEC_DOC_AC", "SPEC_DOC_PLUG", "URN_AC", "URN_PLUG"),
+    ".protocol": ("BROADLINK_PORT", "BroadlinkProtocolError"),
+    ".transport": ("BroadlinkTransport",),
+})
 
-__all__ = [
-    "BROADLINK_PORT",
-    "DID_PREFIX",
-    "MODEL_AC",
-    "MODEL_PLUG",
-    "SPEC_DOC_AC",
-    "SPEC_DOC_PLUG",
-    "URN_AC",
-    "URN_PLUG",
-    "BroadlinkAcConverter",
-    "BroadlinkConfig",
-    "BroadlinkDiscoveryInfo",
-    "BroadlinkLanClient",
-    "BroadlinkPlatform",
-    "BroadlinkPlugConverter",
-    "BroadlinkProtocolError",
-    "BroadlinkTransport",
-    "BroadlinkUdpDiscovery",
-    "async_discover_broadlink",
-    "entry_platform_options",
-    "platform",
-    "probe_broadlink_lan",
-]
+__all__ = sorted({*_EXPORTS, "BroadlinkPlatform", "BroadlinkUdpDiscovery", "entry_platform_options", "platform"})
 
 _DEFAULT_PORT = 80
 
@@ -125,34 +89,22 @@ class BroadlinkUdpDiscovery:
         ]
 
 
-class BroadlinkPlatform(Platform):
+class BroadlinkPlatform(SimpleLanPlatformMixin, Platform):
     """UniHome platform plugin for AUX / Broadlink LAN devices."""
 
-    __slots__ = ("_ac_converter", "_catalog", "_discovery", "_plug_converter", "_specs")
+    __slots__ = ("_catalog", "_converters", "_discovery", "_specs")
 
     name = "broadlink"
     title = "AUX / Broadlink"
-    version = "1"
 
     def __init__(self) -> None:
         from .converter import CONVERTER_AC, CONVERTER_PLUG, MODEL_AC, MODEL_PLUG
 
-        self._ac_converter = CONVERTER_AC
-        self._plug_converter = CONVERTER_PLUG
-        self._specs = (
-            TransportSpec(
-                "lan",
-                TransportKind.MIIO_LAN,
-                self._make_lan,
-                local=True,
-                push=True,
-                requires=("host",),
-                description="Broadlink / AUX local LAN UDP protocol (port 80)",
-            ),
-        )
-        self._discovery = (BroadlinkUdpDiscovery(),)
-        self._catalog = DeviceCatalog(
-            (
+        self._setup_lan(
+            {CONVERTER_AC.name: CONVERTER_AC, CONVERTER_PLUG.name: CONVERTER_PLUG},
+            transport_desc="Broadlink / AUX local LAN UDP protocol (port 80)",
+            discovery=(BroadlinkUdpDiscovery(),),
+            models=(
                 DeviceModel(
                     model=MODEL_AC,
                     name="AUX / Broadlink LAN Air Conditioner",
@@ -161,7 +113,7 @@ class BroadlinkPlatform(Platform):
                     family="AC",
                     protocol="udp",
                     transports=("lan",),
-                    converter=self._ac_converter.name,
+                    converter=CONVERTER_AC.name,
                     verified=True,
                 ),
                 DeviceModel(
@@ -172,26 +124,11 @@ class BroadlinkPlatform(Platform):
                     family="Plug",
                     protocol="udp",
                     transports=("lan",),
-                    converter=self._plug_converter.name,
+                    converter=CONVERTER_PLUG.name,
                     verified=True,
                 ),
-            )
+            ),
         )
-
-    def transports(self) -> tuple[TransportSpec, ...]:
-        return self._specs
-
-    def discovery(self) -> tuple[BroadlinkUdpDiscovery, ...]:
-        return self._discovery
-
-    def catalog(self) -> DeviceCatalog:
-        return self._catalog
-
-    def converters(self) -> dict[str, Any]:
-        return {
-            self._ac_converter.name: self._ac_converter,
-            self._plug_converter.name: self._plug_converter,
-        }
 
     def _make_lan(self, bus: EventBus, opts: Mapping[str, Any], providers: Any) -> Transport:
         from . import protocol as P

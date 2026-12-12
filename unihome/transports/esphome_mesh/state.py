@@ -18,6 +18,7 @@ from unihome.core._io import atomic_write_json
 CONTROLLER_RPL_DEFAULT = 0x7E88
 STARTUP_SEQ_STRIDE = 64
 SEQ_PERSIST_STEP = 32
+SEQ_BLOCK_RESERVE = 256
 _MAX_STATE_BYTES = 256 * 1024
 
 
@@ -142,9 +143,11 @@ class MeshStateStore:
         "_dirty",
         "_io_lock",
         "_last_raw",
+        "_loaded",
         "_lock",
         "_persisted_iv",
         "_persisted_seq",
+        "_reserved_seq",
         "_rev",
         "_save_debounce_s",
         "_save_handle",
@@ -172,6 +175,7 @@ class MeshStateStore:
         unicast_address: int = CONTROLLER_RPL_DEFAULT,
         seq: int = 1,
         devices: dict[str, MeshDeviceSpec] | None = None,
+        auto_load: bool = True,
     ) -> None:
         self.path = Path(path) if path is not None else None
         self._lock = threading.RLock()
@@ -187,7 +191,9 @@ class MeshStateStore:
         self._addr_cache: dict[int, tuple[MeshDeviceSpec, int]] = {}
         self._tid = 1
         self._rev = 0
+        self._loaded = False
         self._persisted_seq = self.seq
+        self._reserved_seq = self.seq
         self._persisted_iv = self.iv_index
         self._dirty = False
         self._last_raw: bytes | None = None
@@ -195,7 +201,7 @@ class MeshStateStore:
         self._save_debounce_s = 10.0
         self._save_handle: asyncio.TimerHandle | None = None
         self._save_task: asyncio.Task[None] | None = None
-        if self.path is not None and self.path.exists():
+        if auto_load and self.path is not None and self.path.exists():
             self.load()
 
     @property
@@ -270,7 +276,11 @@ class MeshStateStore:
             if val + n > 0xFFFFFF:
                 raise RuntimeError("SIG Mesh SEQ exhausted on current IV Index; trigger IV Update")
             self.seq = val + n
-            if ((self.seq - self._persisted_seq) & 0xFFFFFF) >= SEQ_PERSIST_STEP or self.iv_index != self._persisted_iv:
+            iv_changed = self.iv_index != self._persisted_iv
+            if self.seq > self._reserved_seq or iv_changed:
+                self._reserved_seq = min(0xFFFFFF, self.seq + SEQ_BLOCK_RESERVE)
+                self._schedule_urgent_save()
+            elif ((self.seq - self._persisted_seq) & 0xFFFFFF) >= SEQ_PERSIST_STEP:
                 self._schedule_debounced_save()
             return val
 
@@ -348,11 +358,12 @@ class MeshStateStore:
             return None
 
     def _build_payload_locked(self) -> dict[str, Any]:
+        persisted_seq = max(self.seq, self._reserved_seq)
         payload = {
             "iv_index": self.iv_index,
             "iv_update_in_progress": self.iv_update_in_progress,
             "unicast_address": self.unicast_address,
-            "seq": self.seq,
+            "seq": persisted_seq,
             "devices": [
                 {
                     "did": d.did,
@@ -379,7 +390,8 @@ class MeshStateStore:
             ],
             "proxy_health_seeds": self.proxy_health_seeds,
         }
-        self._persisted_seq = self.seq
+        self._persisted_seq = persisted_seq
+        self._reserved_seq = max(self._reserved_seq, persisted_seq)
         self._persisted_iv = self.iv_index
         self._dirty = False
         return payload
@@ -546,7 +558,9 @@ class MeshStateStore:
                     self.devices[did] = spec
             self._addr_cache.clear()
             self._rev += 1
+            self._loaded = True
             self._persisted_seq = self.seq
+            self._reserved_seq = self.seq
             self._persisted_iv = self.iv_index
             self._dirty = False
             self._unfsynced = False

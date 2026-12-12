@@ -6,64 +6,29 @@ from collections.abc import Mapping
 from typing import Any
 
 from unihome.core.bus import EventBus
-from unihome.core.types import TransportKind
 from unihome.platforms._lan_common import (
+    SimpleLanPlatformMixin,
+    expand_exports,
     extract_spec_loader,
     make_platform_getattr,
     normalize_lan_device_entry,
     normalize_lan_platform_options,
 )
 from unihome.platforms.base import (
-    DeviceCatalog,
-    DeviceModel,
     DiscoveredHub,
     DiscoveryContext,
     Platform,
-    TransportSpec,
 )
 from unihome.transports.base import Transport
 
-_EXPORTS: dict[str, tuple[str, str]] = {
-    "DaikinConfig": (".client", "DaikinConfig"),
-    "DaikinDiscoveryInfo": (".client", "DaikinDiscoveryInfo"),
-    "DaikinLanClient": (".client", "DaikinLanClient"),
-    "async_discover_daikin": (".client", "async_discover_daikin"),
-    "probe_daikin_lan": (".client", "probe_daikin_lan"),
-    "DID_PREFIX": (".converter", "DID_PREFIX"),
-    "MODEL": (".converter", "MODEL"),
-    "SPEC_DOC": (".converter", "SPEC_DOC"),
-    "URN": (".converter", "URN"),
-    "DaikinConverter": (".converter", "DaikinConverter"),
-    "DaikinProtocolError": (".protocol", "DaikinProtocolError"),
-    "UDP_DISCOVERY_PAYLOAD": (".protocol", "UDP_DISCOVERY_PAYLOAD"),
-    "UDP_DISCOVERY_PORT": (".protocol", "UDP_DISCOVERY_PORT"),
-    "build_set_control_params": (".protocol", "build_set_control_params"),
-    "parse_daikin_response": (".protocol", "parse_daikin_response"),
-    "DaikinTransport": (".transport", "DaikinTransport"),
-}
+_EXPORTS = expand_exports({
+    ".client": ("DaikinConfig", "DaikinDiscoveryInfo", "DaikinLanClient", "async_discover_daikin", "probe_daikin_lan"),
+    ".converter": ("DID_PREFIX", "MODEL", "SPEC_DOC", "URN", "DaikinConverter"),
+    ".protocol": ("DaikinProtocolError", "UDP_DISCOVERY_PAYLOAD", "UDP_DISCOVERY_PORT", "build_set_control_params", "parse_daikin_response"),
+    ".transport": ("DaikinTransport",),
+})
 
-__all__ = [
-    "DID_PREFIX",
-    "MODEL",
-    "SPEC_DOC",
-    "UDP_DISCOVERY_PAYLOAD",
-    "UDP_DISCOVERY_PORT",
-    "URN",
-    "DaikinConfig",
-    "DaikinConverter",
-    "DaikinDiscoveryInfo",
-    "DaikinLanClient",
-    "DaikinPlatform",
-    "DaikinProtocolError",
-    "DaikinTransport",
-    "DaikinUdpDiscovery",
-    "async_discover_daikin",
-    "build_set_control_params",
-    "entry_platform_options",
-    "parse_daikin_response",
-    "platform",
-    "probe_daikin_lan",
-]
+__all__ = sorted({*_EXPORTS, "DaikinPlatform", "DaikinUdpDiscovery", "entry_platform_options", "platform"})
 
 _DEFAULT_HTTP_PORT = 80
 _DEFAULT_HTTPS_PORT = 443
@@ -119,58 +84,27 @@ class DaikinUdpDiscovery:
         ]
 
 
-class DaikinPlatform(Platform):
+class DaikinPlatform(SimpleLanPlatformMixin, Platform):
     """UniHome platform plugin for Daikin LAN air conditioners."""
 
-    __slots__ = ("_catalog", "_converter", "_discovery", "_specs")
+    __slots__ = ("_catalog", "_converters", "_discovery", "_specs")
 
     name = "daikin"
     title = "Daikin"
-    version = "1"
 
     def __init__(self) -> None:
         from .converter import CONVERTER, MODEL
 
-        self._converter = CONVERTER
-        self._specs = (
-            TransportSpec(
-                "lan",
-                TransportKind.MIIO_LAN,
-                self._make_lan,
-                local=True,
-                push=True,
-                requires=("host",),
-                description="Daikin local LAN HTTP/HTTPS API (BRP069 / BRP072 / BRP072C / Airbase)",
-            ),
+        self._setup_single_lan(
+            CONVERTER,
+            transport_desc="Daikin local LAN HTTP/HTTPS API (BRP069 / BRP072 / BRP072C / Airbase)",
+            discovery=(DaikinUdpDiscovery(),),
+            model=MODEL,
+            model_name="Daikin LAN Air Conditioner",
+            vendor="Daikin",
+            family="AC",
+            protocol="http",
         )
-        self._discovery = (DaikinUdpDiscovery(),)
-        self._catalog = DeviceCatalog(
-            (
-                DeviceModel(
-                    model=MODEL,
-                    name="Daikin LAN Air Conditioner",
-                    vendor="Daikin",
-                    role="device",
-                    family="AC",
-                    protocol="http",
-                    transports=("lan",),
-                    converter=self._converter.name,
-                    verified=True,
-                ),
-            )
-        )
-
-    def transports(self) -> tuple[TransportSpec, ...]:
-        return self._specs
-
-    def discovery(self) -> tuple[DaikinUdpDiscovery, ...]:
-        return self._discovery
-
-    def catalog(self) -> DeviceCatalog:
-        return self._catalog
-
-    def converters(self) -> dict[str, Any]:
-        return {self._converter.name: self._converter}
 
     def _make_lan(self, bus: EventBus, opts: Mapping[str, Any], providers: Any) -> Transport:
         from . import protocol as P

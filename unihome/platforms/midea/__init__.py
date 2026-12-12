@@ -5,68 +5,31 @@ from collections.abc import Mapping
 from typing import Any
 
 from unihome.core.bus import EventBus
-from unihome.core.types import TransportKind
 from unihome.platforms._lan_common import (
+    SimpleLanPlatformMixin,
+    expand_exports,
     extract_spec_loader,
     make_platform_getattr,
     normalize_lan_device_entry,
     normalize_lan_platform_options,
 )
 from unihome.platforms.base import (
-    DeviceCatalog,
     DeviceModel,
     DiscoveredHub,
     DiscoveryContext,
     Platform,
-    TransportSpec,
 )
 from unihome.transports.base import Transport
 
-_EXPORTS: dict[str, tuple[str, str]] = {
-    "MideaConfig": (".client", "MideaConfig"),
-    "MideaLanClient": (".client", "MideaLanClient"),
-    "async_discover_midea": (".client", "async_discover_midea"),
-    "probe_midea_lan": (".client", "probe_midea_lan"),
-    "DID_PREFIX": (".converter", "DID_PREFIX"),
-    "MODEL_AC": (".converter", "MODEL_AC"),
-    "MODEL_CC": (".converter", "MODEL_CC"),
-    "SPEC_DOC_AC": (".converter", "SPEC_DOC_AC"),
-    "SPEC_DOC_CC": (".converter", "SPEC_DOC_CC"),
-    "URN_AC": (".converter", "URN_AC"),
-    "URN_CC": (".converter", "URN_CC"),
-    "MideaAcConverter": (".converter", "MideaAcConverter"),
-    "MideaCcConverter": (".converter", "MideaCcConverter"),
-    "DeviceType": (".protocol", "DeviceType"),
-    "CCControlId": (".protocol", "CCControlId"),
-    "MideaProtocolError": (".security", "MideaProtocolError"),
-    "MideaAuthError": (".security", "MideaAuthError"),
-    "MideaTransport": (".transport", "MideaTransport"),
-}
+_EXPORTS = expand_exports({
+    ".client": ("MideaConfig", "MideaLanClient", "async_discover_midea", "probe_midea_lan"),
+    ".converter": ("DID_PREFIX", "MODEL_AC", "MODEL_CC", "SPEC_DOC_AC", "SPEC_DOC_CC", "URN_AC", "URN_CC", "MideaAcConverter", "MideaCcConverter"),
+    ".protocol": ("DeviceType", "CCControlId"),
+    ".security": ("MideaProtocolError", "MideaAuthError"),
+    ".transport": ("MideaTransport",),
+})
 
-__all__ = [
-    "DID_PREFIX",
-    "MODEL_AC",
-    "MODEL_CC",
-    "SPEC_DOC_AC",
-    "SPEC_DOC_CC",
-    "URN_AC",
-    "URN_CC",
-    "CCControlId",
-    "DeviceType",
-    "MideaAcConverter",
-    "MideaAuthError",
-    "MideaCcConverter",
-    "MideaConfig",
-    "MideaLanClient",
-    "MideaPlatform",
-    "MideaProtocolError",
-    "MideaTransport",
-    "MideaUdpDiscovery",
-    "async_discover_midea",
-    "entry_platform_options",
-    "platform",
-    "probe_midea_lan",
-]
+__all__ = sorted({*_EXPORTS, "MideaPlatform", "MideaUdpDiscovery", "entry_platform_options", "platform"})
 
 _DEFAULT_PORT = 6444
 
@@ -132,34 +95,22 @@ class MideaUdpDiscovery:
         ]
 
 
-class MideaPlatform(Platform):
+class MideaPlatform(SimpleLanPlatformMixin, Platform):
     """UniHome platform plugin for Midea LAN-direct appliances."""
 
-    __slots__ = ("_ac_converter", "_catalog", "_cc_converter", "_discovery", "_specs")
+    __slots__ = ("_catalog", "_converters", "_discovery", "_specs")
 
     name = "midea"
     title = "Midea"
-    version = "1"
 
     def __init__(self) -> None:
         from .converter import CONVERTER_AC, CONVERTER_CC, MODEL_AC, MODEL_CC
 
-        self._ac_converter = CONVERTER_AC
-        self._cc_converter = CONVERTER_CC
-        self._specs = (
-            TransportSpec(
-                "lan",
-                TransportKind.MIIO_LAN,
-                self._make_lan,
-                local=True,
-                push=True,
-                requires=("host",),
-                description="Midea local LAN protocol (V2 0x5A5A / V3 0x8370)",
-            ),
-        )
-        self._discovery = (MideaUdpDiscovery(),)
-        self._catalog = DeviceCatalog(
-            (
+        self._setup_lan(
+            {CONVERTER_AC.name: CONVERTER_AC, CONVERTER_CC.name: CONVERTER_CC},
+            transport_desc="Midea local LAN protocol (V2 0x5A5A / V3 0x8370)",
+            discovery=(MideaUdpDiscovery(),),
+            models=(
                 DeviceModel(
                     model=MODEL_AC,
                     name="Midea Residential Air Conditioner",
@@ -168,7 +119,7 @@ class MideaPlatform(Platform):
                     family="AC",
                     protocol="wifi",
                     transports=("lan",),
-                    converter=self._ac_converter.name,
+                    converter=CONVERTER_AC.name,
                     verified=True,
                 ),
                 DeviceModel(
@@ -179,26 +130,11 @@ class MideaPlatform(Platform):
                     family="CC",
                     protocol="wifi",
                     transports=("lan",),
-                    converter=self._cc_converter.name,
+                    converter=CONVERTER_CC.name,
                     verified=True,
                 ),
-            )
+            ),
         )
-
-    def transports(self) -> tuple[TransportSpec, ...]:
-        return self._specs
-
-    def discovery(self) -> tuple[MideaUdpDiscovery, ...]:
-        return self._discovery
-
-    def catalog(self) -> DeviceCatalog:
-        return self._catalog
-
-    def converters(self) -> dict[str, Any]:
-        return {
-            self._ac_converter.name: self._ac_converter,
-            self._cc_converter.name: self._cc_converter,
-        }
 
     def _make_lan(self, bus: EventBus, opts: Mapping[str, Any], providers: Any) -> Transport:
         from . import security as S

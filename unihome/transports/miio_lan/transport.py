@@ -174,7 +174,7 @@ class _ChildDev:
 _CORRUPT_ID_RE = re.compile(rb'"id"\s*:\s*(\d+)')
 _U64_AT_4 = struct.Struct(">Q")
 _CHILD_UNSUPPORTED_GW_PREFIXES = ("lumi.gateway.", "xiaomi.gateway.", "xiaomi.router.", "aqara.gateway.")
-_CHILD_UNSUPPORTED_CODES = frozenset((*METHOD_NOT_FOUND, -4001, -4004))
+_CHILD_UNSUPPORTED_CODES = frozenset((-32601, -10000, -4001, -4004))
 
 
 def _loop_time() -> float:
@@ -1486,6 +1486,18 @@ class MiioLanTransport(Transport):
                             raw_code = err.get("code")
                             parsed_code = coerce_int(raw_code)
                             err_code = -1 if parsed_code is None else parsed_code
+                            is_child_req = get_did_json is not None or (
+                                isinstance(params, list)
+                                and bool(params)
+                                and isinstance(params[0], dict)
+                                and params[0].get("did") not in (None, dev.info.did)
+                            ) or (
+                                isinstance(params, dict)
+                                and params.get("did") not in (None, dev.info.did)
+                            )
+                            if err_code == -9999 and attempt < self.retries and (dev.legacy is False or is_child_req):
+                                dev.next_id = (dev.next_id + 100) % 2_000_000_000 or 1
+                                continue
                             raise MiioError(err_code, str(err.get("message", "")))
                         raise MiioError(-1, str(err))
                     return msg.get("result")

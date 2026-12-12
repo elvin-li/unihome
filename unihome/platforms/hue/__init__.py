@@ -6,57 +6,33 @@ import contextlib
 from typing import Any
 
 from unihome.core.bus import EventBus
-from unihome.core.types import TransportKind
 from unihome.platforms._lan_common import (
+    SimpleLanPlatformMixin,
     coerce_port,
+    coerce_strict_port,
+    expand_exports,
     extract_spec_loader,
     make_platform_getattr,
     norm_mac_colon,
+    normalize_lan_device_entry,
     normalize_lan_platform_options,
 )
 from unihome.platforms.base import (
-    DeviceCatalog,
     DeviceModel,
     DiscoveredHub,
     DiscoveryContext,
     Platform,
-    TransportSpec,
 )
 from unihome.transports.base import Transport
 
-_EXPORTS: dict[str, tuple[str, str]] = {
-    "HueBridgeClient": (".client", "HueBridgeClient"),
-    "HueConfig": (".client", "HueConfig"),
-    "async_pair_hue_bridge": (".client", "async_pair_hue_bridge"),
-    "probe_hue_lan": (".client", "probe_hue_lan"),
-    "BRIDGE_MODEL": (".converter", "BRIDGE_MODEL"),
-    "DID_PREFIX": (".converter", "DID_PREFIX"),
-    "HueConverter": (".converter", "HueConverter"),
-    "MODEL": (".converter", "MODEL"),
-    "SPEC_DOC": (".converter", "SPEC_DOC"),
-    "URN": (".converter", "URN"),
-    "DEFAULT_HTTP_PORT": (".protocol", "DEFAULT_HTTP_PORT"),
-    "DEFAULT_PORT": (".protocol", "DEFAULT_PORT"),
-    "HueAuthError": (".protocol", "HueAuthError"),
-    "HueDiscoveryInfo": (".protocol", "HueDiscoveryInfo"),
-    "HueProtocolError": (".protocol", "HueProtocolError"),
-    "SERVICE_TYPE": (".protocol", "SERVICE_TYPE"),
-    "async_discover_hue": (".protocol", "async_discover_hue"),
-    "kelvin_to_mirek": (".protocol", "kelvin_to_mirek"),
-    "mirek_to_kelvin": (".protocol", "mirek_to_kelvin"),
-    "parse_mdns_hue_packet": (".protocol", "parse_mdns_hue_packet"),
-    "rgb_to_xy": (".protocol", "rgb_to_xy"),
-    "xy_to_rgb": (".protocol", "xy_to_rgb"),
-    "HueTransport": (".transport", "HueTransport"),
-}
+_EXPORTS = expand_exports({
+    ".client": ("HueBridgeClient", "HueConfig", "async_pair_hue_bridge", "probe_hue_lan"),
+    ".converter": ("BRIDGE_MODEL", "DID_PREFIX", "HueConverter", "MODEL", "SPEC_DOC", "URN"),
+    ".protocol": ("DEFAULT_HTTP_PORT", "DEFAULT_PORT", "HueAuthError", "HueDiscoveryInfo", "HueProtocolError", "SERVICE_TYPE", "async_discover_hue", "kelvin_to_mirek", "mirek_to_kelvin", "parse_mdns_hue_packet", "rgb_to_xy", "xy_to_rgb"),
+    ".transport": ("HueTransport",),
+})
 
-__all__ = [
-    *list(_EXPORTS),
-    "HueMdnsDiscovery",
-    "HuePlatform",
-    "entry_platform_options",
-    "platform",
-]
+__all__ = sorted({*_EXPORTS, "HueMdnsDiscovery", "HuePlatform", "entry_platform_options", "platform"})
 
 _PASSTHROUGH_KEYS = (
     "bridge_id",
@@ -136,31 +112,21 @@ class HueMdnsDiscovery:
         ]
 
 
-class HuePlatform(Platform):
+class HuePlatform(SimpleLanPlatformMixin, Platform):
     """UniHome platform plugin for Philips Hue Bridges over local LAN."""
 
     name = "hue"
     title = "Philips Hue"
-    version = "1"
 
     def __init__(self) -> None:
         from .converter import BRIDGE_MODEL, CONVERTER, MODEL
 
-        self._converter = CONVERTER
-        self._specs = (
-            TransportSpec(
-                "lan",
-                TransportKind.MIIO_LAN,
-                self._make_lan,
-                local=True,
-                push=True,
-                requires=("host", "key"),
-                description="Philips Hue Bridge local CLIP v2/v1 + EventStream SSE",
-            ),
-        )
-        self._discovery = (HueMdnsDiscovery(),)
-        self._catalog = DeviceCatalog(
-            (
+        self._setup_lan(
+            {CONVERTER.name: CONVERTER},
+            transport_desc="Philips Hue Bridge local CLIP v2/v1 + EventStream SSE",
+            discovery=(HueMdnsDiscovery(),),
+            requires=("host", "key"),
+            models=(
                 DeviceModel(
                     model=MODEL,
                     name="Philips Hue Light",
@@ -169,7 +135,7 @@ class HuePlatform(Platform):
                     family="Hue",
                     protocol="hue",
                     transports=("lan",),
-                    converter=self._converter.name,
+                    converter=CONVERTER.name,
                     verified=True,
                 ),
                 DeviceModel(
@@ -184,20 +150,8 @@ class HuePlatform(Platform):
                     aliases=("BSB001", "BSB002", "BSB003"),
                     verified=True,
                 ),
-            )
+            ),
         )
-
-    def transports(self) -> tuple[TransportSpec, ...]:
-        return self._specs
-
-    def discovery(self) -> tuple[HueMdnsDiscovery, ...]:
-        return self._discovery
-
-    def catalog(self) -> DeviceCatalog:
-        return self._catalog
-
-    def converters(self) -> dict[str, Any]:
-        return {self._converter.name: self._converter}
 
     def _make_lan(self, bus: EventBus, opts: Mapping[str, Any], providers: Any) -> Transport:
         from .client import HueConfig
@@ -214,11 +168,7 @@ class HuePlatform(Platform):
             )
         )
         default_port = DEFAULT_PORT if use_ssl else DEFAULT_HTTP_PORT
-        if raw_port not in (None, "") and not isinstance(raw_port, bool):
-            p_check = int(raw_port)
-            if not 1 <= p_check <= 65535:
-                raise ValueError(f"hue port out of range: {p_check}")
-        port = coerce_port(raw_port, default_port)
+        port = coerce_strict_port(raw_port, default_port, "hue")
 
         key = str(opts.get("key") or opts.get("api_key") or opts.get("username") or "").strip()
         cfg = HueConfig(
@@ -240,11 +190,8 @@ class HuePlatform(Platform):
 def _normalize_bridge_entry(raw: Mapping[str, Any]) -> dict[str, Any] | None:
     from .protocol import DEFAULT_HTTP_PORT, DEFAULT_PORT
 
-    if raw.get("enabled") is False:
-        return None
-    host = str(raw.get("host") or "").strip()
     key = str(raw.get("key") or raw.get("api_key") or raw.get("username") or "").strip()
-    if not host or not key:
+    if not key:
         return None
     raw_port = raw.get("port")
     use_ssl = bool(
@@ -255,16 +202,14 @@ def _normalize_bridge_entry(raw: Mapping[str, Any]) -> dict[str, Any] | None:
             else True,
         )
     )
-    port = coerce_port(raw_port, DEFAULT_PORT if use_ssl else DEFAULT_HTTP_PORT)
-    entry: dict[str, Any] = {
-        "host": host,
-        "port": port,
-        "key": key,
-        "use_ssl": use_ssl,
-    }
-    for k in _PASSTHROUGH_KEYS:
-        if k in raw and raw[k] not in (None, ""):
-            entry[k] = raw[k]
+    entry = normalize_lan_device_entry(
+        raw,
+        default_port=DEFAULT_PORT if use_ssl else DEFAULT_HTTP_PORT,
+        passthrough_keys=_PASSTHROUGH_KEYS,
+    )
+    if entry is not None:
+        entry["key"] = key
+        entry["use_ssl"] = use_ssl
     return entry
 
 

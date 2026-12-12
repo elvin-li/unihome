@@ -321,6 +321,7 @@ class Go2RtcSupervisor:
         listen = getattr(bus, "async_listen_once", None)
         if callable(listen):
             async def _on_stop(_ev: Any) -> None:
+                self._stop_unsub = None
                 await self.async_stop()
 
             self._stop_unsub = listen(EVENT_HOMEASSISTANT_STOP, _on_stop)
@@ -386,9 +387,15 @@ class Go2RtcSupervisor:
             self._idle_handle = None
             if self._active_streams <= 0 and self.running:
                 spawn = getattr(self.hass, "async_create_task", None) or asyncio.create_task
-                spawn(self._cleanup_process(remove_dir=False))
+                spawn(self._idle_cleanup())
 
         self._idle_handle = loop.call_later(self.idle_ttl_s, _fire)
+
+    async def _idle_cleanup(self) -> None:
+        async with self._start_lock:
+            if self._active_streams > 0 or not self.running:
+                return
+            await self._cleanup_process(remove_dir=False)
 
     def acquire_stream_ref(self) -> None:
         self._active_streams += 1
@@ -575,7 +582,8 @@ class Go2RtcSupervisor:
         if callable(unsub):
             with contextlib.suppress(Exception):
                 unsub()
-        await self._cleanup_process(remove_dir=True)
+        async with self._start_lock:
+            await self._cleanup_process(remove_dir=True)
 
     def status_dict(self) -> dict[str, Any]:
         return {

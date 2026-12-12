@@ -16,6 +16,20 @@ from ..ecosystems.payload import find_mesh_pool_and_transport as _find_mesh_pool
 from .common import _answer, _fail, _is_valid_port, _LOG, _resolve_masked_secret, make_ws_cmd
 
 
+def _first_callable(obj: Any, *names: str) -> Any:
+    for name in names:
+        if callable(fn := getattr(obj, name, None)):
+            return fn
+    return None
+
+
+async def _sync_esphome_and_attach(hass: HomeAssistant, rt: Any, yaml_dir: str, options: dict[str, Any]) -> None:
+    from ..ecosystems import async_sync_esphome_specs
+
+    await async_sync_esphome_specs(hass, rt.esphome, yaml_dir=yaml_dir, options=options)
+    _ensure_mesh_pool_attached(rt)
+
+
 async def _ecosystems_payload(
     hass: HomeAssistant,
     rt: Any,
@@ -161,55 +175,49 @@ async def ws_ecosystem_action(hass: HomeAssistant, connection: Any, msg: dict, r
         from ..ecosystems.matter_bridge import matter_bridge_manager
 
         mgr = matter_bridge_manager(hass, rt.entry)
-        try:
+        async def _mb_work() -> dict[str, Any]:
+            bid = str(msg.get("bridge_id") or raw_cfg.get("bridge_id") or "")
             if action == "status":
-                connection.send_result(msg["id"], await mgr.async_summary(include_pairing_svg=True))
-                return
+                return await mgr.async_summary(include_pairing_svg=True)
             if action in ("toggle", "save"):
                 patch = dict(raw_cfg)
                 if "enabled" in msg and msg["enabled"] is not None:
                     patch["enabled"] = bool(msg["enabled"])
                 await mgr.async_save_config(patch)
-                connection.send_result(msg["id"], await _ecosystems_payload(hass, rt, rt_opts))
-                return
+                return await _ecosystems_payload(hass, rt, rt_opts)
             if action == "detect":
-                connection.send_result(msg["id"], await mgr.async_detect_servers())
-                return
+                return await mgr.async_detect_servers()
             if action == "probe":
-                connection.send_result(msg["id"], await mgr.async_probe())
-                return
+                return await mgr.async_probe()
             if action == "preview":
-                flt = raw_cfg.get("filter") if "filter" in raw_cfg else (raw_cfg or None)
-                connection.send_result(msg["id"], await mgr.async_preview_filter(flt))
-                return
+                return await mgr.async_preview_filter(raw_cfg.get("filter") if "filter" in raw_cfg else (raw_cfg or None))
             if action == "export":
-                tgt = str(msg.get("target") or raw_cfg.get("target") or "hamh")
-                connection.send_result(msg["id"], await mgr.async_export(tgt))
-                return
+                return await mgr.async_export(str(msg.get("target") or raw_cfg.get("target") or "hamh"))
             if action in ("create", "update", "delete"):
-                bid = str(msg.get("bridge_id") or raw_cfg.get("bridge_id") or "")
                 pl = raw_cfg.get("payload") if isinstance(raw_cfg.get("payload"), dict) else None
-                connection.send_result(msg["id"], await mgr.async_bridge_crud(action, bridge_id=bid, payload=pl))
-                return
+                return await mgr.async_bridge_crud(action, bridge_id=bid, payload=pl)
             if action == "control":
-                bact = str(msg.get("bridge_action") or raw_cfg.get("bridge_action") or "restart")
-                bid = str(msg.get("bridge_id") or raw_cfg.get("bridge_id") or "")
-                connection.send_result(msg["id"], await mgr.async_bridge_crud(bact, bridge_id=bid))
-                return
+                return await mgr.async_bridge_crud(
+                    str(msg.get("bridge_action") or raw_cfg.get("bridge_action") or "restart"),
+                    bridge_id=bid,
+                )
             if action == "google_sync":
-                connection.send_result(msg["id"], await mgr.async_google_sync())
-                return
+                return await mgr.async_google_sync()
             if action == "quick_setup":
-                preset = str(msg.get("preset") or raw_cfg.get("preset") or "google_safe")
                 areas = msg.get("areas") if "areas" in msg else raw_cfg.get("areas")
-                connection.send_result(msg["id"], await mgr.async_quick_setup(preset=preset, areas=areas))
-                return
-        except (ValueError, MatterBridgeClientError) as err:
-            connection.send_error(msg["id"], "invalid_args", str(err))
-            return
-        except Exception as err:
-            _fail(connection, msg, err)
-            return
+                return await mgr.async_quick_setup(
+                    preset=str(msg.get("preset") or raw_cfg.get("preset") or "google_safe"),
+                    areas=areas,
+                )
+            raise ValueError(f"unsupported action {action} for {protocol}")
+
+        await _answer(
+            connection,
+            msg,
+            _mb_work,
+            ((ValueError, "invalid_args"), (MatterBridgeClientError, "invalid_args")),
+        )
+        return
 
     if action not in ("toggle", "save", "probe"):
         connection.send_error(msg["id"], "invalid_args", f"unsupported action {action} for {protocol}")
@@ -563,8 +571,7 @@ async def _handle_esphome_proxy_or_mesh(
     pool, mesh_tr = _find_mesh_pool_and_transport(rt)
 
     if action == "scan_proxies":
-        scan_fn = getattr(pool, "scan_proxies", None) or getattr(pool, "async_scan_proxies", None)
-        if callable(scan_fn):
+        if (scan_fn := _first_callable(pool, "scan_proxies", "async_scan_proxies")) is not None:
             try:
                 await maybe_await(scan_fn())
             except Exception as err:
@@ -607,8 +614,7 @@ async def _handle_esphome_proxy_or_mesh(
             if len(next_proxies) != len(proxies_cfg):
                 esp_opt["proxies"] = next_proxies
                 update_entry_options(hass, rt.entry, esphome=esp_opt)
-            rm_fn = getattr(pool, "remove_proxy", None) or getattr(pool, "async_remove_proxy", None)
-            if callable(rm_fn):
+            if (rm_fn := _first_callable(pool, "remove_proxy", "async_remove_proxy")) is not None:
                 with_id = pid or host
                 try:
                     await maybe_await(rm_fn(with_id))
@@ -657,16 +663,12 @@ async def _handle_esphome_proxy_or_mesh(
         update_entry_options(hass, rt.entry, esphome=esp_opt)
         _ensure_mesh_pool_attached(rt)
 
-        pool_fn = getattr(
-            pool,
-            "add_proxy" if action == "add_proxy" else "update_proxy",
-            None,
-        ) or getattr(
-            pool,
-            "async_add_proxy" if action == "add_proxy" else "async_update_proxy",
-            None,
+        pool_fn = (
+            _first_callable(pool, "add_proxy", "async_add_proxy")
+            if action == "add_proxy"
+            else _first_callable(pool, "update_proxy", "async_update_proxy")
         )
-        if callable(pool_fn):
+        if pool_fn is not None:
             try:
                 await maybe_await(pool_fn(dict(row)))
             except Exception as err:
@@ -704,8 +706,7 @@ async def _handle_esphome_proxy_or_mesh(
         if not _is_valid_port(port):
             connection.send_error(msg["id"], "invalid_args", "port must be 1..65535")
             return True
-        test_fn = getattr(pool, "test_proxy", None) or getattr(pool, "async_test_proxy", None)
-        if callable(test_fn):
+        if (test_fn := _first_callable(pool, "test_proxy", "async_test_proxy")) is not None:
             try:
                 res = await maybe_await(test_fn(host, int(port)))
                 if isinstance(res, dict):
@@ -746,12 +747,7 @@ async def _handle_esphome_proxy_or_mesh(
             targets.append(pool)
         pool_synced = False
         for target in targets:
-            fn = (
-                getattr(target, "sync_keys", None)
-                or getattr(target, "async_sync_keys", None)
-                or getattr(target, "refresh_keys", None)
-            )
-            if callable(fn):
+            if (fn := _first_callable(target, "sync_keys", "async_sync_keys", "refresh_keys")) is not None:
                 try:
                     await maybe_await(fn())
                     pool_synced = True
@@ -787,14 +783,8 @@ async def _handle_esphome_proxy_or_mesh(
         return True
 
     if action == "mesh_rotate_addr":
-        target = pool or mesh_tr
-        fn = (
-            getattr(target, "rotate_src_addr", None)
-            or getattr(target, "rotate_addr", None)
-            or getattr(target, "async_rotate_src_addr", None)
-            or getattr(target, "async_rotate_addr", None)
-        )
-        if not callable(fn):
+        fn = _first_callable(pool or mesh_tr, "rotate_src_addr", "rotate_addr", "async_rotate_src_addr", "async_rotate_addr")
+        if fn is None:
             connection.send_result(msg["id"], {"ok": True, "rotated": False, "reason": "mesh_pool_unavailable"})
             return True
         res = await maybe_await(fn())
@@ -803,13 +793,8 @@ async def _handle_esphome_proxy_or_mesh(
         return True
 
     if action == "mesh_reconnect_gatt":
-        target = pool or mesh_tr
-        fn = (
-            getattr(target, "reconnect_gatt", None)
-            or getattr(target, "async_reconnect_gatt", None)
-            or getattr(target, "reconnect", None)
-        )
-        if not callable(fn):
+        fn = _first_callable(pool or mesh_tr, "reconnect_gatt", "async_reconnect_gatt", "reconnect")
+        if fn is None:
             connection.send_result(msg["id"], {"ok": True, "reconnected": False, "reason": "mesh_pool_unavailable"})
             return True
         kw: dict[str, Any] = {}
@@ -905,7 +890,7 @@ async def ws_esphome_action(hass: HomeAssistant, connection: Any, msg: dict, rt:
         validate_yaml_config,
     )
 
-    from ..ecosystems import async_sync_esphome_specs, is_esphome_enabled
+    from ..ecosystems import is_esphome_enabled
 
     action = str(msg["action"])
     if action in _ESPHOME_PROXY_MESH_ACTIONS:
@@ -941,13 +926,7 @@ async def ws_esphome_action(hass: HomeAssistant, connection: Any, msg: dict, rt:
                 await rt.esphome.async_close()
                 rt.esphome.set_specs([])
             else:
-                await async_sync_esphome_specs(
-                    hass,
-                    rt.esphome,
-                    yaml_dir=esp_opt["yaml_dir"],
-                    options=next_opts,
-                )
-                _ensure_mesh_pool_attached(rt)
+                await _sync_esphome_and_attach(hass, rt, esp_opt["yaml_dir"], next_opts)
                 if rt.esphome.persistent:
                     await rt.esphome.start_persistent()
             payload = await _ecosystems_payload(hass, rt, next_opts)
@@ -970,13 +949,7 @@ async def ws_esphome_action(hass: HomeAssistant, connection: Any, msg: dict, rt:
             await get_esphome_versions(force=True)
             if hasattr(rt, "esphome_bridge") and rt.esphome_bridge is not None:
                 await rt.esphome_bridge.async_refresh_versions(force=True)
-            await async_sync_esphome_specs(
-                hass,
-                rt.esphome,
-                yaml_dir=str(esp_opt.get("yaml_dir") or ""),
-                options=rt.options,
-            )
-            _ensure_mesh_pool_attached(rt)
+            await _sync_esphome_and_attach(hass, rt, str(esp_opt.get("yaml_dir") or ""), rt.options)
             if rt.esphome.persistent:
                 with contextlib.suppress(Exception):
                     await rt.esphome.start_persistent()
@@ -1041,13 +1014,7 @@ async def ws_esphome_action(hass: HomeAssistant, connection: Any, msg: dict, rt:
                 if not res.get("ok"):
                     connection.send_result(msg["id"], res)
                     return
-            await async_sync_esphome_specs(
-                hass,
-                rt.esphome,
-                yaml_dir=str(esp_opt.get("yaml_dir") or yaml_dir),
-                options=rt.options,
-            )
-            _ensure_mesh_pool_attached(rt)
+            await _sync_esphome_and_attach(hass, rt, str(esp_opt.get("yaml_dir") or yaml_dir), rt.options)
             files = await list_yaml_configs(yaml_dir)
             payload = await _ecosystems_payload(hass, rt)
             connection.send_result(
@@ -1102,10 +1069,7 @@ async def ws_esphome_action(hass: HomeAssistant, connection: Any, msg: dict, rt:
         try:
             update_entry_options(hass, rt.entry, esphome=esp_opt)
             next_opts = {**rt.options, "esphome": esp_opt}
-            await async_sync_esphome_specs(
-                hass, rt.esphome, yaml_dir=str(esp_opt.get("yaml_dir") or ""), options=next_opts
-            )
-            _ensure_mesh_pool_attached(rt)
+            await _sync_esphome_and_attach(hass, rt, str(esp_opt.get("yaml_dir") or ""), next_opts)
             if rt.esphome.persistent:
                 with contextlib.suppress(Exception):
                     await rt.esphome.connect(row["node_id"])
@@ -1137,9 +1101,7 @@ async def ws_esphome_action(hass: HomeAssistant, connection: Any, msg: dict, rt:
             if node_id and node_id in rt.esphome.node_ids():
                 with contextlib.suppress(Exception):
                     await rt.esphome.disconnect(node_id)
-            await async_sync_esphome_specs(
-                hass, rt.esphome, yaml_dir=str(esp_opt.get("yaml_dir") or ""), options=next_opts
-            )
+            await _sync_esphome_and_attach(hass, rt, str(esp_opt.get("yaml_dir") or ""), next_opts)
             payload = await _ecosystems_payload(hass, rt, next_opts)
         except Exception as err:
             _fail(connection, msg, err)
@@ -1153,12 +1115,7 @@ async def ws_esphome_action(hass: HomeAssistant, connection: Any, msg: dict, rt:
 
     try:
         esp_opt = rt.option("esphome") or {}
-        await async_sync_esphome_specs(
-            hass,
-            rt.esphome,
-            yaml_dir=str(esp_opt.get("yaml_dir") or ""),
-            options=rt.options,
-        )
+        await _sync_esphome_and_attach(hass, rt, str(esp_opt.get("yaml_dir") or ""), rt.options)
         if action == "connect":
             node = await rt.esphome.connect(node_id)
         elif action == "disconnect":

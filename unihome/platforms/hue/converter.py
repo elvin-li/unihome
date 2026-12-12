@@ -4,8 +4,14 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
-from unihome.core.types import ActionCall, DeviceInfo, Event, PropKey, PropValue, TransportKind
-from unihome.platforms._lan_common import light_spec_doc, parse_prefixed_did, props_map_to_values
+from unihome.core.types import ActionCall, DeviceInfo, PropKey, PropValue
+from unihome.platforms._lan_common import (
+    BaseLanConverter,
+    cached_light_spec_doc,
+    make_lazy_spec_getattr,
+    make_prefixed_did,
+    parse_prefixed_did,
+)
 
 from . import protocol as P
 
@@ -22,26 +28,19 @@ PROP_COLOR = (2, 4)
 
 def get_spec_doc() -> dict[str, Any]:
     """Lazily build and cache the Philips Hue light ``SPEC_DOC``."""
-    doc = globals().get("SPEC_DOC")
-    if doc is None:
-        doc = light_spec_doc(
-            urn=URN,
-            vendor_tag=VENDOR_TAG,
-            description="Philips Hue Light",
-            has_brightness=True,
-            ct_range=(2000, 6536, 1),
-            has_rgb=True,
-        )
-        globals()["SPEC_DOC"] = doc
-    return doc
+    return cached_light_spec_doc(
+        globals(),
+        "SPEC_DOC",
+        urn=URN,
+        vendor_tag=VENDOR_TAG,
+        description="Philips Hue Light",
+        ct_range=(2000, 6536, 1),
+    )
 
 
 def make_did(light_id: str) -> str:
     """Build canonical UniHome ``hue:<light_id>`` identifier."""
-    clean = str(light_id or "").strip()
-    if clean.startswith(DID_PREFIX):
-        return clean
-    return f"{DID_PREFIX}{clean}"
+    return make_prefixed_did(DID_PREFIX, light_id)
 
 
 def parse_did(did: str) -> str | None:
@@ -133,12 +132,14 @@ def _decode_v1_props(state: Mapping[str, Any]) -> dict[tuple[int, int], Any]:
     return props
 
 
-class HueConverter:
+class HueConverter(BaseLanConverter):
     """Pure converter between Hue CLIP v2/v1 light payloads and MIoT ``siid=2`` props."""
 
     __slots__ = ()
 
     name = "hue"
+    _did_prefix = DID_PREFIX
+    _fallback_did_keys = ("id",)
 
     def decode_map(
         self,
@@ -153,18 +154,6 @@ class HueConverter:
             state = payload.get("state")
             return _decode_v1_props(state if isinstance(state, Mapping) else payload)
         return _decode_v2_props(payload)
-
-    def decode(
-        self,
-        payload: Any,
-        *,
-        device: DeviceInfo | None = None,
-    ) -> tuple[list[PropValue], list[Event]]:
-        props = self.decode_map(payload, device=device)
-        if not props:
-            return [], []
-        did = device.did if device is not None else make_did(str(payload.get("id") or "unknown"))
-        return props_map_to_values(did, props, source=TransportKind.MIIO_LAN), []
 
     def encode_set(
         self,
@@ -224,11 +213,7 @@ class HueConverter:
 
 CONVERTER = HueConverter()
 
-
-def __getattr__(name: str) -> Any:
-    if name == "SPEC_DOC":
-        return get_spec_doc()
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+__getattr__ = make_lazy_spec_getattr(__name__, globals(), {"SPEC_DOC": get_spec_doc})
 
 
 def __dir__() -> list[str]:

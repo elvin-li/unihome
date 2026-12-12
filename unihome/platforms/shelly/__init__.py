@@ -7,79 +7,33 @@ import contextlib
 from typing import Any
 
 from unihome.core.bus import EventBus
-from unihome.core.types import TransportKind
 from unihome.platforms._lan_common import (
+    SimpleLanPlatformMixin,
     coerce_port,
+    coerce_strict_port,
+    expand_exports,
     extract_spec_loader,
     make_platform_getattr,
     norm_mac_colon,
+    normalize_lan_device_entry,
     normalize_lan_platform_options,
 )
 from unihome.platforms.base import (
-    DeviceCatalog,
     DeviceModel,
     DiscoveredHub,
     DiscoveryContext,
     Platform,
-    TransportSpec,
 )
 from unihome.transports.base import Transport
 
-_EXPORTS: dict[str, tuple[str, str]] = {
-    "ShellyConfig": (".client", "ShellyConfig"),
-    "ShellyLanClient": (".client", "ShellyLanClient"),
-    "probe_shelly_lan": (".client", "probe_shelly_lan"),
-    "DID_PREFIX": (".converter", "DID_PREFIX"),
-    "LIGHT_SPEC_DOC": (".converter", "LIGHT_SPEC_DOC"),
-    "MODEL": (".converter", "MODEL"),
-    "MODEL_LIGHT": (".converter", "MODEL_LIGHT"),
-    "MODEL_PLUG": (".converter", "MODEL_PLUG"),
-    "PLUG_SPEC_DOC": (".converter", "PLUG_SPEC_DOC"),
-    "SPEC_DOC": (".converter", "SPEC_DOC"),
-    "ShellyConverter": (".converter", "ShellyConverter"),
-    "URN": (".converter", "URN"),
-    "URN_LIGHT": (".converter", "URN_LIGHT"),
-    "URN_PLUG": (".converter", "URN_PLUG"),
-    "DEFAULT_PORT": (".protocol", "DEFAULT_PORT"),
-    "SERVICE_TYPE": (".protocol", "SERVICE_TYPE"),
-    "ShellyAuthError": (".protocol", "ShellyAuthError"),
-    "ShellyDiscoveryInfo": (".protocol", "ShellyDiscoveryInfo"),
-    "ShellyProtocolError": (".protocol", "ShellyProtocolError"),
-    "async_discover_shelly": (".protocol", "async_discover_shelly"),
-    "parse_mdns_shelly_packet": (".protocol", "parse_mdns_shelly_packet"),
-    "parse_shelly_info": (".protocol", "parse_shelly_info"),
-    "ShellyTransport": (".transport", "ShellyTransport"),
-}
+_EXPORTS = expand_exports({
+    ".client": ("ShellyConfig", "ShellyLanClient", "probe_shelly_lan"),
+    ".converter": ("DID_PREFIX", "LIGHT_SPEC_DOC", "MODEL", "MODEL_LIGHT", "MODEL_PLUG", "PLUG_SPEC_DOC", "SPEC_DOC", "ShellyConverter", "URN", "URN_LIGHT", "URN_PLUG"),
+    ".protocol": ("DEFAULT_PORT", "SERVICE_TYPE", "ShellyAuthError", "ShellyDiscoveryInfo", "ShellyProtocolError", "async_discover_shelly", "parse_mdns_shelly_packet", "parse_shelly_info"),
+    ".transport": ("ShellyTransport",),
+})
 
-__all__ = [
-    "DEFAULT_PORT",
-    "DID_PREFIX",
-    "LIGHT_SPEC_DOC",
-    "MODEL",
-    "MODEL_LIGHT",
-    "MODEL_PLUG",
-    "PLUG_SPEC_DOC",
-    "SERVICE_TYPE",
-    "SPEC_DOC",
-    "URN",
-    "URN_LIGHT",
-    "URN_PLUG",
-    "ShellyAuthError",
-    "ShellyConfig",
-    "ShellyConverter",
-    "ShellyDiscoveryInfo",
-    "ShellyLanClient",
-    "ShellyMdnsDiscovery",
-    "ShellyPlatform",
-    "ShellyProtocolError",
-    "ShellyTransport",
-    "async_discover_shelly",
-    "entry_platform_options",
-    "parse_mdns_shelly_packet",
-    "parse_shelly_info",
-    "platform",
-    "probe_shelly_lan",
-]
+__all__ = sorted({*_EXPORTS, "ShellyMdnsDiscovery", "ShellyPlatform", "entry_platform_options", "platform"})
 
 _PASSTHROUGH_KEYS = (
     "password",
@@ -188,31 +142,20 @@ class ShellyMdnsDiscovery:
         ]
 
 
-class ShellyPlatform(Platform):
+class ShellyPlatform(SimpleLanPlatformMixin, Platform):
     """UniHome platform plugin for Shelly Gen1/Gen2/Gen3 local LAN devices."""
 
     name = "shelly"
     title = "Shelly"
-    version = "1"
 
     def __init__(self) -> None:
         from .converter import CONVERTER, MODEL_LIGHT, MODEL_PLUG
 
-        self._converter = CONVERTER
-        self._specs = (
-            TransportSpec(
-                "lan",
-                TransportKind.MIIO_LAN,
-                self._make_lan,
-                local=True,
-                push=True,
-                requires=("host",),
-                description="Shelly Gen1/Gen2/Gen3 local LAN HTTP/RPC API",
-            ),
-        )
-        self._discovery = (ShellyMdnsDiscovery(),)
-        self._catalog = DeviceCatalog(
-            (
+        self._setup_lan(
+            {CONVERTER.name: CONVERTER},
+            transport_desc="Shelly Gen1/Gen2/Gen3 local LAN HTTP/RPC API",
+            discovery=(ShellyMdnsDiscovery(),),
+            models=(
                 DeviceModel(
                     model=MODEL_PLUG,
                     name="Shelly LAN Smart Plug / Switch",
@@ -221,7 +164,7 @@ class ShellyPlatform(Platform):
                     family="Switch",
                     protocol="http",
                     transports=("lan",),
-                    converter=self._converter.name,
+                    converter=CONVERTER.name,
                     verified=True,
                 ),
                 DeviceModel(
@@ -232,39 +175,20 @@ class ShellyPlatform(Platform):
                     family="Light",
                     protocol="http",
                     transports=("lan",),
-                    converter=self._converter.name,
+                    converter=CONVERTER.name,
                     verified=True,
                 ),
-            )
+            ),
         )
-
-    def transports(self) -> tuple[TransportSpec, ...]:
-        return self._specs
-
-    def discovery(self) -> tuple[ShellyMdnsDiscovery, ...]:
-        return self._discovery
-
-    def catalog(self) -> DeviceCatalog:
-        return self._catalog
-
-    def converters(self) -> dict[str, Any]:
-        return {self._converter.name: self._converter}
 
     def _make_lan(self, bus: EventBus, opts: Mapping[str, Any], providers: Any) -> Transport:
         from .client import ShellyConfig
         from .protocol import DEFAULT_PORT
         from .transport import ShellyTransport
 
-        raw_port = opts.get("port")
-        if raw_port not in (None, "") and not isinstance(raw_port, bool):
-            p_check = int(raw_port)
-            if not 1 <= p_check <= 65535:
-                raise ValueError(f"shelly port out of range: {p_check}")
-        port = coerce_port(raw_port, DEFAULT_PORT)
-
         cfg = ShellyConfig(
             host=str(opts["host"]).strip(),
-            port=port,
+            port=coerce_strict_port(opts.get("port"), DEFAULT_PORT, "shelly"),
             password=str(opts.get("password") or "").strip(),
             username=str(opts.get("username") or "admin").strip() or "admin",
             gen=int(opts.get("gen") or 0),
@@ -276,26 +200,13 @@ class ShellyPlatform(Platform):
             poll_interval=float(opts.get("poll_interval", 4.0)),
             confirm_window=float(opts.get("confirm_window", 6.0)),
         )
-        loader = extract_spec_loader(providers)
-        return ShellyTransport(bus, [cfg], spec_loader=loader)
+        return ShellyTransport(bus, [cfg], spec_loader=extract_spec_loader(providers))
 
 
 def _normalize_device_entry(raw: Mapping[str, Any]) -> dict[str, Any] | None:
     from .protocol import DEFAULT_PORT
 
-    if raw.get("enabled") is False:
-        return None
-    host = str(raw.get("host") or "").strip()
-    if not host:
-        return None
-    entry: dict[str, Any] = {
-        "host": host,
-        "port": coerce_port(raw.get("port"), DEFAULT_PORT),
-    }
-    for k in _PASSTHROUGH_KEYS:
-        if k in raw and raw[k] not in (None, ""):
-            entry[k] = raw[k]
-    return entry
+    return normalize_lan_device_entry(raw, default_port=DEFAULT_PORT, passthrough_keys=_PASSTHROUGH_KEYS)
 
 
 def entry_platform_options(options: Mapping[str, Any]) -> dict[str, Any] | None:

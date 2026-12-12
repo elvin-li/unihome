@@ -33,5 +33,5 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - run: pip install pytest pytest-asyncio pytest-cov hypothesis cryptography aiohttp
-      - run: python -m pytest -q
+      - run: pip install pytest pytest-asyncio pytest-cov pytest-xdist hypothesis cryptography aiohttp
+      - run: python -m pytest -n auto --dist loadfile -q

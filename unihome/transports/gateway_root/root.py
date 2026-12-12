@@ -23,6 +23,8 @@ import logging
 import re
 import shlex
 import socket
+import threading
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Literal, Protocol
@@ -43,6 +45,15 @@ _TOKEN_RE = re.compile(r"[0-9a-fA-F]{32}")
 _PROC_NAME_RE = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 MOSQUITTO_LAUNCH_CMD = "mosquitto -d"
 Z3GATEWAY_LAUNCH_CMD = "/data/bin/Z3GatewayHost_MQTT -p /dev/ttyS2 -n 1 -b 115200 -d"
+_MIIO_UDP_LOCK = threading.Lock()
+_MIIO_UDP_ID = (int(time.time()) % 100_000_000) + 100
+
+
+def _next_miio_udp_id() -> int:
+    global _MIIO_UDP_ID
+    with _MIIO_UDP_LOCK:
+        _MIIO_UDP_ID = (_MIIO_UDP_ID % 2_000_000_000) + 1
+        return _MIIO_UDP_ID
 _PUBKEY_RE = re.compile(
     r"(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh\.com)"
     r" [A-Za-z0-9+/]+={0,3}( [A-Za-z0-9._@+-]{1,64})?"
@@ -124,7 +135,7 @@ def _send_miio_udp_sync(ip: str, token: str, method: str, params_raw: str, timeo
         if hello is None:
             return ShellResult(stdout="", stderr="miio UDP 54321: invalid hello reply", exit_code=1)
         codec = Codec(token)
-        req = codec.pack(hello.did, hello.stamp, encode_request(1, method, params))
+        req = codec.pack(hello.did, hello.stamp, encode_request(_next_miio_udp_id(), method, params))
         sock.send(req)
         resp_data = sock.recv(65535)
         _did, _stamp, plain = codec.unpack(resp_data)
