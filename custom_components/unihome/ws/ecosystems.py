@@ -764,7 +764,7 @@ async def _handle_esphome_proxy_or_mesh(
         )
         return True
 
-    if action == "ble_discover_join":
+    if action in ("ble_discover_join", "ble_discover"):
         fn = getattr(rt, "async_discover_and_join_ble_mesh", None)
         res = await fn(force=True) if callable(fn) else {
             "ok": True,
@@ -820,6 +820,7 @@ _ESPHOME_PROXY_MESH_ACTIONS = frozenset({
     "test_proxy",
     "mesh_sync_keys",
     "ble_discover_join",
+    "ble_discover",
     "ble_self_heal",
     "mesh_rotate_addr",
     "mesh_reconnect_gatt",
@@ -850,6 +851,7 @@ _ESPHOME_PROXY_MESH_ACTIONS = frozenset({
         "test_proxy",
         "mesh_sync_keys",
         "ble_discover_join",
+        "ble_discover",
         "ble_self_heal",
         "mesh_rotate_addr",
         "mesh_reconnect_gatt",

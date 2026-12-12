@@ -2703,9 +2703,9 @@ class EspHomeHaBridge:
 
         raw_infos = self._manager.raw_infos(node_id)
         parsed_infos: list[tuple[int, Any, str, str, str]] = []
-        present_uids: set[str] = (
-            {esphome_unique_id(mac, "update", _UPDATE_UNIQUE_ID_KEY)} if has_mac else set()
-        )
+        upd_uid = esphome_unique_id(mac, "update", _UPDATE_UNIQUE_ID_KEY)
+        present_uids: set[str] = {upd_uid} if has_mac else set()
+        disabled_default_uids: set[str] = set()
         for key, info in raw_infos.items():
             mapping = esphome_kind_for_info(info)
             if mapping is None:
@@ -2715,6 +2715,8 @@ class EspHomeHaBridge:
             name = str(getattr(info, "name", "") or f"{esp_kind}_{key}")
             uid = esphome_unique_id(mac, esp_kind, name)
             present_uids.add(uid)
+            if bool(getattr(info, "disabled_by_default", False)):
+                disabled_default_uids.add(uid)
             parsed_infos.append((int_key, info, domain, esp_kind, uid))
 
         active_uids: set[str] | None = (
@@ -2725,6 +2727,7 @@ class EspHomeHaBridge:
         entry_id = str(getattr(getattr(getattr(self, "_rt", None), "entry", None), "entry_id", "") or "").strip()
         ent_reg = None
         ce_entries: list[Any] = []
+        disabled_in_reg_uids: set[str] = set()
         mac_prefix = f"esphome:{mac}:"
         if raw_infos and hass is not None and entry_id:
             with contextlib.suppress(Exception):
@@ -2747,7 +2750,11 @@ class EspHomeHaBridge:
                         continue
                     if getattr(reg_entry, "hidden_by", None) == er.RegistryEntryHider.INTEGRATION:
                         ent_reg.async_update_entity(reg_entry.entity_id, hidden_by=None)
-                    if getattr(reg_entry, "disabled_by", None) == er.RegistryEntryDisabler.INTEGRATION:
+                    reg_dis = getattr(reg_entry, "disabled_by", None)
+                    if (
+                        reg_dis == er.RegistryEntryDisabler.INTEGRATION
+                        and ruid not in disabled_default_uids
+                    ):
                         ent_reg.async_update_entity(reg_entry.entity_id, disabled_by=None)
                         self._added_uids.discard(ruid)
                         for live_ent in list(self._entities_by_node.get(node_id, ())):
@@ -2755,6 +2762,8 @@ class EspHomeHaBridge:
                                 getattr(live_ent, "hass", None) is None or getattr(live_ent, "_removed", False)
                             ):
                                 self.on_entity_removed(live_ent)
+                    elif reg_dis is not None:
+                        disabled_in_reg_uids.add(ruid)
 
         upd_info = SimpleNamespace(name="Firmware", object_id="firmware", device_id=0, key=0)
         if has_mac and only_domain in (None, "update") and "update" in self._adders:
@@ -2763,8 +2772,8 @@ class EspHomeHaBridge:
                 self.on_entity_removed(existing_upd)
                 existing_upd = None
             if existing_upd is None:
-                upd = UniHomeEspUpdate(self, node_id, mac)
-                if upd.unique_id not in self._added_uids:
+                if upd_uid not in disabled_in_reg_uids and upd_uid not in self._added_uids:
+                    upd = UniHomeEspUpdate(self, node_id, mac)
                     self._added_uids.add(upd.unique_id)
                     self._update_entities[node_id] = upd
                     self._entities_by_node.setdefault(node_id, []).append(upd)
@@ -2780,6 +2789,8 @@ class EspHomeHaBridge:
             if existing_ent is not None and getattr(existing_ent, "_removed", False):
                 self.on_entity_removed(existing_ent)
                 existing_ent = None
+            if existing_ent is None and uid in disabled_in_reg_uids:
+                continue
             pending_adopt.append((domain, esp_kind, info, existing_ent))
             if existing_ent is not None:
                 continue
@@ -2844,7 +2855,11 @@ class EspHomeHaBridge:
                                 if hasattr(live_ent, "_removed"):
                                     live_ent._removed = True
                                 self.on_entity_removed(live_ent)
-                    elif ruid in active_uids and disabled_by == er.RegistryEntryDisabler.INTEGRATION:
+                    elif (
+                        ruid in active_uids
+                        and ruid not in disabled_default_uids
+                        and disabled_by == er.RegistryEntryDisabler.INTEGRATION
+                    ):
                         ent_reg.async_update_entity(reg_entry.entity_id, disabled_by=None)
         return added_total
 
