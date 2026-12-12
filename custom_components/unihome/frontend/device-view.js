@@ -148,6 +148,9 @@ const L = {
     general_title: "通用设置（名称与位置）",
     dev_name: "设备名称",
     dev_room: "所在房间（位置管理）",
+    dev_home: "所属家庭",
+    home_auto: "自动（按房间匹配）",
+    home_ambig_hint: "该房间存在于多个家庭，请选择所属家庭以移出「未归属」",
     save_general: "保存名称与房间",
     gen_saved: "已保存设备名称与房间位置",
     children_title: "下挂子设备",
@@ -324,6 +327,9 @@ const L = {
     general_title: "General (Name & Room)",
     dev_name: "Device Name",
     dev_room: "Room / Area",
+    dev_home: "Home",
+    home_auto: "Auto (match room)",
+    home_ambig_hint: "Room exists in multiple homes; select a home to move out of Unassigned",
     save_general: "Save Name & Room",
     gen_saved: "Saved device name & room",
     children_title: "Child Devices",
@@ -640,8 +646,11 @@ dialog.dev-dlg::backdrop{background:rgba(15,23,42,.38);backdrop-filter:blur(4px)
 .mi-paddle.on{border-color:color-mix(in oklab,var(--dlg-acc) 55%,var(--uh-div));background:color-mix(in oklab,var(--dlg-acc) 11%,var(--uh-s1))}
 .mi-paddle-led{width:28px;height:4px;border-radius:999px;background:color-mix(in oklab,var(--uh-sec) 26%,transparent)}
 .mi-paddle.on .mi-paddle-led{background:var(--dlg-acc)}
-.mi-metric-strip{display:flex;flex-wrap:wrap;gap:8px}
-.mi-metric{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:11px;background:color-mix(in oklab,var(--uh-s0) 76%,var(--uh-s1));border:1px solid var(--uh-div);font-size:12px}
+.mi-metric-strip{display:flex;flex-wrap:wrap;flex-wrap:balance;gap:8px}
+.mi-metric-strip.cols2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.mi-metric{display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border-radius:11px;background:color-mix(in oklab,var(--uh-s0) 76%,var(--uh-s1));border:1px solid var(--uh-div);font-size:12px;min-width:0}
+.mi-metric span:nth-child(2){flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mi-metric.pri{background:color-mix(in oklab,var(--dlg-acc) 9%,var(--uh-s1));border-color:color-mix(in oklab,var(--dlg-acc) 32%,var(--uh-div))}
 .mi-seg-grid{display:flex;flex-wrap:wrap;gap:6px}
 .mi-seg-btn{border-radius:999px;padding:5px 12px;min-height:30px;font-size:12.5px;font-weight:500;border-color:color-mix(in oklab,var(--uh-div) 92%,var(--uh-bdr));background:color-mix(in oklab,var(--uh-s0) 72%,var(--uh-s2));color:var(--primary-text-color)}
 .mi-seg-btn:hover:not([disabled]){border-color:color-mix(in oklab,var(--dlg-acc) 50%,var(--uh-div));background:color-mix(in oklab,var(--dlg-acc) 12%,var(--uh-s1));color:var(--dlg-acc)}
@@ -658,6 +667,7 @@ dialog.dev-dlg::backdrop{background:rgba(15,23,42,.38);backdrop-filter:blur(4px)
 .ios-info b{font-size:13.5px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ios-info small{font-size:11.5px;color:var(--uh-sec);display:flex;align-items:center;gap:5px;flex-wrap:wrap}
 .bento-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.bento-grid>:last-child:nth-child(odd),.aq-grid>:last-child:nth-child(odd){grid-column:1 / -1}
 .bento-tile{border-radius:16px;padding:12px 14px;display:grid;gap:8px;min-width:0}
 .bento-top{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0}
 .bento-lbl{font-size:12px;color:var(--uh-sec);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0}
@@ -680,6 +690,40 @@ dialog.dev-dlg::backdrop{background:rgba(15,23,42,.38);backdrop-filter:blur(4px)
 .aq-bar.env{background:linear-gradient(90deg,#38bdf8 0 22%,#10b981 30% 70%,#f59e0b 78% 100%)}
 .aq-dot{position:absolute;top:50%;left:clamp(4%,var(--pos,0%),96%);width:13px;height:13px;border-radius:50%;background:var(--aq-mc,#10b981);border:2.5px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.35);transform:translate(-50%,-50%)}
 .aq-foot{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:11px;color:var(--uh-sec)}
+.ht-stage{background:color-mix(in oklab,var(--ht-c,#10b981) 7%,var(--uh-s1));border:1px solid color-mix(in oklab,var(--ht-c,#10b981) 26%,var(--uh-div));border-radius:20px;padding:16px 18px;display:grid;gap:14px}
+.ht-top{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.ht-comfort{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;font-size:12px;font-weight:600;background:color-mix(in oklab,var(--ht-c,#10b981) 15%,transparent);color:color-mix(in oklab,var(--ht-c,#10b981) 86%,var(--primary-text-color))}
+.ht-meta-r{display:inline-flex;align-items:center;gap:8px;font-size:11.5px;color:var(--uh-sec)}
+.ht-hero-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0;background:color-mix(in oklab,var(--uh-s0) 64%,var(--uh-s1));border:1px solid color-mix(in oklab,var(--uh-div) 86%,transparent);border-radius:16px;overflow:hidden}
+.ht-hero-pair.single{grid-template-columns:minmax(0,1fr)}
+.ht-hero-col{padding:14px 16px;display:grid;gap:6px;cursor:pointer;text-align:start;background:none;border:0;color:inherit;font:inherit;transition:background .15s;min-inline-size:0}
+.ht-hero-col+.ht-hero-col{border-inline-start:1px solid var(--uh-div)}
+.ht-hero-col:hover{background:color-mix(in oklab,var(--uh-sec) 7%,transparent)}
+.ht-hero-col[aria-pressed="true"]{background:color-mix(in oklab,var(--ht-col-c,var(--dlg-acc)) 9%,transparent)}
+.ht-kpi-hd{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--uh-sec);min-inline-size:0}
+.ht-kpi-hd .sp{flex:1}
+.ht-kpi-val{display:flex;align-items:baseline;gap:4px;font-size:36px;font-weight:750;line-height:1.05;letter-spacing:-.03em}
+.ht-kpi-val small{font-size:14px;font-weight:600;color:var(--uh-sec)}
+.ht-kpi-foot{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-height:22px}
+.ht-trend{display:inline-flex;align-items:center;gap:3px;padding:2px 8px;border-radius:999px;font-size:11.5px;font-weight:600;background:color-mix(in oklab,var(--uh-sec) 12%,transparent);color:var(--uh-sec)}
+.ht-trend.up{background:color-mix(in oklab,#f97316 14%,transparent);color:#ea580c}
+.ht-trend.down{background:color-mix(in oklab,#0ea5e9 14%,transparent);color:#0284c7}
+.ht-chart-card{background:color-mix(in oklab,var(--uh-s1) 96%,var(--uh-s2));border:1px solid color-mix(in oklab,var(--uh-div) 92%,transparent);border-radius:18px;padding:14px 16px;display:grid;gap:12px}
+.ht-chart-hd{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.ht-seg{display:inline-flex;align-items:center;padding:2px;border-radius:10px;background:color-mix(in oklab,var(--uh-sec) 10%,transparent);gap:2px}
+.ht-seg button{border:0;background:none;color:var(--uh-sec);font:inherit;font-size:12px;font-weight:500;padding:4px 10px;min-height:28px;border-radius:8px;cursor:pointer;transition:background .15s,color .15s}
+.ht-seg button[aria-pressed="true"]{background:var(--uh-s1);color:var(--primary-text-color);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.08)}
+.ht-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.ht-stat{padding:8px 10px;border-radius:12px;background:color-mix(in oklab,var(--uh-s0) 72%,var(--uh-s1));border:1px solid color-mix(in oklab,var(--uh-div) 80%,transparent);display:grid;gap:2px;min-inline-size:0}
+.ht-stat small{font-size:11px;color:var(--uh-sec)}
+.ht-stat b{font-size:13.5px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ht-svg-wrap{position:relative;touch-action:pan-y;user-select:none}
+.ht-svg{display:block;width:100%;height:auto;overflow:visible}
+.ht-tooltip{position:absolute;top:6px;inset-inline-start:10px;z-index:3;pointer-events:none;padding:4px 9px;border-radius:9px;font-size:11.5px;font-weight:500;background:color-mix(in oklab,var(--uh-s1) 94%,var(--uh-s0));border:1px solid var(--uh-div);box-shadow:0 3px 10px rgba(15,23,42,.12);white-space:nowrap}
+.ht-tooltip[hidden]{display:none !important}
+.ht-shimmer{height:152px;border-radius:12px;background:linear-gradient(90deg,color-mix(in oklab,var(--uh-sec) 8%,transparent) 25%,color-mix(in oklab,var(--uh-sec) 15%,transparent) 50%,color-mix(in oklab,var(--uh-sec) 8%,transparent) 75%);background-size:200% 100%;animation:htShimmer 1.3s infinite linear}
+@keyframes htShimmer{0%{background-position:200% 0}100%{background-position:-200% 0}}
+.ht-empty{min-height:110px;display:flex;align-items:center;justify-content:center;font-size:12.5px;color:var(--uh-sec);border-radius:12px;border:1px dashed var(--uh-div)}
 .dev-fold{border-radius:16px}
 .dev-fold summary{list-style:none;cursor:pointer;padding:12px 16px;font-size:13px;font-weight:500;display:flex;align-items:center;gap:8px}
 .dev-fold summary::-webkit-details-marker{display:none}
@@ -778,6 +822,54 @@ export function initDialog(dlg, panel) {
     panel._render(1);
     requestAnimationFrame(() => { const n = dlg.querySelector(`#uh-tab-${next}`); if (n) n.focus(); });
   });
+  const _updateHtScrub = (wrap, clientX) => {
+    let pts;
+    try { pts = JSON.parse(wrap.dataset.pts || "[]"); } catch { return; }
+    if (!Array.isArray(pts) || !pts.length) return;
+    const svg = wrap.querySelector("svg.ht-svg");
+    const rect = svg ? svg.getBoundingClientRect() : wrap.getBoundingClientRect();
+    if (!rect || rect.width <= 0) return;
+    const vbX = Math.max(0, Math.min(480, ((clientX - rect.left) / rect.width) * 480));
+    let best = pts[0], bestDist = Math.abs(pts[0].x - vbX);
+    for (let i = 1; i < pts.length; i++) {
+      const dist = Math.abs(pts[i].x - vbX);
+      if (dist < bestDist) { best = pts[i]; bestDist = dist; }
+    }
+    const line = wrap.querySelector("[data-ht-cross]");
+    const dot1 = wrap.querySelector("[data-ht-dot1]");
+    const dot2 = wrap.querySelector("[data-ht-dot2]");
+    const tip = wrap.querySelector(".ht-tooltip");
+    if (line) { line.setAttribute("x1", best.x.toFixed(1)); line.setAttribute("x2", best.x.toFixed(1)); line.removeAttribute("hidden"); }
+    if (dot1 && best.y1 != null) { dot1.setAttribute("cx", best.x.toFixed(1)); dot1.setAttribute("cy", best.y1.toFixed(1)); dot1.removeAttribute("hidden"); }
+    if (dot2 && best.y2 != null) { dot2.setAttribute("cx", best.x.toFixed(1)); dot2.setAttribute("cy", best.y2.toFixed(1)); dot2.removeAttribute("hidden"); }
+    if (tip) {
+      tip.textContent = best.label || "";
+      tip.hidden = false;
+      const pct = Math.max(8, Math.min(88, (best.x / 480) * 100));
+      tip.style.left = `${pct.toFixed(1)}%`;
+      tip.style.transform = pct > 65 ? "translateX(-92%)" : "translateX(-12%)";
+    }
+  };
+  dlg.addEventListener("pointermove", (ev) => {
+    const wrap = ev.target && ev.target.closest && ev.target.closest(".ht-svg-wrap");
+    if (wrap) _updateHtScrub(wrap, ev.clientX);
+  });
+  dlg.addEventListener("pointerdown", (ev) => {
+    const wrap = ev.target && ev.target.closest && ev.target.closest(".ht-svg-wrap");
+    if (wrap) _updateHtScrub(wrap, ev.clientX);
+  });
+  dlg.addEventListener("pointerleave", (ev) => {
+    const wrap = ev.target && ev.target.closest && ev.target.closest(".ht-svg-wrap");
+    if (!wrap) return;
+    const line = wrap.querySelector("[data-ht-cross]");
+    const dot1 = wrap.querySelector("[data-ht-dot1]");
+    const dot2 = wrap.querySelector("[data-ht-dot2]");
+    const tip = wrap.querySelector(".ht-tooltip");
+    if (line) line.setAttribute("hidden", "");
+    if (dot1) dot1.setAttribute("hidden", "");
+    if (dot2) dot2.setAttribute("hidden", "");
+    if (tip) tip.hidden = true;
+  }, true);
 }
 
 function rgbToHex(rgb) {
@@ -817,28 +909,30 @@ function miotTag(e) {
 }
 
 const _ENT_ICONS = [
-  [/\bfault\b|故障|alarm|报警|error_code|fault_code/, "shield-alert-outline"],
+  [/\bfault\b|故障|\balarm\b|报警|error[_ ]code|fault[_ ]code/, "shield-alert-outline"],
   [/water.?heater|热水|速热|双源/, "water-boiler"],
-  [/pump|热泵/, "water-pump"],
-  [/fan|wind|风速|风档|风量/, "fan"],
-  [/temp|温度/, "thermometer"],
+  [/\bpump\b|热泵/, "water-pump"],
+  [/\bfan\b|\bwind\b|风速|风档|风量/, "fan"],
+  [/\btemp\b|temperature|温度|室温|水温/, "thermometer"],
   [/humid|湿度|moisture|浸水/, "water-percent"],
-  [/power|watt|功率|电量|energy|上电/, "flash"],
-  [/led|indicator|指示灯|night|夜灯/, "lightbulb-outline"],
-  [/lock|童锁/, "lock"],
-  [/delay|time|延时|定时|预约|resn|schedule/, "timer-outline"],
-  [/radar|presence|存在|灵敏度/, "radar"],
-  [/wireless|flex|凌动|无线|按键|button/, "gesture-tap-button"],
-  [/sound|buzzer|voice|提示音|蜂鸣|音量/, "speaker"],
+  [/\bconnect|\bonline\b|连接状态|在线/, "lan-connect"],
+  [/\bpower\b|\bwatt\b|voltage|current|energy|kwh|功率|电压|电流|电量|用电|能耗|上电/, "flash"],
+  [/\bled\b|indicator|指示灯|night|夜灯/, "lightbulb-outline"],
+  [/\block\b|童锁/, "lock"],
+  [/\bdelay\b|\btime\b|延时|定时|预约|\bresn\b|schedule/, "timer-outline"],
+  [/\bradar\b|presence|存在|灵敏度/, "radar"],
+  [/wireless|\bflex\b|凌动|无线|按键|\bbutton\b/, "gesture-tap-button"],
+  [/\bsound\b|buzzer|\bvoice\b|提示音|蜂鸣|音量/, "speaker"],
   [/battery|电池/, "battery-60"],
-  [/illum|照度|lux|brightness/, "brightness-6"],
-  [/smoke|烟/, "smoke-detector"],
-  [/door|门/, "door-open"],
-  [/window|窗/, "window-open-variant"],
+  [/illum|照度|\blux\b|brightness/, "brightness-6"],
+  [/\bsmoke\b|烟雾|烟感/, "smoke-detector"],
+  [/\bdoor\b|门磁|门锁/, "door-open"],
+  [/window|门窗|开窗/, "window-open-variant"],
   [/motion|人体/, "motion-sensor"],
 ];
 function entIcon(e) {
-  const txt = `${e.name || ""} ${e.key || ""} ${e.device_class || ""}`.toLowerCase();
+  const cleanKey = String(e.key || "").replace(/chu[_-]?fang/gi, "");
+  const txt = `${e.device_class || ""} ${e.name || ""} ${cleanKey}`.toLowerCase().replace(/[_-]+/g, " ");
   for (const [rx, ic] of _ENT_ICONS) if (rx.test(txt)) return ic;
   return "tune";
 }
@@ -1055,23 +1149,26 @@ function buildHeroStrip(dev, sensEnts, panel, esc, icon, isZh, hasHeroCtl, plat)
     items.push({ se, sa, val, rank: heroKpiRank(se, val, plat) });
   }
   items.sort((a, b) => a.rank - b.rank);
-  const pills = items.slice(0, 4).map(({ se, sa, val }) => {
+  const top4 = items.slice(0, 4);
+  const pills = top4.map(({ se, sa, val }) => {
     const seName = cleanEntName(se, isZh, dev && dev.name);
+    const isLivePower = (se.device_class || "").toLowerCase() === "power" || /(?:^|\s|\b)功率|power/i.test(seName);
+    const priCls = isLivePower ? " pri" : "";
     if (isFaultEnt(se)) {
       const fp = renderFaultPill(val, isZh, esc);
-      if (fp) return `<span class="mi-metric">${icon(entIcon(se), 14, "muted")}<span>${esc(seName)}</span>${fp}</span>`;
+      if (fp) return `<span class="mi-metric${priCls}">${icon(entIcon(se), 14, "muted")}<span>${esc(seName)}</span>${fp}</span>`;
     }
     if (se.platform === "event" || isIsoTimestamp(val)) {
-      return `<span class="mi-metric" title="${esc(fmtLocalFullTime(val))}">${icon(entIcon(se), 14, "muted")}<span>${esc(seName)}</span><b>${esc(fmtEventTime(val, isZh) || fmtState(val, isZh))}</b></span>`;
+      return `<span class="mi-metric${priCls}" title="${esc(fmtLocalFullTime(val))}">${icon(entIcon(se), 14, "muted")}<span>${esc(seName)}</span><b>${esc(fmtEventTime(val, isZh) || fmtState(val, isZh))}</b></span>`;
     }
     const rawUnit = sa.unit_of_measurement || se.unit || "";
     const scaled = fmtScaledValUnit(val, rawUnit, se, isZh);
     const unit = scaled ? scaled.unit : fmtUnit(rawUnit, isZh);
     const valTxt = scaled ? scaled.val : fmtState(val, isZh);
     const sep = unit && /^[\u4e00-\u9fffA-Za-z]/.test(unit) ? " " : "";
-    return `<span class="mi-metric">${icon(entIcon(se), 14, "muted")}<span>${esc(seName)}</span><b>${esc(valTxt)}${sep}${esc(unit)}</b></span>`;
+    return `<span class="mi-metric${priCls}">${icon(entIcon(se), 14, isLivePower ? "pri" : "muted")}<span>${esc(seName)}</span><b class="num">${esc(valTxt)}${sep}${esc(unit)}</b></span>`;
   }).join("");
-  return pills ? `<div class="mi-metric-strip">${pills}</div>` : "";
+  return pills ? `<div class="mi-metric-strip${top4.length >= 3 ? " cols2" : ""}">${pills}</div>` : "";
 }
 
 function renderRtcStageBox(camEid, name, draft, panel, s, esc, icon, { isZh }) {
@@ -1529,15 +1626,27 @@ const _AQ_SPECS = {
   tvoc: { ic: "flash", zh: "TVOC", en: "TVOC", unit: "ppb", cuts: [150, 300, 600, 1000], advZh: "建议通风换气", advEn: "Increase airflow" },
 };
 
+function _isTempF(u) {
+  const low = String(u || "").toLowerCase().trim();
+  return low.includes("°f") || low.includes("℉") || low === "f";
+}
+
+function _toCelsius(val, u) {
+  if (val == null || val === "" || isNaN(Number(val))) return null;
+  const n = Number(val);
+  return _isTempF(u) ? ((n - 32) * 5) / 9 : n;
+}
+
 function _aqEvalMetric(kind, rawNum, unitStr, customThr, isZh) {
   const lbls = isZh ? ["优", "良", "偏高", "超标"] : ["Good", "Fair", "High", "Poor"];
   if (kind === "temp") {
-    const t = rawNum;
+    const t = _toCelsius(rawNum, unitStr);
     let tier = 0, stLbl = isZh ? "舒适" : "Comfy";
-    if (t < 12 || t > 32) { tier = 3; stLbl = isZh ? (t < 12 ? "过冷" : "过热") : (t < 12 ? "Cold" : "Hot"); }
+    if (t == null) { tier = 0; stLbl = isZh ? "暂无数据" : "No Data"; }
+    else if (t < 12 || t > 32) { tier = 3; stLbl = isZh ? (t < 12 ? "过冷" : "过热") : (t < 12 ? "Cold" : "Hot"); }
     else if (t < 18) { tier = 1; stLbl = isZh ? "偏凉" : "Cool"; }
     else if (t > 26) { tier = 2; stLbl = isZh ? "偏热" : "Warm"; }
-    const pos = Math.max(0, Math.min(100, ((t - 8) / 30) * 100));
+    const pos = t == null ? 50 : Math.max(0, Math.min(100, ((t - 8) / 30) * 100));
     return { tier, lbl: stLbl, color: tier === 0 ? "#10b981" : (tier === 1 ? "#38bdf8" : _AQ_T_COLORS[tier]), pos, env: true, isPollutant: false };
   }
   if (kind === "hum") {
@@ -1699,6 +1808,470 @@ export function renderAirQualityStage(dev, sensEnts, ctlEnts, featEnts, panel, s
   return { html, usedEnts };
 }
 
+const _HT_CACHE = new Map();
+const _HT_INFLIGHT = new Map();
+const _HT_TTL_MS = 60_000;
+
+function _extractHtEntities(sensEnts) {
+  let tempEnt = null, humEnt = null, batEnt = null;
+  for (const e of sensEnts || []) {
+    if (e.disabled) continue;
+    const k = _aqKind(e);
+    if (!tempEnt && (e.device_class === "temperature" || k === "temp")) tempEnt = e;
+    else if (!humEnt && (e.device_class === "humidity" || k === "hum")) humEnt = e;
+    else if (!batEnt && e.device_class === "battery") batEnt = e;
+  }
+  return { tempEnt, humEnt, batEnt };
+}
+
+export function isTempHumidityDevice(dev, sensEnts, isAqDev, hasControls) {
+  if (isAqDev) return false;
+  const { tempEnt, humEnt } = _extractHtEntities(sensEnts);
+  if (!tempEnt && !humEnt) return false;
+  if (!hasControls) return true;
+  return /sensor_ht|weather|cleargrass|qingping|miaomiaoce|cgllc|vchon/i.test(String(dev?.model || ""));
+}
+
+function _fmtHtRelTime(tsMs, isZh) {
+  if (!tsMs || !Number.isFinite(tsMs)) return "";
+  const sec = Math.max(0, Math.round((Date.now() - tsMs) / 1000));
+  if (sec < 60) return isZh ? "刚刚更新" : "Just now";
+  const mins = Math.round(sec / 60);
+  if (mins < 60) return isZh ? `${mins} 分钟前` : `${mins}m ago`;
+  const hrs = Math.round(mins / 60);
+  if (hrs < 48) return isZh ? `${hrs} 小时前` : `${hrs}h ago`;
+  const days = Math.round(hrs / 24);
+  return isZh ? `${days} 天前` : `${days}d ago`;
+}
+
+function _fmtHtTick(ms, range) {
+  const dt = new Date(ms);
+  const pad = (n) => String(n).padStart(2, "0");
+  if (range === "24h") return `${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
+  return `${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}${range === "7d" ? ` ${pad(dt.getHours())}:00` : ""}`;
+}
+
+function _downsampleHtSeries(pts, maxPts = 72) {
+  if (pts.length <= maxPts) return pts;
+  const out = [];
+  const step = pts.length / maxPts;
+  for (let i = 0; i < maxPts; i++) {
+    const start = Math.floor(i * step);
+    const end = Math.min(pts.length, Math.floor((i + 1) * step));
+    const slice = pts.slice(start, Math.max(start + 1, end));
+    const vals = slice.map((p) => p.val);
+    const mins = slice.map((p) => (p.min != null ? p.min : p.val));
+    const maxs = slice.map((p) => (p.max != null ? p.max : p.val));
+    const mid = slice[Math.floor(slice.length / 2)];
+    out.push({
+      ts: mid.ts,
+      val: vals.reduce((a, b) => a + b, 0) / vals.length,
+      min: Math.min(...mins),
+      max: Math.max(...maxs),
+    });
+  }
+  return out;
+}
+
+function _normHistoryRows(rawRows) {
+  const out = [];
+  for (const r of rawRows || []) {
+    if (!r || typeof r !== "object") continue;
+    const rawS = r.s !== undefined ? r.s : r.state;
+    if (!hasValState(rawS)) continue;
+    const num = Number(rawS);
+    if (!Number.isFinite(num)) continue;
+    let ts = null;
+    if (typeof r.lu === "number") ts = r.lu * 1000;
+    else if (typeof r.lc === "number") ts = r.lc * 1000;
+    else if (r.last_updated || r.last_changed) {
+      const parsed = Date.parse(r.last_updated || r.last_changed);
+      if (Number.isFinite(parsed)) ts = parsed;
+    }
+    if (ts != null) out.push({ ts, val: num });
+  }
+  out.sort((a, b) => a.ts - b.ts);
+  return _downsampleHtSeries(out, 72);
+}
+
+function _normStatsRows(rawRows) {
+  const out = [];
+  for (const r of rawRows || []) {
+    if (!r || typeof r !== "object") continue;
+    const ts = typeof r.start === "number" ? r.start : Date.parse(r.start || "");
+    if (!Number.isFinite(ts)) continue;
+    const val = r.mean != null ? Number(r.mean) : (r.state != null ? Number(r.state) : NaN);
+    if (!Number.isFinite(val)) continue;
+    const mn = r.min != null && Number.isFinite(Number(r.min)) ? Number(r.min) : val;
+    const mx = r.max != null && Number.isFinite(Number(r.max)) ? Number(r.max) : val;
+    out.push({ ts, val, min: mn, max: mx });
+  }
+  out.sort((a, b) => a.ts - b.ts);
+  return _downsampleHtSeries(out, 84);
+}
+
+function _ensureHtHistory(panel, did, tempEid, humEid, range) {
+  const eids = [tempEid, humEid].filter(Boolean);
+  if (!panel || typeof panel._ws !== "function" || !eids.length) return { status: "empty", series: {} };
+  const key = `${did}:${range}:${eids.join(",")}`;
+  const cached = _HT_CACHE.get(key);
+  if (cached && (Date.now() - cached.at) < _HT_TTL_MS) return { status: "ready", series: cached.series };
+  if (_HT_INFLIGHT.has(key)) return { status: cached ? "ready" : "loading", series: cached ? cached.series : {} };
+
+  const now = new Date();
+  const msBack = range === "30d" ? 30 * 86400e3 : (range === "7d" ? 7 * 86400e3 : 24 * 3600e3);
+  const startIso = new Date(now.getTime() - msBack).toISOString();
+  const endIso = now.toISOString();
+
+  const p = (async () => {
+    const series = {};
+    if (range === "24h") {
+      const res = await panel._ws("history/history_during_period", {
+        start_time: startIso,
+        end_time: endIso,
+        entity_ids: eids,
+        include_start_time_state: true,
+        significant_changes_only: false,
+        minimal_response: true,
+        no_attributes: true,
+      }).catch(() => ({}));
+      for (const eid of eids) series[eid] = _normHistoryRows(res?.[eid]);
+    } else {
+      const statRes = await panel._ws("recorder/statistics_during_period", {
+        start_time: startIso,
+        end_time: endIso,
+        statistic_ids: eids,
+        period: range === "7d" ? "hour" : "day",
+        types: ["mean", "min", "max", "state"],
+      }).catch(() => ({}));
+      const missing = [];
+      for (const eid of eids) {
+        const pts = _normStatsRows(statRes?.[eid]);
+        series[eid] = pts;
+        if (!pts.length) missing.push(eid);
+      }
+      if (missing.length) {
+        const fbRes = await panel._ws("history/history_during_period", {
+          start_time: startIso,
+          end_time: endIso,
+          entity_ids: missing,
+          include_start_time_state: true,
+          significant_changes_only: false,
+          minimal_response: true,
+          no_attributes: true,
+        }).catch(() => ({}));
+        for (const eid of missing) series[eid] = _normHistoryRows(fbRes?.[eid]);
+      }
+    }
+    _HT_CACHE.set(key, { at: Date.now(), series });
+  })().catch(() => {
+    _HT_CACHE.set(key, { at: Date.now() - (_HT_TTL_MS - 10_000), series: {} });
+  }).finally(() => {
+    _HT_INFLIGHT.delete(key);
+    if (panel?._s?.devDid === did && typeof panel._render === "function") panel._render(1);
+  });
+  _HT_INFLIGHT.set(key, p);
+  return { status: cached ? "ready" : "loading", series: cached ? cached.series : {} };
+}
+
+function _computeTrendDelta(pts, range, stepEps) {
+  if (!pts || pts.length < 2) return null;
+  const last = pts[pts.length - 1];
+  let ref = pts[0];
+  if (range === "24h") {
+    const targetTs = last.ts - 3600_000;
+    let bestDiff = Infinity;
+    for (let i = pts.length - 2; i >= 0; i--) {
+      const diff = Math.abs(pts[i].ts - targetTs);
+      if (diff <= bestDiff) { bestDiff = diff; ref = pts[i]; }
+    }
+  }
+  const delta = last.val - ref.val;
+  const dir = Math.abs(delta) < stepEps ? "flat" : (delta > 0 ? "up" : "down");
+  return { delta, dir };
+}
+
+function _htTrendBadge(trend, unit, isZh, esc) {
+  if (!trend) return "";
+  const txt = trend.dir === "flat"
+    ? (isZh ? "持平" : "Steady")
+    : `${trend.delta > 0 ? "+" : ""}${trend.delta.toFixed(1)}${unit}`;
+  const arrowSvg = trend.dir === "up"
+    ? '<svg width="11" height="11" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 2.5 10 7H7.3v2.8H4.7V7H2z" fill="currentColor"/></svg>'
+    : trend.dir === "down"
+      ? '<svg width="11" height="11" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 9.5 2 5h2.7V2.2h2.6V5H10z" fill="currentColor"/></svg>'
+      : '<svg width="11" height="11" viewBox="0 0 12 12" aria-hidden="true"><path d="M2 6h8M7.5 3.5 10 6l-2.5 2.5" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  return `<span class="ht-trend ${trend.dir} num">${arrowSvg}<span>${esc(txt)}</span></span>`;
+}
+
+function _smoothSvgPath(coords) {
+  if (!coords.length) return "";
+  if (coords.length === 1) return `M ${coords[0].x.toFixed(1)} ${coords[0].y.toFixed(1)}`;
+  let d = `M ${coords[0].x.toFixed(1)} ${coords[0].y.toFixed(1)}`;
+  for (let i = 0; i < coords.length - 1; i++) {
+    const p0 = coords[Math.max(0, i - 1)];
+    const p1 = coords[i];
+    const p2 = coords[i + 1];
+    const p3 = coords[Math.min(coords.length - 1, i + 2)];
+    let cp1x = p1.x + (p2.x - p0.x) / 6;
+    let cp1y = p1.y + (p2.y - p0.y) / 6;
+    let cp2x = p2.x - (p3.x - p1.x) / 6;
+    let cp2y = p2.y - (p3.y - p1.y) / 6;
+    const minY = Math.min(p1.y, p2.y), maxY = Math.max(p1.y, p2.y);
+    cp1y = Math.max(minY, Math.min(maxY, cp1y));
+    cp2y = Math.max(minY, Math.min(maxY, cp2y));
+    cp1x = Math.max(p1.x, Math.min(p2.x, cp1x));
+    cp2x = Math.max(p1.x, Math.min(p2.x, cp2x));
+    d += ` C ${cp1x.toFixed(1)} ${cp1y.toFixed(1)}, ${cp2x.toFixed(1)} ${cp2y.toFixed(1)}, ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`;
+  }
+  return d;
+}
+
+function _evalComfortComposite(tVal, hVal, isZh, tempUnit = "°C") {
+  const tC = tVal != null ? _toCelsius(tVal, tempUnit) : null;
+  if (tC == null && hVal == null) {
+    return { color: "var(--muted)", label: isZh ? "暂无数据" : "No Data", adv: isZh ? "等待传感器上报" : "Waiting for sensor readings" };
+  }
+  const cold = tC != null && tC < 18, hot = tC != null && tC > 26;
+  const dry = hVal != null && hVal < 40, wet = hVal != null && hVal > 60;
+  if (!cold && !hot && !dry && !wet) {
+    return { color: "#10b981", label: isZh ? "舒适" : "Comfortable", adv: isZh ? "温湿度处于适宜范围" : "Ideal temperature & humidity" };
+  }
+  if (cold && dry) return { color: "#38bdf8", label: isZh ? "干冷" : "Cold & Dry", adv: isZh ? "偏冷且干燥，注意保暖保湿" : "Cold & dry air" };
+  if (cold && wet) return { color: "#0284c7", label: isZh ? "湿冷" : "Cold & Damp", adv: isZh ? "体感湿冷，注意除湿保暖" : "Chilly and damp" };
+  if (hot && wet) return { color: "#ef4444", label: isZh ? "闷热" : "Hot & Humid", adv: isZh ? "温湿度偏高，建议制冷除湿" : "Warm & humid air" };
+  if (hot && dry) return { color: "#f97316", label: isZh ? "干热" : "Hot & Dry", adv: isZh ? "气温偏高且干燥，建议通风降温" : "Warm & dry air" };
+  if (dry) return { color: "#f59e0b", label: isZh ? "偏干" : "Dry", adv: isZh ? "空气偏干燥，建议开启加湿" : "Low humidity, consider humidifying" };
+  if (wet) return { color: "#0ea5e9", label: isZh ? "偏湿" : "Humid", adv: isZh ? "空气偏潮湿，注意通风防潮" : "High humidity, ventilate room" };
+  if (cold) return { color: "#38bdf8", label: isZh ? "偏凉" : "Cool", adv: isZh ? "室内偏凉，注意适度保暖" : "Slightly cool indoors" };
+  return { color: "#f97316", label: isZh ? "偏热" : "Warm", adv: isZh ? "气温偏高，建议适度降温" : "Warm indoors" };
+}
+
+function _buildHtSeriesStats(pts) {
+  if (!pts || !pts.length) return null;
+  let hi = pts[0], lo = pts[0], sum = 0;
+  for (const p of pts) {
+    sum += p.val;
+    const pMax = p.max != null ? p.max : p.val;
+    const pMin = p.min != null ? p.min : p.val;
+    if (pMax >= (hi.max != null ? hi.max : hi.val)) hi = { ts: p.ts, val: pMax };
+    if (pMin <= (lo.min != null ? lo.min : lo.val)) lo = { ts: p.ts, val: pMin };
+  }
+  return { max: hi.val, maxTs: hi.ts, min: lo.val, minTs: lo.ts, avg: sum / pts.length };
+}
+
+function _renderHtChartCard(dev, tempEnt, humEnt, panel, draft, s, esc, icon, isZh) {
+  if (!tempEnt && !humEnt) return "";
+  const range = ["24h", "7d", "30d"].includes(draft.ht_range) ? draft.ht_range : "24h";
+  const hasBoth = !!(tempEnt && humEnt);
+  let metric = ["temp", "hum", "both"].includes(draft.ht_metric) ? draft.ht_metric : (tempEnt ? "temp" : "hum");
+  if (!hasBoth) metric = tempEnt ? "temp" : "hum";
+
+  const tempUnit = tempEnt ? fmtUnit((entState(panel, tempEnt).attributes || {}).unit_of_measurement || tempEnt.unit || "°C", isZh) : "°C";
+  const humUnit = humEnt ? fmtUnit((entState(panel, humEnt).attributes || {}).unit_of_measurement || humEnt.unit || "%", isZh) : "%";
+  const hist = _ensureHtHistory(panel, dev.did, tempEnt?.entity_id || "", humEnt?.entity_id || "", range);
+  const tPts = tempEnt?.entity_id ? (hist.series[tempEnt.entity_id] || []) : [];
+  const hPts = humEnt?.entity_id ? (hist.series[humEnt.entity_id] || []) : [];
+
+  const activePts = metric === "hum" ? hPts : tPts;
+  const activeUnit = metric === "hum" ? humUnit : tempUnit;
+  const st = _buildHtSeriesStats(activePts);
+
+  const metricTabs = hasBoth
+    ? `<div class="ht-seg" role="group" aria-label="${esc(isZh ? "图表指标" : "Chart metric")}">
+        ${[["temp", isZh ? "温度" : "Temp"], ["hum", isZh ? "湿度" : "Humidity"], ["both", isZh ? "双轴" : "Both"]].map(([id, lbl]) => `<button type="button" aria-pressed="${metric === id}" data-a="lazy" data-mod="device" data-fn="ht_metric" data-val="${id}">${esc(lbl)}</button>`).join("")}
+      </div>`
+    : `<span style="font-size:13px;font-weight:600">${esc(tempEnt ? (isZh ? "温度趋势日志" : "Temperature Log") : (isZh ? "湿度趋势日志" : "Humidity Log"))}</span>`;
+
+  const rangeTabs = `<div class="ht-seg" role="group" aria-label="${esc(isZh ? "时间范围" : "Time range")}">
+    ${[["24h", isZh ? "24小时" : "24h"], ["7d", isZh ? "7天" : "7d"], ["30d", isZh ? "30天" : "30d"]].map(([id, lbl]) => `<button type="button" aria-pressed="${range === id}" data-a="lazy" data-mod="device" data-fn="ht_range" data-val="${id}">${esc(lbl)}</button>`).join("")}
+  </div>`;
+
+  const statsHtml = st ? `<div class="ht-stats">
+    <div class="ht-stat"><small>${esc(isZh ? "最高" : "High")}</small><b class="num">${st.max.toFixed(1)}${esc(activeUnit)}</b><small class="num">${esc(_fmtHtTick(st.maxTs, range))}</small></div>
+    <div class="ht-stat"><small>${esc(isZh ? "平均" : "Avg")}</small><b class="num">${st.avg.toFixed(1)}${esc(activeUnit)}</b><small>${esc(metric === "hum" ? (isZh ? "相对湿度" : "Humidity") : (isZh ? "均值" : "Mean"))}</small></div>
+    <div class="ht-stat"><small>${esc(isZh ? "最低" : "Low")}</small><b class="num">${st.min.toFixed(1)}${esc(activeUnit)}</b><small class="num">${esc(_fmtHtTick(st.minTs, range))}</small></div>
+  </div>` : "";
+
+  let chartBody;
+  if (hist.status === "loading" && !tPts.length && !hPts.length) {
+    chartBody = `<div class="ht-shimmer" aria-label="${esc(isZh ? "加载历史记录…" : "Loading history…")}"></div>`;
+  } else if ((metric === "both" && !tPts.length && !hPts.length) || (metric !== "both" && !activePts.length)) {
+    chartBody = `<div class="ht-empty">${esc(isZh ? "暂无历史记录" : "No history recorded yet")}</div>`;
+  } else {
+    const W = 480, H = 168, padL = 38, padR = 14, padT = 14, padB = 24;
+    const plotW = W - padL - padR, plotH = H - padT - padB;
+    const isF = _isTempF(tempUnit);
+    const tComfLo = isF ? 64.4 : 18, tComfHi = isF ? 78.8 : 26;
+    const timePts = metric === "both" ? [...tPts, ...hPts] : (metric === "hum" ? hPts : tPts);
+    let minTs = Infinity, maxTs = -Infinity;
+    for (const p of timePts) {
+      if (p.ts < minTs) minTs = p.ts;
+      if (p.ts > maxTs) maxTs = p.ts;
+    }
+    if (!Number.isFinite(minTs)) { minTs = 0; maxTs = 1; }
+    maxTs = Math.max(minTs + 1, maxTs);
+    const singleTs = timePts.every((p) => p.ts === minTs);
+    const xOf = (ts) => singleTs ? padL + plotW / 2 : padL + ((ts - minTs) / (maxTs - minTs)) * plotW;
+
+    const boundsFor = (pts, comfortMin, comfortMax) => {
+      if (!pts.length) return { lo: comfortMin, hi: comfortMax };
+      let lo = Infinity, hi = -Infinity;
+      for (const p of pts) {
+        lo = Math.min(lo, p.min != null ? p.min : p.val);
+        hi = Math.max(hi, p.max != null ? p.max : p.val);
+      }
+      if (hi - lo < 2) { const mid = (lo + hi) / 2; lo = mid - 2; hi = mid + 2; }
+      const pad = (hi - lo) * 0.14;
+      return { lo: lo - pad, hi: hi + pad };
+    };
+    const b1 = boundsFor(metric === "hum" ? hPts : tPts, metric === "hum" ? 40 : tComfLo, metric === "hum" ? 60 : tComfHi);
+    const b2 = boundsFor(hPts, 40, 60);
+    const yOf = (v, b) => padT + plotH - ((v - b.lo) / Math.max(0.01, b.hi - b.lo)) * plotH;
+
+    const isHumMain = metric === "hum";
+    const mainColor = isHumMain ? "#0ea5e9" : "#f97316";
+    const secColor = "#0ea5e9";
+    const gradId = `ht-grad-${metric}-${range}`;
+
+    const cBand = (() => {
+      const cLo = isHumMain ? 40 : tComfLo, cHi = isHumMain ? 60 : tComfHi;
+      const top = Math.max(padT, Math.min(padT + plotH, yOf(cHi, b1)));
+      const bot = Math.max(padT, Math.min(padT + plotH, yOf(cLo, b1)));
+      return bot > top + 2 ? `<rect x="${padL}" y="${top.toFixed(1)}" width="${plotW}" height="${(bot - top).toFixed(1)}" fill="rgba(16,185,129,0.08)" rx="2"/>` : "";
+    })();
+
+    const gridLines = [0, 0.5, 1].map((f) => {
+      const y = padT + f * plotH;
+      const v = b1.hi - f * (b1.hi - b1.lo);
+      return `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="currentColor" stroke-opacity="0.1" stroke-dasharray="3 3"/><text x="${padL - 5}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" font-size="10" fill="currentColor" fill-opacity="0.55">${v.toFixed(isHumMain ? 0 : 1)}</text>`;
+    }).join("");
+
+    const c1 = (metric === "hum" ? hPts : tPts).map((p) => ({ x: xOf(p.ts), y: yOf(p.val, b1), p }));
+    const path1 = _smoothSvgPath(c1);
+    const area1 = c1.length >= 2 ? `${path1} L ${c1[c1.length - 1].x.toFixed(1)} ${(padT + plotH).toFixed(1)} L ${c1[0].x.toFixed(1)} ${(padT + plotH).toFixed(1)} Z` : "";
+
+    let ribbon = "";
+    if (range !== "24h" && c1.length >= 2 && (metric === "hum" ? hPts : tPts).some((p) => p.min != null && p.max != null)) {
+      const topLine = c1.map((c) => `${c.x.toFixed(1)},${yOf(c.p.max ?? c.p.val, b1).toFixed(1)}`).join(" ");
+      const botLine = [...c1].reverse().map((c) => `${c.x.toFixed(1)},${yOf(c.p.min ?? c.p.val, b1).toFixed(1)}`).join(" ");
+      ribbon = `<polygon points="${topLine} ${botLine}" fill="${mainColor}" fill-opacity="0.12"/>`;
+    }
+
+    let secSvg = "";
+    const c2 = metric === "both" ? hPts.map((p) => ({ x: xOf(p.ts), y: yOf(p.val, b2), p })) : [];
+    if (c2.length >= 2) {
+      secSvg = `<path d="${_smoothSvgPath(c2)}" fill="none" stroke="${secColor}" stroke-width="2" stroke-linecap="round" stroke-dasharray="5 3"/>`;
+    } else if (c2.length === 1) {
+      secSvg = `<circle cx="${c2[0].x.toFixed(1)}" cy="${c2[0].y.toFixed(1)}" r="3.5" fill="${secColor}"/>`;
+    }
+
+    const xTicks = [0, 0.5, 1].map((f) => {
+      const ts = minTs + f * (maxTs - minTs);
+      const anchor = f === 0 ? "start" : (f === 1 ? "end" : "middle");
+      const tx = f === 0 ? padL : (f === 1 ? W - padR : padL + f * plotW);
+      return `<text x="${tx.toFixed(1)}" y="${H - 5}" text-anchor="${anchor}" font-size="10" fill="currentColor" fill-opacity="0.55">${esc(_fmtHtTick(ts, range))}</text>`;
+    }).join("");
+
+    const scrubPts = c1.map((c) => {
+      let near2 = null;
+      if (c2.length) {
+        let bestD = Infinity;
+        for (const cand of c2) {
+          const d = Math.abs(cand.p.ts - c.p.ts);
+          if (d < bestD) { bestD = d; near2 = cand; }
+        }
+      }
+      const tStr = _fmtHtTick(c.p.ts, range);
+      const lbl = metric === "both" && near2
+        ? `${tStr} · ${c.p.val.toFixed(1)}${tempUnit} / ${near2.p.val.toFixed(0)}${humUnit}`
+        : `${tStr} · ${c.p.val.toFixed(isHumMain ? 0 : 1)}${activeUnit}${c.p.min != null && c.p.max != null && range !== "24h" ? ` (${c.p.min.toFixed(0)}–${c.p.max.toFixed(0)})` : ""}`;
+      return { x: Number(c.x.toFixed(1)), y1: Number(c.y.toFixed(1)), y2: near2 ? Number(near2.y.toFixed(1)) : null, label: lbl };
+    });
+
+    const ttlId = `uh-ht-ttl-${String(dev.did || "").replace(/[^a-zA-Z0-9_-]/g, "_")}`;
+    chartBody = `<div class="ht-svg-wrap" data-pts="${esc(JSON.stringify(scrubPts))}">
+      <div class="ht-tooltip" hidden></div>
+      <svg class="ht-svg" role="img" viewBox="0 0 ${W} ${H}" aria-labelledby="${ttlId}">
+        <title id="${ttlId}">${esc(`${dev.name || dev.did} ${isZh ? "历史趋势" : "History"}`)}</title>
+        <defs><linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${mainColor}" stop-opacity="0.24"/><stop offset="100%" stop-color="${mainColor}" stop-opacity="0.01"/></linearGradient></defs>
+        ${metric !== "both" ? cBand : ""}
+        ${gridLines}${ribbon}
+        ${area1 ? `<path d="${area1}" fill="url(#${gradId})"/>` : ""}
+        ${c1.length >= 2 ? `<path d="${path1}" fill="none" stroke="${mainColor}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>` : ""}
+        ${c1.length === 1 ? `<circle cx="${c1[0].x.toFixed(1)}" cy="${c1[0].y.toFixed(1)}" r="4" fill="${mainColor}"/>` : ""}
+        ${secSvg}
+        <line data-ht-cross x1="0" y1="${padT}" x2="0" y2="${padT + plotH}" stroke="currentColor" stroke-opacity="0.28" stroke-dasharray="2 2" hidden/>
+        <circle data-ht-dot1 cx="0" cy="0" r="4" fill="${mainColor}" stroke="#fff" stroke-width="1.5" hidden/>
+        <circle data-ht-dot2 cx="0" cy="0" r="3.5" fill="${secColor}" stroke="#fff" stroke-width="1.5" hidden/>
+        ${xTicks}
+      </svg>
+    </div>`;
+  }
+
+  const primaryMoreEid = (metric === "hum" && humEnt?.entity_id) || tempEnt?.entity_id || humEnt?.entity_id || "";
+  return `<section class="ht-chart-card">
+    <div class="ht-chart-hd">${metricTabs}<div style="display:flex;align-items:center;gap:6px">${rangeTabs}${primaryMoreEid ? `<button type="button" class="icb" data-a="lazy" data-mod="device" data-fn="more_info" data-eid="${esc(primaryMoreEid)}" title="${esc(s.ha_more)}" aria-label="${esc(s.ha_more)}">${icon("information-outline", 14)}</button>` : ""}</div></div>
+    ${statsHtml}
+    ${chartBody}
+  </section>`;
+}
+
+function renderTempHumiditySection(dev, sensEnts, panel, draft, s, esc, icon, isZh) {
+  const { tempEnt, humEnt, batEnt } = _extractHtEntities(sensEnts);
+  const usedEnts = new Set([tempEnt, humEnt, batEnt].filter(Boolean));
+  const readNum = (e) => {
+    if (!e) return { valid: false, num: null, unit: "", ts: null };
+    const ss = entState(panel, e), sa = ss.attributes || {};
+    const raw = hasValState(ss.state) ? ss.state : (e.cur_val != null ? String(e.cur_val) : "");
+    const num = hasValState(raw) && !isNaN(Number(raw)) ? Number(raw) : null;
+    const unit = fmtUnit(sa.unit_of_measurement || e.unit || (e === tempEnt ? "°C" : "%"), isZh);
+    const tsRaw = ss.last_updated || ss.last_changed || "";
+    const ts = tsRaw ? Date.parse(tsRaw) : null;
+    return { valid: num != null, num, unit, ts: Number.isFinite(ts) ? ts : null };
+  };
+  const tInfo = readNum(tempEnt), hInfo = readNum(humEnt), bInfo = readNum(batEnt);
+  const range = ["24h", "7d", "30d"].includes(draft.ht_range) ? draft.ht_range : "24h";
+  const metric = ["temp", "hum", "both"].includes(draft.ht_metric) ? draft.ht_metric : (tempEnt ? "temp" : "hum");
+  const hist = _ensureHtHistory(panel, dev.did, tempEnt?.entity_id || "", humEnt?.entity_id || "", range);
+  const tDelta = tempEnt?.entity_id ? _computeTrendDelta(hist.series[tempEnt.entity_id], range, 0.2) : null;
+  const hDelta = humEnt?.entity_id ? _computeTrendDelta(hist.series[humEnt.entity_id], range, 1.0) : null;
+
+  const comfort = _evalComfortComposite(tInfo.num, hInfo.num, isZh, tInfo.unit);
+  const latestTs = Math.max(tInfo.ts || 0, hInfo.ts || 0);
+  const relTs = latestTs > 0 ? _fmtHtRelTime(latestTs, isZh) : "";
+  const batHtml = bInfo.valid ? `<span class="pill ${bInfo.num <= 15 ? "err" : (bInfo.num <= 30 ? "warn" : "")} num">${icon("battery-60", 13)}${Math.round(bInfo.num)}%</span>` : "";
+
+  const colHtml = (e, info, kind, delta) => {
+    if (!e) return "";
+    const isT = kind === "temp";
+    const ev = info.valid ? _aqEvalMetric(kind, info.num, info.unit, null, isZh) : null;
+    const valStr = info.valid ? fmtStep(info.num, isT ? 0.1 : 1) : "–";
+    const colC = isT ? "#f97316" : "#0ea5e9";
+    const sel = !tempEnt || !humEnt ? false : metric === kind;
+    return `<button type="button" class="ht-hero-col" style="--ht-col-c:${colC}" aria-pressed="${sel}" data-a="lazy" data-mod="device" data-fn="ht_metric" data-val="${kind}">
+      <div class="ht-kpi-hd">${icon(isT ? "thermometer" : "water-percent", 15)}<span>${esc(isT ? (isZh ? "温度" : "Temperature") : (isZh ? "湿度" : "Humidity"))}</span><span class="sp"></span>${ev ? `<span class="pill ${ev.tier === 0 ? "ok" : (ev.tier >= 2 ? "warn" : "pri")}">${esc(ev.lbl)}</span>` : ""}</div>
+      <div class="ht-kpi-val num"><span>${esc(valStr)}</span><small>${esc(info.unit)}</small></div>
+      <div class="ht-kpi-foot">${_htTrendBadge(delta, info.unit, isZh, esc)}${!delta ? `<span class="muted" style="font-size:11.5px">${esc(cleanEntName(e, isZh, dev.name))}</span>` : ""}</div>
+    </button>`;
+  };
+
+  const single = !(tempEnt && humEnt);
+  const heroHtml = `<section class="ht-stage" style="--ht-c:${comfort.color}">
+    <div class="ht-top">
+      <div class="ht-comfort">${icon(tempEnt ? "thermometer" : "water-percent", 14)}<span>${esc(comfort.label)}</span><span style="font-weight:400;opacity:.85">· ${esc(comfort.adv)}</span></div>
+      <div class="ht-meta-r">${batHtml}${relTs ? `<span>${esc(relTs)}</span>` : ""}</div>
+    </div>
+    <div class="ht-hero-pair ${single ? "single" : ""}">
+      ${colHtml(tempEnt, tInfo, "temp", tDelta)}
+      ${colHtml(humEnt, hInfo, "hum", hDelta)}
+    </div>
+  </section>`;
+
+  const chartHtml = _renderHtChartCard(dev, tempEnt, humEnt, panel, draft, s, esc, icon, isZh);
+  return { html: `${heroHtml}${chartHtml}`, usedEnts };
+}
+
 function renderDispBlock(dev, s, esc, icon, isZh, panel) {
   const ents = (dev.entities || []).filter((e) => e.display);
   if (!ents.length) return "";
@@ -1736,7 +2309,7 @@ function renderDispBlock(dev, s, esc, icon, isZh, panel) {
       }
       const ctl = e.platform === "binary_sensor"
         ? `<select ${attrs(e, "binary")}>${["bool", "text", "both"].map((m) => opt(m, s["disp_" + m], v.binary === m, false, esc)).join("")}</select>`
-        : `<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><label style="font-size:12.5px">${esc(s.disp_dead_zone)} <input type="number" min="0" max="5" value="${esc(v.dead_zone)}" ${attrs(e, "dead_zone")} style="width:60px">%</label><label style="display:inline-flex;align-items:center;gap:5px;font-size:12.5px"><input type="checkbox" ${v.reverse ? "checked" : ""} ${attrs(e, "reverse")}>${esc(s.disp_reverse)}</label></div>`;
+        : `<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><label style="font-size:12.5px">${esc(s.disp_dead_zone)} <input type="number" min="0" max="5" value="${esc(v.dead_zone)}" ${attrs(e, "dead_zone")} style="width:60px">%</label><label style="display:inline-flex;align-items:center;gap:6px;font-size:12.5px"><input type="checkbox" role="switch" class="sw" ${v.reverse ? "checked" : ""} ${attrs(e, "reverse")}><span>${esc(s.disp_reverse)}</span></label></div>`;
       return `<div class="ios-row"><div class="ios-row-top"><div class="ios-info"><b>${esc(cleanEntName(e, isZh, dev && dev.name))}</b></div>${ctl}</div></div>`;
     }).join("")}</div>`;
 }
@@ -1745,6 +2318,20 @@ const _NOISE_ENT_RE = /字节\s*\[?\d|byte\s*\[?\d|bitmask|位掩码|1-4类型|5
 const _DEV_BTN_RE = /\b(?:reset|reboot|restart|calibrate|calibration|factory|restore)\b|重置|复位|重启|校准|恢复出厂|滤芯复位/i;
 const _DEV_SET_RE = /power[_-]?on[_-]?state|default[_-]?power|power[_-]?memory|power memory|default[_-]?state|indicator[_-]?light|\bled(?:[_-]switch)?\b|child[_-]?lock|physical[-_]?controls?[-_]?locked|flex[-_]?switch|flex[-_ ]mode|wireless[-_]?switch|intel+igent[-_]?switch|inching|\bjog\b|interlock|switch[-_]?mode|button[-_]?mode|motor[-_]?reverse|\bbeep\b|buzzer|button[-_]?tone|prompt[-_]?sound|screen[-_]?(?:on|switch)|auto[-_]?screen|device[-_]?time|remote[-_]?(?:switch|add)|上电默认|通电默认|默认状态|断电记忆|指示灯|状态灯|童锁|按键锁|凌动|灵动|转无线|无线开关|点动|互锁|电机反转|提示音|蜂鸣|按键音|息屏|计量校准|\bflash\b|硬件保护|过载保护|二次确认|遥控开关|添加遥控/i;
 const _FEAT_SET_RE = /delay[-_]?time|delaytime|off[-_]?delay|delay off|start[-_]?in[-_]?relative|no[-_]?disturb|\bdnd\b|sensitivity|detection[-_]?distance|no[-_]?one[-_]?determine|quick[-_]?mode|fast[-_]?mode|fade[-_]?|gradient|night[-_]?light|sleep[-_]?config|wake[-_]?config|auto[-_]?keep[-_]?warm|keep[-_]?warm|pot[-_]?lift|flipcover|boiling[-_]?point|winter[-_]?mode|cup[-_]?volume|feed[-_]?plan|feeding|pump[-_]?flux|silence[-_]?on[-_]?demand|extra[-_]?dry|hygiene[-_]?plus|intensiv[-_]?zone|standby|延时关|预约延时|勿扰|灵敏度|感应距离|无人判定|极速模式|缓亮|缓灭|渐变|夜灯|助眠|唤醒|自动保温|提壶记忆|翻盖|沸点|冬季模式|杯量|喂食|流光|超干|卫生\s*\+|强化区|按需静音|待机节能/i;
+
+function _roomHomeCandidates(panel, roomName) {
+  const list = (panel && (panel._devs || (panel._s && panel._s.devices))) || [];
+  const want = String(roomName || "").trim().toLowerCase();
+  const matched = new Set();
+  const allHomesSet = new Set(typeof panel?._homes === "function" ? panel._homes() : []);
+  for (const x of list) {
+    const h = String((x && x.home) || "").trim();
+    if (!h) continue;
+    allHomesSet.add(h);
+    if (want && String((x && x.room) || "").trim().toLowerCase() === want) matched.add(h);
+  }
+  return { matched: [...matched], allHomes: [...allHomesSet].sort() };
+}
 
 export function classifyDeviceEntities(dev, ents, panel) {
   const isRouterDev = /\.router\.|minet/i.test((dev && dev.model) || "");
@@ -1935,8 +2522,10 @@ export function renderDeviceDialog({ dev, panel, esc = _esc, icon, sparkline, lo
     if (!activeBody) activeBody = `<div class="empty" style="padding:32px 16px">${icon("tune", 36)}<p>${esc(s.no_controls)}</p></div>`;
   } else if (activeTab === "settings") {
     const { main: featMain, sched: featSched, dis: featDisabled } = splitEnts(featEnts);
-    const featBody = `<div class="ios-row hint"><small class="muted">${esc(s.cfg_hint)}</small></div>${featMain.length ? featMain.map(ctlRow).join("") : (!featSched.length && !featDisabled.length && !dispCount ? `<div class="ios-row"><span class="muted" style="font-size:13px">${esc(s.cfg_empty)}</span></div>` : "")}`;
-    activeBody = `${iosGroup(icon("tune", 15), esc(s.cfg_title), featBody)}${schedFold(featSched, "cfg_sched_open")}${disabledFold(featDisabled, "tune", ctlRow, "cfg_dis_open", s.hidden_feat_disabled)}${renderDispBlock(dev, s, esc, icon, isZh, panel)}`;
+    const featBody = featMain.length
+      ? `<div class="ios-row hint"><small class="muted">${esc(s.cfg_hint)}</small></div>${featMain.map(ctlRow).join("")}`
+      : (!featSched.length && !featDisabled.length && !dispCount ? `<div class="ios-row"><span class="muted" style="font-size:13px">${esc(s.cfg_empty)}</span></div>` : "");
+    activeBody = `${featBody ? iosGroup(icon("tune", 15), esc(s.cfg_title), featBody) : ""}${schedFold(featSched, "cfg_sched_open")}${disabledFold(featDisabled, "tune", ctlRow, "cfg_dis_open", s.hidden_feat_disabled)}${renderDispBlock(dev, s, esc, icon, isZh, panel)}`;
   } else if (activeTab === "sensors") {
     const sensActive = sensEnts.filter((e) => !e.disabled), sensDisabled = sensEnts.filter((e) => e.disabled);
     const diagActive = diagEnts.filter((e) => !e.disabled), diagDisabled = diagEnts.filter((e) => e.disabled);
@@ -1984,13 +2573,24 @@ export function renderDeviceDialog({ dev, panel, esc = _esc, icon, sparkline, lo
     const cateyeHero = !hasControls && /cateye|doorbell/i.test(dev.model || "") ? renderCateyeHero(dev, sensEnts, diagEnts, panel, s, esc, icon, isZh, d) : "";
     const lockDoorHero = !hasControls && dev.lock_camera_eid && isLockDev ? `<section class="mi-stage lit"><div class="uh-ctl-block"><div class="uh-ctl-hd">${icon("camera-outline", 15)}<span>${esc(s.lock_cam_title)}</span><span class="sp"></span><code>${esc(dev.lock_camera_eid)}</code></div>${renderRtcStageBox(dev.lock_camera_eid, dev.name, d, panel, s, esc, icon, { isZh })}</div></section>` : "";
     const aqRes = isAqDev ? renderAirQualityStage(dev, sensEnts, ctlEnts, featEnts, panel, s, esc, icon, isZh) : null;
-    const aqHero = aqRes ? aqRes.html : "";
-    const remSensActive = aqRes ? sensActive.filter((e) => !aqRes.usedEnts.has(e)) : sensActive;
+    const isHtDev = !aqRes && !cateyeHero && !lockDoorHero && isTempHumidityDevice(dev, sensEnts, isAqDev, hasControls);
+    const htRes = isHtDev ? renderTempHumiditySection(dev, sensEnts, panel, d, s, esc, icon, isZh) : null;
+    let aqChartHtml = "";
+    if (aqRes) {
+      const { tempEnt: aqT, humEnt: aqH } = _extractHtEntities(sensEnts);
+      if (aqT || aqH) aqChartHtml = _renderHtChartCard(dev, aqT, aqH, panel, d, s, esc, icon, isZh);
+    }
+    const aqHero = aqRes ? `${aqRes.html}${aqChartHtml}` : "";
+    const htHero = htRes ? htRes.html : "";
+    const usedSet = aqRes ? aqRes.usedEnts : (htRes ? htRes.usedEnts : null);
+    const remSensActive = usedSet ? sensActive.filter((e) => !usedSet.has(e)) : sensActive;
     const sensGrid = remSensActive.length ? `<div class="bento-grid">${remSensActive.map(tileHtml).join("")}</div>` : "";
     const diagGroup = diagActive.length ? iosGroup(icon("information-outline", 15), esc(s.diag_title), diagActive.map(diagRow).join("")) : "";
     const sensFold = disabledFold([...sensDisabled, ...diagDisabled], "information-outline", diagRow, "sens_dis_open", s.hidden_sens_disabled);
-    const quickActs = !hasControls ? `<div class="acts" style="margin-top:12px">${featTabCount > 0 ? db("tab", `${icon("tune", 14)}${esc(s.tab_settings)} (${featTabCount})`, { attrs: 'data-tab="settings"' }) : ""}${db("tab", `${icon("cog-outline", 14)}${esc(s.tab_link)}`, { attrs: 'data-tab="link"' })}</div>` : "";
-    activeBody = aqHero || cateyeHero || lockDoorHero || sensGrid || diagGroup || sensFold ? `${aqHero}${cateyeHero}${lockDoorHero}${sensGrid}${diagGroup}${sensFold}${quickActs}` : `<div class="empty" style="padding:32px 16px">${icon("thermometer", 36)}<p>${esc(s.sens_empty)}</p></div>${quickActs}`;
+    const quickActs = !hasControls && !aqRes && !htRes ? `<div class="acts" style="margin-top:12px">${featTabCount > 0 ? db("tab", `${icon("tune", 14)}${esc(s.tab_settings)} (${featTabCount})`, { attrs: 'data-tab="settings"' }) : ""}${db("tab", `${icon("cog-outline", 14)}${esc(s.tab_link)}`, { attrs: 'data-tab="link"' })}</div>` : "";
+    activeBody = aqHero || htHero || cateyeHero || lockDoorHero || sensGrid || diagGroup || sensFold
+      ? `${aqHero}${htHero}${cateyeHero}${lockDoorHero}${sensGrid}${diagGroup}${sensFold}${quickActs}`
+      : `<div class="empty" style="padding:32px 16px">${icon("thermometer", 36)}<p>${esc(s.sens_empty)}</p></div>${quickActs}`;
   } else {
     const specBusy = busy && busy.has("spec:" + dev.did);
     const { main: devSetMain, sched: devSetSched, dis: devSetDisabled } = splitEnts(devSetEnts);
@@ -2012,9 +2612,19 @@ export function renderDeviceDialog({ dev, panel, esc = _esc, icon, sparkline, lo
         ${d.raw_out ? `<pre>${esc(d.raw_out)}</pre>` : ""}
       </div></details>` : "";
     const roomsList = (panel && panel._s && panel._s.rooms) || [];
+    const homesList = (panel && typeof panel._homes === "function" ? panel._homes() : []) || [];
+    const curRoomVal = String(d.edit_room !== undefined ? d.edit_room : (dev.room || "")).trim();
+    const curHomeVal = String(d.edit_home !== undefined ? d.edit_home : (dev.home || "")).trim();
+    const homeChoices = curHomeVal && !homesList.includes(curHomeVal) ? [...homesList, curHomeVal] : homesList;
+    const homeSelectField = homeChoices.length
+      ? fieldHtml(esc(s.dev_home), `<select data-bind="lazy.device.edit_home"><option value="">${esc(s.home_auto)}</option>${homeChoices.map((h) => opt(h, h, curHomeVal === h, false, esc)).join("")}</select>`, "span2")
+      : "";
+    const ambigHint = (!curHomeVal && curRoomVal && homesList.length > 1 && _roomHomeCandidates(panel, curRoomVal).matched.length > 1)
+      ? `<div><small class="muted">${esc(s.home_ambig_hint)}</small></div>`
+      : "";
     const lockCamChoices = Array.isArray(dev.camera_choices) ? dev.camera_choices : [];
     const lockCamGroup = isLockDev ? iosGroup(icon("camera-outline", 15), esc(s.lock_cam_title), `<div class="ios-row">${fieldHtml(esc(s.lock_cam_bind), `<select data-ch="dev_ctl" data-mode="lock_cam" data-did="${esc(dev.did)}"><option value="">${esc(s.lock_cam_none)}</option>${lockCamChoices.map((c) => opt(c.entity_id, `${c.name || c.entity_id} (${c.entity_id})`, dev.lock_camera_eid === c.entity_id, false, esc)).join("")}</select>`)}</div>`) : "";
-    const genGroup = iosGroup(icon("home-import-outline", 15), esc(s.general_title), `<div class="ios-row"><div class="raw-grid">${fieldHtml(esc(s.dev_name), `<input type="text" data-bind="lazy.device.edit_name" value="${esc(d.edit_name !== undefined ? d.edit_name : (dev.name || ""))}">`)}${fieldHtml(esc(s.dev_room), `<input type="text" list="uh-rooms-dl" data-bind="lazy.device.edit_room" value="${esc(d.edit_room !== undefined ? d.edit_room : (dev.room || ""))}" placeholder="${esc(s.room_none)}"><datalist id="uh-rooms-dl">${roomsList.map((r) => `<option value="${esc(r)}"></option>`).join("")}</datalist>`)}</div><div>${db("save_general", esc(s.save_general), { cls: "btn pri sm", attrs: `data-did="${esc(dev.did)}"` })}</div></div>`) + lockCamGroup;
+    const genGroup = iosGroup(icon("home-import-outline", 15), esc(s.general_title), `<div class="ios-row"><div class="raw-grid">${fieldHtml(esc(s.dev_name), `<input type="text" data-bind="lazy.device.edit_name" value="${esc(d.edit_name !== undefined ? d.edit_name : (dev.name || ""))}">`)}${fieldHtml(esc(s.dev_room), `<input type="text" list="uh-rooms-dl" data-bind="lazy.device.edit_room" value="${esc(d.edit_room !== undefined ? d.edit_room : (dev.room || ""))}" placeholder="${esc(s.room_none)}"><datalist id="uh-rooms-dl">${roomsList.map((r) => `<option value="${esc(r)}"></option>`).join("")}</datalist>`)}${homeSelectField}</div>${ambigHint}<div>${db("save_general", esc(s.save_general), { cls: "btn pri sm", attrs: `data-did="${esc(dev.did)}"` })}</div></div>`) + lockCamGroup;
 
     const paths = dev.paths || [], fbSuffix = isZh ? " · 云端备用" : " · fallback";
     const pathOpts = [`<option value="">${esc(s.path_auto)}</option>`].concat(paths.map((p) => opt(p.name, `${pathLabel(p.name)}${p.routable === false ? fbSuffix : ""}${p.p50_ms != null ? ` · ${fmtMs(p.p50_ms)} ${s.ms}` : ""}`, dev.pinned === p.name, p.available === false || p.routable === false, esc)));
@@ -2067,7 +2677,7 @@ export function renderDeviceDialog({ dev, panel, esc = _esc, icon, sparkline, lo
       }).join("")}
     </div>
     <div class="dlg-body">
-      ${dev.pending_reset ? `<div class="banner warn" style="margin:12px 14px 0;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap"><span>${esc(isZh ? "已检测到设备恢复出厂并冻结保存名称、房间、实体 ID 与开关设置。请在米家 App 同账号重新添加，系统将自动完成自愈恢复。" : "Factory reset detected; name, room, entity IDs, and switch settings are frozen. Re-add in Mi Home under the same account to auto-restore.")}</span><button type="button" class="btn sm pri" data-a="lazy" data-mod="root" data-fn="ble_self_heal">${icon("refresh", 14)}${esc(isZh ? "立即同步恢复" : "Sync & Restore")}</button></div>` : ""}
+      ${dev.pending_reset ? `<div class="banner warn" style="margin:0;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap"><span>${esc(isZh ? "已检测到设备恢复出厂并冻结保存名称、房间、实体 ID 与开关设置。请在米家 App 同账号重新添加，系统将自动完成自愈恢复。" : "Factory reset detected; name, room, entity IDs, and switch settings are frozen. Re-add in Mi Home under the same account to auto-restore.")}</span><button type="button" class="btn sm pri" data-a="lazy" data-mod="root" data-fn="ble_self_heal">${icon("refresh", 14)}${esc(isZh ? "立即同步恢复" : "Sync & Restore")}</button></div>` : ""}
       ${tabs.map(([id]) => `<div role="tabpanel" id="uh-tp-${id}" aria-labelledby="uh-tab-${id}" ${id === activeTab ? "" : "hidden"}>${id === activeTab ? activeBody : ""}</div>`).join("")}
     </div>
   </div>`;
@@ -2198,6 +2808,12 @@ export async function handleAction({ fn, el, ds, panel }) {
         return panel._render(1);
       }
       return;
+    case "ht_metric":
+      draft.ht_metric = ["temp", "hum", "both"].includes(ds.val) ? ds.val : "temp";
+      return panel._render(1);
+    case "ht_range":
+      draft.ht_range = ["24h", "7d", "30d"].includes(ds.val) ? ds.val : "24h";
+      return panel._render(1);
     case "rtc_start": {
       const camEid = ds.eid || "";
       if (!camEid) return;
@@ -2274,28 +2890,51 @@ export async function handleAction({ fn, el, ds, panel }) {
       const dev = (panel._s.devices || []).find((x) => x.did === ds.did);
       const newName = String(draft.edit_name !== undefined ? draft.edit_name : (dev ? dev.name : "")).trim();
       const newRoom = String(draft.edit_room !== undefined ? draft.edit_room : (dev ? dev.room || "" : "")).trim();
+      const hasHomeEdit = draft.edit_home !== undefined;
+      const editHome = hasHomeEdit ? String(draft.edit_home || "").trim() : undefined;
+      const prevHome = String((dev && dev.home) || "").trim();
+      const didLow = String(ds.did || "").toLowerCase();
       const devs = await panel._ws("config/device_registry/list");
-      const haDev = (Array.isArray(devs) ? devs : []).find((x) => (dev && dev.ha_device_id && x.id === dev.ha_device_id) || (Array.isArray(x.identifiers) && x.identifiers.some((id) => id[0] === "unihome" && id[1] === ds.did)));
+      const haDev = (Array.isArray(devs) ? devs : []).find((x) => (dev && dev.ha_device_id && x.id === dev.ha_device_id) || (Array.isArray(x.identifiers) && x.identifiers.some((id) => id[0] === "unihome" && (id[1] === ds.did || String(id[1] || "").toLowerCase() === didLow))));
       if (haDev) {
         let areaId = null;
         if (newRoom) {
           const areas = await panel._ws("config/area_registry/list");
-          let area = (Array.isArray(areas) ? areas : []).find((a) => a.name === newRoom);
+          let area = (Array.isArray(areas) ? areas : []).find((a) => String(a.name || "").trim() === newRoom);
           if (!area) area = await panel._ws("config/area_registry/create", { name: newRoom });
           areaId = area && area.area_id ? area.area_id : null;
         }
         await panel._ws("config/device_registry/update", { device_id: haDev.id, name_by_user: newName || null, area_id: areaId });
       }
+      let nextHome = prevHome;
+      if (hasHomeEdit && editHome !== prevHome) {
+        const hRes = await panel._ws("unihome/device_home_set", { did: ds.did, home: editHome, room: newRoom || null });
+        if (hRes && Object.prototype.hasOwnProperty.call(hRes, "home")) nextHome = String(hRes.home || "").trim();
+        else nextHome = editHome;
+      }
+      const { matched: roomMatched, allHomes } = _roomHomeCandidates(panel, newRoom);
+      if (!nextHome && newRoom) {
+        if (roomMatched.length === 1) nextHome = roomMatched[0];
+        else if (roomMatched.length === 0 && allHomes.length === 1) nextHome = allHomes[0];
+      }
       if (dev) {
         if (newName) dev.name = newName;
         dev.room = newRoom || null;
+        if (nextHome) dev.home = nextHome;
+        else delete dev.home;
+        delete draft.edit_name;
+        delete draft.edit_room;
+        delete draft.edit_home;
         panel._leafC?.delete(dev);
         panel._invalidateDevs?.();
         const rooms = new Set();
-        for (const x of panel._devs || []) if (x.room) rooms.add(x.room);
+        for (const x of panel._devs || panel._s.devices || []) if (x.room) rooms.add(x.room);
         panel._s.rooms = [...rooms].sort();
+        if (panel._s && panel._s.home === "-" && dev.home && !(panel._devs || panel._s.devices || []).some((x) => !x.home)) {
+          panel._s.home = dev.home;
+        }
       }
-      panel._toast(s.gen_saved);
+      panel._toast(!nextHome && newRoom && allHomes.length > 1 && roomMatched.length > 1 ? s.home_ambig_hint : s.gen_saved);
       return panel._render();
     }
     case "miot_toggle": {

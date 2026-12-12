@@ -18,6 +18,8 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 
+from unihome.ble.router_ssh_proxy import RouterBleProxyManager
+
 from . import _util
 from .core import badge as bdg
 from .core import display as disp
@@ -431,6 +433,12 @@ class UniHomeRuntime:
                     break
         self._mesh_mgr_detach: Callable[[], None] | None = None
         self._esphome_bridge: Any = None
+        cfg_dir = getattr(getattr(hass, "config", None), "config_dir", None)
+        self.router_ble = RouterBleProxyManager(
+            self._on_router_ble_adv,
+            known_hosts=sa.central_ssh_known_hosts(cfg_dir),
+        )
+        self.router_ble.set_proxies(self.option("ble_ssh_proxies") or ())
         from .ecosystems.sgcc_hub import SgccHub
 
         self.sgcc = SgccHub(hass, self)
@@ -591,6 +599,8 @@ class UniHomeRuntime:
             self._spawn(self._async_warm_product_names())
         if self.is_esphome_enabled():
             self._spawn(self._async_start_esphome())
+        if self.option("ble_ssh_proxies"):
+            self._spawn(self.router_ble.start())
 
     def _start_seed_load(self) -> None:
         if getattr(self, "_stopped", False) or getattr(self, "_seeds_loaded", False):
@@ -793,8 +803,30 @@ class UniHomeRuntime:
                 await self.esphome.start_persistent()
             if nids:
                 self._spawn(self.esphome_bridge.async_refresh_versions())
+                self._schedule_esphome_room_warmup()
         except Exception as err:
             _LOG.warning("ESPHome startup failed: %s", err)
+
+    def _schedule_esphome_room_warmup(self, *, delay_s: float = 25.0) -> None:
+        """Schedule a one-shot proximity room check after ESPHome proxies warm up BLE scan data."""
+        if (
+            getattr(self, "_stopped", False)
+            or getattr(self, "entry", None) is None
+            or not self.option("auto_assign_ble_mesh_room", True)
+            or getattr(self, "_esphome_room_warmup_handle", None) is not None
+        ):
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+
+        def _fire() -> None:
+            self._esphome_room_warmup_handle = None
+            if not getattr(self, "_stopped", False):
+                self._spawn(self.async_assign_esphome_rooms())
+
+        self._esphome_room_warmup_handle = loop.call_later(delay_s, _fire)
 
     # ------------------------------------------------------------ cloud auth
 
@@ -1221,6 +1253,11 @@ class UniHomeRuntime:
             await self.sgcc.async_close()
         except Exception:
             _LOG.debug("sgcc hub did not stop cleanly")
+        try:
+            if getattr(self, "router_ble", None) is not None:
+                await self.router_ble.stop(restore_router=False)
+        except Exception:
+            _LOG.debug("router BLE proxy manager did not stop cleanly")
         me = asyncio.current_task()
         tasks = [t for t in tuple(self._tasks) if t is not me and not t.done()]
         for t in tasks:
@@ -1485,6 +1522,122 @@ class UniHomeRuntime:
             return
         self._spawn(self.async_apply_switch_flex_mode(dids, force=force))
 
+    async def async_assign_esphome_rooms(self, node_ids: Iterable[str] | None = None) -> int:
+        """Infer and assign HA areas to roomless ESPHome nodes via official takeover or BLE proximity."""
+        if (
+            getattr(self, "_stopped", False)
+            or getattr(self, "entry", None) is None
+            or not self.option("auto_assign_ble_mesh_room", True)
+        ):
+            return 0
+        esp = getattr(self, "esphome", None)
+        if esp is None or not callable(getattr(esp, "node_ids", None)):
+            return 0
+        from homeassistant.helpers import area_registry as ar, device_registry as dr
+        from .bridges.esphome import EspHomeHaBridge
+        from .core.proximity_room import resolve_esphome_proxy_room
+
+        dev_reg = dr.async_get(self.hass)
+        area_reg = ar.async_get(self.hass)
+        targets = list(node_ids) if node_ids is not None else list(esp.node_ids())
+        assigned = 0
+        for nid in targets:
+            if getattr(self, "_stopped", False):
+                break
+            spec = esp.get_spec(nid) if callable(getattr(esp, "get_spec", None)) else None
+            dinfo = esp.device_info(nid) if callable(getattr(esp, "device_info", None)) else {}
+            mac = _util.norm_mac_colon(str((dinfo or {}).get("mac_address") or getattr(spec, "mac", "") or ""))
+            did = f"esphome:{mac.upper()}" if mac else f"esphome:{nid}"
+            if did in self.excluded or f"esphome:{mac}" in self.excluded or f"esphome:{nid}" in self.excluded:
+                continue
+            dev = None
+            for ident_key in dict.fromkeys(
+                k for k in (f"esphome:{mac.upper()}" if mac else "", did, f"esphome:{mac}" if mac else "", f"esphome:{nid}") if k
+            ):
+                dev = dev_reg.async_get_device(identifiers={(DOMAIN, ident_key)})
+                if dev is not None:
+                    break
+            if dev is None or getattr(dev, "area_id", None):
+                continue
+            if mac and EspHomeHaBridge.adopt_official_esphome_area(
+                self.hass,
+                mac,
+                spec=spec,
+                dinfo=dinfo,
+                dev_reg=dev_reg,
+                entry_id=getattr(self.entry, "entry_id", None),
+            ):
+                assigned += 1
+                continue
+            res = resolve_esphome_proxy_room(self, nid, dev_reg=dev_reg, area_reg=area_reg)
+            if res is None:
+                continue
+            room_name, _home_name, why = res
+            area = area_reg.async_get_or_create(room_name)
+            dev_reg.async_update_device(dev.id, area_id=area.id)
+            assigned += 1
+            _LOG.info("Auto-assigned ESPHome node %s (%s) to room %s (%s)", nid, did, room_name, why)
+        if assigned and not getattr(self, "_stopped", False) and getattr(self, "_panel_subs", None):
+            with contextlib.suppress(Exception):
+                self.panel_push("devices", self.devices_payload())
+                self.panel_push("ecosystems", self.ecosystems_payload())
+        return assigned
+
+    async def _async_get_cloud_room_map(self, acct: Any) -> dict[str, tuple[str, str]]:
+        """Fetch and cache ``{did: (room_name, home_name)}`` per account/region with inflight coalescing."""
+        api = getattr(acct, "api", None) if acct is not None else None
+        if api is None or not callable(getattr(api, "get_homes", None)):
+            return {}
+        acct_data = getattr(acct, "data", None)
+        cache_key = (
+            str(acct_data.get("user_id") or "") if isinstance(acct_data, Mapping) else "",
+            str(acct_data.get("region") or "") if isinstance(acct_data, Mapping) else "",
+        )
+        now = time.monotonic()
+        cached = getattr(self, "_cloud_room_cache", None)
+        if cached is not None and cached[0] == cache_key and (now - cached[1]) < 60.0:
+            return cached[2]
+
+        inflight = getattr(self, "_cloud_room_inflight", None)
+        if not isinstance(inflight, dict):
+            inflight = {}
+            self._cloud_room_inflight = inflight
+        fut = inflight.get(cache_key)
+        if fut is not None:
+            return await asyncio.shield(fut)
+
+        loop = asyncio.get_running_loop()
+        fut = loop.create_future()
+        inflight[cache_key] = fut
+        try:
+            room_map: dict[str, tuple[str, str]] = {}
+            for h in await api.get_homes() or ():
+                if not isinstance(h, Mapping):
+                    continue
+                hname = str(h.get("name") or "").strip()
+                for r in h.get("roomlist") or ():
+                    if not isinstance(r, Mapping):
+                        continue
+                    rname = str(r.get("name") or "").strip()
+                    if rname:
+                        for rdid in r.get("dids") or ():
+                            room_map[str(rdid)] = (rname, hname)
+                for hdid in h.get("dids") or ():
+                    room_map.setdefault(str(hdid), ("", hname))
+            self._cloud_room_cache = (cache_key, time.monotonic(), room_map)
+            if not fut.done():
+                fut.set_result(room_map)
+            return room_map
+        except Exception:
+            if not fut.done():
+                fut.set_result({})
+            return {}
+        finally:
+            if not fut.done():
+                fut.set_result({})
+            if inflight.get(cache_key) is fut:
+                inflight.pop(cache_key, None)
+
     async def async_assign_ble_mesh_room(self, dids: Iterable[str] | None = None) -> int:
         """Infer and assign the nearest Xiaomi/HA room to roomless BLE/BLE Mesh devices."""
         if getattr(self, "_stopped", False) or getattr(self, "entry", None) is None or not self.option("auto_assign_ble_mesh_room", True):
@@ -1492,33 +1645,36 @@ class UniHomeRuntime:
         from homeassistant.helpers import area_registry as ar, device_registry as dr
         from .core.proximity_room import is_ble_or_mesh_device, resolve_nearest_ble_mesh_room
 
+        esp_assigned = 0
+        if dids is None:
+            esp_assigned = await self.async_assign_esphome_rooms()
+
         dev_reg = dr.async_get(self.hass)
         area_reg = ar.async_get(self.hass)
         targets = list(dids) if dids is not None else list(self.hub.devices)
         acct = getattr(self, "account", None)
         known_acct_dids = {str(d.did) for d in acct.devices()} if acct is not None else set()
         cloud_room_by_did: dict[str, tuple[str, str]] = {}
-        api = getattr(acct, "api", None) if acct is not None else None
-        if api is not None and callable(getattr(api, "get_homes", None)):
-            needs_check = any(
-                (info := self.hub.device(d)) is not None
-                and d not in self.excluded
-                and is_ble_or_mesh_device(info)
-                and not room_of(info)
-                and d not in known_acct_dids
-                for d in targets
-            )
-            now = time.monotonic()
-            if needs_check and now - float(getattr(self, "_last_cloud_room_check_ts", 0.0)) >= 60.0:
-                self._last_cloud_room_check_ts = now
-                with contextlib.suppress(Exception):
-                    for h in await api.get_homes() or ():
-                        hname = str(h.get("name") or "").strip()
-                        for r in h.get("roomlist") or ():
-                            rname = str(r.get("name") or "").strip()
-                            if rname:
-                                for rdid in r.get("dids") or ():
-                                    cloud_room_by_did[str(rdid)] = (rname, hname)
+        needs_check = any(
+            (info := self.hub.device(d)) is not None
+            and d not in self.excluded
+            and is_ble_or_mesh_device(info)
+            and not room_of(info)
+            and d not in known_acct_dids
+            for d in targets
+        )
+        if acct is not None:
+            if needs_check:
+                cloud_room_by_did = await UniHomeRuntime._async_get_cloud_room_map(self, acct)
+            else:
+                acct_data = getattr(acct, "data", None)
+                cache_key = (
+                    str(acct_data.get("user_id") or "") if isinstance(acct_data, Mapping) else "",
+                    str(acct_data.get("region") or "") if isinstance(acct_data, Mapping) else "",
+                )
+                cached = getattr(self, "_cloud_room_cache", None)
+                if cached is not None and cached[0] == cache_key and (time.monotonic() - cached[1]) < 60.0:
+                    cloud_room_by_did = cached[2]
 
         assigned = 0
         for did in targets:
@@ -1531,9 +1687,11 @@ class UniHomeRuntime:
             if dev is None or getattr(dev, "area_id", None):
                 continue
             c_hit = cloud_room_by_did.get(did)
-            if c_hit is not None:
+            if c_hit is not None and c_hit[0]:
                 room_name, home_name, why = c_hit[0], c_hit[1], "xiaomi_cloud"
             else:
+                if c_hit is not None and c_hit[1] and isinstance(getattr(info, "extra", None), dict) and not info.extra.get("home"):
+                    info.extra["home"] = c_hit[1]
                 res = resolve_nearest_ble_mesh_room(self, info)
                 if res is None:
                     continue
@@ -1542,8 +1700,8 @@ class UniHomeRuntime:
             dev_reg.async_update_device(dev.id, area_id=area.id)
             if isinstance(getattr(info, "extra", None), dict):
                 info.extra["room"] = room_name
-                if home_name:
-                    info.extra.setdefault("home", home_name)
+                if home_name and not info.extra.get("home"):
+                    info.extra["home"] = home_name
             if acct is not None and callable(getattr(acct, "async_record_device_room", None)):
                 await acct.async_record_device_room(did, room_name, home_name)
             assigned += 1
@@ -1551,7 +1709,7 @@ class UniHomeRuntime:
         if assigned and not getattr(self, "_stopped", False) and getattr(self, "_panel_subs", None):
             with contextlib.suppress(Exception):
                 self.panel_push("devices", self.devices_payload())
-        return assigned
+        return assigned + esp_assigned
 
     def apply_ble_discovery_options(self) -> None:
         """Apply live BLE unknown-device adoption settings and wire auto-discovery callback."""
@@ -1565,6 +1723,35 @@ class UniHomeRuntime:
             if not isinstance(raw_ble, Mapping) or "accept_unknown_plain" not in raw_ble:
                 ble_settings.accept_unknown_plain = bool(self.option("ble_auto_discover_join", True))
         ble.on_unknown_device = self._on_unknown_ble_device
+
+    def _on_router_ble_adv(self, adv: Any, proxy_key: str) -> None:
+        if getattr(self, "_stopped", False):
+            return
+        ble = getattr(getattr(self, "stack", None), "ble", None)
+        if ble is not None and callable(getattr(ble, "ingest_advertisement", None)):
+            ble.ingest_advertisement(adv, source_node=proxy_key)
+            return
+        pool = getattr(self, "mesh_pool", None)
+        adp = getattr(pool, "adapter", None) if pool is not None else None
+        if adp is not None and callable(getattr(adp, "ingest_advertisement", None)):
+            adp.ingest_advertisement(adv, source_node=proxy_key)
+
+    async def async_reload_router_ble_proxies(
+        self,
+        rows: Sequence[Mapping[str, Any]] | None = None,
+        *,
+        restore_removed: bool = True,
+    ) -> None:
+        """Apply updated ``ble_ssh_proxies`` config and start/stop router tap streams."""
+        mgr = getattr(self, "router_ble", None)
+        if mgr is None or getattr(self, "_stopped", False):
+            return
+        items = list(rows if rows is not None else (self.option("ble_ssh_proxies") or ()))
+        await mgr.async_apply(items, restore_removed=restore_removed)
+        if items and not getattr(mgr, "_running", False):
+            await mgr.start()
+        elif not items and getattr(mgr, "_running", False):
+            await mgr.stop(restore_router=False)
 
     @property
     def mesh_self_healer(self) -> Any:
@@ -1612,6 +1799,13 @@ class UniHomeRuntime:
                         return True
         return False
 
+    def _has_router_ble_control(self) -> bool:
+        """Return True if at least one enabled SSH router proxy supports MiIO RPC control."""
+        for row in self.option("ble_ssh_proxies") or ():
+            if isinstance(row, Mapping) and row.get("host") and row.get("control_enabled", True):
+                return True
+        return False
+
     def start_ble_mesh_self_heal_watchdog(self, *, interval_s: float = 90.0) -> None:
         """Start periodic 90s LAN gateway poll for factory-reset BLE Mesh switches."""
         if getattr(self, "_stopped", False) or getattr(self, "entry", None) is None:
@@ -1632,8 +1826,15 @@ class UniHomeRuntime:
                 return
             acct = getattr(self, "account", None)
             cur_pending = bool(getattr(getattr(self, "_mesh_self_healer", None), "_pending_reset_macs", None))
-            if acct is not None and getattr(acct, "api", None) is not None and (cur_pending or self._has_mesh_gateway_candidate()):
+            if acct is not None and getattr(acct, "api", None) is not None and (
+                cur_pending
+                or self._has_mesh_gateway_candidate()
+                or self._has_router_ble_control()
+                or bool(self.ble_discovered_candidates())
+            ):
                 self._spawn(self.mesh_self_healer.async_check_and_heal(force=False))
+            if self.option("auto_assign_ble_mesh_room", True):
+                self._spawn(self.async_assign_esphome_rooms())
             if not getattr(self, "_stopped", False):
                 self.start_ble_mesh_self_heal_watchdog(interval_s=interval_s)
 
@@ -1643,7 +1844,7 @@ class UniHomeRuntime:
 
     def stop_ble_mesh_self_heal_watchdog(self) -> None:
         """Cancel pending BLE Mesh reset self-heal timer handles."""
-        for attr in ("_self_heal_watchdog", "_self_heal_trigger_handle"):
+        for attr in ("_self_heal_watchdog", "_self_heal_trigger_handle", "_esphome_room_warmup_handle"):
             h = getattr(self, attr, None)
             if h is not None:
                 h.cancel()
@@ -1656,18 +1857,35 @@ class UniHomeRuntime:
         if delay_s <= 0.0:
             self._spawn(self.mesh_self_healer.async_check_and_heal(target_mac=target_mac, force=force))
             return
+        pending_macs = getattr(self, "_self_heal_pending_mac_set", None)
+        if not isinstance(pending_macs, set):
+            pending_macs = set()
+            self._self_heal_pending_mac_set = pending_macs
+        pending_macs.add(str(target_mac or "").strip())
+        if force:
+            self._self_heal_pending_force = True
         if getattr(self, "_self_heal_trigger_handle", None) is not None:
             return
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
+            self._self_heal_pending_mac_set.clear()
+            self._self_heal_pending_force = False
             self._spawn(self.mesh_self_healer.async_check_and_heal(target_mac=target_mac, force=force))
             return
 
         def _fire() -> None:
             self._self_heal_trigger_handle = None
-            if not getattr(self, "_stopped", False):
-                self._spawn(self.mesh_self_healer.async_check_and_heal(target_mac=target_mac, force=force))
+            queued = set(getattr(self, "_self_heal_pending_mac_set", ()))
+            if isinstance(getattr(self, "_self_heal_pending_mac_set", None), set):
+                self._self_heal_pending_mac_set.clear()
+            eff_force = bool(getattr(self, "_self_heal_pending_force", False))
+            self._self_heal_pending_force = False
+            if getattr(self, "_stopped", False):
+                return
+            non_empty = [m for m in queued if m]
+            eff_target = non_empty[0] if (len(non_empty) == 1 and "" not in queued) else ""
+            self._spawn(self.mesh_self_healer.async_check_and_heal(target_mac=eff_target, force=eff_force))
 
         self._self_heal_trigger_handle = loop.call_later(delay_s, _fire)
 
@@ -3521,6 +3739,11 @@ class UniHomeRuntime:
                 if getattr(self, "_mesh_self_healer", None) is not None
                 else []
             ),
+            "router_ble_proxies": (
+                self.router_ble.snapshot()
+                if getattr(self, "router_ble", None) is not None
+                else []
+            ),
         }
 
     @callback
@@ -3732,10 +3955,157 @@ class UniHomeRuntime:
             rooms |= set(self.account.summary().get("rooms") or ())
         return sorted(rooms)
 
+    def _home_overrides(self) -> dict[str, str]:
+        if getattr(self, "entry", None) is None:
+            return {}
+        raw = self.option("device_homes")
+        if not isinstance(raw, Mapping):
+            return {}
+        return {
+            str(k).strip(): str(v).strip()
+            for k, v in raw.items()
+            if str(k).strip() and str(v or "").strip()
+        }
+
+    def _home_lookup_maps(
+        self,
+        rows: Iterable[Mapping[str, Any]] = (),
+        *,
+        overrides: Mapping[str, str] | None = None,
+    ) -> tuple[dict[str, set[str]], dict[str, set[str]], set[str]]:
+        """Build ``(exact_room_to_homes, folded_room_to_homes, known_homes)``."""
+        exact: dict[str, set[str]] = {}
+        folded: dict[str, set[str]] = {}
+        known_homes: set[str] = set()
+
+        def _add(room: str, home: str) -> None:
+            r_s = str(room or "").strip()
+            h_s = str(home or "").strip()
+            if not h_s:
+                return
+            known_homes.add(h_s)
+            if r_s:
+                exact.setdefault(r_s, set()).add(h_s)
+                folded.setdefault(r_s.casefold(), set()).add(h_s)
+
+        acct = getattr(self, "account", None)
+        if acct is not None:
+            kr_fn = getattr(acct, "known_rooms", None)
+            if callable(kr_fn):
+                for rname, hname in kr_fn() or ():
+                    _add(str(rname or ""), str(hname or ""))
+            data = getattr(acct, "data", None)
+            if isinstance(data, Mapping):
+                for h_row in data.get("homes") or ():
+                    if isinstance(h_row, Mapping):
+                        hname = str(h_row.get("name") or "").strip()
+                        if hname:
+                            known_homes.add(hname)
+
+        has_rows = False
+        for row in rows:
+            has_rows = True
+            if not isinstance(row, Mapping):
+                continue
+            _add(str(row.get("room") or ""), str(row.get("home") or ""))
+
+        if not has_rows:
+            hub = getattr(self, "hub", None)
+            devs = getattr(hub, "devices", None)
+            if isinstance(devs, Mapping):
+                for dev in devs.values():
+                    extra = getattr(dev, "extra", None)
+                    hname = (
+                        str(extra.get("home") or extra.get("home_name") or "").strip()
+                        if isinstance(extra, Mapping)
+                        else ""
+                    )
+                    _add(str(room_of(dev) or ""), hname)
+
+        ovr = overrides if overrides is not None else self._home_overrides()
+        for h_val in ovr.values():
+            h_s = str(h_val or "").strip()
+            if h_s:
+                known_homes.add(h_s)
+
+        return exact, folded, known_homes
+
+    def _resolve_device_home(
+        self,
+        did: str,
+        room: str | None,
+        base_home: str = "",
+        *,
+        overrides: Mapping[str, str] | None = None,
+        room_homes: tuple[dict[str, set[str]], dict[str, set[str]], set[str]] | None = None,
+    ) -> str:
+        """Resolve effective home: explicit override -> device home -> unambiguous room/single-home inference."""
+        ovr = overrides if overrides is not None else self._home_overrides()
+        ov = str(ovr.get(did) or "").strip()
+        if ov:
+            return ov
+        bh = str(base_home or "").strip()
+        if bh:
+            return bh
+        r_s = str(room or "").strip()
+        if not r_s:
+            return ""
+        exact, folded, known_homes = room_homes if room_homes is not None else self._home_lookup_maps(overrides=ovr)
+        hits = exact.get(r_s)
+        if hits:
+            return next(iter(hits)) if len(hits) == 1 else ""
+        fhits = folded.get(r_s.casefold())
+        if fhits:
+            return next(iter(fhits)) if len(fhits) == 1 else ""
+        if len(known_homes) == 1:
+            return next(iter(known_homes))
+        return ""
+
+    def resolve_device_home_for_did(self, did: str, room: str | None = None) -> str:
+        """Resolve effective home for ``did`` using current options, registry area, and account rooms."""
+        hub = getattr(self, "hub", None)
+        info = hub.device(did) if hub is not None and callable(getattr(hub, "device", None)) else None
+        extra = getattr(info, "extra", None) if info is not None else None
+        base_home = str(extra.get("home") or extra.get("home_name") or "").strip() if isinstance(extra, Mapping) else ""
+        eff_room = str(room).strip() if room is not None else ""
+        if room is None:
+            if info is not None:
+                eff_room = str(self._reg_name_and_room(did, info)[1] or "").strip()
+            else:
+                cached = getattr(self, "_bridged_ha_cache", None)
+                crow = cached.get(did) if isinstance(cached, Mapping) else None
+                if isinstance(crow, Mapping):
+                    ha_dev_id = str(crow.get("ha_device_id") or "").strip()
+                    if ha_dev_id:
+                        dev_reg, area_reg = self._reg_lookups()
+                        ha_dev = (
+                            dev_reg.async_get(ha_dev_id)
+                            if dev_reg is not None and callable(getattr(dev_reg, "async_get", None))
+                            else None
+                        )
+                        area_id = getattr(ha_dev, "area_id", None) if ha_dev is not None else None
+                        if area_id and area_reg is not None:
+                            get_area = getattr(area_reg, "async_get_area", None)
+                            area = get_area(area_id) if callable(get_area) else None
+                            if area is None and isinstance(getattr(area_reg, "areas", None), Mapping):
+                                area = area_reg.areas.get(area_id)
+                            eff_room = str(getattr(area, "name", None) or "").strip()
+                    if not eff_room:
+                        eff_room = str(crow.get("room") or "").strip()
+        resolved = self._resolve_device_home(did, eff_room, base_home)
+        cached = getattr(self, "_bridged_ha_cache", None)
+        if isinstance(cached, Mapping) and did in cached and isinstance(cached[did], dict):
+            if resolved:
+                cached[did]["home"] = resolved
+            else:
+                cached[did].pop("home", None)
+        return resolved
+
     def devices_payload(self) -> dict[str, Any]:
         from .ecosystems.appliances import collect_bridged_ha_devices
 
         dids = list(self.hub.devices)
+        home_overrides = self._home_overrides()
         if dids:
             routes = self._routes_batch(dids)
             transports = self._router_transports()
@@ -3751,6 +4121,7 @@ class UniHomeRuntime:
                     _dev_reg=dev_reg,
                     _area_reg=area_reg,
                     _ent_reg=ent_reg,
+                    _home_overrides=home_overrides,
                     _from_batch=True,
                 )
                 for d in dids
@@ -3768,9 +4139,27 @@ class UniHomeRuntime:
                     existing_esp, excluded=self.excluded, lang=self.language
                 )
             )
+        if home_overrides:
+            for r in bridged:
+                did_s = str(r.get("did") or "")
+                ov = home_overrides.get(did_s)
+                if ov:
+                    r["home"] = ov
         self._bridged_ha_cache = {str(r["did"]): r for r in bridged if r.get("did")}
         if bridged:
             dev_rows.extend(bridged)
+        room_homes = self._home_lookup_maps(dev_rows, overrides=home_overrides)
+        for r in dev_rows:
+            if not r.get("home") and r.get("room"):
+                inferred_home = self._resolve_device_home(
+                    str(r.get("did") or ""),
+                    str(r.get("room") or ""),
+                    "",
+                    overrides=home_overrides,
+                    room_homes=room_homes,
+                )
+                if inferred_home:
+                    r["home"] = inferred_home
         rooms_set = {
             str(r["room"])
             for r in dev_rows
@@ -3987,6 +4376,7 @@ class UniHomeRuntime:
         _dev_reg: Any = None,
         _area_reg: Any = None,
         _ent_reg: Any = None,
+        _home_overrides: Mapping[str, str] | None = None,
         _from_batch: bool = False,
     ) -> dict[str, Any]:
         """One ``unihome/devices`` row (docs/ui.md). Never carries tokens or keys."""
@@ -4001,7 +4391,12 @@ class UniHomeRuntime:
         dev_cat = _infer_device_category(info.model or "", str(info.urn or ""), ent_rows)
         dev_name, dev_room = self._reg_name_and_room(did, info, _dev_reg=_dev_reg, _area_reg=_area_reg)
         extra = getattr(info, "extra", None) or {}
-        dev_home = str(extra.get("home") or extra.get("home_name") or "").strip() if isinstance(extra, Mapping) else ""
+        base_home = str(extra.get("home") or extra.get("home_name") or "").strip() if isinstance(extra, Mapping) else ""
+        if _from_batch:
+            ovr_val = str((_home_overrides or {}).get(did) or "").strip()
+            dev_home = ovr_val or base_home
+        else:
+            dev_home = self._resolve_device_home(did, dev_room, base_home, overrides=_home_overrides)
         row: dict[str, Any] = {
             **state_row,
             "name": dev_name,
@@ -4066,6 +4461,10 @@ class UniHomeRuntime:
             from .ecosystems.appliances import merge_matched_ha_into_row
 
             merge_matched_ha_into_row(self.hass, row, include_entities=True, lang=self.language)
+            if not row.get("home") and row.get("room"):
+                inferred = self._resolve_device_home(did, str(row.get("room") or ""), base_home, overrides=_home_overrides)
+                if inferred:
+                    row["home"] = inferred
         return row
 
     def path_metrics(self, did: str) -> dict[str, Any]:

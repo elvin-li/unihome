@@ -14,6 +14,7 @@ class DeviceEntry:
     identifiers: set
     area_id: str | None = None
     config_entries: set = field(default_factory=set)
+    connections: set = field(default_factory=set)
     name: str | None = None
     model: str | None = None
     manufacturer: str | None = None
@@ -28,21 +29,38 @@ class DeviceRegistry:
     def async_get(self, device_id: str) -> DeviceEntry | None:
         return self.devices.get(device_id)
 
-    def async_get_device(self, identifiers: set) -> DeviceEntry | None:
+    def async_get_device(
+        self,
+        identifiers: set | None = None,
+        connections: set | None = None,
+    ) -> DeviceEntry | None:
+        id_set = set(identifiers) if identifiers else set()
+        conn_set = set(connections) if connections else set()
         for d in self.devices.values():
-            if d.identifiers & set(identifiers):
+            if id_set and (d.identifiers & id_set):
                 return d
+            if conn_set:
+                d_conns = set(getattr(d, "connections", ()) or ()) | set(d.attrs.get("connections") or ())
+                if d_conns & conn_set:
+                    return d
         return None
 
-    def async_get_or_create(self, *, identifiers: set, config_entry_id: str | None = None,
+    def async_get_or_create(self, *, identifiers: set | None = None, config_entry_id: str | None = None,
+                            connections: set | None = None,
                             via_device_id: str | None = None, via_device: tuple | None = None,
                             **kw: Any) -> DeviceEntry:
-        d = self.async_get_device(identifiers)
+        d = self.async_get_device(identifiers=identifiers, connections=connections)
         if d is None:
-            d = DeviceEntry(id=f"dev{len(self.devices) + 1}", identifiers=set(identifiers))
+            d = DeviceEntry(
+                id=f"dev{len(self.devices) + 1}",
+                identifiers=set(identifiers or ()),
+                connections=set(connections or ()),
+            )
             self.devices[d.id] = d
         if config_entry_id:
             d.config_entries.add(config_entry_id)
+        if connections:
+            d.connections.update(connections)
         for k in ("name", "model", "manufacturer"):
             if kw.get(k) is not None:
                 setattr(d, k, kw[k])

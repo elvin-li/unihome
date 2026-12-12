@@ -145,6 +145,7 @@ const ENG_CSS = `
 .eng-page .form-grid{margin-bottom:10px}
 .eng-page .banner{border:1px solid var(--uh-div)}
 .eng-page .banner.err{border-color:color-mix(in oklab,var(--uh-err) 28%,var(--uh-div))}
+.eng-accts{grid-template-columns:repeat(auto-fit,minmax(min(380px,100%),1fr));align-items:start}
 .eng-page .seg button.on{border-color:var(--uh-div)}
 .eng-kpis{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:2px 0 10px}
 .eng-kpi{padding:10px 12px;border-radius:12px;background:color-mix(in oklab,var(--uh-s2) 48%,var(--uh-s1));border:1px solid var(--uh-div);display:grid;gap:3px;min-inline-size:0}
@@ -171,7 +172,7 @@ const ENG_CSS = `
 .ha-chip{display:inline-flex;align-items:center;gap:4px;font-size:11.5px;padding:4px 9px;min-height:0;max-inline-size:100%;min-inline-size:0;border-radius:999px;border:1px solid var(--uh-div);background:var(--uh-s0);color:var(--uh-sec);cursor:pointer;white-space:nowrap}
 .ha-chip:hover{border-color:color-mix(in oklab,var(--uh-pri) 42%,var(--uh-div));color:var(--uh-pri);background:color-mix(in oklab,var(--uh-pri) 10%,var(--uh-s1))}
 @media (prefers-reduced-motion:no-preference){.eng-fold>summary::before{transition:transform .18s ease}.eng-fold::details-content{interpolate-size:allow-keywords;overflow:clip;contain:layout;transition:block-size .22s ease,content-visibility .22s ease allow-discrete}.eng-fold:not([open])::details-content{block-size:0}}
-@media (max-width:640px){.eng-page .gd,.eng-page .form-grid{grid-template-columns:minmax(0,1fr)}.eng-page .card>h2{flex-wrap:wrap;row-gap:6px}.eng-page .card>h2 .acts{width:100%;flex-wrap:wrap;justify-content:flex-start;gap:6px}.eng-page .btn{white-space:nowrap}.eng-page .card-foot{flex-wrap:wrap;gap:8px}}
+@media (max-width:520px){.eng-page .gd,.eng-accts,.eng-page .form-grid{grid-template-columns:minmax(0,1fr)}.eng-page .card>h2{flex-wrap:wrap;row-gap:6px}.eng-page .card>h2 .acts{width:100%;flex-wrap:wrap;justify-content:flex-start;gap:6px}.eng-page .btn{white-space:nowrap}.eng-page .card-foot{flex-wrap:wrap;gap:8px}}
 `;
 
 const TARIFF_ZH = {
@@ -318,7 +319,7 @@ export function render({ data, busy, esc = _esc, icon, lang, draft, states, pane
   const acctsList = data.accounts || [];
   const sensorCandidates = acctsList.length ? getSensorCandidates(haStates, isZh) : [];
   const accts = acctsList.length
-    ? `<div class="grid gd">${acctsList.map((a, idx) => {
+    ? `<div class="grid eng-accts">${acctsList.map((a, idx) => {
       const m = a.month || {};
       const acctFoldKey = `acct_open_${String(a.tag || a.cons_no || a.id || idx).replace(/[^a-zA-Z0-9_-]/g, "_")}`;
       const balNum = a.balance != null ? Number(a.balance) : NaN;
@@ -371,21 +372,30 @@ export function render({ data, busy, esc = _esc, icon, lang, draft, states, pane
   const freshFld = `<label class="field"><span>${esc(s.fresh)}</span><input type="number" min="1" max="48" inputmode="numeric" data-bind="lazy.energy.fresh_hours" value="${esc(fresh)}"></label>`;
   const rem = Number(b.remaining ?? 0);
   const bud = Number(b.budget ?? 2);
+  const rawErr = String(data.last_error || "").trim();
+  const isAuthErr = /auth|pass|token|login_failed|invalid|bad_password|密码|认证|登录失败/i.test(rawErr);
+  const budMatch = rawErr.match(/daily login budget exhausted\s*\((\d+\/\d+)\)/i);
+  const dispErr = budMatch
+    ? (isZh ? `今日登录次数已达上限 (${budMatch[1]})，为防锁号已暂停自动重试（缓存数据可正常查看）` : rawErr)
+    : rawErr;
+  const errCls = budMatch && acctsList.length ? "warn" : "err";
   const hasFormDraft = Object.keys(d).some((k) => k !== "cfg_open" && !k.startsWith("acct_open_"));
-  const cfgOpen = d.cfg_open !== undefined ? !!d.cfg_open : (!acctsList.length || !!data.last_error || !!(csgQr && csgQr.qr_url) || hasFormDraft);
+  const cfgOpen = d.cfg_open !== undefined ? !!d.cfg_open : (!acctsList.length || !!(csgQr && csgQr.qr_url) || hasFormDraft || isAuthErr);
   return `<style>${ENG_CSS}</style><div class="eng-page">
 <article class="card" style="margin-bottom:16px">
   <h2>${icon("flash", 20)}<span>${esc(s.title)}</span><span class="sp"></span>
     <span class="acts">
       <span class="pill ${enabled ? "ok" : ""}"><span class="dot" aria-hidden="true"></span>${esc(enabled ? s.st_auto : s.st_manual)}</span>
-      ${isFresh ? `<span class="pill ok">${esc(s.st_cached)}</span>` : ""}
-      ${data.cooldown_active ? `<span class="pill warn">${esc(s.st_cooldown)}</span>` : ""}
-      <span class="pill ${rem > 0 ? "pri" : "warn"} num">${esc(s.budget)}: ${Number.isFinite(rem) ? rem : 0}/${Number.isFinite(bud) ? bud : 2}</span>
       <button type="button" class="btn sm pri" data-a="lazy" data-mod="energy" data-fn="sync" ${isBusy ? "disabled" : ""}>${icon("refresh", 14, isBusy ? "spin" : "")}${esc(s.sync)}</button>
     </span>
   </h2>
-  <div class="muted num" style="font-size:12px;margin-top:2px">${esc(s.last_sync)}: ${esc(fmtTs(data.last_sync_at, s.never_sync))}</div>
-  ${data.last_error ? `<div class="banner err" style="margin-top:10px">${icon("alert-circle-outline", 16)}<div>${esc(data.last_error)}</div></div>` : ""}
+  <div class="meta-line num" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:4px;font-size:12px">
+    <span class="muted">${esc(s.last_sync)}: ${esc(fmtTs(data.last_sync_at, s.never_sync))}</span>
+    ${isFresh ? `<span class="pill ok">${esc(s.st_cached)}</span>` : ""}
+    ${data.cooldown_active ? `<span class="pill warn">${esc(s.st_cooldown)}</span>` : ""}
+    <span class="pill ${rem > 0 ? "pri" : "warn"} num">${esc(s.budget)}: ${Number.isFinite(rem) ? rem : 0}/${Number.isFinite(bud) ? bud : 2}</span>
+  </div>
+  ${dispErr ? `<div class="banner ${errCls}" style="margin-top:10px">${icon(errCls === "warn" ? "alert-outline" : "alert-circle-outline", 16)}<div>${esc(dispErr)}</div></div>` : ""}
   <details class="eng-fold"${cfgOpen ? " open" : ""}>
     <summary data-bind="lazy.energy.cfg_open"><span>${esc(s.cfg_more)}</span><span class="sp"></span><span class="muted num" style="font-size:11.5px">${esc(isCsg ? s.prov_csg : s.prov_sgcc)}${acctMasked && !isCsg ? ` · ${esc(acctMasked)}` : ""}</span></summary>
     <div class="eng-fold-body">
@@ -399,7 +409,7 @@ export function render({ data, busy, esc = _esc, icon, lang, draft, states, pane
     <label class="field"><span>${esc(s.csg_phone)}</span>
       <input data-bind="lazy.energy.csg_phone" value="${esc(csgPhone)}" placeholder="138..." inputmode="tel" autocomplete="tel">
     </label>
-    <label class="field"><span>${esc(s.csg_code)}</span>
+    <label class="field span2"><span>${esc(s.csg_code)}</span>
       <div class="acts"><input style="flex:1" data-bind="lazy.energy.csg_code" value="${esc(csgCode)}" placeholder="6-digit code" inputmode="numeric" autocomplete="one-time-code">
         <button type="button" class="btn sm" data-a="lazy" data-mod="energy" data-fn="csg_sms_send" ${isAuthBusy ? "disabled" : ""}>${esc(s.csg_send)}</button>
         <button type="button" class="btn sm pri" data-a="lazy" data-mod="energy" data-fn="csg_sms_login" ${isAuthBusy ? "disabled" : ""}>${esc(s.csg_sms_login)}</button>

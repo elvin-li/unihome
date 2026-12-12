@@ -11,7 +11,14 @@ from typing import Any
 import voluptuous as vol
 from homeassistant.core import HomeAssistant
 
+from unihome.ble.router_ssh_proxy import (
+    RouterBleProxyConfig,
+    probe_router_ble_ssh,
+    restore_router_ble_ssh,
+)
+
 from .._util import accepts_kw, maybe_await, update_entry_options
+from ..core.stack_adapter import central_ssh_known_hosts
 from ..ecosystems.payload import find_mesh_pool_and_transport as _find_mesh_pool_and_transport
 from .common import _answer, _fail, _is_valid_port, _LOG, _resolve_masked_secret, make_ws_cmd
 
@@ -357,7 +364,7 @@ def _parse_esphome_host_port(
     host = _clean_host(host_raw, label) if (not allow_empty_host or str(host_raw).strip()) else ""
     if not allow_empty_host and not host:
         raise ValueError("host is required")
-    port = msg.get("port") if "port" in msg else raw_cfg.get("port", 6053)
+    port = msg.get("port") if msg.get("port") is not None else raw_cfg.get("port", 6053)
     if not _is_valid_port(port):
         raise ValueError("port must be 1..65535")
     return host, int(port)
@@ -688,7 +695,7 @@ async def _handle_esphome_proxy_or_mesh(
         from unihome.net.engine import tcp_probe
 
         host_raw = msg.get("host") or raw_cfg.get("host") or ""
-        port = msg.get("port") if "port" in msg else raw_cfg.get("port", 6053)
+        port = msg.get("port") if msg.get("port") is not None else raw_cfg.get("port", 6053)
         pid = str(msg.get("proxy_id") or msg.get("node_id") or raw_cfg.get("proxy_id") or "").strip()
         if not str(host_raw).strip() and pid:
             hit = next((p for p in _collect_proxies(hass, rt) if p["proxy_id"] == pid), None)
@@ -765,21 +772,27 @@ async def _handle_esphome_proxy_or_mesh(
         return True
 
     if action in ("ble_discover_join", "ble_discover"):
-        fn = getattr(rt, "async_discover_and_join_ble_mesh", None)
-        res = await fn(force=True) if callable(fn) else {
-            "ok": True,
-            "cloud_synced": False,
-            "joined_count": 0,
-            "joined_dids": [],
-            "updated_keys": 0,
-            "assigned_rooms": 0,
-            "candidates": [],
-        }
-        connection.send_result(msg["id"], {"ok": True, **(res if isinstance(res, dict) else {})})
+        try:
+            fn = getattr(rt, "async_discover_and_join_ble_mesh", None)
+            res = await fn(force=True) if callable(fn) else {
+                "ok": True,
+                "cloud_synced": False,
+                "joined_count": 0,
+                "joined_dids": [],
+                "updated_keys": 0,
+                "assigned_rooms": 0,
+                "candidates": [],
+            }
+            connection.send_result(msg["id"], {"ok": True, **(res if isinstance(res, dict) else {})})
+        except Exception as err:
+            connection.send_result(msg["id"], {"ok": False, "error": str(err)})
         return True
 
     if action == "ble_self_heal":
-        connection.send_result(msg["id"], await _ble_self_heal_result(rt))
+        try:
+            connection.send_result(msg["id"], await _ble_self_heal_result(rt))
+        except Exception as err:
+            connection.send_result(msg["id"], {"ok": False, "error": str(err)})
         return True
 
     if action == "mesh_rotate_addr":
@@ -809,7 +822,141 @@ async def _handle_esphome_proxy_or_mesh(
         connection.send_result(msg["id"], {"ok": True, "reconnected": True, **out})
         return True
 
+    if action in ("probe_router_ble", "save_router_ble", "remove_router_ble", "restore_router_ble"):
+        return await _handle_router_ble_action(hass, connection, msg, rt, action)
+
     return False
+
+
+async def _handle_router_ble_action(
+    hass: HomeAssistant,
+    connection: Any,
+    msg: Mapping[str, Any],
+    rt: Any,
+    action: str,
+) -> bool:
+    raw_cfg = msg.get("config") or {}
+    cfg_dir = getattr(getattr(hass, "config", None), "config_dir", None)
+    kh = central_ssh_known_hosts(cfg_dir)
+    rows = [dict(r) for r in (rt.option("ble_ssh_proxies") or ()) if isinstance(r, Mapping)]
+    raw_host = str(msg.get("host") or raw_cfg.get("host") or "").strip()
+    pid = str(msg.get("proxy_id") or raw_cfg.get("proxy_id") or "").strip()
+    existing = next(
+        (
+            r
+            for r in rows
+            if (pid and str(r.get("proxy_id") or "").strip() == pid)
+            or (raw_host and str(r.get("host") or "").strip() == raw_host)
+        ),
+        None,
+    )
+
+    def _merged_cfg(*, default_port: int = 22) -> RouterBleProxyConfig:
+        base = dict(existing or {})
+        raw_port = msg.get("port") if msg.get("port") is not None else raw_cfg.get("port")
+        port = int(raw_port) if raw_port is not None else int(base.get("port") or default_port)
+        raw_pw = msg.get("password") if "password" in msg else raw_cfg.get("password")
+        pw = _resolve_masked_secret(raw_pw, base.get("password"), keep=True) or ""
+        host = raw_host or str(base.get("host") or "").strip()
+        eff_pid = pid or str(base.get("proxy_id") or (f"router_ble:{host}" if host else "")).strip()
+        return RouterBleProxyConfig.from_dict(
+            {
+                "proxy_id": eff_pid,
+                "host": host,
+                "port": port,
+                "user": str(msg.get("user") or raw_cfg.get("user") or base.get("user") or "root").strip(),
+                "password": pw,
+                "key_path": str(msg.get("key_path") or raw_cfg.get("key_path") or base.get("key_path") or "").strip(),
+                "name": str(msg.get("friendly_name") or msg.get("name") or raw_cfg.get("name") or base.get("name") or eff_pid).strip(),
+                "room": str(msg.get("room") or raw_cfg.get("room") or base.get("room") or "").strip(),
+                "enabled": bool(msg["enabled"]) if "enabled" in msg else bool(raw_cfg.get("enabled", base.get("enabled", True))),
+                "control_enabled": (
+                    bool(msg["control_enabled"])
+                    if "control_enabled" in msg
+                    else bool(raw_cfg.get("control_enabled", base.get("control_enabled", True)))
+                ),
+            },
+            known_hosts=kh,
+        ).validated()
+
+    def _snapshot() -> list[dict[str, Any]]:
+        mgr = getattr(rt, "router_ble", None)
+        if mgr is not None and callable(getattr(mgr, "snapshot", None)):
+            return list(mgr.snapshot())
+        return [RouterBleProxyConfig.from_dict(r, known_hosts=kh).redacted_dict() for r in rows]
+
+    if action == "probe_router_ble":
+        cfg = _merged_cfg()
+        probe = await probe_router_ble_ssh(cfg)
+        connection.send_result(msg["id"], probe.to_dict())
+        return True
+
+    if action == "save_router_ble":
+        cfg = _merged_cfg()
+        row = {
+            "proxy_id": cfg.effective_id,
+            "host": cfg.host,
+            "port": cfg.port,
+            "user": cfg.user,
+            "password": cfg.password,
+            "key_path": cfg.key_path,
+            "name": cfg.name or cfg.effective_id,
+            "room": cfg.room,
+            "enabled": cfg.enabled,
+            "control_enabled": cfg.control_enabled,
+        }
+        if existing is not None:
+            idx = rows.index(existing)
+            rows[idx] = row
+        else:
+            rows.append(row)
+        update_entry_options(hass, rt.entry, ble_ssh_proxies=rows)
+        reload_fn = getattr(rt, "async_reload_router_ble_proxies", None)
+        if callable(reload_fn):
+            await reload_fn(rows)
+        connection.send_result(
+            msg["id"],
+            {"ok": True, "proxy": cfg.redacted_dict(), "router_ble_proxies": _snapshot()},
+        )
+        return True
+
+    if action == "remove_router_ble":
+        if not pid and not raw_host:
+            raise ValueError("proxy_id or host is required")
+        next_rows = [
+            r
+            for r in rows
+            if not (
+                (pid and str(r.get("proxy_id") or "").strip() == pid)
+                or (raw_host and str(r.get("host") or "").strip() == raw_host)
+            )
+        ]
+        if len(next_rows) != len(rows):
+            update_entry_options(hass, rt.entry, ble_ssh_proxies=next_rows)
+            rows = next_rows
+        reload_fn = getattr(rt, "async_reload_router_ble_proxies", None)
+        if callable(reload_fn):
+            await reload_fn(rows)
+        connection.send_result(
+            msg["id"],
+            {"ok": True, "removed": pid or raw_host, "router_ble_proxies": _snapshot()},
+        )
+        return True
+
+    # restore_router_ble: disable proxy in config and restore stock miio_bt on the router
+    cfg = _merged_cfg()
+    if existing is not None:
+        existing["enabled"] = False
+        update_entry_options(hass, rt.entry, ble_ssh_proxies=rows)
+        reload_fn = getattr(rt, "async_reload_router_ble_proxies", None)
+        if callable(reload_fn):
+            try:
+                await reload_fn(rows, restore_removed=False)
+            except TypeError:
+                await reload_fn(rows)
+    res = await restore_router_ble_ssh(cfg)
+    connection.send_result(msg["id"], {**res, "router_ble_proxies": _snapshot()})
+    return True
 
 
 _ESPHOME_PROXY_MESH_ACTIONS = frozenset({
@@ -824,6 +971,10 @@ _ESPHOME_PROXY_MESH_ACTIONS = frozenset({
     "ble_self_heal",
     "mesh_rotate_addr",
     "mesh_reconnect_gatt",
+    "probe_router_ble",
+    "save_router_ble",
+    "remove_router_ble",
+    "restore_router_ble",
 })
 
 
@@ -855,16 +1006,24 @@ _ESPHOME_PROXY_MESH_ACTIONS = frozenset({
         "ble_self_heal",
         "mesh_rotate_addr",
         "mesh_reconnect_gatt",
+        "probe_router_ble",
+        "save_router_ble",
+        "remove_router_ble",
+        "restore_router_ble",
     )),
     vol.Optional("node_id", default=""): str,
     vol.Optional("entity", default="A1.开关"): str,
     vol.Optional("state"): bool,
     vol.Optional("enabled"): bool,
+    vol.Optional("control_enabled"): bool,
     vol.Optional("yaml_dir", default=""): str,
     vol.Optional("idle_ttl_s"): vol.Any(int, float),
     vol.Optional("persistent"): bool,
     vol.Optional("host", default=""): str,
-    vol.Optional("port", default=6053): int,
+    vol.Optional("port"): vol.Any(int, None),
+    vol.Optional("user", default=""): str,
+    vol.Optional("key_path", default=""): str,
+    vol.Optional("room", default=""): str,
     vol.Optional("name", default=""): str,
     vol.Optional("friendly_name", default=""): str,
     vol.Optional("noise_psk", default=""): str,

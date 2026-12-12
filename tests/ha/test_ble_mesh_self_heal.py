@@ -293,7 +293,7 @@ def test_mesh_reset_self_healer_picks_strongest_gateway_and_restores_all():
     assert old_did not in hub_devs
     assert hub_devs[new_did].name == "儿童房主灯开关"
     assert hub_devs[new_did].extra["room"] == "儿童房"
-    assert nick_calls == [("/v2/device/set_device_nick", {"did": new_did, "name": "儿童房主灯开关"})]
+    assert nick_calls == [("/v2/device/rename", {"did": new_did, "newName": "儿童房主灯开关"})]
     assert room_calls == [(new_did, "儿童房", "我的家")]
     assert add_calls == [new_did]
     assert len(apply_calls) == 1
@@ -466,7 +466,7 @@ def test_forget_device_and_mesh_v1_pending_manual_restore() -> None:
     assert len(restored) == 1
     assert restored[0]["did"] == new_did
     assert restored[0]["gateway"] == "mi_home_app"
-    assert nick_calls == [("/v2/device/set_device_nick", {"did": new_did, "name": "儿童房灯带"})]
+    assert nick_calls == [("/v2/device/rename", {"did": new_did, "newName": "儿童房灯带"})]
     assert room_calls == [(new_did, "儿童房", "我的家")]
 
     # 3. forget_device clears both normalized MAC and old_did snapshots + pending reset state.
@@ -1015,4 +1015,114 @@ def test_check_and_heal_syncs_cloud_and_auto_restores_pending_mesh_v1() -> None:
     assert res["healed"][0]["room"] == "次卧"
     assert res["healed"][0]["gateway"] == "mi_home_app"
     assert not healer._pending_reset_macs
+
+
+def test_cooldown_deferred_to_mesh_v1_flex_val_empty_name_and_multi_mac_debounce(monkeypatch) -> None:
+    from types import SimpleNamespace as _NS
+
+    from custom_components.unihome.core.mesh_self_heal import _is_flex_currently_on
+    from custom_components.unihome.runtime import UniHomeRuntime
+    from unihome.ble.mesh_provision import ProvisionResult
+
+    # 1. Non-1 flex target value comparisons
+    assert _is_flex_currently_on(2, 2) is True
+    assert _is_flex_currently_on(1, 2) is False
+    assert _is_flex_currently_on(True) is True
+
+    # 2. Failed MiIO gateway attempt must NOT stamp cooldown before Mesh 1.0 fallback runs
+    mac = "AA:BB:CC:99:88:77"
+    old_did = "9900112233"
+    new_did = "9900112244"
+    orig_info = DeviceInfo(
+        did=old_did, model="lemesh.switch.sw0a02", name="客厅灯带", mac=mac,
+        protocol="mesh", token="1" * 32, online=True, extra={"room": "客厅", "home": "我的家"},
+    )
+    gw_info = DeviceInfo(
+        did="gw_1", model="xiaomi.router.rd08", name="书房BE6500", ip="10.20.30.99",
+        token="a" * 32, protocol="lan", online=True,
+    )
+    rebound_info = DeviceInfo(
+        did=new_did, model="lemesh.switch.sw0a02", name="", mac=mac,
+        protocol="mesh", token="2" * 32, online=True, extra={"room": ""},
+    )
+    acct_devs = [orig_info, gw_info]
+    hub_devs = {old_did: orig_info, gw_info.did: gw_info}
+    meta_calls: list[tuple[str, str, int | None]] = []
+
+    async def _fail_rpc(_ip: str, _tok: str, method: str, _params: Any, _timeout: float = 5.0) -> dict[str, Any]:
+        if method == "miIO.miot_scan_device":
+            return {"id": 1, "result": [{"mac": mac.lower(), "did": "blt.4.x", "pdid": 3169, "rssi": -55}]}
+        return {"id": 2, "error": {"code": -1, "message": "bind rejected"}}
+
+    async def _sync_inc() -> dict[str, Any]:
+        acct_devs[:] = [rebound_info, gw_info]
+        return {"ok": True, "added_dids": [new_did]}
+
+    rt = _NS(
+        _stopped=False,
+        hass=None,
+        entry=_NS(entry_id="e1"),
+        excluded=set(),
+        account=_NS(
+            api=_NS(_call=lambda *_a: None),
+            data={"devices": [], "bindkeys": {}, "ble_mesh_keys": {}},
+            devices=lambda: list(acct_devs),
+            cloud=lambda: {},
+            async_record_device_room=lambda *_a: None,
+            async_refresh_devices_incremental=_sync_inc,
+            async_restore_cloud_device_metadata=lambda did, name="", subclass_id=None: asyncio.sleep(
+                0, result=meta_calls.append((did, name, subclass_id)) or {"ok": True}
+            ),
+        ),
+        option=lambda _k, d=None: d,
+        value=lambda *_a: None,
+        hub=_NS(
+            devices=hub_devs,
+            device=lambda d: hub_devs.get(d),
+            spec_for=lambda _d: None,
+            merge_devices=lambda _s, rows: [hub_devs.__setitem__(r.did, r) for r in rows],
+            get_props=lambda keys, max_age=None: asyncio.sleep(0, result=[PropValue(key=keys[0], value=True, code=0)]),
+        ),
+        stack=_NS(ble=_NS(_unknown_seen={}), apply_account=None),
+        _lookup_ha_device=lambda *_a: None,
+        async_add_device=lambda *_a, **_kw: asyncio.sleep(0, result=1),
+        async_set=lambda *_a: asyncio.sleep(0, result=True),
+        stop_ble_mesh_self_heal_watchdog=lambda: None,
+        start_ble_mesh_self_heal_watchdog=lambda: None,
+        _flex_applied=set(),
+        panel_push=lambda *_a: None,
+        _spawn=lambda c: c.close() if hasattr(c, "close") else None,
+    )
+    healer = MeshResetSelfHealer(rt, rpc_fn=_fail_rpc, poll_delays=(0.0,), rescan_delay_s=0.0)
+    healer.refresh_known_snapshots()
+    assert healer.note_reset_detected(mac) is not None
+
+    async def _fake_v1_prov(_self, snap):
+        return ProvisionResult(ok=True, mac=snap.mac, did=new_did, device_confirmed=True, cloud_done_confirmed=True), "rn01"
+
+    monkeypatch.setattr(MeshResetSelfHealer, "_try_mesh_v1_secure_provision", _fake_v1_prov)
+    res = asyncio.run(healer.async_check_and_heal(force=False))
+    assert res["healed_count"] == 1
+    assert res["healed"][0]["gateway"] == "rn01"
+    # Even with rebound_info.name == "", original snap.name ("客厅灯带") is restored
+    assert meta_calls == [(new_did, "客厅灯带", None)]
+
+    # 3. schedule_ble_mesh_self_heal accumulates multiple reset MACs across debounce window
+    async def _check_sched() -> None:
+        mock_rt = _NS(
+            _stopped=False,
+            _self_heal_trigger_handle=None,
+            _self_heal_pending_mac_set=set(),
+            _self_heal_pending_force=False,
+            option=lambda k, d=None: True if k == "ble_mesh_reset_self_heal" else d,
+            _spawn=lambda c: c.close() if hasattr(c, "close") else None,
+        )
+        UniHomeRuntime.schedule_ble_mesh_self_heal(mock_rt, target_mac="AA:BB:CC:00:00:01", delay_s=5.0)
+        UniHomeRuntime.schedule_ble_mesh_self_heal(mock_rt, target_mac="AA:BB:CC:00:00:02", delay_s=5.0)
+        assert mock_rt._self_heal_pending_mac_set == {"AA:BB:CC:00:00:01", "AA:BB:CC:00:00:02"}
+        if mock_rt._self_heal_trigger_handle is not None:
+            mock_rt._self_heal_trigger_handle.cancel()
+
+    asyncio.run(_check_sched())
+
 

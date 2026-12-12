@@ -13,6 +13,15 @@ from .. import _util
 from ..const import DOMAIN
 
 _NORM_ROOM_RE = re.compile(r"[\s_\-·・/\\()（）]+")
+_PROXY_MIN_VOTE_RSSI = -88.0
+
+
+def _norm_proxy_key(raw: Any) -> str:
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    norm = _util.norm_mac_colon(s)
+    return norm if norm else s.lower()
 
 
 def _finite_rssi(raw: Any) -> float | None:
@@ -51,28 +60,62 @@ def _norm_room_key(name: str) -> str:
     return s
 
 
-def canonicalize_xiaomi_room(candidate_room: str, account: Any, hass: Any = None) -> tuple[str, str]:
-    """Match *candidate_room* to an existing Xiaomi Account room name/home when possible."""
+def canonicalize_xiaomi_room(
+    candidate_room: str,
+    account: Any,
+    hass: Any = None,
+    *,
+    preferred_home: str = "",
+) -> tuple[str, str]:
+    """Match *candidate_room* to an existing Xiaomi Account room name/home, rejecting multi-home ambiguity."""
+    _ = hass
     cand = str(candidate_room or "").strip()
     if not cand:
         return "", ""
+    pref = str(preferred_home or "").strip()
     rooms_fn = getattr(account, "known_rooms", None) if account is not None else None
     pairs: list[tuple[str, str]] = list(rooms_fn()) if callable(rooms_fn) else []
-    default_home = next((h for _r, h in pairs if h), "")
-    for rname, hname in pairs:
-        if rname.casefold() == cand.casefold():
-            return rname, hname or default_home
-    cand_key = _norm_room_key(cand)
-    if cand_key:
-        for rname, hname in pairs:
-            if _norm_room_key(rname) == cand_key:
-                return rname, hname or default_home
-    if not default_home and account is not None:
-        homes = (getattr(account, "data", None) or {}).get("homes") or ()
-        for h in homes:
-            if isinstance(h, Mapping) and h.get("name"):
-                default_home = str(h["name"]).strip()
-                break
+    all_homes: list[str] = []
+    seen_homes: set[str] = set()
+    for _r, h in pairs:
+        if h and h not in seen_homes:
+            seen_homes.add(h)
+            all_homes.append(h)
+    if account is not None:
+        for h_row in (getattr(account, "data", None) or {}).get("homes") or ():
+            if isinstance(h_row, Mapping) and h_row.get("name"):
+                hname = str(h_row["name"]).strip()
+                if hname and hname not in seen_homes:
+                    seen_homes.add(hname)
+                    all_homes.append(hname)
+    default_home = all_homes[0] if len(all_homes) == 1 else ""
+
+    scoped_pairs = (
+        [(r, h) for r, h in pairs if h.casefold() == pref.casefold()]
+        if pref
+        else pairs
+    )
+    exact_matches = [(r, h) for r, h in scoped_pairs if r.casefold() == cand.casefold()]
+    matches = exact_matches
+    if not matches:
+        cand_key = _norm_room_key(cand)
+        if cand_key:
+            matches = [(r, h) for r, h in scoped_pairs if _norm_room_key(r) == cand_key]
+
+    if pref:
+        if matches:
+            return matches[0][0], matches[0][1] or pref
+        return cand, pref
+
+    if matches:
+        matched_homes = {h for _r, h in matches if h}
+        if len(matched_homes) > 1:
+            return "", ""
+        chosen_home = next(iter(matched_homes), default_home)
+        return matches[0][0], chosen_home
+
+    if len(all_homes) > 1:
+        return "", ""
     return cand, default_home
 
 
@@ -149,13 +192,28 @@ def _accumulate_adapter_scores(
 
 
 def _collect_proxy_rssi(rt: Any, mac: str, did: str, *, max_age_s: float = 600.0) -> dict[str, float]:
-    """Return ``{proxy_key: rssi}`` combining BleAdapter EWMA observations and 0x1828 Mesh candidates."""
+    """Return ``{proxy_key: rssi}`` combining BleAdapter EWMA, pool device RSSI, and 0x1828 candidates."""
     scores: dict[str, float] = {}
     cutoff = time.monotonic() - max_age_s
     _accumulate_adapter_scores(_iter_adapters(rt), mac, did, cutoff, scores)
 
     norm_mac = _util.norm_mac_colon(mac)
     pool = getattr(rt, "mesh_pool", None)
+    dev_rssi = getattr(pool, "_device_proxy_rssi", None) if pool is not None else None
+    if isinstance(dev_rssi, Mapping):
+        for dkey in dict.fromkeys(k for k in (did, norm_mac, mac) if k):
+            pmap = dev_rssi.get(dkey)
+            if not isinstance(pmap, Mapping):
+                continue
+            for pkey, sample in pmap.items():
+                if not pkey or getattr(sample, "last_seen", 0.0) < cutoff:
+                    continue
+                rssi = _finite_rssi(getattr(sample, "ema_rssi", None))
+                if rssi is None:
+                    rssi = _finite_rssi(getattr(sample, "rssi", None))
+                if rssi is not None and (pkey not in scores or rssi > scores[pkey]):
+                    scores[pkey] = rssi
+
     cands = getattr(pool, "_candidates", None) if pool is not None else None
     if norm_mac and isinstance(cands, Mapping):
         for (pkey, bmac), cand in cands.items():
@@ -200,23 +258,67 @@ def _device_room_by_did(rt: Any, dev_reg: Any, area_reg: Any, did: str, info: An
 
 
 def _esphome_proxy_room(rt: Any, proxy_key: str, dev_reg: Any, area_reg: Any) -> str:
-    """Find HA area assigned to ESPHome proxy node *proxy_key*."""
-    if dev_reg is None or area_reg is None or not proxy_key or proxy_key == "local":
+    """Find HA area assigned to ESPHome or SSH router BLE proxy node *proxy_key*."""
+    if not proxy_key or proxy_key == "local":
+        return ""
+    rble = getattr(rt, "router_ble", None)
+    short_rble = proxy_key[11:] if proxy_key.startswith("router_ble:") else ""
+    if rble is not None:
+        for cand_pid in (proxy_key, short_rble) if short_rble else (proxy_key,):
+            if callable(getattr(rble, "room_for", None)):
+                explicit_room = str(rble.room_for(cand_pid) or "").strip()
+                if explicit_room:
+                    return explicit_room
+        rhost = ""
+        if callable(getattr(rble, "host_for", None)):
+            for cand_pid in (proxy_key, short_rble) if short_rble else (proxy_key,):
+                rhost = str(rble.host_for(cand_pid) or "").strip()
+                if rhost:
+                    break
+    else:
+        rhost = ""
+    if dev_reg is None or area_reg is None:
         return ""
     esp = getattr(rt, "esphome", None)
-    want_mac = ""
-    want_hosts: set[str] = set()
+    key_mac = _util.norm_mac_colon(proxy_key)
+    want_macs: set[str] = {key_mac} if key_mac else set()
+    want_hosts: set[str] = {rhost.lower()} if rhost else set()
     want_names: set[str] = {proxy_key.strip().lower()}
+    if short_rble:
+        want_names.add(short_rble.strip().lower())
     if esp is not None:
-        rt_node = (getattr(esp, "_nodes", None) or {}).get(proxy_key)
+        nodes_map = getattr(esp, "_nodes", None) or {}
+        rt_node = nodes_map.get(proxy_key)
+        if rt_node is None and key_mac:
+            for cand_nid, cand_node in nodes_map.items():
+                cspec = getattr(cand_node, "spec", None)
+                cdinfo = getattr(cand_node, "device_info", None) or {}
+                for raw_m in (
+                    cdinfo.get("mac_address"),
+                    cdinfo.get("mac"),
+                    cdinfo.get("bluetooth_mac_address"),
+                    getattr(cspec, "mac", ""),
+                ):
+                    if raw_m and _util.norm_mac_colon(str(raw_m)) == key_mac:
+                        rt_node = cand_node
+                        want_names.add(str(cand_nid).strip().lower())
+                        break
+                if rt_node is not None:
+                    break
         spec = getattr(rt_node, "spec", None)
         dinfo = getattr(rt_node, "device_info", None) or {}
         if not dinfo and callable(getattr(esp, "device_info", None)):
             with contextlib.suppress(Exception):
                 dinfo = esp.device_info(proxy_key) or {}
-        raw_mac = dinfo.get("mac_address") or dinfo.get("mac") or getattr(spec, "mac", "")
-        if raw_mac:
-            want_mac = _util.norm_mac_colon(str(raw_mac))
+        for raw_mac in (
+            dinfo.get("mac_address"),
+            dinfo.get("mac"),
+            dinfo.get("bluetooth_mac_address"),
+            getattr(spec, "mac", ""),
+        ):
+            if raw_mac:
+                if nm := _util.norm_mac_colon(str(raw_mac)):
+                    want_macs.add(nm)
         for fld in (
             dinfo.get("name"),
             dinfo.get("friendly_name"),
@@ -229,48 +331,41 @@ def _esphome_proxy_room(rt: Any, proxy_key: str, dev_reg: Any, area_reg: Any) ->
                 want_hosts.add(s)
                 want_names.add(s)
 
-    flat_mac = want_mac.replace(":", "").lower() if want_mac else ""
-    if want_mac:
-        idents = {
-            (DOMAIN, f"esphome:{want_mac.upper()}"),
-            (DOMAIN, f"esphome_{flat_mac}"),
-            (DOMAIN, f"esphome_{want_mac.lower()}"),
-            ("esphome", flat_mac),
-        }
-        conns = {("mac", want_mac.lower())}
-        get_devs = getattr(dev_reg, "async_get_devices", None)
-        if callable(get_devs):
-            for d in get_devs(identifiers=idents):
-                if r := _ha_device_room(dev_reg, area_reg, d):
-                    return r
-            for d in get_devs(connections=conns):
-                if r := _ha_device_room(dev_reg, area_reg, d):
-                    return r
-        else:
-            fn = getattr(dev_reg, "async_get_device", None)
-            if callable(fn):
+    flat_macs = {m.replace(":", "").lower() for m in want_macs if m}
+    if want_macs:
+        get_dev = getattr(dev_reg, "async_get_device", None)
+        if callable(get_dev):
+            for wm in want_macs:
+                fm = wm.replace(":", "").lower()
                 for ident in (
-                    (DOMAIN, f"esphome:{want_mac.upper()}"),
-                    (DOMAIN, f"esphome_{flat_mac}"),
-                    (DOMAIN, f"esphome_{want_mac.lower()}"),
-                    ("esphome", flat_mac),
+                    (DOMAIN, f"esphome:{wm.upper()}"),
+                    (DOMAIN, f"esphome_{fm}"),
+                    (DOMAIN, f"esphome_{wm.lower()}"),
+                    ("esphome", fm),
+                    ("esphome", wm.lower()),
+                    ("esphome", wm.upper()),
                 ):
-                    d = fn(identifiers={ident})
+                    d = get_dev(identifiers={ident})
                     if r := _ha_device_room(dev_reg, area_reg, d):
                         return r
+                for ckind in ("mac", "bluetooth"):
+                    with contextlib.suppress(TypeError):
+                        d = get_dev(connections={(ckind, wm.lower())})
+                        if r := _ha_device_room(dev_reg, area_reg, d):
+                            return r
 
     want_names_norm = {n.replace("-", "_") for n in want_names}
     for d in _util.iter_device_entries(dev_reg):
         if not getattr(d, "area_id", None):
             continue
-        if want_mac:
-            for c_kind, c_val in getattr(d, "connections", ()) or ():
-                if str(c_kind) == "mac" and _util.norm_mac_colon(str(c_val)) == want_mac:
+        if want_macs:
+            for c_kind, c_val in _util.iter_pairs(getattr(d, "connections", ())):
+                if str(c_kind) in ("mac", "bluetooth") and _util.norm_mac_colon(str(c_val)) in want_macs:
                     if r := _ha_device_room(dev_reg, area_reg, d):
                         return r
-        for _i_dom, i_val in getattr(d, "identifiers", ()) or ():
+        for _i_dom, i_val in _util.iter_pairs(getattr(d, "identifiers", ())):
             iv = str(i_val or "").strip().lower()
-            if iv in want_hosts or (flat_mac and iv.endswith(flat_mac)):
+            if iv in want_hosts or any(iv.endswith(fm) for fm in flat_macs):
                 if r := _ha_device_room(dev_reg, area_reg, d):
                     return r
         dname = str(getattr(d, "name_by_user", None) or getattr(d, "name", "") or "").strip().lower()
@@ -486,8 +581,142 @@ def resolve_nearest_ble_mesh_room(rt: Any, info: Any) -> tuple[str, str, str] | 
 
     if not chosen_room:
         return None
+    extra = getattr(info, "extra", None)
+    pref_home = str(extra.get("home") or "").strip() if isinstance(extra, Mapping) else ""
+    xm_room, xm_home = canonicalize_xiaomi_room(
+        chosen_room, getattr(rt, "account", None), hass, preferred_home=pref_home
+    )
+    if not xm_room:
+        return None
+    return (xm_room, xm_home, chosen_why)
+
+
+def _esphome_node_aliases(rt: Any, node_id: str) -> tuple[set[str], list[str]]:
+    """Return normalized proxy-key aliases and candidate MACs for ESPHome *node_id*."""
+    aliases: set[str] = set()
+    macs: list[str] = []
+    if nk := _norm_proxy_key(node_id):
+        aliases.add(nk)
+    esp = getattr(rt, "esphome", None)
+    if esp is None:
+        return aliases, macs
+    rt_node = (getattr(esp, "_nodes", None) or {}).get(node_id)
+    spec = getattr(rt_node, "spec", None)
+    dinfo = dict(getattr(rt_node, "device_info", None) or {})
+    if not dinfo and callable(getattr(esp, "device_info", None)):
+        with contextlib.suppress(Exception):
+            dinfo = dict(esp.device_info(node_id) or {})
+    for fld in (
+        getattr(spec, "node_id", None),
+        getattr(spec, "name", None),
+        dinfo.get("name"),
+    ):
+        if fk := _norm_proxy_key(fld):
+            aliases.add(fk)
+    for raw_m in (
+        dinfo.get("bluetooth_mac_address"),
+        dinfo.get("mac_address"),
+        dinfo.get("mac"),
+        getattr(spec, "mac", None),
+    ):
+        if nm := _util.norm_mac_colon(str(raw_m or "")):
+            aliases.add(nm)
+            if nm not in macs:
+                macs.append(nm)
+    return aliases, macs
+
+
+def resolve_esphome_proxy_room(
+    rt: Any,
+    node_id: str,
+    *,
+    dev_reg: Any = None,
+    area_reg: Any = None,
+    max_age_s: float = 600.0,
+) -> tuple[str, str, str] | None:
+    """Infer ``(room_name, home_name, reason)`` for a roomless ESPHome node via BLE proximity."""
+    hass = getattr(rt, "hass", None)
+    if (dev_reg is None or area_reg is None) and hass is not None:
+        with contextlib.suppress(Exception):
+            from homeassistant.helpers import area_registry as ar, device_registry as dr
+
+            dev_reg = dev_reg or dr.async_get(hass)
+            area_reg = area_reg or ar.async_get(hass)
+
+    alias_keys, node_macs = _esphome_node_aliases(rt, node_id)
+    best_fwd: tuple[float, str, str] | None = None
+    for nmac in node_macs:
+        pscores = _collect_proxy_rssi(rt, nmac, f"esphome:{nmac}", max_age_s=max_age_s)
+        for pkey, prssi in pscores.items():
+            if not pkey or pkey == "local" or _norm_proxy_key(pkey) in alias_keys:
+                continue
+            proom = _esphome_proxy_room(rt, pkey, dev_reg, area_reg)
+            if proom and (best_fwd is None or prssi > best_fwd[0]):
+                best_fwd = (prssi, proom, f"fwd@{pkey} ({prssi:.0f} dBm)")
+
+    votes: dict[str, float] = {}
+    best_rssi_by_room: dict[str, float] = {}
+    peer_count: dict[str, int] = {}
+    hub = getattr(rt, "hub", None)
+    devices = (getattr(hub, "devices", None) or {}).values()
+    for peer in devices:
+        pdid = str(getattr(peer, "did", "") or "")
+        if not pdid or not is_ble_or_mesh_device(peer):
+            continue
+        proom = _device_room_by_did(rt, dev_reg, area_reg, pdid, peer)
+        if not proom:
+            continue
+        pmac = str(getattr(peer, "mac", "") or "")
+        pscores = _collect_proxy_rssi(rt, pmac, pdid, max_age_s=max_age_s)
+        if not pscores:
+            continue
+        my_rssi = max(
+            (v for k, v in pscores.items() if _norm_proxy_key(k) in alias_keys),
+            default=None,
+        )
+        if my_rssi is None or my_rssi < _PROXY_MIN_VOTE_RSSI:
+            continue
+        other_esp = [
+            v
+            for k, v in pscores.items()
+            if _norm_proxy_key(k) not in alias_keys
+            and k != "local"
+            and not str(k).startswith("router_ble:")
+        ]
+        weight = 10.0 ** ((my_rssi + 90.0) / 15.0)
+        if not other_esp or my_rssi >= max(other_esp) - 1.5:
+            weight *= 2.5
+        elif max(other_esp) - my_rssi >= 8.0:
+            weight *= 0.2
+        votes[proom] = votes.get(proom, 0.0) + weight
+        peer_count[proom] = peer_count.get(proom, 0) + 1
+        if proom not in best_rssi_by_room or my_rssi > best_rssi_by_room[proom]:
+            best_rssi_by_room[proom] = my_rssi
+
+    chosen_room = ""
+    chosen_why = ""
+    if votes:
+        ranked = sorted(votes.items(), key=lambda kv: kv[1], reverse=True)
+        top_room, top_score = ranked[0]
+        second_score = ranked[1][1] if len(ranked) > 1 else 0.0
+        top_best = best_rssi_by_room[top_room]
+        if (
+            top_best >= -72.0
+            or (len(ranked) == 1 and top_best >= -84.0)
+            or (second_score > 0.0 and top_score >= second_score * 1.2 and top_best >= -82.0)
+        ):
+            chosen_room = top_room
+            chosen_why = f"ble_peers:{peer_count[top_room]} (best {top_best:.0f} dBm)"
+
+    if best_fwd is not None and (not chosen_room or best_fwd[0] >= best_rssi_by_room.get(chosen_room, -999.0) + 6.0):
+        chosen_room, chosen_why = best_fwd[1], best_fwd[2]
+
+    if not chosen_room:
+        return None
     xm_room, xm_home = canonicalize_xiaomi_room(chosen_room, getattr(rt, "account", None), hass)
-    return (xm_room or chosen_room, xm_home, chosen_why)
+    if not xm_room:
+        return (chosen_room, "", chosen_why)
+    return (xm_room, xm_home, chosen_why)
 
 
 def predict_nearest_room_for_mac(rt: Any, mac: str, *, is_mesh: bool = False) -> tuple[str, str, str] | None:

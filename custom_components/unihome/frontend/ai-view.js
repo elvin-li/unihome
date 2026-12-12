@@ -8,6 +8,7 @@ const OPS = { eq: "=", ne: "≠", gt: ">", ge: "≥", lt: "<", le: "≤" };
 const SPEECH_DRAFT_KEYS = ["stt_url", "stt_key", "stt_model", "stt_lang", "tts_url", "tts_key", "tts_model", "tts_voice", "tts_fmt", "tts_speed", "task_model", "task_img"];
 const AI_CSS = ".ai-page{font-variant-numeric:tabular-nums;min-inline-size:0;max-inline-size:100%}"
   + ".ai-page .card,.ai-page .banner,.ai-page .row,.ai-page .form,.ai-page .field{min-inline-size:0;max-inline-size:100%}"
+  + ".ai-page .form{max-width:none}"
   + ".ai-page .card>p.muted{margin-top:0}.ai-page .card:hover{border-color:color-mix(in oklab,var(--uh-pri) 38%,var(--uh-div))}"
   + ".ai-page .banner{border:1px solid var(--uh-div)}.ai-page .banner.warn{border-color:color-mix(in oklab,var(--uh-warn) 28%,var(--uh-div))}.ai-page .banner.err{border-color:color-mix(in oklab,var(--uh-err) 28%,var(--uh-div))}"
   + ".ai-page textarea{width:100%;box-sizing:border-box;resize:vertical}.ai-page h3{font-size:13.5px;font-weight:600;margin:14px 0 6px}"
@@ -18,7 +19,13 @@ const AI_CSS = ".ai-page{font-variant-numeric:tabular-nums;min-inline-size:0;max
   + ".ai-audit{font-size:13px;font-variant-numeric:tabular-nums}.ai-audit-list{max-height:360px;overflow-y:auto;overflow-anchor:none;contain:layout style}"
   + ".ai-time-range{display:flex;align-items:center;gap:6px;flex-wrap:wrap}.ai-time-range input[type=\"time\"]{width:auto;min-width:110px;flex:1 1 110px}"
   + ".ai-page .my6{margin:6px 0}.ai-page .my8{margin:8px 0}.ai-page .mt8{margin-top:8px}.ai-page .mt10{margin-top:10px}.ai-page .mb8{margin-bottom:8px}"
+  + ".ai-meta-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:8px;margin:10px 0 12px}"
+  + ".ai-meta-cell{padding:8px 11px;border-radius:11px;background:color-mix(in oklab,var(--uh-s2) 48%,var(--uh-s1));border:1px solid var(--uh-div);display:grid;gap:3px;min-inline-size:0}"
+  + ".ai-meta-cell small{font-size:11.5px;color:var(--uh-sec)}"
+  + ".ai-meta-cell .v{font-size:13px;overflow-wrap:anywhere}"
+  + ".ai-presets{padding-top:12px;margin-top:2px;border-top:1px solid var(--uh-div)}"
   + detailsCss("ai-details", ";overflow:clip")
+  + ".ai-tabpanel[hidden]{display:none}"
   + "@media(max-width:640px){.ai-page .card>h2{flex-wrap:wrap;row-gap:6px}.ai-page .card>h2 .acts{width:100%;flex-wrap:wrap;justify-content:flex-start;gap:6px}.ai-page .btn{white-space:nowrap}.ai-page .row{gap:8px}}";
 
 const SRC_ZH = { panel: "面板指令", conversation: "语音对话", rule: "自动规则", steward: "AI 管家", service: "服务调用", voice: "语音播报", undo: "撤销回退" };
@@ -147,16 +154,16 @@ ${ab("v_test", esc(s.v_test_all), { ic: icon("play", 15), dis: b.has("ai:vtest")
 ${aiSw("v_enable", c.enabled, s.v_enable, esc)}${aiSw("v_answers", c.speak_answers, s.v_answers, esc)}${aiSw("v_alerts", c.speak_alerts, s.v_alerts, esc)}
 <h3>${esc(s.v_targets)}</h3>${tg.length ? tg.map(row).join("") : `<p class="muted">${esc(s.v_none)}</p>`}
 ${pick("v_mp", mpOpts, "media_player", s.v_add_mp)}${pick("v_xa", xaOpts, "xiaoai", s.v_add_xa)}${note}
-${fieldHtml(esc(s.v_mode), `<select data-ch="lazy" data-mod="ai" data-fn="v_mode">${opt("first", s.v_mode_first, c.mode !== "all", false, esc)}${opt("all", s.v_mode_all, c.mode === "all", false, esc)}</select>`)}
+<div class="form-grid">${fieldHtml(esc(s.v_mode), `<select data-ch="lazy" data-mod="ai" data-fn="v_mode">${opt("first", s.v_mode_first, c.mode !== "all", false, esc)}${opt("all", s.v_mode_all, c.mode === "all", false, esc)}</select>`)}
 ${fieldHtml(esc(s.v_tts), `<select data-ch="lazy" data-mod="ai" data-fn="v_tts">${opt("", s.v_tts_auto, !c.tts_entity, false, esc)}${tts.map((t) => opt(t, t, c.tts_entity === t, false, esc)).join("")}</select>`)}
-${fieldHtml(esc(s.v_quiet), `<span class="ai-time-range"><input type="time" data-ch="lazy" data-mod="ai" data-fn="v_qfrom" value="${esc(q.from || "")}" aria-label="${esc(s.v_quiet)}"> – <input type="time" data-ch="lazy" data-mod="ai" data-fn="v_qto" value="${esc(q.to || "")}" aria-label="${esc(s.v_quiet)}"></span>`)}</div>`;
+${fieldHtml(esc(s.v_quiet), `<span class="ai-time-range"><input type="time" data-ch="lazy" data-mod="ai" data-fn="v_qfrom" value="${esc(q.from || "")}" aria-label="${esc(s.v_quiet)}"> – <input type="time" data-ch="lazy" data-mod="ai" data-fn="v_qto" value="${esc(q.to || "")}" aria-label="${esc(s.v_quiet)}"></span>`, "span2")}</div></div>`;
 }
 
 function speechCard(v, s, esc, icon, b, d) {
   if (!v) return "";
   const stt = v.stt || {}, tts = v.tts || {}, task = v.task || {};
   const inp = (dk, cur, ph, type = "text") => `<input type="${type}" data-bind="lazy.ai.${dk}" value="${esc(draftVal(d, dk, cur))}" placeholder="${esc(ph || "")}">`;
-  const flds = (rows) => rows.map(([lbl, dk, cur, ph, tp]) => fieldHtml(esc(lbl), inp(dk, cur, ph, tp))).join("");
+  const flds = (rows) => `<div class="form-grid my6">${rows.map(([lbl, dk, cur, ph, tp]) => fieldHtml(esc(lbl), inp(dk, cur, ph, tp))).join("")}</div>`;
   const curFmt = draftVal(d, "tts_fmt", tts.response_format || "mp3");
   const fmtOpts = ["mp3", "wav", "opus", "aac", "flac"].map((f) => opt(f, f, curFmt === f, false, esc)).join("");
   const taskBlock = v.task_supported === false ? "" : `${aiSw("sp_task_en", !!task.enabled, s.sp_task, esc)}${flds([[s.model, "task_model", task.model, "gpt-4o-mini"], [s.sp_img_model, "task_img", task.image_model, "dall-e-3"]])}`;
@@ -164,8 +171,7 @@ function speechCard(v, s, esc, icon, b, d) {
 <p class="muted">${esc(s.sp_hint)}</p>
 ${aiSw("sp_stt_en", !!stt.enabled, s.sp_stt, esc)}${flds([[s.sp_base, "stt_url", stt.base_url, "https://api.siliconflow.cn/v1"], [s.sp_key, "stt_key", stt.key_set ? "***" : "", s.key_none, "password"], [s.model, "stt_model", stt.model, "whisper-1"], [s.sp_lang, "stt_lang", stt.language, "zh"]])}
 ${aiSw("sp_tts_en", !!tts.enabled, s.sp_tts, esc)}${flds([[s.sp_base, "tts_url", tts.base_url, "https://api.siliconflow.cn/v1"], [s.sp_key, "tts_key", tts.key_set ? "***" : "", s.key_none, "password"], [s.model, "tts_model", tts.model, "tts-1"], [s.sp_voice, "tts_voice", tts.voice, "alloy"]])}
-${fieldHtml(esc(s.sp_fmt), `<select data-bind="lazy.ai.tts_fmt">${fmtOpts}</select>`)}
-${fieldHtml(esc(s.sp_speed), `<input type="number" step="0.05" min="0.25" max="4" data-bind="lazy.ai.tts_speed" value="${esc(draftVal(d, "tts_speed", tts.speed ?? 1.0))}">`)}
+<div class="form-grid my6">${fieldHtml(esc(s.sp_fmt), `<select data-bind="lazy.ai.tts_fmt">${fmtOpts}</select>`)}${fieldHtml(esc(s.sp_speed), `<input type="number" step="0.05" min="0.25" max="4" data-bind="lazy.ai.tts_speed" value="${esc(draftVal(d, "tts_speed", tts.speed ?? 1.0))}">`)}</div>
 ${taskBlock}
 <div class="acts mt">${ab("sp_save", esc(s.sp_save), { cls: "btn pri", ic: b.has("ai:speech") ? icon("refresh", 16, "spin") : icon("check", 16), dis: b.has("ai:speech") })}</div></div>`;
 }
@@ -272,18 +278,19 @@ ${presets.map((p) => opt(p.id, (p.name && pickLocale({ zh: p.name.zh || p.name.e
   const modelSel = models.length ? fieldHtml(esc(s.model), `<select data-ch="lazy" data-mod="ai" data-fn="model">
 ${opt("", s.model_auto, !data.settings || !data.settings.ai_model, false, esc)}
 ${models.map((m) => opt(m, m, !!(data.settings && data.settings.ai_model === m), false, esc)).join("")}</select>`) : "";
+  const metaCell = (k, v) => `<div class="ai-meta-cell"><small>${esc(k)}</small><div class="v">${v}</div></div>`;
   const status = `<div class="card"><h2>${icon("robot-outline")}<span>${esc(s.title)}</span><span class="sp"></span>
 ${ab("refresh", icon("refresh", 18), { cls: "ib", attrs: `title="${esc(s.refresh)}" aria-label="${esc(s.refresh)}"` })}</h2>
 <p class="muted">${esc(s.hint)}</p>
 ${aiSw("enable", on, s.enabled, esc)}
-<div class="kv mt10">
-<span>${esc(s.endpoint)}</span><span>${st.endpoint ? `<code>${esc(st.endpoint)}</code>${st.detected ? ` <span class="pill">${esc(s.detected)}</span>` : ""}` : `<span class="pill warn">${esc(s.not_found)}</span>`}</span>
-${st.protocol ? `<span>${esc(s.protocol)}</span><span><code>${esc(st.protocol)}</code></span>` : ""}
-<span>${esc(s.model)}</span><span>${st.model ? `<code>${esc(st.model)}</code>` : "–"}</span>
-<span>${esc(s.key)}</span><span>${esc(st.key_set ? s.key_set : s.key_none)}</span>
-<span>${esc(s.actions)}</span><span><span class="pill ${acts ? "ok" : "err"}">${esc(acts ? s.on : s.actions_stopped)}</span></span>
-<span>${esc(s.last_error)}</span><span>${lastErr ? `<span class="err">${esc(lastErr)}</span>` : esc(s.none)}</span></div>
-${presetSel}${modelSel}
+<div class="ai-meta-grid">
+${metaCell(s.endpoint, st.endpoint ? `<code>${esc(st.endpoint)}</code>${st.detected ? ` <span class="pill">${esc(s.detected)}</span>` : ""}` : `<span class="pill warn">${esc(s.not_found)}</span>`)}
+${st.protocol ? metaCell(s.protocol, `<code>${esc(st.protocol)}</code>`) : ""}
+${metaCell(s.model, st.model ? `<code>${esc(st.model)}</code>` : "–")}
+${metaCell(s.key, esc(st.key_set ? st.key_set : s.key_none))}
+${metaCell(s.actions, `<span class="pill ${acts ? "ok" : "err"}">${esc(acts ? s.on : s.actions_stopped)}</span>`)}
+${metaCell(s.last_error, lastErr ? `<span class="err">${esc(lastErr)}</span>` : esc(s.none))}</div>
+${(presetSel || modelSel) ? `<div class="form-grid ai-presets">${presetSel}${modelSel}</div>` : ""}
 <div class="acts mt">${ab("detect", esc(s.detect), { ic: spin("ai:detect", "magnify"), dis: b.has("ai:detect") })}
 ${ab("models", esc(s.models_load), { ic: spin("ai:models", "tune"), dis: b.has("ai:models") })}
 ${acts ? ab("stop", esc(s.stop_all), { cls: "btn sm danger", ic: icon("stop", 16) }) : ab("resume", esc(s.resume), { cls: "btn sm pri", ic: icon("play", 16) })}
@@ -347,7 +354,7 @@ ${audit.length ? `<div class="ai-audit-list">${auditRows}</div>` : `<p class="mu
 <p class="muted">${esc(s.rules_hint)}</p>
 <div class="form"><textarea data-bind="lazy.ai.rule" rows="2" maxlength="500" placeholder="${esc(s.rule_ph)}" aria-label="${esc(s.rules_title)}">${esc(rtext)}</textarea>
 <div class="acts">${ab("compile", esc(s.compile), { cls: "btn pri", ic: spin("ai:compile", "check"), dis: !rtext.trim() || b.has("ai:compile") || !on })}</div></div>
-${rules.length ? rules.map((r) => ruleCard(r, name, s, esc, icon, isZh)).join("") : `<p class="muted">${esc(s.rule_none)}</p>`}</div>`;
+${rules.length ? rules.map((r) => ruleCard(r, name, s, esc, icon, isZh)).join("") : `<p class="muted mt10">${esc(s.rule_none)}</p>`}</div>`;
 
   // AI steward
   const last = steward.last;
@@ -373,12 +380,26 @@ ${devs.length ? roomNames.map((room) => `<section class="ai-room"><h3>${esc(room
 <span><b>${esc(x.name)}</b></span>${riskPill(x.risk, s, esc)}${x.has_spec === false ? `<span class="pill">${esc(s.no_spec)}</span>` : ""}<span class="sp"></span>
 ${swRow(`data-ch="lazy" data-mod="ai" data-fn="allow" data-did="${esc(x.did)}"${x.has_spec === false && !x.allowed ? " disabled" : ""} aria-label="${esc(s.allow)}: ${esc(x.name)}"`, !!x.allowed, s.allow, esc)}</div>`).join("")}</section>`).join("") : `<p class="muted">${esc(s.dev_none)}</p>`}</div>`;
 
+  const aiTab = ["ctrl", "voice", "rules", "perms"].includes(d.ai_tab) ? d.ai_tab : "ctrl";
+  const tabChip = (id, lbl, cnt) => `<button type="button" role="tab" aria-selected="${aiTab === id}" class="chip ${aiTab === id ? "on" : ""}" data-a="lazy" data-mod="ai" data-fn="ai_tab" data-tab="${id}">${esc(lbl)}${cnt ? ` <span class="num">${esc(cnt)}</span>` : ""}</button>`;
+  const subTabs = `<div class="chips" role="tablist" style="margin:0 0 12px;flex-wrap:wrap">
+    ${tabChip("ctrl", isZh ? "控制台" : "Control", pend.length)}
+    ${tabChip("voice", isZh ? "语音与管道" : "Voice & Speech", 0)}
+    ${tabChip("rules", isZh ? "规则与审计" : "Rules & Audit", rules.length)}
+    ${tabChip("perms", isZh ? "设备授权" : "Permissions", allowedN)}
+  </div>`;
   const voice = voiceCard(data.voice, data.voiceRes, s, esc, icon, b, d, isZh, lang);
   const speech = speechCard(data.voice, s, esc, icon, b, d);
   const pipe = pipelineCard(data.voice, data.pipeRes, data.recipes, on, s, esc, icon, b, d);
   const vAudit = voiceAuditCard(data.voiceAudit, data.voiceFixRes, s, esc, icon, b);
   const xaCard = xiaoaiCard(data.xa, data.xaSpeakers, s, esc, icon, b, d, data, isZh);
-  return `<style>${AI_CSS}</style><div class="ai-page">${offBanner}<div class="grid">${status}${command}${pending}${voice}${speech}${pipe}${vAudit}${xaCard}${auditCard}${rulesCard}${stewardCard}${devCard}</div></div>`;
+  const tabPanels = [
+    `<div class="ai-tabpanel" role="tabpanel" data-tab="ctrl"${aiTab !== "ctrl" ? " hidden" : ""}><div class="grid g2">${status}${command}</div>${pend.length ? `<div class="mt">${pending}</div>` : ""}</div>`,
+    `<div class="ai-tabpanel" role="tabpanel" data-tab="voice"${aiTab !== "voice" ? " hidden" : ""}><div class="grid">${voice}${speech}${pipe}${vAudit}${xaCard}</div></div>`,
+    `<div class="ai-tabpanel" role="tabpanel" data-tab="rules"${aiTab !== "rules" ? " hidden" : ""}><div class="grid">${rulesCard}${stewardCard}${auditCard}</div></div>`,
+    `<div class="ai-tabpanel" role="tabpanel" data-tab="perms"${aiTab !== "perms" ? " hidden" : ""}><div class="grid">${devCard}</div></div>`,
+  ].join("");
+  return `<style>${AI_CSS}</style><div class="ai-page">${offBanner}${subTabs}${tabPanels}</div>`;
 }
 
 function errCode(e) {
@@ -566,6 +587,10 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
   const d = lazyDraft(panel, "ai");
   const lang = panel._effLang();
   const t = aiStrings(lang);
+  if (fn === "ai_tab") {
+    d.ai_tab = ["ctrl", "voice", "rules", "perms"].includes(ds.tab) ? ds.tab : "ctrl";
+    return panel._render();
+  }
   if (fn.startsWith("v_") || fn.startsWith("p_create") || fn.startsWith("p_recipes") || fn.startsWith("p_copy_") || fn === "p_test_hp") return voiceAction({ fn, el, ds, panel, WS, d });
   if (fn === "va_scan") {
     return busyCall(panel, "ai:vaudit", async () => {

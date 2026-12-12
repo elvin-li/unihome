@@ -125,7 +125,7 @@ class MiBeaconFrame:
 
     @property
     def mesh_unprovisioned(self) -> bool:
-        if not (self.is_mesh and self.version == 5):
+        if not (self.is_mesh and self.version == 5) or self.registered:
             return False
         if (self.mesh_info & 0xFFFC) == 0:
             return True

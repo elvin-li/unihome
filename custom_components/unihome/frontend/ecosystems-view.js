@@ -342,6 +342,19 @@ const L = {
     mp_cand_enc: "已捕获新广播",
     mp_cand_plain: "免密广播",
     mp_heal_done: "已自动自愈恢复重置设备：",
+    rb_title: "SSH 路由器蓝牙代理（与米家官方蓝牙网关共存）",
+    rb_hint: "免刷机纯内存 PTY 旁路（零闪存写入）：保留路由器 miio_bt 官方蓝牙/Mesh 网关，同时实时镜像原始 BLE 广播用于重置自愈与就近入房。",
+    rb_none: "尚未配置 SSH 路由器蓝牙代理。",
+    rb_coexist: "共存 miio_bt",
+    rb_probe: "探测",
+    rb_save: "添加并启用",
+    rb_restore: "恢复原厂",
+    rb_user_ph: "SSH 用户",
+    rb_pass_ph: "SSH 密码",
+    rb_room_ph: "所在房间（可选）",
+    rb_advs: "广播",
+    rb_disabled: "已停用",
+    rb_connecting: "连接中",
     press_btn: "执行",
     more_entities: "展开其余实体",
     hc_lan_title: "博西家电 (Home Connect) 局域网直连配对",
@@ -694,6 +707,19 @@ const L = {
     mp_cand_enc: "New broadcast heard",
     mp_cand_plain: "Unencrypted broadcast",
     mp_heal_done: "Self-healed reset devices:",
+    rb_title: "SSH Router BLE Proxies (Coexist Tap)",
+    rb_hint: "RAM-only PTY tap (zero flash writes): keeps the router's official miio_bt Mesh gateway intact while mirroring raw BLE advertisements for reset self-heal & room matching.",
+    rb_none: "No SSH router BLE proxies configured yet.",
+    rb_coexist: "Coexist miio_bt",
+    rb_probe: "Probe",
+    rb_save: "Add & Enable",
+    rb_restore: "Restore Stock",
+    rb_user_ph: "SSH user",
+    rb_pass_ph: "SSH password",
+    rb_room_ph: "Room (optional)",
+    rb_advs: "advs",
+    rb_disabled: "Disabled",
+    rb_connecting: "Connecting",
     press_btn: "Press",
     more_entities: "More entities",
     hc_lan_title: "Bosch / Siemens Home Connect LAN Pairing",
@@ -766,7 +792,7 @@ const ECO_CSS = `
 .eco-page .fg-fs{inline-size:100%}
 .eco-page .card,.eco-page .sub-card,.eco-page .btn,.eco-page .pill,.eco-page .chip{box-shadow:none}
 .eco-page .card{background:var(--uh-s1);border:1px solid var(--uh-div)}
-.eco-page .sub-card{background:var(--uh-s2);border:1px solid var(--uh-div)}
+.eco-page .sub-card{background:var(--uh-s2);border:1px solid color-mix(in oklab,var(--uh-div) 72%,transparent)}
 .eco-page .card:hover,.eco-page .btn:hover:not([disabled]){box-shadow:none;transform:none}
 .eco-page .card:hover{border-color:color-mix(in oklab,var(--uh-pri) 38%,var(--uh-div))}
 .eco-page .pill{border:1px solid var(--uh-div);max-inline-size:100%;overflow:hidden;text-overflow:ellipsis}
@@ -794,15 +820,34 @@ const ECO_CSS = `
 .eco-page .kv-rows .kv select{flex:0 1 auto;min-inline-size:0;width:auto;max-inline-size:min(100%,196px);min-height:32px;padding:4px 10px;font-size:13px;overflow:hidden;text-overflow:ellipsis}
 .eco-page .meta-line{gap:4px 10px;font-variant-numeric:tabular-nums}
 .eco-page .gd{grid-template-columns:repeat(auto-fill,minmax(min(268px,100%),1fr))}
-.eco-page .proto-grid{grid-template-columns:repeat(auto-fit,minmax(min(340px,100%),1fr))}
+.eco-page .proto-grid{grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr));align-items:stretch;gap:14px}
+.eco-page .proto-grid:has(details[open]){align-items:start}
 .eco-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr));gap:10px}
-.eco-cam-grid{grid-template-columns:repeat(auto-fill,minmax(min(340px,100%),1fr));align-items:stretch;gap:14px}
-.eco-node-grid{grid-template-columns:repeat(auto-fill,minmax(min(300px,100%),1fr));align-items:stretch;gap:14px}
-.eco-cam-card,.eco-node-card{display:flex;flex-direction:column}
-.eco-cam-card .card-foot,.eco-node-card .card-foot{margin-top:auto}
-.eco-node-card .card-foot{gap:6px;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}
-.eco-node-card .card-foot::-webkit-scrollbar{display:none}
+.eco-cam-grid{grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr));align-items:stretch;gap:14px}
+.eco-cam-grid:has(details[open],video){align-items:start}
+.eco-node-grid{grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));align-items:stretch;gap:14px}
+.eco-node-grid:has(details[open]){align-items:start}
+.eco-proto-card,.eco-cam-card,.eco-node-card{display:flex;flex-direction:column;height:100%}
+.eco-proto-card{gap:10px}
+.eco-cam-card{gap:6px}
+.eco-proto-card>h2,.eco-cam-card>h2,.eco-node-card>h2{flex-wrap:nowrap;gap:8px}
+.eco-hd-title{flex:1 1 auto;min-inline-size:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.eco-hd-ctl{display:inline-flex;align-items:center;gap:6px;flex:none;margin-inline-start:auto}
+.eco-proto-body{flex:1 1 auto;display:flex;flex-direction:column;gap:8px;min-inline-size:0}
+.eco-proto-summary{padding:8px 10px;border-radius:10px;background:color-mix(in oklab,var(--uh-s2) 55%,transparent);border:1px solid var(--uh-div);display:flex;flex-direction:column;gap:6px}
+.eco-card-bottom{margin-top:auto;display:flex;flex-direction:column;gap:8px;padding-top:4px}
+.eco-card-bottom .card-foot,.eco-cam-card .card-foot,.eco-node-card .card-foot{margin-top:auto}
+.eco-card-bottom .card-foot{margin-top:0}
+.eco-node-card .card-foot{gap:6px;flex-wrap:wrap}
 .eco-node-card .card-foot .btn.sm{padding:5px 9px;font-size:12.5px;gap:4px;min-height:30px;white-space:nowrap}
+.eco-node-metrics{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin:8px 0}
+.eco-nm{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:6px 10px;border-radius:9px;background:color-mix(in oklab,var(--uh-s2) 55%,transparent);border:1px solid color-mix(in oklab,var(--uh-div) 75%,transparent);font-size:12.5px;min-inline-size:0}
+.eco-nm>span:first-child{color:var(--uh-sec);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-inline-size:0}
+.eco-nm>.num{font-weight:600;white-space:nowrap;flex:none}
+.cam-stat-chips{display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 2px}
+.cam-stat-chip{display:inline-flex;align-items:center;gap:5px;padding:4px 9px;border-radius:8px;background:color-mix(in oklab,var(--uh-s2) 60%,transparent);border:1px solid var(--uh-div);font-size:12px;min-inline-size:0}
+.cam-stat-chip>span:first-child{color:var(--uh-sec)}
+.cam-stat-chip>b{font-weight:600;font-variant-numeric:tabular-nums}
 .cam-stream{display:grid;grid-template-columns:minmax(0,1fr);gap:4px;padding:8px 0;border-top:1px solid var(--uh-div)}
 .cam-stream:first-child{border-top:0}
 .cam-stream-top{display:flex;align-items:center;gap:8px;min-inline-size:0}
@@ -817,9 +862,9 @@ const ECO_CSS = `
 .eco-meter>i{display:block;height:100%;background:var(--uh-pri);border-radius:999px}
 .eco-meter.warn>i{background:var(--uh-warn)}
 .eco-meter.err>i{background:var(--uh-err)}
-.mb6{margin-bottom:6px}.mb8{margin-bottom:8px}.mb10{margin-bottom:10px}.mb12{margin-bottom:12px}.mt6{margin-top:6px}.mt8{margin-top:8px}.mt10{margin-top:10px}.my6{margin:6px 0}.my8{margin:8px 0}.my10{margin:10px 0}.eco-note{margin:0 0 10px;font-size:13px}.eco-sub-hdr{font-weight:600;font-size:13px;margin-bottom:6px}.eco-sm{font-size:12px;margin:0 0 8px}
+.mb6{margin-bottom:6px}.mb8{margin-bottom:8px}.mb10{margin-bottom:10px}.mb12{margin-bottom:12px}.mt6{margin-top:6px}.mt8{margin-top:8px}.mt10{margin-top:10px}.mt12{margin-top:12px}.my6{margin:6px 0}.my8{margin:8px 0}.my10{margin:10px 0}.eco-note{margin:0 0 10px;font-size:13px}.eco-sub-hdr{font-weight:600;font-size:13px;margin-bottom:6px}.eco-sm{font-size:12px;margin:0 0 8px}
 ${detailsCss("eco-details")}
-@media (max-width:640px){.eco-page .gd,.eco-cam-grid,.eco-node-grid,.eco-page .proto-grid,.eco-page .form-grid{grid-template-columns:minmax(0,1fr)}.eco-page .card>h2{flex-wrap:wrap;row-gap:6px}.eco-page .card>h2 .acts{width:100%;flex-wrap:wrap;justify-content:flex-start;gap:6px}.eco-page .row{flex-wrap:wrap;gap:8px}.eco-page .row .acts{width:100%;flex-wrap:wrap;justify-content:flex-start;gap:6px}.eco-page .btn,.eco-page .pill{white-space:nowrap}.eco-page code{overflow-wrap:anywhere}}
+@media (max-width:640px){.eco-page .gd,.eco-cam-grid,.eco-node-grid,.eco-page .proto-grid,.eco-page .form-grid{grid-template-columns:minmax(0,1fr)}.eco-page .card>h2{flex-wrap:wrap;row-gap:6px}.eco-page .card:is(.eco-proto-card,.eco-cam-card,.eco-node-card)>h2{flex-wrap:nowrap}.eco-page .card>h2 .acts{width:100%;flex-wrap:wrap;justify-content:flex-start;gap:6px}.eco-page .row{flex-wrap:wrap;gap:8px}.eco-page .row .acts{width:100%;flex-wrap:wrap;justify-content:flex-start;gap:6px}.eco-page .btn,.eco-page .pill{white-space:nowrap}.eco-page code{overflow-wrap:anywhere}}
 `;
 
 const PROTO_ICONS = {
@@ -905,12 +950,15 @@ function renderMetaLine(parts) {
   return xs.length ? `<div class="meta-line">${xs.map((p) => `<span>${p}</span>`).join("")}</div>` : "";
 }
 
+const _cleanEcoLabel = (name) => String(name || "").replace(/([\u4e00-\u9fff]{2,4})\1+/g, "$1");
+
 function renderEntityRow(e, s, esc, icon, isZh) {
   const ctl = renderEntityControl(e, s, esc, icon, isZh);
   const unit = hasValState(e.state) ? fmtUnit(e.unit, isZh) : "";
   const hideState = e.domain === "button" || e.domain === "switch" || e.domain === "light" || (e.domain === "select" && Array.isArray(e.options) && e.options.length);
   const valSpan = hideState ? "" : `<span class="num">${esc(fmtEcoState(e.state, isZh, e.option_labels, e.state_label))}${unit ? ` ${esc(unit)}` : ""}</span>`;
-  return `<div class="kv"><span title="${esc(e.name || "")}">${esc(e.name || "–")}</span><span class="acts">${valSpan}${ctl}</span></div>`;
+  const cleanName = _cleanEcoLabel(e.name || "");
+  return `<div class="kv"><span title="${esc(cleanName)}">${esc(cleanName || "–")}</span><span class="acts">${valSpan}${ctl}</span></div>`;
 }
 
 function renderHaCards(items, emptyMsg, iconName, s, { esc, icon, isZh }) {
@@ -992,7 +1040,7 @@ function renderUnifiedCameras(data, hd, busy, s, { esc, icon, isZh, rtcEid = "",
   const addOpen = !!hd.vid_add_open;
   const items = buildUnifiedCameras(data);
 
-  const toolbar = `<div class="kv mb12" style="padding:10px 12px;border-radius:12px;background:color-mix(in oklab,var(--uh-s0) 76%,var(--uh-s1));border:1px solid var(--uh-div);gap:10px;flex-wrap:wrap">
+  const toolbar = `<div class="mb12" style="display:flex;align-items:center;justify-content:space-between;padding:10px 12px;border-radius:12px;background:color-mix(in oklab,var(--uh-s0) 76%,var(--uh-s1));border:1px solid var(--uh-div);gap:10px;flex-wrap:wrap">
     <span style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
       ${icon("lan-connect", 16)} <b>${esc(engRunning ? s.vid_engine_live : s.vid_engine_idle)}</b>
       ${engRunning ? `<span class="pill ok num">${esc(eng.active_sessions || 0)}</span>` : ""}
@@ -1144,8 +1192,40 @@ function renderUnifiedCameras(data, hd, busy, s, { esc, icon, isZh, rtcEid = "",
         </div>`
       : "";
 
-    const otherEnts = cam
-      ? (cam.entities || []).filter((e) => e && e.domain !== "camera").slice(0, 6).map((e) => renderEntityRow(e, s, esc, icon, isZh)).join("")
+    const nonCam = cam ? (cam.entities || []).filter((e) => e && e.domain !== "camera") : [];
+    const _ctlDomains = new Set(["switch", "light", "button", "select", "media_player"]);
+    const ctlEnts = nonCam.filter((e) => e.entity_id && _ctlDomains.has(e.domain));
+    const statEnts = nonCam.filter((e) => !(e.entity_id && _ctlDomains.has(e.domain)));
+    const inlineCtlHtml = ctlEnts.slice(0, 2).map((e) => renderEntityRow(e, s, esc, icon, isZh)).join("");
+    const extraCtlEnts = ctlEnts.slice(2);
+    const statRank = (e) => {
+      const k = `${e.name || ""} ${e.key || ""}`;
+      if (/电池|电量|battery/i.test(k)) return 0;
+      if (/移动侦测|侦测|motion|occup|person/i.test(k)) return 1;
+      if (/夜视|night|ir\b/i.test(k)) return 2;
+      return 3;
+    };
+    const showDrawer = statEnts.length > 2 || extraCtlEnts.length > 0;
+    const chipEnts = showDrawer
+      ? [...statEnts].sort((a, b) => statRank(a) - statRank(b)).slice(0, 3)
+      : statEnts;
+    const statChipsHtml = chipEnts.length
+      ? `<div class="cam-stat-chips">${chipEnts.map((e) => {
+          const unit = hasValState(e.state) ? fmtUnit(e.unit, isZh) : "";
+          const val = `${fmtEcoState(e.state, isZh, e.option_labels, e.state_label)}${unit ? ` ${unit}` : ""}`;
+          return `<span class="cam-stat-chip"><span>${esc(_cleanEcoLabel(e.name || "–"))}</span><b>${esc(val)}</b></span>`;
+        }).join("")}</div>`
+      : "";
+    const allExtra = showDrawer ? [...statEnts, ...extraCtlEnts] : [];
+    const statDrawer = allExtra.length
+      ? subBox(
+          icon,
+          false,
+          `${icon("tune", 15)}<span>${esc(isZh ? "设备状态与参数" : "Status & Parameters")} (${allExtra.length})</span>`,
+          `<div class="kv-rows">${allExtra.map((e) => renderEntityRow(e, s, esc, icon, isZh)).join("")}</div>`,
+          `lazy.ecosystems.vid_stat_${esc(sid || cardName)}`,
+          "margin:0",
+        )
       : "";
     const subdevs = (cam && Array.isArray(cam.subdevices)) ? cam.subdevices : [];
     const subdevBlock = subdevs.length
@@ -1196,21 +1276,25 @@ function renderUnifiedCameras(data, hd, busy, s, { esc, icon, isZh, rtcEid = "",
       );
     }
 
-    return `<article class="card eco-cam-card">
-      <h2>${icon("camera-outline", 20)}<span>${esc(cardName)}</span><span class="sp"></span>${roomName ? `<span class="pill">${esc(roomName)}</span>` : ""}<span class="pill pri">${esc(typeBadge)}</span></h2>
-      ${(statusBadge || camStatePill) ? `<div class="meta-line" style="margin-bottom:4px">${statusBadge}${camStatePill}</div>` : ""}
-      ${meta}
-      ${liveBox}
-      ${streamRows ? `<div class="kv-rows">${streamRows}</div>` : ""}
-      ${otherEnts ? `<div class="kv-rows">${otherEnts}</div>` : ""}
-      ${subdevBlock}
-      ${cfgDrawer}
-      ${primaryEid ? `<div class="card-foot">
+    const camFootHtml = primaryEid ? `<div class="card-foot">
         ${isPlaying
           ? `<button type="button" class="btn sm err" data-a="lazy" data-mod="ecosystems" data-fn="vid_rtc_stop" data-eid="${esc(activeEid)}">${icon("stop", 14)}${esc(s.cam_webrtc_stop)}</button>`
           : (!multiStream ? `<button type="button" class="btn sm pri" data-a="lazy" data-mod="ecosystems" data-fn="vid_rtc_start" data-eid="${esc(primaryEid)}">${icon("play", 14)}${esc(s.cam_webrtc_play)}</button>` : "")}
         <button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="open_entity" data-eid="${esc(primaryEid)}">${icon("camera-outline", 14)}${esc(s.cam_open)}</button>
-      </div>` : ""}
+      </div>` : "";
+    const camBottomHtml = (cfgDrawer || statDrawer || camFootHtml)
+      ? `<div class="eco-card-bottom">${statDrawer}${cfgDrawer}${camFootHtml}</div>`
+      : "";
+    return `<article class="card eco-cam-card">
+      <h2>${icon("camera-outline", 20)}<span class="eco-hd-title" title="${esc(cardName)}">${esc(cardName)}</span><span class="eco-hd-ctl">${roomName ? `<span class="pill">${esc(roomName)}</span>` : ""}<span class="pill pri">${esc(typeBadge)}</span></span></h2>
+      ${(statusBadge || camStatePill) ? `<div class="meta-line" style="margin-bottom:4px">${statusBadge}${camStatePill}</div>` : ""}
+      ${meta}
+      ${liveBox}
+      ${streamRows ? `<div class="kv-rows">${streamRows}</div>` : ""}
+      ${statChipsHtml}
+      ${inlineCtlHtml ? `<div class="kv-rows">${inlineCtlHtml}</div>` : ""}
+      ${subdevBlock}
+      ${camBottomHtml}
     </article>`;
   }).join("");
 
@@ -1271,8 +1355,8 @@ function renderProtocolCard(pid, proto, s, { busy, draft, protoProbe, esc, icon,
     return `<div class="kv"><span>${esc(dv.name || "–")}${sub ? ` <small class="muted">(${sub})</small>` : ""}</span><span class="num muted">${dv.entity_count ? `${esc(dv.entity_count)} ${esc(s.entities)}` : "–"}</span></div>`;
   };
 
-  const headList = devs.slice(0, 4).map(devRow).join("");
-  const tailList = devs.slice(4);
+  const headList = devs.slice(0, 2).map(devRow).join("");
+  const tailList = devs.slice(2);
   const hubPills = hubs.length
     ? `<div class="meta-line" style="margin-top:2px"><span>${esc(s.hubs_discovered)}:</span>${hubs.map((h) => `<span class="pill ${h.running ? "ok" : ""}"><span class="dot" aria-hidden="true"></span><code>${esc(h.host)}</code>${h.name ? ` · ${esc(h.name)}` : ""} (${esc(h.running ? s.running : s.idle)})</span>`).join("")}</div>`
     : "";
@@ -1282,17 +1366,21 @@ function renderProtocolCard(pid, proto, s, { busy, draft, protoProbe, esc, icon,
 
   const fieldsHtml = protoFields(pid, cfg, hints, draft || {}, s, esc);
   const pa = `data-proto="${esc(pid)}"`;
-  return `<article class="card${isOn ? "" : " is-off"}" style="display:flex;flex-direction:column;gap:8px">
-    <h2>${icon(PROTO_ICONS[pid] || "hub", 20)}<span>${esc(tProto.name)}</span>
-      <span class="sp"></span>
-      ${dotPill(esc(isOn ? (proto.ha_detected ? s.ha_detected : s.enabled_on) : s.enabled_off), isOn ? (proto.ha_detected ? "ok" : "pri") : "")}
-      ${count ? `<span class="pill pri num">${esc(count)}</span>` : ""}
-      <button type="button" class="tog ${isOn ? "on" : ""}" aria-pressed="${isOn}" data-a="lazy" data-mod="ecosystems" data-fn="proto_toggle" ${pa} data-next="${isOn ? "0" : "1"}" ${isBusy ? "disabled" : ""} title="${esc(isOn ? s.enabled_on : s.enabled_off)}"></button>
+  const activeSummaryInner = isOn ? `${entryPills}${hubPills}${headList ? `<div class="kv-rows">${headList}</div>` : ""}${tailList.length ? subBox(icon, false, `<span>${esc(s.more_devices)} (${tailList.length})</span>`, `<div class="kv-rows">${tailList.map(devRow).join("")}</div>`, "", "margin:0") : ""}` : "";
+  return `<article class="card eco-proto-card${isOn ? "" : " is-off"}">
+    <h2>${icon(PROTO_ICONS[pid] || "hub", 20)}<span class="eco-hd-title" title="${esc(tProto.name)}">${esc(tProto.name)}</span>
+      <span class="eco-hd-ctl">
+        ${dotPill(esc(isOn ? (proto.ha_detected ? s.ha_detected : s.enabled_on) : s.enabled_off), isOn ? (proto.ha_detected ? "ok" : "pri") : "")}
+        ${count ? `<span class="pill pri num">${esc(count)}</span>` : ""}
+        <button type="button" class="tog ${isOn ? "on" : ""}" aria-pressed="${isOn}" data-a="lazy" data-mod="ecosystems" data-fn="proto_toggle" ${pa} data-next="${isOn ? "0" : "1"}" ${isBusy ? "disabled" : ""} title="${esc(isOn ? s.enabled_on : s.enabled_off)}"></button>
+      </span>
     </h2>
-    <p class="muted" style="margin:0;font-size:12.5px">${esc(isOn ? tProto.desc : s.proto_disabled_msg)}</p>
-    ${isOn ? `${entryPills}${hubPills}${headList ? `<div class="kv-rows">${headList}</div>` : ""}${tailList.length ? subBox(icon, false, `<span>${esc(s.more_devices)} (${tailList.length})</span>`, `<div class="kv-rows">${tailList.map(devRow).join("")}</div>`, "", "margin:0") : ""}` : ""}
-    ${pr ? bannerHtml(icon, pr.reachable ? "ok" : "err", `<b>${esc(pr.reachable ? s.probe_ok : s.probe_fail)}</b>${pr.reachable && pr.rtt_ms != null ? ` · <span class="num">${esc(pr.rtt_ms)} ${isZh ? "毫秒" : "ms"}</span>` : ""}${pr.detail ? ` · ${esc(pr.detail)}` : ""}${!pr.reachable && pr.error ? ` (${esc(pr.error)})` : ""}`, { style: "margin:2px 0 0", cls: pr.reachable ? "" : "eco-err-msg", title: !pr.reachable && pr.error ? esc(pr.error) : "" }) : ""}
-    <div style="margin-top:auto">
+    <div class="eco-proto-body">
+      <p class="muted" style="margin:0;font-size:12.5px">${esc(isOn ? tProto.desc : s.proto_disabled_msg)}</p>
+      ${activeSummaryInner ? `<div class="eco-proto-summary">${activeSummaryInner}</div>` : ""}
+      ${pr ? bannerHtml(icon, pr.reachable ? "ok" : "err", `<b>${esc(pr.reachable ? s.probe_ok : s.probe_fail)}</b>${pr.reachable && pr.rtt_ms != null ? ` · <span class="num">${esc(pr.rtt_ms)} ${isZh ? "毫秒" : "ms"}</span>` : ""}${pr.detail ? ` · ${esc(pr.detail)}` : ""}${!pr.reachable && pr.error ? ` (${esc(pr.error)})` : ""}`, { style: "margin:2px 0 0", cls: pr.reachable ? "" : "eco-err-msg", title: !pr.reachable && pr.error ? esc(pr.error) : "" }) : ""}
+    </div>
+    <div class="eco-card-bottom">
       ${subBox(icon, isOpen, `${icon("shield-key-outline", 15)}<span>${esc(s.config_btn)}</span>`, `
           ${fieldsHtml}
           <div class="card-foot" style="margin-top:0;padding-top:8px">
@@ -1349,13 +1437,20 @@ function renderLanBrandsCard(data, hd, busy, s, esc, icon, isZh) {
   }
   const probeRes = hd.lan_probe || null;
 
-  const brandPills = `<div class="eco-strip">${LAN_BRAND_ORDER.map((b) => {
+  const activeBrandTiles = [];
+  let idleBrandCnt = 0;
+  for (const b of LAN_BRAND_ORDER) {
     const info = brands[b] || {};
     const cnt = Array.isArray(info.devices) ? info.devices.length : 0;
     const onl = info.online_count || 0;
-    const lbl = isZh ? LAN_BRAND_META[b].zh : LAN_BRAND_META[b].en;
-    return `<div class="eco-strip-item"><span>${esc(lbl)}</span><span class="pill ${onl > 0 ? "ok" : (cnt > 0 ? "pri" : "")}">${esc(cnt)}${onl > 0 ? ` · ${esc(onl)} ${esc(s.lan_online)}` : ""}</span></div>`;
-  }).join("")}</div>`;
+    if (cnt > 0) {
+      const lbl = isZh ? LAN_BRAND_META[b].zh : LAN_BRAND_META[b].en;
+      activeBrandTiles.push(`<div class="eco-strip-item"><span>${esc(lbl)}</span><span class="pill ${onl > 0 ? "ok" : "pri"}">${esc(cnt)}${onl > 0 ? ` · ${esc(onl)} ${esc(s.lan_online)}` : ""}</span></div>`);
+    } else idleBrandCnt++;
+  }
+  const brandPills = activeBrandTiles.length
+    ? `<div class="eco-strip">${activeBrandTiles.join("")}${idleBrandCnt ? `<div class="eco-strip-item"><span class="muted">${esc(isZh ? `+ ${idleBrandCnt} 个待添加支持品牌` : `+ ${idleBrandCnt} more supported`)}</span></div>` : ""}</div>`
+    : `<div class="meta-line mb10"><span class="pill">${esc(isZh ? `支持 ${LAN_BRAND_ORDER.length} 个主流局域网直连品牌（按需下方添加）` : `${LAN_BRAND_ORDER.length} LAN brands supported`)}</span></div>`;
 
   const configuredRows = LAN_BRAND_ORDER.flatMap((b) => {
     const info = brands[b] || {};
@@ -1363,7 +1458,7 @@ function renderLanBrandsCard(data, hd, busy, s, esc, icon, isZh) {
     return (info.devices || []).map((dv) => {
       const ba = `data-brand="${esc(b)}" data-host="${esc(dv.host)}" data-devid="${esc(dv.device_id || "")}"`;
       return `<div class="row">
-      <div class="name"><b>${esc(dv.name || dv.model || dv.host)}</b><small><span class="pill">${esc(bLbl)}</span> <code>${esc(dv.host)}:${esc(dv.port ?? defPort)}</code>${dv.device_id ? ` · <code>${esc(dv.device_id)}</code>` : ""}${dv.has_local_key || dv.has_key || dv.has_token ? " · 🔐" : ""}</small></div>
+      <div class="name"><b>${esc(dv.name || dv.model || dv.host)}</b><small><span class="pill">${esc(bLbl)}</span> <code>${esc(dv.host)}:${esc(dv.port ?? defPort)}</code>${dv.device_id ? ` · <code>${esc(dv.device_id)}</code>` : ""}${dv.has_local_key || dv.has_key || dv.has_token ? ` <span class="pill ok">${icon("lock", 12)} ${esc(isZh ? "已配密钥" : "Keyed")}</span>` : ""}</small></div>
       <div class="acts">
         ${eb("lan_edit", esc(s.lan_edit), { attrs: ba })}
         ${eb("lan_probe", esc(s.lan_probe), { attrs: `${ba} data-port="${esc(dv.port ?? defPort)}"`, dis: lbBusy })}
@@ -1436,8 +1531,7 @@ function renderHaierSection(data, hd, haierProbe, busy, s, esc, icon) {
   });
   const loggedIn = !!haierAcct.logged_in;
 
-  const cloudSec = fsBlock(icon, "cloud-check-outline", esc(s.haier_cloud_title), `
-    <div class="form-grid mb10">
+  const haierFormBody = `<div class="form-grid mb10">
       ${bf(esc, s.haier_user, "haier_user", hd.haier_user || "", { ph: "138..." })}
       ${bf(esc, s.haier_pass, "haier_pass", hd.haier_pass || "", { type: "password", attrs: 'autocomplete="new-password"' })}
       ${bf(esc, s.haier_rtok, "haier_rtok", hd.haier_rtok || "", { type: "password", attrs: 'autocomplete="off"' })}
@@ -1450,10 +1544,15 @@ function renderHaierSection(data, hd, haierProbe, busy, s, esc, icon) {
       ${eb("haier_discover", esc(s.haier_discover), { ic: icon("magnify", 15), dis: hcBusy })}
       ${loggedIn ? eb("haier_logout", esc(s.haier_logout), { cls: "danger-ghost", dis: hcBusy }) : ""}
     </div>
-    ${disc.length ? `<div class="sub-card mt6"><div class="sub-card-body"><b style="font-size:12.5px">${esc(s.haier_disc_found)} (${disc.length})</b>${disc.map((dv) => `<div class="row"><div class="name"><b><code>${esc(dv.host)}:${esc(dv.port ?? 56800)}</code></b><small><code>${esc(dv.device_id || "–")}</code>${dv.protocol_tag ? ` · ${esc(dv.protocol_tag)}` : ""}</small></div>${eb("haier_pick_disc", esc(s.haier_apply), { attrs: `data-host="${esc(dv.host || "")}" data-port="${esc(dv.port || 56800)}" data-mac="${esc(dv.device_id || "")}"` })}</div>`).join("")}</div></div>` : ""}`, {
-    extra: `<span class="sp"></span>${dotPill(esc(loggedIn ? (haierAcct.account_hint || s.haier_logged_in) : s.haier_logged_out), loggedIn ? "ok" : "")}`,
-    mt: 16, pt: 14, fs: 14,
-  });
+    ${disc.length ? `<div class="sub-card mt6"><div class="sub-card-body"><b style="font-size:12.5px">${esc(s.haier_disc_found)} (${disc.length})</b>${disc.map((dv) => `<div class="row"><div class="name"><b><code>${esc(dv.host)}:${esc(dv.port ?? 56800)}</code></b><small><code>${esc(dv.device_id || "–")}</code>${dv.protocol_tag ? ` · ${esc(dv.protocol_tag)}` : ""}</small></div>${eb("haier_pick_disc", esc(s.haier_apply), { attrs: `data-host="${esc(dv.host || "")}" data-port="${esc(dv.port || 56800)}" data-mac="${esc(dv.device_id || "")}"` })}</div>`).join("")}</div></div>` : ""}`;
+  const haierFold = detailsBox(
+    "eco-details",
+    "lazy.ecosystems.haier_cloud_open",
+    hd.haier_cloud_open !== undefined ? !!hd.haier_cloud_open : (loggedIn || !!hd.haier_user || !!disc.length),
+    `${icon("cloud-check-outline", 16)}<span>${esc(s.haier_cloud_title)}</span><span class="sp"></span>${dotPill(esc(loggedIn ? (haierAcct.account_hint || s.haier_logged_in) : s.haier_logged_out), loggedIn ? "ok" : "")}${icon("chevron-down", 16, "chev")}`,
+    haierFormBody,
+  );
+  const cloudSec = `<div class="mt12">${haierFold}</div>`;
 
   const multiRows = haierList.length ? `<div class="mb10">${haierList.map((dv) => `<div class="row">
     <div class="name"><b>${esc(dv.name || dv.model || dv.host)}</b><small><code>${esc(dv.host)}:${esc(dv.port ?? 56800)}</code> · <code>${esc(dv.model || "–")}</code>${dv.mac ? ` · <code>${esc(dv.mac)}</code>` : ""}${dv.has_key ? " · 🔐" : ""}</small></div>
@@ -1593,7 +1692,16 @@ function renderMeshPoolCard(data, d, busy, s, esc, icon) {
     const gattOk = isActive || (p.connected && (freeSlots == null || freeSlots > 0));
     const hasAdvTx = !!p.supports_adv_tx;
     const rssi = p.rssi ?? p.wifi_rssi;
-    const rolePill = p.role === "primary" ? `<span class="pill ok">${s.connected === "已连接" ? "主节点" : "Primary"}</span>` : (p.role === "secondary" ? `<span class="pill pri">${s.connected === "已连接" ? "备节点" : "Secondary"}</span>` : "");
+    const isZhRole = s.connected === "已连接";
+    const rolePill = p.role === "primary"
+      ? `<span class="pill ok">${isZhRole ? "主节点" : "Primary"}</span>`
+      : (p.role === "secondary"
+        ? `<span class="pill pri">${isZhRole ? "备节点" : "Secondary"}</span>`
+        : (p.role === "follower"
+          ? `<span class="pill pri">${isZhRole ? "协作备节点" : "Backup"}</span>`
+          : (p.role === "standby"
+            ? `<span class="pill">${isZhRole ? "待命" : "Standby"}</span>`
+            : "")));
     return `<div class="row">
       <div class="name">
         <b>${esc(label)}</b>
@@ -1667,7 +1775,71 @@ function renderMeshPoolCard(data, d, busy, s, esc, icon) {
       ${bf(esc, s.mp_psk_ph, "mp_psk", d.mp_psk || "", { type: "password", attrs: 'autocomplete="new-password"' })}
     </div>
     <div class="card-foot mt8">${eb("mp_add", esc(s.mp_add_proxy), { cls: "pri", ic: icon("plus", 14), dis: mpBusy })}</div>
+    ${renderRouterBleSubSection(pool, d, mpBusy, s, esc, icon)}
   </article>`;
+}
+
+function renderRouterBleSubSection(pool, d, mpBusy, s, esc, icon) {
+  const rbList = Array.isArray(d.router_ble_proxies)
+    ? d.router_ble_proxies
+    : (Array.isArray(pool.router_ble_proxies) ? pool.router_ble_proxies : []);
+  const rbProbe = d.rb_probe_res || null;
+  const rowsHtml = rbList.length ? rbList.map((r) => {
+    const pid = String(r.proxy_id || r.host || "");
+    const label = String(r.name || pid || "–");
+    const statusCls = !r.enabled ? "" : (r.connected ? "ok" : "warn");
+    const statusTxt = !r.enabled ? s.rb_disabled : (r.connected ? s.connected : s.rb_connecting);
+    const ctlOn = r.control_enabled !== false;
+    return `<div class="row">
+      <div class="name">
+        <b>${esc(label)}</b>
+        ${r.room ? `<span class="pill pri">${esc(r.room)}</span>` : ""}
+        <span class="pill ${statusCls}">${esc(statusTxt)}</span>
+        <span class="pill ok">${esc(s.rb_coexist)}${r.miio_bt_pid ? ` #${esc(r.miio_bt_pid)}` : ""}</span>
+        <span class="pill ${ctlOn ? "pri" : ""}">RPC ${esc(ctlOn ? "✓" : "–")}</span>
+        <small><code>${esc(r.user || "root")}@${esc(r.host || "")}:${esc(r.port ?? 22)}</code>${r.adv_count ? ` · <span class="num">${esc(r.adv_count)} ${esc(s.rb_advs)}</span>` : ""}${r.last_rssi != null ? ` · <span class="num">${esc(r.last_rssi)} dBm</span>` : ""}${r.last_error ? ` · <span class="err">${esc(r.last_error)}</span>` : ""}</small>
+      </div>
+      <div class="acts">
+        ${eb("rb_test", esc(s.rb_probe), { ic: icon("magnify", 14), attrs: `data-pid="${esc(pid)}" data-host="${esc(r.host || "")}" data-port="${esc(r.port ?? 22)}" data-user="${esc(r.user || "root")}"`, dis: mpBusy })}
+        ${eb("rb_restore", esc(s.rb_restore), { attrs: `data-pid="${esc(pid)}" data-host="${esc(r.host || "")}"`, dis: mpBusy })}
+        ${eb("rb_remove", esc(s.mp_remove), { cls: "danger-ghost", attrs: `data-pid="${esc(pid)}" data-host="${esc(r.host || "")}"`, dis: mpBusy })}
+      </div>
+    </div>`;
+  }).join("") : `<p class="muted my6">${esc(s.rb_none)}</p>`;
+
+  const probeBanner = rbProbe ? bannerHtml(
+    icon,
+    rbProbe.ok ? "ok" : "err",
+    rbProbe.ok
+      ? `<b>${esc(s.probe_ok)}</b> <code>${esc(rbProbe.host || "")}</code>${rbProbe.model ? ` · ${esc(rbProbe.model)}` : ""}${rbProbe.tty_device ? ` · <code>${esc(rbProbe.tty_device)}</code>` : ""}${rbProbe.miio_bt_pid ? ` · miio_bt #${esc(rbProbe.miio_bt_pid)}` : ""}${rbProbe.miio_rpc_ok ? " · RPC :54322 ✓" : ""}`
+      : `<b>${esc(s.probe_fail)}</b> ${esc(rbProbe.error || "")}`,
+    { style: "margin:0 0 8px" },
+  ) : "";
+
+  return `<div class="sub-card mt12"><div class="sub-card-body">
+    <div class="eco-sub-hdr">${icon("router-wireless", 15)} <span>${esc(s.rb_title)}</span></div>
+    <p class="muted my6" style="font-size:12px">${esc(s.rb_hint)}</p>
+    ${probeBanner}
+    ${rowsHtml}
+    ${detailsBox(
+      "eco-details",
+      "lazy.ecosystems.rb_add_open",
+      d.rb_add_open !== undefined ? !!d.rb_add_open : (!rbList.length || !!d.rb_host || !!rbProbe),
+      `${icon("plus", 15)}<span>${esc(s.rb_save)}</span><span class="sp"></span>${icon("chevron-down", 16, "chev")}`,
+      `<div class="form-grid mt8">
+      ${bf(esc, s.mp_host_ph, "rb_host", d.rb_host || "", { ph: "10.0.0.2", attrs: `${NO_AUTO} inputmode="decimal"` })}
+      ${bf(esc, s.haier_port, "rb_port", draftOr(d, "rb_port", 22), { type: "number", attrs: 'min="1" max="65535" inputmode="numeric"' })}
+      ${bf(esc, s.rb_user_ph, "rb_user", draftOr(d, "rb_user", "root"), { attrs: NO_AUTO })}
+      ${bf(esc, s.rb_pass_ph, "rb_pass", d.rb_pass || "", { type: "password", attrs: 'autocomplete="new-password"' })}
+      ${bf(esc, s.mp_name_ph, "rb_name", d.rb_name || "", { attrs: 'autocomplete="off"' })}
+      ${bf(esc, s.rb_room_ph, "rb_room", d.rb_room || "", { attrs: 'autocomplete="off"' })}
+    </div>
+    <div class="card-foot mt8">
+      ${eb("rb_probe", esc(s.rb_probe), { ic: icon("magnify", 14), dis: mpBusy })}
+      ${eb("rb_save", esc(s.rb_save), { cls: "pri", ic: icon("plus", 14), dis: mpBusy })}
+    </div>`,
+    )}
+  </div></div>`;
 }
 
 function renderBridgeCard(data, d, busy, s, esc, icon, tab) {
@@ -1911,15 +2083,23 @@ export function renderEcosystems({ data, busy, esc = _esc, icon, lang, espDraft,
     const coreBusy = busy && busy.has("esp_core");
     const nodeCards = enabled ? (nodes.length ? `<div class="grid eco-node-grid">${nodes.map((n) => {
       const isBusy = busy && busy.has(`esp:${n.node_id}`);
-      const ms = Object.entries(n.metrics || {}).map(([k, m]) => {
+      const metricItems = Object.entries(n.metrics || {}).map(([k, m]) => {
         const label = s.metrics[k] || (m && m.name) || k;
         const raw = m && m.value !== undefined ? m.value : null;
         const rawUnit = (m && m.unit) || "";
         const scaled = hasValState(raw) ? fmtScaledValUnit(raw, rawUnit, { key: k, name: label, unit: rawUnit }, isZh) : null;
         const unit = scaled ? scaled.unit : (hasValState(raw) ? fmtUnit(rawUnit, isZh) : "");
         const val = k === "uptime" ? fmtUptime(raw, isZh) : `${raw == null || raw === "" ? "–" : (scaled ? scaled.val : fmtEcoState(raw, isZh))}${unit ? ` ${unit}` : ""}`;
-        return `<div class="kv"><span title="${esc(label)}">${esc(label)}</span><span class="num" title="${esc(val)}">${esc(val)}</span></div>`;
-      }).join("");
+        return { label, val };
+      });
+      if (!metricItems.length && (n.ha_entities || []).length) {
+        for (const e of n.ha_entities.slice(0, 6)) {
+          const scaled = hasValState(e.state) ? fmtScaledValUnit(e.state, e.unit, e, isZh) : null;
+          const unit = scaled ? scaled.unit : (hasValState(e.state) ? fmtUnit(e.unit, isZh) : "");
+          const val = `${scaled ? scaled.val : fmtEcoState(e.state, isZh)}${unit ? ` ${unit}` : ""}`;
+          metricItems.push({ label: e.name || "–", val });
+        }
+      }
       const swList = n.switches || [];
       const sws = swList.map((sw) => {
         const actLbl = sw.state ? s.power_off : s.power_on;
@@ -1927,31 +2107,33 @@ export function renderEcosystems({ data, busy, esc = _esc, icon, lang, espDraft,
         const btnLbl = swList.length > 1 && shortName ? `${shortName}·${actLbl}` : actLbl;
         return `<button type="button" class="btn sm ${sw.state ? "pri" : ""}" title="${esc(sw.name || "")}" data-a="lazy" data-mod="ecosystems" data-fn="esp_switch" data-node="${esc(n.node_id)}" data-ent="${esc(sw.name)}" data-next="${sw.state ? "0" : "1"}" ${isBusy ? "disabled" : ""}>${icon("power-socket-eu", 15)}${esc(btnLbl)}</button>`;
       }).join("");
-      const haFallback = !ms && (n.ha_entities || []).length
-        ? n.ha_entities.slice(0, 6).map((e) => {
-          const scaled = hasValState(e.state) ? fmtScaledValUnit(e.state, e.unit, e, isZh) : null;
-          const unit = scaled ? scaled.unit : (hasValState(e.state) ? fmtUnit(e.unit, isZh) : "");
-          const val = `${scaled ? scaled.val : fmtEcoState(e.state, isZh)}${unit ? ` ${unit}` : ""}`;
-          return `<div class="kv"><span title="${esc(e.name || "–")}">${esc(e.name || "–")}</span><span class="num" title="${esc(val)}">${esc(val)}</span></div>`;
-        }).join("")
-        : "";
+      const roleSpec = n.mesh_role === "primary"
+        ? { cls: "pri", lbl: isZh ? "主代理" : "Primary Proxy" }
+        : (n.mesh_role === "secondary"
+          ? { cls: "ok", lbl: isZh ? "备代理" : "Secondary Proxy" }
+          : (n.mesh_role === "follower"
+            ? { cls: "ok", lbl: isZh ? "备代理 · 协作" : "Backup Proxy" }
+            : ((n.mesh_role === "standby" && n.connected) ? { cls: "", lbl: isZh ? "待命代理" : "Standby Proxy" } : null)));
       const meta = renderMetaLine([
         n.host ? `<code>${esc(n.host)}${n.port != null ? `:${esc(n.port)}` : ""}</code>` : "",
+        n.esphome_version ? `<span class="num">v${esc(n.esphome_version)}</span>` : "",
+        n.ble_proxy_capable ? `<span class="pill ok">${esc(s.esp_ble_proxy)}${n.ble_slots_free != null ? ` ${esc(n.ble_slots_free)}` : ""}</span>` : "",
+        (n.ble_proxy_capable && roleSpec) ? `<span class="pill ${roleSpec.cls}">${esc(roleSpec.lbl)}</span>` : "",
+        n.supports_mesh_service ? `<span class="pill ok">${esc(s.esp_mesh_adv)}</span>` : "",
         n.project ? esc(n.project) : "",
         n.ha_entity_count ? `<span class="num">${esc(n.ha_entity_count)} ${esc(s.entities)}</span>` : "",
       ]);
-      const rows = ms || haFallback;
-      const roleLbl = n.mesh_role === "primary" ? (isZh ? "主代理" : "Primary Proxy") : (n.mesh_role === "secondary" ? (isZh ? "备代理" : "Secondary Proxy") : "");
+      const rows = metricItems.length >= 4
+        ? `<div class="eco-node-metrics">${metricItems.map(({ label, val }) => `<div class="eco-nm"><span title="${esc(label)}">${esc(label)}</span><span class="num" title="${esc(val)}">${esc(val)}</span></div>`).join("")}</div>`
+        : (metricItems.length
+          ? `<div class="kv-rows">${metricItems.map(({ label, val }) => `<div class="kv"><span title="${esc(label)}">${esc(label)}</span><span class="num" title="${esc(val)}">${esc(val)}</span></div>`).join("")}</div>`
+          : "");
+      const nodeTitle = n.friendly_name || n.name || "–";
       return `<article class="card eco-node-card">
-        <h2>${icon(n.ble_proxy_capable ? "access-point-network" : "power-socket-eu", 20)}<span>${esc(n.friendly_name || n.name || "–")}</span><span class="sp"></span>
-        ${n.esphome_version ? `<span class="pill num">v${esc(n.esphome_version)}</span>` : ""}
-        ${roleLbl ? `<span class="pill pri">${esc(roleLbl)}</span>` : ""}
-        ${n.ble_proxy_capable ? `<span class="pill ok">${esc(s.esp_ble_proxy)}${n.ble_slots_free != null ? ` ${esc(n.ble_slots_free)}` : ""}</span>` : ""}
-        ${n.supports_mesh_service ? `<span class="pill ok">${esc(s.esp_mesh_adv)}</span>` : ""}
-        <span class="pill ${n.connected ? "ok" : ""}"><span class="dot" aria-hidden="true"></span>${esc(n.connected ? s.connected : s.idle)}</span></h2>
+        <h2>${icon(n.ble_proxy_capable ? "access-point-network" : "power-socket-eu", 20)}<span class="eco-hd-title" title="${esc(nodeTitle)}">${esc(nodeTitle)}</span><span class="eco-hd-ctl"><span class="pill ${n.connected ? "ok" : ""}"><span class="dot" aria-hidden="true"></span>${esc(n.connected ? s.connected : s.idle)}</span></span></h2>
         ${meta}
         ${n.last_error ? bannerHtml(icon, "err", esc(n.last_error), { style: "margin:6px 0 8px", cls: "eco-err-msg", title: esc(n.last_error) }) : ""}
-        ${rows ? `<div class="kv-rows">${rows}</div>` : ""}
+        ${rows}
         <div class="card-foot">
           ${eb(n.connected ? "esp_disconnect" : "esp_connect", esc(n.connected ? s.disconnect : s.connect), { cls: n.connected ? "" : "pri", ic: n.connected ? icon("lan-disconnect", 14) : (isBusy ? icon("refresh", 14, "spin") : icon("lan-connect", 14)), attrs: `data-node="${esc(n.node_id)}"`, dis: isBusy })}
           ${sws}
@@ -2185,6 +2367,7 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
       if (!keep("bridge") && !keep("esphome")) {
         for (const k of [
           "mesh_proxies", "mesh_test", "mesh_res", "mp_psk", "mesh_join_res", "mesh_heal_res", "mesh_cands",
+          "router_ble_proxies", "rb_probe_res", "rb_pass",
         ]) delete d[k];
       }
       if (!keep("bridge")) {
@@ -2784,6 +2967,58 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
         d[dKey] = val;
         if (eco.mesh_pool) eco.mesh_pool[pKey] = val;
         panel._toast(panel.t.saved);
+      }
+    });
+  }
+
+  if (fn.startsWith("rb_")) {
+    return busyCall(panel, "mesh_pool", async () => {
+      const applyRows = (r) => {
+        if (r && Array.isArray(r.router_ble_proxies)) {
+          d.router_ble_proxies = r.router_ble_proxies;
+          if (eco.mesh_pool) eco.mesh_pool.router_ble_proxies = r.router_ble_proxies;
+          s.routerBleProxies = r.router_ble_proxies;
+          (s.status ||= {}).router_ble_proxies = r.router_ble_proxies;
+        }
+      };
+      if (fn === "rb_probe" || fn === "rb_test") {
+        const host = fn === "rb_test" ? String(ds.host || "") : String(d.rb_host || "").trim();
+        if (!host) return;
+        const port = parseInt(fn === "rb_test" ? (ds.port || 22) : (d.rb_port ?? 22), 10) || 22;
+        const payload = {
+          host,
+          port,
+          user: fn === "rb_test" ? String(ds.user || "root") : String(d.rb_user || "root").trim(),
+        };
+        if (fn === "rb_test" && ds.pid) payload.proxy_id = ds.pid;
+        if (fn === "rb_probe" && d.rb_pass) payload.password = String(d.rb_pass);
+        d.rb_probe_res = await espWs("probe_router_ble", payload);
+      } else if (fn === "rb_save") {
+        const host = String(d.rb_host || "").trim();
+        if (!host) return;
+        const port = parseInt(d.rb_port !== undefined ? d.rb_port : 22, 10) || 22;
+        const payload = {
+          host,
+          port,
+          user: String(d.rb_user || "root").trim() || "root",
+          enabled: true,
+          control_enabled: true,
+        };
+        if (d.rb_pass) payload.password = String(d.rb_pass);
+        if (String(d.rb_name || "").trim()) payload.name = String(d.rb_name).trim();
+        if (String(d.rb_room || "").trim()) payload.room = String(d.rb_room).trim();
+        const r = await espWs("save_router_ble", payload);
+        applyRows(r);
+        d.rb_host = ""; d.rb_pass = ""; d.rb_name = ""; d.rb_room = ""; d.rb_probe_res = null;
+        panel._toast(panel.t.saved);
+      } else if (fn === "rb_remove") {
+        const r = await espWs("remove_router_ble", { proxy_id: ds.pid || "", host: ds.host || "" });
+        applyRows(r);
+        panel._toast(panel.t.saved);
+      } else if (fn === "rb_restore") {
+        const r = await espWs("restore_router_ble", { proxy_id: ds.pid || "", host: ds.host || "" });
+        applyRows(r);
+        panel._toast(locStr.mp_action_ok);
       }
     });
   }

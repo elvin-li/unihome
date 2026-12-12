@@ -390,6 +390,8 @@ async def _async_options_updated(hass: HomeAssistant, entry: UniHomeConfigEntry)
             rt.start_ble_mesh_self_heal_watchdog()
         else:
             rt.stop_ble_mesh_self_heal_watchdog()
+        if entry.options.get("ble_ssh_proxies") != prev_opts.get("ble_ssh_proxies"):
+            rt._spawn(rt.async_reload_router_ble_proxies(entry.options.get("ble_ssh_proxies")))
         video = getattr(rt, "video", None)
         if video is not None:
             video.apply_options()

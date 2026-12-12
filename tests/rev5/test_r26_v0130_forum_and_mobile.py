@@ -253,7 +253,7 @@ async def test_gateway_root_command_ack_push_cache_and_cross_parent_mesh() -> No
 
 
 def test_mobile_ui_key_and_path_layout_rules_and_gzip_budget() -> None:
-    """Verify mobile fixes for adv:keys, adv:paths, device-view, and gzip-9 < 52,900 B."""
+    """Verify mobile fixes for adv:keys, adv:paths, device-view, and core bundle gzip."""
     fe = _ROOT / "custom_components" / "unihome" / "frontend"
     panel_js = (fe / "unihome-panel.js").read_text(encoding="utf-8")
     root_js = (fe / "root-view.js").read_text(encoding="utf-8")

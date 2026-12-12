@@ -766,8 +766,6 @@ class UniHomeEspLight(_UniHomeEspEntity, LightEntity):
 class UniHomeEspClimate(_UniHomeEspEntity, ClimateEntity):
     """Bridged ESPHome climate entity (including custom external_components)."""
 
-    _enable_turn_on_off_backwards_compatibility = False
-
     def __init__(self, bridge: EspHomeHaBridge, node_id: str, mac: str, info: Any, esp_kind: str) -> None:
         super().__init__(bridge, node_id, mac, info, esp_kind)
         raw_unit = str(getattr(getattr(info, "temperature_unit", None), "name", getattr(info, "temperature_unit", "")) or "")
@@ -1007,8 +1005,6 @@ class UniHomeEspCover(_UniHomeEspEntity, CoverEntity):
 
 class UniHomeEspFan(_UniHomeEspEntity, FanEntity):
     """Bridged ESPHome fan entity."""
-
-    _enable_turn_on_off_backwards_compatibility = False
 
     def __init__(self, bridge: EspHomeHaBridge, node_id: str, mac: str, info: Any, esp_kind: str) -> None:
         super().__init__(bridge, node_id, mac, info, esp_kind)
@@ -1723,25 +1719,23 @@ def _collect_official_esphome_entries(
 
             dev_reg = dr.async_get(hass)
             entries_for_ce = getattr(dr, "async_entries_for_config_entry", None)
-            get_devs = getattr(dev_reg, "async_get_devices", None)
-            if callable(entries_for_ce) and (not hex_mac or callable(get_devs)):
+            get_dev = getattr(dev_reg, "async_get_device", None)
+            if callable(entries_for_ce) and (not hex_mac or callable(get_dev)):
                 for cid in matched_entry_ids:
                     for dev in entries_for_ce(dev_reg, cid):
                         if did := getattr(dev, "id", None):
                             dev_ids.add(did)
-                if hex_mac and callable(get_devs):
+                if hex_mac and callable(get_dev):
                     colon_mac = ":".join(hex_mac[i : i + 2] for i in range(0, 12, 2))
-                    for dev in get_devs(connections={("mac", colon_mac)}):
-                        if did := getattr(dev, "id", None):
+                    for conns in ({("mac", colon_mac)}, {("bluetooth", colon_mac)}):
+                        if (dev := get_dev(connections=conns)) is not None and (did := getattr(dev, "id", None)):
                             dev_ids.add(did)
-                    for dev in get_devs(
-                        identifiers={
-                            ("esphome", hex_mac),
-                            ("esphome", colon_mac),
-                            ("esphome", colon_mac.upper()),
-                        }
+                    for ident in (
+                        ("esphome", hex_mac),
+                        ("esphome", colon_mac),
+                        ("esphome", colon_mac.upper()),
                     ):
-                        if did := getattr(dev, "id", None):
+                        if (dev := get_dev(identifiers={ident})) is not None and (did := getattr(dev, "id", None)):
                             dev_ids.add(did)
             else:
                 for dev in _util.iter_device_entries(dev_reg):
@@ -2128,8 +2122,14 @@ class EspHomeHaBridge:
             "manufacturer": str(dinfo.get("manufacturer") or "Espressif / ESPHome"),
             "model": str(dinfo.get("model") or (spec.project if spec else "") or "ESPHome Node"),
         }
+        conns: set[tuple[str, str]] = set()
         if len(clean_mac) == 17 and clean_mac.count(":") == 5:
-            kw["connections"] = {("mac", clean_mac.lower())}
+            conns.add(("mac", clean_mac.lower()))
+        bt_mac = str(dinfo.get("bluetooth_mac_address") or "").strip().upper()
+        if len(bt_mac) == 17 and bt_mac.count(":") == 5:
+            conns.add(("bluetooth", bt_mac.lower()))
+        if conns:
+            kw["connections"] = conns
         sw = str(dinfo.get("esphome_version") or "").strip()
         if sw:
             kw["sw_version"] = sw
@@ -2275,10 +2275,7 @@ class EspHomeHaBridge:
             try:
                 dev_reg = dr.async_get(hass)
                 target_ident = (DOMAIN, f"esphome:{mac}")
-                get_devs = getattr(dev_reg, "async_get_devices", None)
-                if callable(get_devs):
-                    cand_devs = list(get_devs(identifiers={target_ident}))
-                elif callable(get_dev := getattr(dev_reg, "async_get_device", None)):
+                if callable(get_dev := getattr(dev_reg, "async_get_device", None)):
                     d = get_dev(identifiers={target_ident})
                     cand_devs = [d] if d is not None else []
                 else:
@@ -2412,6 +2409,86 @@ class EspHomeHaBridge:
     def reclaim_suffixed_entities(self, domain: str | None = None) -> int:
         """Reclaim numeric collision suffixes (e.g. ``*_2``) for UniHome ESPHome entities."""
         return self._reclaim_suffixed_impl(domain=domain, check_pending=False)[0]
+
+    @staticmethod
+    def adopt_official_esphome_area(
+        hass: Any,
+        mac: str,
+        spec: Any = None,
+        dinfo: Mapping[str, Any] | None = None,
+        *,
+        dev_reg: Any = None,
+        entry_id: str | None = None,
+    ) -> str:
+        """Copy ``area_id`` from an unambiguous official ESPHome DeviceEntry onto UniHome's."""
+        clean_mac = str(mac or (getattr(spec, "mac", "") if spec is not None else "") or "").strip().upper()
+        if hass is None or not clean_mac:
+            return ""
+        try:
+            from homeassistant.helpers import device_registry as dr
+
+            dreg = dev_reg or dr.async_get(hass)
+        except Exception:
+            return ""
+        get_dev = getattr(dreg, "async_get_device", None)
+        if not callable(get_dev):
+            return ""
+        unihome_dev = get_dev(identifiers={(DOMAIN, f"esphome:{clean_mac}")})
+        if unihome_dev is None or getattr(unihome_dev, "area_id", None):
+            return ""
+        if entry_id:
+            dev_entries = {str(e) for e in (getattr(unihome_dev, "config_entries", ()) or ()) if e}
+            if dev_entries and str(entry_id) not in dev_entries:
+                return ""
+        mac_set = {_util.norm_mac_colon(m) for m in (clean_mac, (dinfo or {}).get("bluetooth_mac_address") or "") if m}
+        mac_set.discard("")
+        if not mac_set:
+            return ""
+        flat_set = {_clean_hex_mac(m) for m in mac_set}
+
+        def _is_official_esphome(cand: Any) -> bool:
+            if cand is None or getattr(cand, "id", None) == unihome_dev.id:
+                return False
+            return any(
+                dom.lower() == "esphome"
+                for dom, _iv in _util.iter_pairs(getattr(cand, "identifiers", ()) or ())
+            )
+
+        matched_areas: set[str] = set()
+        for m in mac_set:
+            hex_m = _clean_hex_mac(m)
+            for ident in (("esphome", hex_m), ("esphome", m.lower()), ("esphome", m.upper())):
+                cand = get_dev(identifiers={ident})
+                if _is_official_esphome(cand) and (aid := getattr(cand, "area_id", None)):
+                    matched_areas.add(str(aid))
+            for ckind in ("mac", "bluetooth"):
+                with contextlib.suppress(TypeError):
+                    cand = get_dev(connections={(ckind, m.lower())})
+                    if _is_official_esphome(cand) and (aid := getattr(cand, "area_id", None)):
+                        matched_areas.add(str(aid))
+        if not matched_areas:
+            for cand in _util.iter_device_entries(dreg):
+                if not _is_official_esphome(cand):
+                    continue
+                aid = getattr(cand, "area_id", None)
+                if not aid:
+                    continue
+                c_conns = set(getattr(cand, "connections", ()) or ())
+                if not c_conns and isinstance(getattr(cand, "attrs", None), Mapping):
+                    c_conns = set(cand.attrs.get("connections") or ())
+                if any(
+                    str(ck) in ("mac", "bluetooth") and _util.norm_mac_colon(str(cv)) in mac_set
+                    for ck, cv in _util.iter_pairs(c_conns)
+                ) or any(
+                    dom.lower() == "esphome" and _clean_hex_mac(str(iv)) in flat_set
+                    for dom, iv in _util.iter_pairs(getattr(cand, "identifiers", ()))
+                ):
+                    matched_areas.add(str(aid))
+        if len(matched_areas) == 1 and callable(getattr(dreg, "async_update_device", None)):
+            official_area_id = next(iter(matched_areas))
+            dreg.async_update_device(unihome_dev.id, area_id=official_area_id)
+            return official_area_id
+        return ""
 
     def _adopt_disabled_official_esphome_entities(
         self,
@@ -2836,6 +2913,11 @@ class EspHomeHaBridge:
                 added_total += len(ents)
         if added_total > 0:
             self.schedule_reclaim_suffixed(domain=only_domain)
+        if hass is not None and has_mac:
+            with contextlib.suppress(Exception):
+                self.adopt_official_esphome_area(
+                    hass, mac, spec=spec, dinfo=dinfo, entry_id=getattr(self._rt.entry, "entry_id", None)
+                )
         if active_uids is not None and ent_reg is not None:
             with contextlib.suppress(Exception):
                 from homeassistant.helpers import entity_registry as er

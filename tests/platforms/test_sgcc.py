@@ -316,3 +316,82 @@ async def test_sgcc_issue103_risk_classification_and_clear_bad_password_cache(tm
     api_retry.login()
     assert api_retry.token == "tok_0123456789abcdef0123456789ab"
     await hub.async_close()
+
+
+def test_sgcc_hub_segment_dedup_730_451_and_historical_correction(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import datetime as dt_mod
+    import sys
+    from types import ModuleType
+
+    # 1. Build 730-day synthetic series and verify 4 repeated syncs import 730, 0, 0, 0
+    base = dt_mod.date(2024, 1, 1)
+    rows_730 = [
+        {"start": f"{(base + dt_mod.timedelta(days=i)).isoformat()}T00:00:00+08:00", "state": 2.0 + (i % 5), "sum": float(i + 1)}
+        for i in range(730)
+    ]
+    imported: list[int] = []
+    rt = SimpleNamespace(option=lambda _k: {})
+    hub = SgccHub(
+        SimpleNamespace(config=None),
+        rt,
+        data_dir=tmp_path,
+        stats_importer=lambda _hass, _meta, r: imported.append(len(r)),
+    )
+    series_730 = [{
+        "statistic_id": "unihome:sgcc_95598_daily",
+        "mean_type": "none",
+        "name": "SGCC Daily",
+        "source": "unihome",
+        "unit_class": "energy",
+        "unit_of_measurement": "kWh",
+        "stats": rows_730,
+    }]
+    for _ in range(4):
+        hub._publish_statistics(series_730)
+    assert imported == [730]
+
+    # 2. Historical correction on one day in month 2024-01 re-imports ONLY that month (31 rows, not 730 or 280)
+    imported.clear()
+    rows_730_edited = [dict(r) for r in rows_730]
+    rows_730_edited[9]["state"] = 99.5
+    hub._publish_statistics([{**series_730[0], "stats": rows_730_edited}])
+    assert imported == [31]
+
+    # 3. 451-day series repeats cleanly with 0 duplicate tail imports
+    imported.clear()
+    series_451 = [{**series_730[0], "statistic_id": "unihome:sgcc_451_daily", "stats": rows_730[:451]}]
+    hub._publish_statistics(series_451)
+    hub._publish_statistics(series_451)
+    assert imported == [451]
+
+    # 4. Persisted published_stat_segments survive hub reload via _persist_sync_meta_sync / _load_published_stats_sync
+    rec_calls: list[int] = []
+    fake_stats_mod = ModuleType("homeassistant.components.recorder.statistics")
+    fake_stats_mod.StatisticMeanType = lambda v: v  # type: ignore[attr-defined]
+    fake_stats_mod.async_add_external_statistics = lambda _h, _m, rows: rec_calls.append(len(rows))  # type: ignore[attr-defined]
+    fake_models_mod = ModuleType("homeassistant.components.recorder.models.statistics")
+    fake_models_mod.StatisticMetaData = lambda **kw: kw  # type: ignore[attr-defined]
+    fake_models_mod.StatisticData = lambda **kw: kw  # type: ignore[attr-defined]
+    fake_rec_pkg = ModuleType("homeassistant.components.recorder")
+    fake_rec_pkg.statistics = fake_stats_mod  # type: ignore[attr-defined]
+    fake_models_pkg = ModuleType("homeassistant.components.recorder.models")
+    fake_models_pkg.statistics = fake_models_mod  # type: ignore[attr-defined]
+    for name, mod in {
+        "homeassistant.components": ModuleType("homeassistant.components"),
+        "homeassistant.components.recorder": fake_rec_pkg,
+        "homeassistant.components.recorder.statistics": fake_stats_mod,
+        "homeassistant.components.recorder.models": fake_models_pkg,
+        "homeassistant.components.recorder.models.statistics": fake_models_mod,
+    }.items():
+        monkeypatch.setitem(sys.modules, name, mod)
+
+    hub_p1 = SgccHub(SimpleNamespace(config=None), rt, data_dir=tmp_path / "persist")
+    hub_p1._publish_statistics(series_451)
+    hub_p1._persist_sync_meta_sync(1234.0)
+    assert rec_calls == [451]
+
+    hub_p2 = SgccHub(SimpleNamespace(config=None), rt, data_dir=tmp_path / "persist")
+    hub_p2._load_published_stats_sync()
+    assert hub_p2._publish_statistics(series_451) == 0
+    assert rec_calls == [451]
+

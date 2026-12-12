@@ -479,6 +479,8 @@ def _preload_sync_resources(options: Mapping[str, Any] | None = None) -> None:
             core_mods.append("unihome.platforms.esphome")
         if mesh_on:
             core_mods.append("unihome.transports.esphome_mesh")
+        if options.get("ble_ssh_proxies"):
+            core_mods.append("unihome.ble.router_ssh_proxy")
         if haier_on:
             core_mods.append("unihome.platforms.haier")
         if mb_on:

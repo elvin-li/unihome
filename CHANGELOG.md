@@ -5,6 +5,21 @@ All notable changes are listed here. The format follows
 [Semantic Versioning](https://semver.org/). The release workflow publishes the section
 that matches the tag as the GitHub release notes.
 
+## [0.3.6] - 2026-12-12
+
+### Added
+- **BLE Mesh 1.0 Direct Provisioning & Router SSH BLE Proxy (`unihome/ble/mesh_provision.py`, `router_ssh_proxy.py`, `ws/ecosystems.py`, `frontend/ecosystems-view.js`, `root-view.js`)**: Add direct BLE Mesh 1.0 device provisioning with split device (`0x04`) / server (`0x08`) signature directions, Xiaomi router SSH BLE listener/control integration (preserving the official Mi Home sub-gateway), and integrated router root tooling.
+- **Explicit Home Assignment & Auto-Inference for Multi-Ecosystem Devices (#106) (`const.py`, `runtime.py`, `ws/panel.py`, `frontend/device-view.js`, `unihome-panel.js`)**: Persist per-device home overrides (`device_homes` live option + `unihome/device_home_set`), automatically infer `home` from unambiguous room names or single-home setups for Haier and all non-Xiaomi / bridged HA / ESPHome devices, add a Home selector (`所属家庭`) in Device Settings, and clear stale `未归属` filter state when moved.
+
+### Fixed
+- **BLE Mesh Self-Healing, Cloud Room Restoration & Multi-Home Proximity (`core/mesh_self_heal.py`, `core/cloud.py`, `core/proximity_room.py`, `runtime.py`, `unihome/ble/sources.py`, `adapter.py`, `mibeacon.py`)**: Restore Xiaomi Cloud room via `/homeroom/bind_device_to_room` with read-back verification and strict same-account ownership validation; preserve pending self-heal records across registered beacons until live verification clears transport reset; serialize per-MAC restoration with bounded partial-metadata retries; freeze pending snapshots without post-reset `room_id` backfill; replace raw credential JSON snapshots with salted `b2b:` digests ignoring `iv_index`; add CoreBluetooth `1827` filter support; cache & coalesce cloud room maps per account/region and guard multi-home room ambiguity.
+- **ESPHome Entity & Area Safety (#105) (`bridges/esphome.py`, `unihome/platforms/esphome/manager.py`, `transports/esphome_mesh/pool.py`)**: Preserve `disabled_by_default` entities on sync, alias `ble_discover`, unify firmware update `unique_id`, guard removed/disabled entity state writes, and scope `adopt_official_esphome_area` strictly to the current config entry and official `esphome` domain.
+- **SGCC Long-History Deduplication & Device Chart / Icon Fixes (`ecosystems/sgcc_hub.py`, `frontend/device-view.js`)**: Deduplicate >450-day SGCC energy imports using monthly `blake2b` segment digests while preserving historical corrections; fix no-data comfort state, °F-to-°C thresholds, and dual-axis combined time bounds in temp/humidity charts; fix `chu_fang` matching the `fan` icon regex.
+- **Panel UI, Proxy Role Badges & Ecosystems Card Layout Polish (`ecosystems/payload.py`, `frontend/ecosystems-view.js`, `device-view.js`, `energy-view.js`, `ai-view.js`, `root-view.js`, `unihome-panel.js`)**: Trigger fresh BLE Mesh cluster election and resolve ESPHome proxy roles (`主代理` / `备代理` / `备代理 · 协作`) across `node_id`, `host`, and name; align Multi-Protocol, ESPHome, and Video card grids to equal row heights with non-wrapping headers, flush bottom drawers/buttons, 2-column metric tiles on dense ESPHome nodes, compact camera stat chips + parameter drawers, deduplicated Chinese entity labels, 2×2 device hero metric tiles, balanced category chips, collapsible energy settings, and consistent light/dark design tokens.
+
+### Performance & Tests
+- **Indexed Self-Heal Snapshot Refresh & Scale Stub Fixes (`core/mesh_self_heal.py`, `bench/scale.py`, `tests/ha/stubs/`)**: Index known DIDs for `O(N)` snapshot refresh across large BLE Mesh fleets and align `bench/scale.py` `async_get_device(..., connections=None)` signature.
+
 ## [0.3.5] - 2026-12-11
 
 ### Added

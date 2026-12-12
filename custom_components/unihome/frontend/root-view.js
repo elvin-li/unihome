@@ -3,7 +3,7 @@ import { bannerHtml, copyText, esc as _esc, isZhLang } from "./view-utils.js";
 
 const ROOT_CSS = `.steps{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:16px}.steps span{font-size:13px;color:var(--uh-sec);border-radius:999px;padding:6px 12px;background:var(--um)}.steps span.on{background:var(--uh-pri);color:#fff}.steps span.done{background:var(--us);color:var(--uh-pri)}ol.plan{display:grid;margin:0;padding-left:22px;gap:10px}ol.plan li{padding-left:4px}.subcard{background:color-mix(in oklab,var(--uh-s2) 36%,var(--uh-s1))}`;
 const LOGS_CSS = `.logs{font-family:var(--code-font-family,monospace);font-size:12.5px;scrollbar-width:thin;scrollbar-color:color-mix(in oklab,var(--uh-sec) 40%,transparent) transparent;line-height:1.55;max-height:calc(100dvh - 260px);min-height:300px;overflow:auto;overflow-anchor:none;scrollbar-gutter:stable;overscroll-behavior:contain;padding:8px 0}.logs div{display:grid;grid-template-columns:auto auto 1fr;gap:10px;padding:1px 12px;white-space:pre-wrap;word-break:break-word}.logs div:hover{background:var(--um)}.logs .lv{font-weight:600;width:58px}.lv.INFO{color:var(--uh-pri)}.lv.DEBUG{color:var(--uh-sec)}.lv.WARNING{color:var(--uh-warn)}.lv.ERROR{color:var(--uh-err)}`;
-const SUB_CSS = `.qr{display:flex;align-items:center;flex-wrap:wrap;gap:20px}.qr img,.qr .ph{width:200px;height:200px;border-radius:12px;background:#fff;padding:8px;border:1px solid var(--uh-div);display:inline-flex;align-items:center;justify-content:center;color:var(--uh-sec)}.sticky-foot{position:sticky;bottom:calc(12px + env(safe-area-inset-bottom,0px));z-index:2;padding:12px 18px;border-radius:14px;background:color-mix(in oklab,var(--uh-s1) 94%,transparent);border:1px solid var(--upb);backdrop-filter:blur(12px)}.dirty{color:var(--uh-warn);font-size:13px}.kin{width:250px;font-family:var(--code-font-family,monospace);font-size:12.5px}.set{display:grid;grid-template-columns:minmax(0,1fr) minmax(160px,230px) 36px;gap:8px 12px;align-items:center;padding:11px 0;border-top:1px solid var(--uh-div)}.set:first-of-type{border-top:0}.set input[type=checkbox]{justify-self:end;display:block;margin-inline-start:auto;flex:none;appearance:none;position:relative;width:40px;height:22px;min-width:40px;min-height:0;padding:0;border-radius:999px;border:1.5px solid var(--uh-bdr);background:var(--um);cursor:pointer;transition:background .15s,border-color .15s}.set input[type=checkbox]::before{content:"";position:absolute;top:50%;left:2px;width:15px;height:15px;border-radius:50%;background:#fff;border:1px solid var(--uh-div);transform:translateY(-50%);transition:transform .15s}.set input[type=checkbox]:checked{background:var(--uh-pri);border-color:var(--uh-pri)}.set input[type=checkbox]:checked::before{transform:translate(18px,-50%);border-color:transparent}.set input[type=checkbox]:focus-visible{outline:2px solid var(--uh-pri);outline-offset:2px}.set b{font-weight:500;font-size:14px}.set small{display:block;font-size:12px;margin-top:2px;color:var(--uh-sec)}.set input:not([type=checkbox]),.set select{width:100%}.flt-sec{padding:14px 0;border-top:1px solid var(--uh-div)}.flt-sec:first-of-type{border-top:0;padding-top:4px}.flt-hd{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px}.flt-hd select{width:auto;min-height:32px;padding:4px 12px;font-size:12.5px;border-radius:999px;background:var(--uh-s2);border-color:var(--uh-div);font-weight:500}.chips label{position:relative;display:inline-flex;align-items:center;gap:5px;font-size:13px;font-weight:500;padding:6px 13px;min-height:34px;border-radius:999px;background:var(--uh-s2);border:1.5px solid var(--uh-div);color:var(--uh-pt);max-width:100%;overflow-wrap:anywhere;cursor:pointer;transition:background .15s,border-color .15s}.chips label:hover{border-color:var(--upb)}.chips label:is(.on,:has(:checked)){background:var(--us);border-color:var(--uh-pri);color:var(--uh-pri);font-weight:600}.chips label:is(.on,:has(:checked))::before{content:"✓";font-size:11.5px;font-weight:700}.chips label:has(:focus-visible){outline:2px solid var(--uh-pri);outline-offset:2px}.chips input{position:absolute;opacity:0;width:1px;height:1px;pointer-events:none}.btn{white-space:nowrap}.set.nav{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px 16px}.set.nav>:first-child{flex:1 1 240px;min-inline-size:0}.mt8{margin-top:8px}.mt10{margin-top:10px}@container(max-width:640px){.set{grid-template-columns:1fr auto}.set>:nth-child(2){grid-column:1/-1;grid-row:2}}@media(max-width:640px){.kform{flex-wrap:nowrap}.kin{flex:1;min-width:0;width:auto}}`;
+const SUB_CSS = `.qr{display:flex;align-items:center;flex-wrap:wrap;gap:20px}.qr img,.qr .ph{width:200px;height:200px;border-radius:12px;background:#fff;padding:8px;border:1px solid var(--uh-div);display:inline-flex;align-items:center;justify-content:center;color:var(--uh-sec)}.sticky-foot{position:sticky;bottom:calc(12px + env(safe-area-inset-bottom,0px));z-index:2;padding:12px 18px;border-radius:14px;background:color-mix(in oklab,var(--uh-s1) 94%,transparent);border:1px solid var(--upb);backdrop-filter:blur(12px)}.dirty{color:var(--uh-warn);font-size:13px}.kin{width:250px;font-family:var(--code-font-family,monospace);font-size:12.5px}.set{display:grid;grid-template-columns:minmax(0,1fr) minmax(150px,210px) 36px;gap:8px 12px;align-items:center;padding:11px 0;border-top:1px solid var(--uh-div)}.set:first-of-type{border-top:0}.set input[type=checkbox]{justify-self:end;display:block;margin-inline-start:auto;flex:none;appearance:none;position:relative;width:40px;height:22px;min-width:40px;min-height:0;padding:0;border-radius:999px;border:1.5px solid var(--uh-bdr);background:var(--um);cursor:pointer;transition:background .15s,border-color .15s}.set input[type=checkbox]::before{content:"";position:absolute;top:50%;left:2px;width:15px;height:15px;border-radius:50%;background:#fff;border:1px solid var(--uh-div);transform:translateY(-50%);transition:transform .15s}.set input[type=checkbox]:checked{background:var(--uh-pri);border-color:var(--uh-pri)}.set input[type=checkbox]:checked::before{transform:translate(18px,-50%);border-color:transparent}.set input[type=checkbox]:focus-visible{outline:2px solid var(--uh-pri);outline-offset:2px}.set b{font-weight:500;font-size:14px}.set small{display:block;font-size:12px;margin-top:2px;color:var(--uh-sec)}.set input:not([type=checkbox]),.set select{width:100%}.flt-sec{padding:14px 0;border-top:1px solid var(--uh-div)}.flt-sec:first-of-type{border-top:0;padding-top:4px}.flt-hd{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px}.flt-hd select{width:auto;min-height:32px;padding:4px 12px;font-size:12.5px;border-radius:999px;background:var(--uh-s2);border-color:var(--uh-div);font-weight:500}.chips label{position:relative;display:inline-flex;align-items:center;gap:5px;font-size:13px;font-weight:500;padding:6px 13px;min-height:34px;border-radius:999px;background:var(--uh-s2);border:1.5px solid var(--uh-div);color:var(--uh-pt);max-width:100%;overflow-wrap:anywhere;cursor:pointer;transition:background .15s,border-color .15s}.chips label:hover{border-color:var(--upb)}.chips label:is(.on,:has(:checked)){background:var(--us);border-color:var(--uh-pri);color:var(--uh-pri);font-weight:600}.chips label:is(.on,:has(:checked))::before{content:"✓";font-size:11.5px;font-weight:700}.chips label:has(:focus-visible){outline:2px solid var(--uh-pri);outline-offset:2px}.chips input{position:absolute;opacity:0;width:1px;height:1px;pointer-events:none}.btn{white-space:nowrap}.set.nav{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px 16px}.set.nav>:first-child{flex:1 1 240px;min-inline-size:0}.rb-sec{margin-top:12px;padding-top:12px;border-top:1px solid var(--uh-div)}.rb-hdr{display:flex;align-items:center;gap:6px;font-weight:600;font-size:14px}.rb-rows{display:grid;gap:8px;margin-top:8px}.rb-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 12px;padding:10px 12px;border:1px solid var(--uh-div);border-radius:10px;background:var(--uh-s2)}.rb-row .name{flex:1 1 240px;min-inline-size:0}.rb-row .name small{display:block;font-size:12px;color:var(--uh-sec);margin-top:3px}.rb-pills{display:inline-flex;flex-wrap:wrap;gap:5px;margin-inline-start:6px;vertical-align:middle}.rb-togs{display:grid;gap:6px;margin-top:10px}.rb-acts{display:flex;flex-wrap:wrap;gap:6px}.mt8{margin-top:8px}.mt10{margin-top:10px}@container(max-width:480px){.set{grid-template-columns:1fr auto}.set>:nth-child(2){grid-column:1/-1;grid-row:2}}@media(max-width:640px){.kform{flex-wrap:nowrap}.kin{flex:1;min-width:0;width:auto}}`;
 
 export function render({ data: w, busy, esc = _esc, icon, t }) {
   const stepCls = (n) => (w.step === n ? "on" : w.step > n ? "done" : "");
@@ -137,10 +137,15 @@ export async function loadSettings(panel) {
   const h = panel?._hass;
   if (!h?.connection?.sendMessagePromise) return;
   const isAdmin = h.user ? !!h.user.is_admin : true;
-  const [uVal, sVal] = await Promise.all([
+  const [uVal, sVal, stVal] = await Promise.all([
     getFrontendCore(h, "frontend/get_user_data"),
     isAdmin ? getFrontendCore(h, "frontend/get_system_data") : Promise.resolve(null),
+    typeof panel._ws === "function" ? panel._ws("unihome/status").catch(() => null) : Promise.resolve(null),
   ]);
+  if (stVal && Array.isArray(stVal.router_ble_proxies)) {
+    (panel._s.status ||= {}).router_ble_proxies = stVal.router_ble_proxies;
+    panel._s.routerBleProxies = stVal.router_ble_proxies;
+  }
   panel._s.homeDef = {
     user: uVal ?? h.userData ?? null,
     sys: sVal ?? h.systemData ?? null,
@@ -207,7 +212,51 @@ export function renderSettings({ t, s, panel, lang, LANGS, eq, opt, icon, esc = 
       const healHistHtml = healHist.length ? bannerHtml(icon, "ok", `<b>${esc(isZh ? `已自动自愈恢复 ${healHist.length} 台重置设备` : `Self-healed ${healHist.length} reset device(s)`)}</b>${healHist.slice(0, 3).map((h) => `<div class="muted" style="font-size:12px;margin-top:2px">${esc(h.name || h.mac)} (${esc(h.mac)})${h.room ? ` · ${esc(h.room)}` : ""}${h.gateway ? ` · ${esc(h.gateway)}` : ""}${h.flex_restored ? (isZh ? " · 凌动已恢复" : " · Flex restored") : ""}</div>`).join("")}`, { cls: "", style: "margin-top:8px" }) : "";
       const pm = Array.isArray(hr?.pending_manual) ? hr.pending_manual : (Array.isArray(s.status?.ble_self_heal_pending) ? s.status.ble_self_heal_pending : []);
       const pmHtml = pm.length ? bannerHtml(icon, "warn", esc(isZh ? `检测到 Mesh 1.0 重置设备（${pm.map((x) => x.name || x.mac).join("、")}）— 已保存原配置，请在米家 App 重新添加后点上方「发现并加入新设备」自动还原` : `Detected Mesh 1.0 reset (${pm.map((x) => x.name || x.mac).join(", ")}) — snapshot saved; re-add in Mi Home App then click Discover & Join to restore`), { style: "margin-top:8px" }) : "";
-      bleFoot = `<div class="set nav"><div><b>${esc(isZh ? "立即扫描并同步新设备 / 自愈误重置开关" : "Discover New & Self-Heal Reset Switches")}</b><small>${esc(isZh ? "同步米家新增蓝牙/Mesh 设备与密钥；若开关或通断器被连续按压误重置，可调度就近网关重绑定并恢复名称、房间与凌动模式。" : "Sync newly paired Xiaomi BLE/Mesh devices and re-provision accidentally factory-reset switches via the nearest gateway.")}</small></div><div class="acts"><button type="button" class="btn sm pri" data-a="lazy" data-mod="root" data-fn="ble_discover_join" ${bleBusy ? "disabled" : ""}>${bleBusy ? icon("refresh", 14, "spin") : icon("bluetooth", 14)}${esc(isZh ? "发现并加入新设备" : "Discover & Join")}</button><button type="button" class="btn sm" data-a="lazy" data-mod="root" data-fn="ble_self_heal" ${healBusy ? "disabled" : ""}>${icon("refresh", 14, healBusy ? "spin" : "")}${esc(isZh ? "巡检并自愈重置设备" : "Self-Heal Reset")}</button></div></div>${jr ? bannerHtml(icon, jr.joined_count > 0 || jr.assigned_rooms > 0 ? "ok" : "", `${esc(isZh ? `已加入 ${jr.joined_count ?? 0} 台新设备 · 分配房间 ${jr.assigned_rooms ?? 0} 台 · 附近新广播 ${cands.length} 台` : `Joined ${jr.joined_count ?? 0} device(s), assigned ${jr.assigned_rooms ?? 0} room(s), nearby broadcasts: ${cands.length}`)}${candHtml}`, { ic: "check", style: "margin-top:8px" }) : ""}${hr ? bannerHtml(icon, hr.healed_count > 0 ? "ok" : "", esc(isZh ? `网关巡检待配网设备 ${hr.scanned_unprovisioned ?? 0} 台 · 本次自愈恢复 ${hr.healed_count ?? 0} 台` : `Gateway unprovisioned scan: ${hr.scanned_unprovisioned ?? 0} · Healed ${hr.healed_count ?? 0} device(s)`), { ic: "refresh", style: "margin-top:8px" }) : ""}${pmHtml}${healHistHtml}`;
+      const rbRows = Array.isArray(s.routerBleProxies)
+        ? s.routerBleProxies
+        : (Array.isArray(s.status?.router_ble_proxies) ? s.status.router_ble_proxies : []);
+      const rd = s.lazyDraft?.root || {};
+      const rbBusy = !!panel?._busy?.has?.("router_ble");
+      const rbSpin = rbBusy ? icon("refresh", 14, "spin") : "";
+      const rbProbe = s.rbProbe || null;
+      const rbEditPid = String(rd.rb_edit_pid || "");
+      const rbPassPh = rd.rb_has_pass ? "***" : (isZh ? "若已配置公钥可留空" : "Optional if key auth");
+      const rbEn = rd.rb_enabled !== undefined ? !!rd.rb_enabled : true;
+      const rbCtl = rd.rb_control !== undefined ? !!rd.rb_control : true;
+      const rbShowPwd = !!rd.rb_show_pwd;
+      const nA = 'autocorrect="off" autocapitalize="none" spellcheck="false"';
+      const rbListHtml = rbRows.length
+        ? `<div class="rb-rows">${rbRows.map((r) => {
+            const pid = String(r.proxy_id || r.host || "");
+            const lbl = String(r.name || pid || "–");
+            const listenOn = r.enabled !== false;
+            const ctlOn = r.control_enabled !== false;
+            const lCls = !listenOn ? "" : (r.connected ? "ok" : "warn");
+            const lTxt = !listenOn
+              ? (isZh ? "监听已停" : "Listen off")
+              : (r.connected ? (isZh ? "监听中" : "Listening") : (isZh ? "连接中" : "Connecting"));
+            const cCls = ctlOn ? "pri" : "";
+            const cTxt = ctlOn ? (isZh ? "控制/自愈已启" : "Control RPC on") : (isZh ? "控制已关" : "Control off");
+            const advTxt = r.adv_count ? ` · <span class="num">${esc(r.adv_count)} ${esc(isZh ? "广播" : "advs")}</span>` : "";
+            const rssiTxt = r.last_rssi != null ? ` · <span class="num">${esc(r.last_rssi)} dBm</span>` : "";
+            const errTxt = r.last_error ? ` · <span class="err">${esc(r.last_error)}</span>` : "";
+            const dsAttrs = `data-pid="${esc(pid)}" data-host="${esc(r.host || "")}" data-port="${esc(r.port ?? 22)}" data-user="${esc(r.user || "root")}"`;
+            return `<div class="rb-row"><div class="name"><b>${esc(lbl)}</b><span class="rb-pills">${r.room ? `<span class="pill pri">${esc(r.room)}</span>` : ""}<span class="pill ${lCls}">${esc(lTxt)}</span><span class="pill ok">${esc(isZh ? "共存 miio_bt" : "Coexist miio_bt")}${r.miio_bt_pid ? ` #${esc(r.miio_bt_pid)}` : ""}</span><span class="pill ${cCls}">${esc(cTxt)}</span></span><small><code>${esc(r.user || "root")}@${esc(r.host || "")}:${esc(r.port ?? 22)}</code>${advTxt}${rssiTxt}${errTxt}</small></div><div class="rb-acts"><button type="button" class="btn sm ${listenOn ? "" : "pri"}" data-a="lazy" data-mod="root" data-fn="rb_toggle_listen" ${dsAttrs} data-next="${listenOn ? "0" : "1"}" aria-pressed="${listenOn}" ${rbBusy ? "disabled" : ""}>${esc(listenOn ? (isZh ? "停用监听" : "Stop Listen") : (isZh ? "启用监听" : "Start Listen"))}</button><button type="button" class="btn sm ${ctlOn ? "" : "pri"}" data-a="lazy" data-mod="root" data-fn="rb_toggle_control" ${dsAttrs} data-next="${ctlOn ? "0" : "1"}" aria-pressed="${ctlOn}" ${rbBusy ? "disabled" : ""}>${esc(ctlOn ? (isZh ? "停用控制" : "Disable Control") : (isZh ? "启用控制" : "Enable Control"))}</button><button type="button" class="btn sm" data-a="lazy" data-mod="root" data-fn="rb_test" ${dsAttrs} ${rbBusy ? "disabled" : ""}>${icon("magnify", 14)}${esc(isZh ? "探测" : "Probe")}</button><button type="button" class="btn sm" data-a="lazy" data-mod="root" data-fn="rb_edit" ${dsAttrs} ${rbBusy ? "disabled" : ""}>${icon("tune", 14)}${esc(isZh ? "编辑" : "Edit")}</button><button type="button" class="btn sm" data-a="lazy" data-mod="root" data-fn="rb_restore" ${dsAttrs} ${rbBusy ? "disabled" : ""}>${icon("undo", 14)}${esc(isZh ? "恢复原厂" : "Restore")}</button><button type="button" class="btn sm danger-ghost" data-a="lazy" data-mod="root" data-fn="rb_remove" ${dsAttrs} ${rbBusy ? "disabled" : ""}>${icon("delete-outline", 14)}${esc(isZh ? "移除" : "Remove")}</button></div></div>`;
+          }).join("")}</div>`
+        : `<p class="muted mt8" style="font-size:12.5px">${esc(isZh ? "尚未添加已开启 SSH 的小米从网关/路由器。" : "No SSH-enabled Xiaomi sub-gateways configured yet.")}</p>`;
+      const rbProbeHtml = rbProbe
+        ? `<div role="status" aria-live="polite">${bannerHtml(
+            icon,
+            rbProbe.ok ? "ok" : "err",
+            rbProbe.ok
+              ? `<b>${esc(isZh ? "SSH 探测通过" : "SSH Probe Passed")}</b> <code>${esc(rbProbe.host || "")}</code>${rbProbe.model ? ` · ${esc(rbProbe.model)}` : ""}${rbProbe.tty_device ? ` · <code>${esc(rbProbe.tty_device)}</code>` : ""}${rbProbe.miio_bt_pid ? ` · miio_bt #${esc(rbProbe.miio_bt_pid)}` : ""} · ${esc(isZh ? (rbProbe.listen_supported ? "监听分流 ✓" : "监听不支持") : (rbProbe.listen_supported ? "Listen tap ✓" : "Listen N/A"))} · ${esc(isZh ? (rbProbe.control_supported ? "控制/自愈 RPC :54322 ✓" : "RPC :54322 不可达") : (rbProbe.control_supported ? "Control RPC :54322 ✓" : "RPC :54322 N/A"))}`
+              : `<b>${esc(isZh ? "探测失败" : "Probe Failed")}</b> ${esc(rbProbe.error || t.error)}`,
+            { ic: rbProbe.ok ? "check" : "alert-circle-outline", style: "margin-top:8px" },
+          )}</div>`
+        : "";
+      const rbAddOpen = !!rbEditPid || !rbRows.length || !!rbProbe || !!String(rd.rb_host || "").trim();
+      const rbSecHtml = `<div class="rb-sec"><div class="rb-hdr">${icon("router-wireless", 16)}<span>${esc(isZh ? "小米从网关蓝牙监听与控制（SSH 共存代理）" : "Xiaomi Sub-Gateway BLE Listen & Control (SSH Coexist)")}</span></div><small class="muted" style="display:block;margin-top:4px">${esc(isZh ? "仅连接用户已自行开启 SSH 的小米路由器/中枢子网关：在内存 /tmp 运行 Lua PTY 旁路并保留官方 miio_bt 子蓝牙网关；同时经 127.0.0.1:54322 miio_client 通道支持蓝牙控制与 Mesh 1.0 重置配网自愈。" : "Connects only to routers where you already enabled SSH: runs a RAM-only Lua PTY tap keeping official miio_bt intact, plus 127.0.0.1:54322 miio_client RPC for BLE control & Mesh 1.0 self-heal.")}</small>${rbProbeHtml}${rbListHtml}<details class="sub-card mt8"${rbAddOpen ? " open" : ""}><summary><span>${esc(rbEditPid ? (isZh ? "编辑路由器代理" : "Edit Router Proxy") : (isZh ? "添加 SSH 路由器子网关" : "Add SSH Router Sub-Gateway"))}</span><span class="sp"></span>${icon("chevron-down", 16, "chev")}</summary><div class="sub-card-body"><div class="form-grid">${`<label class="field"><span>${esc(isZh ? "路由器 IP / 主机" : "Router Host / IP")}</span><input type="text" data-bind="lazy.root.rb_host" value="${esc(rd.rb_host ?? "")}" placeholder="10.0.0.2" inputmode="decimal" autocomplete="off" ${nA}></label><label class="field"><span>${esc(isZh ? "SSH 端口" : "SSH Port")}</span><input type="text" inputmode="numeric" pattern="[0-9]*" data-bind="lazy.root.rb_port" value="${esc(rd.rb_port ?? 22)}" placeholder="22" autocomplete="off"></label><label class="field"><span>${esc(isZh ? "SSH 用户名" : "SSH User")}</span><input type="text" data-bind="lazy.root.rb_user" value="${esc(rd.rb_user ?? "root")}" placeholder="root" autocomplete="username" ${nA}></label><div class="field"><label for="uh-rb-pass"><span>${esc(isZh ? "SSH 密码" : "SSH Password")}</span></label><div class="pwd-wrap"><input id="uh-rb-pass" type="${rbShowPwd ? "text" : "password"}" data-bind="lazy.root.rb_pass" value="${esc(rd.rb_pass ?? "")}" placeholder="${esc(rbPassPh)}" autocomplete="new-password"><button type="button" class="btn sm pwd-btn" data-a="lazy" data-mod="root" data-fn="rb_pwd_vis" aria-pressed="${rbShowPwd}">${esc(isZh ? (rbShowPwd ? "隐藏" : "显示") : (rbShowPwd ? "Hide" : "Show"))}</button></div></div><label class="field"><span>${esc(isZh ? "名称（可选）" : "Name (optional)")}</span><input type="text" data-bind="lazy.root.rb_name" value="${esc(rd.rb_name ?? "")}" placeholder="${esc(isZh ? "如 走廊从网关 RN01" : "e.g. Hallway RN01")}" autocomplete="off"></label><label class="field"><span>${esc(isZh ? "所在房间（可选）" : "Room (optional)")}</span><input type="text" data-bind="lazy.root.rb_room" value="${esc(rd.rb_room ?? "")}" placeholder="${esc(isZh ? "如 走廊 / 次卧" : "e.g. Hallway / Bedroom")}" autocomplete="off"></label><label class="field span2"><span>${esc(isZh ? "SSH 私钥路径（可选）" : "SSH Key Path (optional)")}</span><input type="text" data-bind="lazy.root.rb_key_path" value="${esc(rd.rb_key_path ?? "")}" placeholder="~/.ssh/id_ed25519" autocomplete="off" ${nA}></label>`}</div><div class="rb-togs"><label class="tog-row"><input type="checkbox" role="switch" class="sw" data-bind="lazy.root.rb_enabled" ${rbEn ? "checked" : ""}><span>${esc(isZh ? "启用蓝牙监听（内存 PTY 分流，保留官方 miio_bt 子蓝牙网关）" : "Enable BLE listening (RAM PTY tap, keep official miio_bt)")}</span></label><label class="tog-row"><input type="checkbox" role="switch" class="sw" data-bind="lazy.root.rb_control" ${rbCtl ? "checked" : ""}><span>${esc(isZh ? "启用蓝牙控制 / Mesh 配网自愈（经本机 127.0.0.1:54322 miio_client RPC）" : "Enable BLE control / Mesh self-heal (127.0.0.1:54322 miio_client RPC)")}</span></label></div><div class="card-foot mt8"><button type="button" class="btn sm" data-a="lazy" data-mod="root" data-fn="rb_probe" ${rbBusy ? "disabled" : ""}>${rbSpin || icon("magnify", 14)}${esc(isZh ? "探测能力" : "Probe")}</button><button type="button" class="btn sm pri" data-a="lazy" data-mod="root" data-fn="rb_save" ${rbBusy ? "disabled" : ""}>${rbSpin || icon(rbEditPid ? "check" : "plus", 14)}${esc(rbEditPid ? (isZh ? "保存修改" : "Save Changes") : (isZh ? "添加并应用" : "Add & Apply"))}</button>${rbEditPid ? `<button type="button" class="btn sm" data-a="lazy" data-mod="root" data-fn="rb_cancel_edit" ${rbBusy ? "disabled" : ""}>${esc(t.cancel)}</button>` : ""}</div></div></details></div>`;
+      bleFoot = `<div class="set nav"><div><b>${esc(isZh ? "立即扫描并同步新设备 / 自愈误重置开关" : "Discover New & Self-Heal Reset Switches")}</b><small>${esc(isZh ? "同步米家新增蓝牙/Mesh 设备与密钥；若开关或通断器被连续按压误重置，可调度就近网关重绑定并恢复名称、房间与凌动模式。" : "Sync newly paired Xiaomi BLE/Mesh devices and re-provision accidentally factory-reset switches via the nearest gateway.")}</small></div><div class="acts"><button type="button" class="btn sm pri" data-a="lazy" data-mod="root" data-fn="ble_discover_join" ${bleBusy ? "disabled" : ""}>${bleBusy ? icon("refresh", 14, "spin") : icon("bluetooth", 14)}${esc(isZh ? "发现并加入新设备" : "Discover & Join")}</button><button type="button" class="btn sm" data-a="lazy" data-mod="root" data-fn="ble_self_heal" ${healBusy ? "disabled" : ""}>${icon("refresh", 14, healBusy ? "spin" : "")}${esc(isZh ? "巡检并自愈重置设备" : "Self-Heal Reset")}</button></div></div>${jr ? bannerHtml(icon, jr.joined_count > 0 || jr.assigned_rooms > 0 ? "ok" : "", `${esc(isZh ? `已加入 ${jr.joined_count ?? 0} 台新设备 · 分配房间 ${jr.assigned_rooms ?? 0} 台 · 附近新广播 ${cands.length} 台` : `Joined ${jr.joined_count ?? 0} device(s), assigned ${jr.assigned_rooms ?? 0} room(s), nearby broadcasts: ${cands.length}`)}${candHtml}`, { ic: "check", style: "margin-top:8px" }) : ""}${hr ? bannerHtml(icon, hr.healed_count > 0 ? "ok" : "", esc(isZh ? `网关巡检待配网设备 ${hr.scanned_unprovisioned ?? 0} 台 · 本次自愈恢复 ${hr.healed_count ?? 0} 台` : `Gateway unprovisioned scan: ${hr.scanned_unprovisioned ?? 0} · Healed ${hr.healed_count ?? 0} device(s)`), { ic: "refresh", style: "margin-top:8px" }) : ""}${pmHtml}${healHistHtml}${rbSecHtml}`;
     }
     return `<div class="card"><h2>${esc(secTitle(k))}</h2>${cloudTop}${fieldsHtml}${bleFoot}</div>`;
   };
@@ -218,7 +267,13 @@ export function renderSettings({ t, s, panel, lang, LANGS, eq, opt, icon, esc = 
   const lblCard = pick3("Lovelace Custom Card (custom:unihome-panel)", "Lovelace 自定义卡片（custom:unihome-panel）", "Lovelace 自訂卡片（custom:unihome-panel）");
   const hlpCard = pick3("Registered in the HA Card Picker — search 'UniHome' in a Panel or Sections dashboard view, or copy the YAML snippet.", "已自动注册到 HA 卡片选择器，新建「面板（单张卡片）」或「分区」视图仪表盘时可直接搜索 UniHome 选用，或复制右侧配置。", "已自動註冊到 HA 卡片選擇器，新建「面板（單張卡片）」或「分區」儀表板時可直接搜尋 UniHome 選用，或複製右側配置。");
   const homeSw = (lbl, hlp, scope, on) => `<div class="set"><div><b>${esc(lbl)}</b><small>${esc(hlp)}</small></div><div><input type="checkbox" role="switch" aria-label="${esc(lbl)}" data-ch="set_home" data-scope="${scope}" ${on ? "checked" : ""} ${busyHome ? "disabled" : ""}></div><span></span></div>`;
-  return `<style>${SUB_CSS}</style>${bn(t.settings_hint)}<div class="grid g1">${Object.entries(sections).map(([k, fs]) => renderSection(k, fs)).join("")}<div class="card"><h2>${icon("translate")}${t.settings_panel}</h2><div class="set"><div><b>${t.language}</b></div><div><select data-bind="lang">${opt("auto", t.lang_auto, s.langPref === "auto")}${LANGS.map(([code, name]) => opt(code, name, s.langPref === code)).join("")}</select></div><span></span></div>${homeSw(lblUser, hlpUser, "user", userOn)}${isAdmin ? homeSw(lblSys, hlpSys, "system", sysOn) : ""}<div class="set nav"><div><b>${esc(lblCard)}</b><small>${esc(hlpCard)}</small></div><div class="acts" style="justify-content:flex-end"><code style="font-size:12px">custom:unihome-panel</code><button type="button" class="btn sm" data-a="set_card_copy">${t.logs_copy}</button></div></div></div></div>${dirty ? `<div class="card mt acts sticky-foot"><span class="dirty">● ${t.changed} (${dirty})</span><span class="sp"></span><button class="btn" data-a="set_discard">${t.cancel}</button><button class="btn pri" data-a="set_save">${t.save}</button></div>` : ""}`;
+  const secEntries = Object.entries(sections);
+  const stdSecs = secEntries.filter(([k]) => !(k in redirSecs));
+  const redirList = secEntries.filter(([k]) => k in redirSecs);
+  const redirGrid = redirList.length
+    ? `<div class="grid g2" style="align-items:start">${redirList.map(([k, fs]) => renderSection(k, fs)).join("")}</div>`
+    : "";
+  return `<style>${SUB_CSS}</style>${bn(t.settings_hint)}<div class="grid g1">${stdSecs.map(([k, fs]) => renderSection(k, fs)).join("")}${redirGrid}<div class="card"><h2>${icon("translate")}${t.settings_panel}</h2><div class="set"><div><b>${t.language}</b></div><div><select data-bind="lang">${opt("auto", t.lang_auto, s.langPref === "auto")}${LANGS.map(([code, name]) => opt(code, name, s.langPref === code)).join("")}</select></div><span></span></div>${homeSw(lblUser, hlpUser, "user", userOn)}${isAdmin ? homeSw(lblSys, hlpSys, "system", sysOn) : ""}<div class="set nav"><div><b>${esc(lblCard)}</b><small>${esc(hlpCard)}</small></div><div class="acts" style="justify-content:flex-end"><code style="font-size:12px">custom:unihome-panel</code><button type="button" class="btn sm" data-a="set_card_copy">${t.logs_copy}</button></div></div></div></div>${dirty ? `<div class="card mt acts sticky-foot"><span class="dirty">● ${t.changed} (${dirty})</span><span class="sp"></span><button class="btn" data-a="set_discard">${t.cancel}</button><button class="btn pri" data-a="set_save">${t.save}</button></div>` : ""}`;
 }
 
 const REG_ZH = {
@@ -275,7 +330,7 @@ export function renderCloud({ t, s, busy, opt, icon, esc = _esc, bn, zh }) {
     [zh ? "国网 / 南网电费账号" : "SGCC / CSG Utility Accounts", zh ? "国家电网户号凭证与南方电网扫码/短信登录。" : "Configure State Grid credentials and China Southern Power Grid login.", "energy", zh ? "前往能源" : "Open Energy", ""],
     [zh ? "AI 服务与 API 密钥" : "AI Service & API Keys", zh ? "大模型接口地址、API 密钥与语音管家。" : "Configure LLM endpoints, API keys, and voice steward.", "ai", zh ? "前往 AI" : "Open AI", ""],
   ];
-  const ecoDir = `<div class="card mt"><h2>${icon("hub")}${esc(zh ? "其他生态账号与网关入口" : "Other Ecosystem Accounts & Gateways")}</h2>${ecoRows.map(([ttl, desc, p, btn, badge]) => `<div class="set nav"><div><b>${esc(ttl)}</b><small>${esc(desc)}</small></div>${badge ? `<div class="acts">${badge}<button type="button" class="btn sm" data-a="nav" data-p="${p}">${esc(btn)}</button></div>` : `<button type="button" class="btn sm" data-a="nav" data-p="${p}">${esc(btn)}</button>`}</div>`).join("")}</div>`;
+  const ecoDir = `<div class="card mt"><h2>${icon("hub")}${esc(zh ? "其他生态账号与网关入口" : "Other Ecosystem Accounts & Gateways")}</h2><div class="grid g2" style="gap:10px;align-items:start">${ecoRows.map(([ttl, desc, p, btn, badge]) => `<div class="subcard" style="padding:12px 14px;border:1px solid var(--uh-div);border-radius:12px;display:grid;gap:8px"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap"><b>${esc(ttl)}</b>${badge || ""}</div><small class="muted">${esc(desc)}</small><div><button type="button" class="btn sm" data-a="nav" data-p="${p}">${esc(btn)}</button></div></div>`).join("")}</div></div>`;
   return `<style>${SUB_CSS}</style><div class="grid g2"><div class="card"><h2>${icon("account-circle-outline")}${t.cloud_status}<span class="sp"></span>${c.logged_in ? `<span class="pill ok">${t.logged_in}</span>` : `<span class="pill warn">${t.not_logged_in}</span>`}</h2><div class="kv">${c.logged_in ? `<span>${t.cloud_user}</span><span>${esc(c.user || "–")}</span>` : ""}<span>${t.cloud_region}</span><span>${esc(c.region || region)}</span>${c.logged_in ? `<span>${t.cloud_devices}</span><span class="num">${c.devices ?? "–"}</span><span>${t.cloud_last_sync}</span><span>${fmtAgo(c.last_sync, t)}</span>` : ""}</div><p class="muted">${t.cloud_fills}</p>${c.logged_in ? `<div class="acts"><button type="button" class="btn sm" data-a="nav" data-p="import">${icon("view-dashboard-outline", 15)}${esc(t.nav_import)}</button><button type="button" class="btn sm" data-a="cloud_logout" ${busy ? "disabled" : ""}>${zh ? "退出当前账号" : "Sign out"}</button></div>` : ""}${xhBlock}</div><div class="card"><h2>${icon("qrcode")}${c.logged_in ? t.cloud_relogin : t.cloud_login}</h2>${f ? flow : `<div class="form"><label>${t.cloud_region}<select data-bind="region">${Object.entries(REG_ZH).map(([r, l]) => opt(r, zh ? l : r, r === region)).join("")}</select></label><div class="acts"><button type="button" class="btn pri" data-a="cloud_start" data-method="qr" ${busy ? "disabled" : ""}>${busy ? icon("refresh", 16, "spin") : icon("qrcode", 16)}${t.cloud_login}</button>${(c.methods || []).includes("oauth") ? `<button type="button" class="btn" data-a="cloud_start" data-method="oauth" ${busy ? "disabled" : ""}>${t.cloud_oauth}</button>` : ""}</div><p class="muted" style="margin-top:10px;font-size:12px">${zh ? "提示：若同时保留官方/原版 xiaomi_home 在线，建议用「扫码登录」创建独立会话，避免共享 refresh_token 刷新互踢。" : "Tip: Scanning QR here creates an independent session so OAuth refresh_token rotation will not conflict with an active xiaomi_home integration."}</p></div>`}</div></div>${ecoDir}`;
 }
 
@@ -571,8 +626,120 @@ export async function handleRootAction({ a, el, ds, panel, WS, eq, clone, csshAr
   }
 }
 
-export async function handleAction({ fn, panel, WS }) {
+export async function handleAction({ fn, ds = {}, panel, WS }) {
+  const s = panel._s;
   const isZh = panel._zh;
+  const rd = (s.lazyDraft ||= {}).root ||= {};
+  const clearRbDraft = () => {
+    for (const key of ["rb_edit_pid", "rb_host", "rb_port", "rb_user", "rb_pass", "rb_has_pass", "rb_key_path", "rb_name", "rb_room", "rb_enabled", "rb_control", "rb_show_pwd"]) {
+      delete rd[key];
+    }
+    s.rbProbe = null;
+  };
+  const applyRbRows = (r) => {
+    if (r && Array.isArray(r.router_ble_proxies)) {
+      s.routerBleProxies = r.router_ble_proxies;
+      (s.status ||= {}).router_ble_proxies = r.router_ble_proxies;
+      if (s.eco?.mesh_pool) s.eco.mesh_pool.router_ble_proxies = r.router_ble_proxies;
+    }
+  };
+  if (fn.startsWith("rb_")) {
+    if (fn === "rb_pwd_vis") {
+      rd.rb_show_pwd = !rd.rb_show_pwd;
+      panel._render(1);
+      return;
+    }
+    if (fn === "rb_cancel_edit") {
+      clearRbDraft();
+      panel._render(1);
+      return;
+    }
+    if (fn === "rb_edit") {
+      const list = Array.isArray(s.routerBleProxies) ? s.routerBleProxies : (Array.isArray(s.status?.router_ble_proxies) ? s.status.router_ble_proxies : []);
+      const row = list.find((x) => String(x.proxy_id || x.host || "") === String(ds.pid || "")) || {};
+      rd.rb_edit_pid = String(ds.pid || row.proxy_id || "");
+      rd.rb_host = String(row.host || ds.host || "");
+      rd.rb_port = row.port ?? ds.port ?? 22;
+      rd.rb_user = String(row.user || ds.user || "root");
+      rd.rb_pass = "";
+      rd.rb_has_pass = !!row.has_password;
+      rd.rb_key_path = String(row.key_path || "");
+      rd.rb_name = String(row.name || "");
+      rd.rb_room = String(row.room || "");
+      rd.rb_enabled = row.enabled !== false;
+      rd.rb_control = row.control_enabled !== false;
+      rd.rb_show_pwd = false;
+      s.rbProbe = null;
+      panel._render(1);
+      return;
+    }
+    try {
+      await panel._withBusy("router_ble", async () => {
+        if (fn === "rb_probe" || fn === "rb_test") {
+          const host = fn === "rb_test" ? String(ds.host || "") : String(rd.rb_host || "").trim();
+          if (!host) return;
+          const port = parseInt(fn === "rb_test" ? (ds.port || 22) : (rd.rb_port ?? 22), 10) || 22;
+          const payload = {
+            action: "probe_router_ble",
+            host,
+            port,
+            user: fn === "rb_test" ? String(ds.user || "root") : (String(rd.rb_user || "root").trim() || "root"),
+          };
+          if (fn === "rb_test" && ds.pid) payload.proxy_id = ds.pid;
+          if (fn === "rb_probe") {
+            if (rd.rb_edit_pid) payload.proxy_id = String(rd.rb_edit_pid);
+            if (rd.rb_pass) payload.password = String(rd.rb_pass);
+            if (String(rd.rb_key_path || "").trim()) payload.key_path = String(rd.rb_key_path).trim();
+          }
+          s.rbProbe = await panel._ws(WS.ESPHOME_ACTION, payload);
+        } else if (fn === "rb_save") {
+          const host = String(rd.rb_host || "").trim();
+          if (!host) return;
+          const port = parseInt(rd.rb_port !== undefined ? rd.rb_port : 22, 10) || 22;
+          const payload = {
+            action: "save_router_ble",
+            host,
+            port,
+            user: String(rd.rb_user || "root").trim() || "root",
+            enabled: rd.rb_enabled !== undefined ? !!rd.rb_enabled : true,
+            control_enabled: rd.rb_control !== undefined ? !!rd.rb_control : true,
+          };
+          if (rd.rb_edit_pid) payload.proxy_id = String(rd.rb_edit_pid);
+          if (rd.rb_pass) payload.password = String(rd.rb_pass);
+          if (String(rd.rb_key_path || "").trim()) payload.key_path = String(rd.rb_key_path).trim();
+          if (String(rd.rb_name || "").trim()) payload.name = String(rd.rb_name).trim();
+          if (String(rd.rb_room || "").trim()) payload.room = String(rd.rb_room).trim();
+          const r = await panel._ws(WS.ESPHOME_ACTION, payload);
+          applyRbRows(r);
+          clearRbDraft();
+          panel._toast(panel.t.saved);
+        } else if (fn === "rb_toggle_listen" || fn === "rb_toggle_control") {
+          const payload = {
+            action: "save_router_ble",
+            proxy_id: String(ds.pid || ""),
+            host: String(ds.host || ""),
+          };
+          if (fn === "rb_toggle_listen") payload.enabled = ds.next === "1";
+          else payload.control_enabled = ds.next === "1";
+          const r = await panel._ws(WS.ESPHOME_ACTION, payload);
+          applyRbRows(r);
+          panel._toast(panel.t.saved);
+        } else if (fn === "rb_restore") {
+          const r = await panel._ws(WS.ESPHOME_ACTION, { action: "restore_router_ble", proxy_id: ds.pid || "", host: ds.host || "" });
+          applyRbRows(r);
+          panel._toast(isZh ? (r?.ok ? "已恢复路由器原厂 miio_bt" : (r?.error || panel.t.error)) : (r?.ok ? "Restored stock miio_bt" : (r?.error || panel.t.error)));
+        } else if (fn === "rb_remove") {
+          const r = await panel._ws(WS.ESPHOME_ACTION, { action: "remove_router_ble", proxy_id: ds.pid || "", host: ds.host || "" });
+          applyRbRows(r);
+          if (rd.rb_edit_pid && String(rd.rb_edit_pid) === String(ds.pid || "")) clearRbDraft();
+          panel._toast(panel.t.saved);
+        }
+      });
+    } finally {
+      panel._render(1);
+    }
+    return;
+  }
   const spec = {
     ble_self_heal: { k: "ble_heal", prop: "bleHealRes", cnt: "healed_count", fb: { ok: true, scanned_unprovisioned: 0, healed_count: 0, healed: [], history: [] }, msg: (r) => (isZh ? `已巡检重置设备：恢复 ${r?.healed_count ?? 0} 台` : `Self-heal scan finished: ${r?.healed_count ?? 0} restored`) },
     ble_discover_join: { k: "ble_join", prop: "bleJoinRes", cnt: "joined_count", fb: { ok: true, joined_count: 0, assigned_rooms: 0, candidates: [] }, msg: (r) => (isZh ? `已扫描同步：新加入 ${r?.joined_count ?? 0} 台，分配房间 ${r?.assigned_rooms ?? 0} 台` : `Synced: ${r?.joined_count ?? 0} joined, ${r?.assigned_rooms ?? 0} room(s) assigned`) },

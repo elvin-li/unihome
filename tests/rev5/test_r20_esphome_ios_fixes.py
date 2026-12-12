@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import re
 import shutil
 import subprocess
 import sys
@@ -239,7 +240,10 @@ def test_ios_non_modal_sheet_scrim_and_mobile_beauty_css() -> None:
 
     # Mobile & desktop clean beautification CSS checks
     assert ".gd{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}" in panel_js
-    assert ".loc-pills,.chips.rooms,.chips.scenes{flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch" in panel_js
+    assert re.search(
+        r"\.loc-pills,[^\{]*\.chips\.rooms,[^\{]*\.chips\.scenes\{flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch",
+        panel_js,
+    )
     assert ".dlg-scrim{position:fixed;inset:0;z-index:9998" in dev_js
     assert "dialog.dev-dlg.ios-sheet[open]{position:fixed;top:auto;left:0;right:0;bottom:0;z-index:9999" in dev_js
     assert "flex:1 1 auto;min-height:0" in dev_js

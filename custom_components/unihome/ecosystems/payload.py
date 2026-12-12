@@ -307,6 +307,7 @@ def _mesh_pool_status(hass: Any, *, runtime: Any = None) -> dict[str, Any]:
         "proxy_count": 0,
         "proxies": [],
         "active_proxy": "",
+        "router_ble_proxies": [],
     }
     rts: list[Any] = []
     if runtime is not None:
@@ -333,6 +334,8 @@ def _mesh_pool_status(hass: Any, *, runtime: Any = None) -> dict[str, Any]:
         cand_fn = getattr(rt, "ble_discovered_candidates", None)
         healer = getattr(rt, "mesh_self_healer", None)
         hist_fn = getattr(healer, "history_list", None) if healer is not None else None
+        rble = getattr(rt, "router_ble", None)
+        rble_rows = list(rble.snapshot() or ()) if rble is not None and callable(getattr(rble, "snapshot", None)) else []
         disc_extra: dict[str, Any] = {
             "auto_discover_join": bool(opt_fn("ble_auto_discover_join", True)) if callable(opt_fn) else True,
             "auto_assign_room": bool(opt_fn("auto_assign_ble_mesh_room", True)) if callable(opt_fn) else True,
@@ -340,6 +343,7 @@ def _mesh_pool_status(hass: Any, *, runtime: Any = None) -> dict[str, Any]:
             "ble_self_heal_history": list(hist_fn() or ()) if callable(hist_fn) else [],
             "ble_self_heal_pending": list(healer._pending_manual_rows() or ()) if healer is not None and callable(getattr(healer, "_pending_manual_rows", None)) else [],
             "discovered_candidates": list(cand_fn() or ()) if callable(cand_fn) else [],
+            "router_ble_proxies": rble_rows,
         }
         if pool is None:
             return {**default, **verify_extra, **disc_extra}
@@ -477,18 +481,64 @@ def build_ecosystems_payload(
                 manual_nids.add(str(n["node_id"]).strip())
             if n.get("host"):
                 manual_hosts.add(_norm_host(str(n["host"])))
-        rt_pool = getattr(runtime, "mesh_pool", None) if runtime is not None else None
-        cluster_snap = (
-            rt_pool.cluster_snapshot()
-            if rt_pool is not None and callable(getattr(rt_pool, "cluster_snapshot", None))
-            else {}
-        )
-        cluster_roles = cluster_snap.get("roles") if isinstance(cluster_snap, Mapping) else {}
+        rt_pool = None
+        if runtime is not None:
+            rt_pool, _ = find_mesh_pool_and_transport(runtime)
+        elif hass is not None and hasattr(hass, "config_entries"):
+            try:
+                for entry in hass.config_entries.async_entries("unihome") or ():
+                    rt_item = getattr(entry, "runtime_data", None)
+                    if rt_item is not None:
+                        rt_pool, _ = find_mesh_pool_and_transport(rt_item)
+                        if rt_pool is not None:
+                            break
+            except Exception:
+                rt_pool = None
+        cluster_roles: dict[str, str] = {}
+        role_by_host: dict[str, str] = {}
+        role_by_name: dict[str, str] = {}
+        if rt_pool is not None:
+            elect_fn = getattr(rt_pool, "elect_cluster_roles", None)
+            if callable(elect_fn):
+                try:
+                    elect_fn()
+                except Exception:
+                    pass
+            snap_fn = getattr(rt_pool, "cluster_snapshot", None)
+            cluster_snap = snap_fn() if callable(snap_fn) else {}
+            if isinstance(cluster_snap, Mapping):
+                raw_roles = cluster_snap.get("roles")
+                if isinstance(raw_roles, Mapping):
+                    cluster_roles = {str(k): str(v) for k, v in raw_roles.items() if k and v}
+            raw_proxies = getattr(rt_pool, "proxies", None)
+            if isinstance(raw_proxies, Mapping):
+                for pkey, prow in raw_proxies.items():
+                    if not isinstance(prow, Mapping):
+                        continue
+                    prole = str(prow.get("role") or cluster_roles.get(str(pkey)) or "").strip()
+                    if not prole:
+                        continue
+                    phost = _norm_host(str(prow.get("host") or ""))
+                    if phost and phost not in role_by_host:
+                        role_by_host[phost] = prole
+                    for alias in (pkey, prow.get("proxy_id"), prow.get("node_id"), prow.get("name")):
+                        ak = str(alias or "").strip().lower()
+                        if ak and ak not in role_by_name:
+                            role_by_name[ak] = prole
         for node in nodes:
             nid = str(node.get("node_id") or "")
             nhost = _norm_host(str(node.get("host") or ""))
             node["ble_proxy_capable"] = int(node.get("bluetooth_proxy_feature_flags") or 0) > 0
-            node["mesh_role"] = str((cluster_roles or {}).get(nid) or "")
+            role = str(cluster_roles.get(nid) or "")
+            if not role and nhost:
+                role = role_by_host.get(nhost, "")
+            if not role:
+                for alias in (nid, node.get("name"), node.get("friendly_name")):
+                    ak = str(alias or "").strip().lower()
+                    if ak and ak in role_by_name:
+                        role = role_by_name[ak]
+                        break
+            node["mesh_role"] = role
             node["removable"] = bool((nid and nid in manual_nids) or (nhost and nhost in manual_hosts))
             hit = (
                 ha_esp_by_mac.get((node.get("mac") or "").upper())

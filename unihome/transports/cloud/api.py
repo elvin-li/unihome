@@ -34,7 +34,7 @@ _KNOWN_DEVICE_KEYS = frozenset({
 })
 _KEEP_CLOUD_EXTRA_KEYS = frozenset({
     "pid", "pdid", "uid", "owner", "fw_version", "split_names", "extra",
-    "members", "group_members", "child_dids", "member_dids",
+    "subclass_id", "members", "group_members", "child_dids", "member_dids",
 })
 _KEEP_INNER_EXTRA_KEYS = frozenset({
     "fw_version", "pdid", "pid", "members", "group_members", "child_dids", "member_dids",

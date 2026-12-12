@@ -6,6 +6,8 @@ import asyncio
 import contextlib
 from collections.abc import Callable
 import datetime as dt
+import hashlib
+import json
 import logging
 from pathlib import Path
 import tempfile
@@ -89,6 +91,7 @@ class SgccHub:
         self._meta_loaded = False
         self.cooldown_until = 0.0
         self._published_stat_points: dict[str, dict[str, tuple[float, float]]] = {}
+        self._published_stat_segments: dict[str, dict[str, str]] = {}
         self._stats_seeded = False
 
     @property
@@ -125,21 +128,28 @@ class SgccHub:
         self._stats_seeded = True
         get_meta = getattr(self._store, "get_meta", None)
         raw = get_meta("published_stats") if callable(get_meta) else None
-        if not isinstance(raw, dict):
-            return
-        for sid, pts in raw.items():
-            if not isinstance(pts, dict):
-                continue
-            seen = self._published_stat_points.setdefault(str(sid), {})
-            for start_key, pair in pts.items():
-                if isinstance(pair, (list, tuple)) and len(pair) == 2:
-                    try:
-                        seen.setdefault(str(start_key), (float(pair[0]), float(pair[1])))
-                    except (TypeError, ValueError):
-                        continue
-            if len(seen) > 450:
-                for old_k in list(seen)[: len(seen) - 450]:
-                    del seen[old_k]
+        if isinstance(raw, dict):
+            for sid, pts in raw.items():
+                if not isinstance(pts, dict):
+                    continue
+                seen = self._published_stat_points.setdefault(str(sid), {})
+                for start_key, pair in pts.items():
+                    if isinstance(pair, (list, tuple)) and len(pair) == 2:
+                        try:
+                            seen.setdefault(str(start_key), (float(pair[0]), float(pair[1])))
+                        except (TypeError, ValueError):
+                            continue
+                if len(seen) > 450:
+                    for old_k in list(seen)[: len(seen) - 450]:
+                        del seen[old_k]
+        raw_segs = get_meta("published_stat_segments") if callable(get_meta) else None
+        if isinstance(raw_segs, dict):
+            for sid, segs in raw_segs.items():
+                if not isinstance(segs, dict):
+                    continue
+                self._published_stat_segments[str(sid)] = {
+                    str(k): str(v) for k, v in segs.items() if k and v
+                }
 
     def _load_last_sync_at_sync(self) -> float:
         if not self._meta_loaded:
@@ -375,30 +385,59 @@ class SgccHub:
             series_list.extend(build_all_account_statistics(uid, snap["daily"], costs, tz_suffix=tz_suffix))
         return series_list
 
+    @staticmethod
+    def _segment_stats(stats: list[dict[str, Any]]) -> list[tuple[str, str, list[dict[str, Any]]]]:
+        buckets: dict[str, list[dict[str, Any]]] = {}
+        for st in stats:
+            start_key = str(st["start"])
+            seg_key = start_key[:7] if len(start_key) >= 7 else start_key
+            buckets.setdefault(seg_key, []).append(st)
+        out: list[tuple[str, str, list[dict[str, Any]]]] = []
+        for seg_key in sorted(buckets):
+            rows = sorted(buckets[seg_key], key=lambda item: str(item["start"]))
+            canonical = json.dumps(
+                [[str(r["start"]), float(r["state"]), float(r["sum"])] for r in rows],
+                separators=(",", ":"),
+            )
+            digest = hashlib.blake2b(canonical.encode("utf-8"), digest_size=8).hexdigest()
+            out.append((seg_key, digest, rows))
+        return out
+
     def _publish_statistics(self, series_list: list[dict[str, Any]]) -> int:
         if not series_list:
             return 0
 
         published = self._published_stat_points
-        deltas: list[tuple[dict[str, Any], list[dict[str, Any]], dict[str, tuple[float, float]]]] = []
+        pub_segs = self._published_stat_segments
+        deltas: list[tuple[dict[str, Any], list[dict[str, Any]], dict[str, tuple[float, float]], dict[str, str]]] = []
         for item in series_list:
             stat_id = str(item["statistic_id"])
             seen = published.get(stat_id)
             if seen is None:
                 seen = {}
-            delta_items = []
-            for st in item["stats"]:
-                start_key = str(st["start"])
-                pair = (float(st["state"]), float(st["sum"]))
-                if seen.get(start_key) != pair:
-                    delta_items.append(st)
+            seen_segs = pub_segs.get(stat_id)
+            if seen_segs is None:
+                seen_segs = {}
+            delta_items: list[dict[str, Any]] = []
+            next_segs: dict[str, str] = {}
+            for seg_key, seg_digest, seg_rows in self._segment_stats(item["stats"]):
+                next_segs[seg_key] = seg_digest
+                if seen_segs.get(seg_key) == seg_digest:
+                    continue
+                for st in seg_rows:
+                    start_key = str(st["start"])
+                    pair = (float(st["state"]), float(st["sum"]))
+                    if seen.get(start_key) != pair:
+                        delta_items.append(st)
             if delta_items:
-                deltas.append((item, delta_items, seen))
+                deltas.append((item, delta_items, seen, next_segs))
+            elif next_segs and not seen_segs:
+                pub_segs[stat_id] = next_segs
         if not deltas:
             return 0
 
         if self._stats_importer is not None:
-            for item, delta_items, seen in deltas:
+            for item, delta_items, seen, next_segs in deltas:
                 stat_id = str(item["statistic_id"])
                 meta = {
                     "has_sum": True,
@@ -421,6 +460,7 @@ class SgccHub:
                 if len(seen) > 450:
                     for old_k in list(seen)[: len(seen) - 450]:
                         del seen[old_k]
+                pub_segs.setdefault(stat_id, {}).update(next_segs)
             return len(deltas)
 
         try:
@@ -430,7 +470,7 @@ class SgccHub:
             _LOG.debug("HA recorder statistics unavailable: %s", err)
             return 0
 
-        for item, delta_items, seen in deltas:
+        for item, delta_items, seen, next_segs in deltas:
             stat_id = str(item["statistic_id"])
             meta: Any = ha_stat_models.StatisticMetaData(**_stat_meta_kwargs(ha_stats, ha_stat_models, item))
             rows = [
@@ -449,6 +489,7 @@ class SgccHub:
             if len(seen) > 450:
                 for old_k in list(seen)[: len(seen) - 450]:
                     del seen[old_k]
+            pub_segs.setdefault(stat_id, {}).update(next_segs)
         return len(deltas)
 
     def _compact_published_stats(self) -> dict[str, dict[str, list[float]]] | None:
@@ -460,8 +501,18 @@ class SgccHub:
             if pts
         }
 
+    def _compact_published_segments(self) -> dict[str, dict[str, str]] | None:
+        if self._stats_importer is not None or not self._published_stat_segments:
+            return None
+        return {
+            sid: dict(segs)
+            for sid, segs in self._published_stat_segments.items()
+            if segs
+        }
+
     def _persist_sync_meta_sync(self, synced_at: float) -> None:
         compact_stats = self._compact_published_stats()
+        compact_segs = self._compact_published_segments()
         load_fn = getattr(self._store, "load", None)
         save_fn = getattr(self._store, "save", None)
         if callable(load_fn) and callable(save_fn):
@@ -473,6 +524,8 @@ class SgccHub:
                     meta["last_sync_at"] = synced_at
                     if compact_stats is not None:
                         meta["published_stats"] = compact_stats
+                    if compact_segs is not None:
+                        meta["published_stat_segments"] = compact_segs
                 save_fn()
             return
         put_meta = getattr(self._store, "put_meta", None)

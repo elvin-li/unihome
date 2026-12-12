@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 import itertools
 from typing import Any
 
@@ -256,6 +257,43 @@ def ws_display_set(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> 
     update_entry_options(hass, rt.entry, display=current)
     connection.send_result(msg["id"], {"did": did, "key": key,
                                        "display": disp.effective(kind_str(desc.platform), body)})
+
+
+@make_ws_cmd("unihome/device_home_set", {
+    vol.Required("did"): str,
+    vol.Optional("home", default=""): vol.Any(str, None),
+    vol.Optional("room"): vol.Any(str, None),
+}, pass_rt=True)
+def ws_device_home_set(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
+    """Assign or clear the panel home name for a device (``device_homes`` live key)."""
+    did = msg.get("did")
+    if not isinstance(did, str) or not (0 < len(did) <= MAX_DID):
+        connection.send_error(msg["id"], "invalid_format", "invalid device id")
+        return
+    home = str(msg.get("home") or "").strip()
+    if len(home) > 128:
+        connection.send_error(msg["id"], "invalid_format", "home name too long")
+        return
+    raw_cur = rt.option("device_homes")
+    cur = {
+        str(k).strip(): str(v).strip()
+        for k, v in (raw_cur.items() if isinstance(raw_cur, Mapping) else ())
+        if str(k).strip() and str(v or "").strip()
+    }
+    nxt = dict(cur)
+    if home:
+        nxt[did] = home
+    else:
+        nxt.pop(did, None)
+    if nxt != cur:
+        update_entry_options(hass, rt.entry, device_homes=nxt)
+    resolve_fn = getattr(rt, "resolve_device_home_for_did", None)
+    if callable(resolve_fn):
+        room_arg = msg.get("room")
+        resolved = resolve_fn(did, room=str(room_arg).strip() if isinstance(room_arg, str) else None)
+    else:
+        resolved = home
+    connection.send_result(msg["id"], {"ok": True, "did": did, "home": resolved or None})
 
 
 def _device_model_counts(rt: Any) -> dict[str, dict[str, Any]]:

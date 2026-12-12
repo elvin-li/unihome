@@ -222,7 +222,9 @@ class BleAdapter:
         "_mesh_listeners",
         "_mesh_nodes",
         "_proxy_obs",
+        "_registered_seen",
         "_unknown_seen",
+        "_unprov_seen_ts",
         "bus",
         "keys",
         "on_unknown_device",
@@ -242,6 +244,8 @@ class BleAdapter:
         self._by_hub_node: dict[str, str] = {}
         self._proxy_obs: dict[str, dict[str, ProxyObs]] = {}
         self._unknown_seen: dict[str, _UnknownRec] = {}
+        self._registered_seen: dict[str, float] = {}
+        self._unprov_seen_ts: dict[str, float] = {}
         self._mesh: meshmod.MeshDecoder | None = None
         self._mesh_nodes: dict[int, MeshNode] = {}
         self._mesh_elem_idx: dict[int, int] = {}
@@ -439,6 +443,11 @@ class BleAdapter:
             return
         if source_node:
             self._record_proxy_obs(mac, source_node, rssi, now=now)
+        if unprovisioned:
+            if len(self._unprov_seen_ts) >= _MAX_UNKNOWN_SEEN and mac not in self._unprov_seen_ts:
+                oldest_m = min(self._unprov_seen_ts, key=self._unprov_seen_ts.__getitem__)
+                self._unprov_seen_ts.pop(oldest_m, None)
+            self._unprov_seen_ts[mac] = now
         rec = self._unknown_seen.get(mac)
         if rec is None:
             if len(self._unknown_seen) >= _MAX_UNKNOWN_SEEN:
@@ -548,6 +557,33 @@ class BleAdapter:
         out.sort(key=lambda r: float(r.get("last_seen", 0.0)), reverse=True)
         return out
 
+    def _note_registered_seen(self, mac: str, now: float) -> None:
+        nmac = try_normalize_mac(mac) if mac else ""
+        if not nmac:
+            return
+        if len(self._registered_seen) >= _MAX_DEVS and nmac not in self._registered_seen:
+            oldest_m = min(self._registered_seen, key=self._registered_seen.__getitem__)
+            self._registered_seen.pop(oldest_m, None)
+        self._registered_seen[nmac] = now
+        rec = self._unknown_seen.get(nmac)
+        if rec is not None and rec.unprovisioned:
+            rec.unprovisioned = False
+            rec.reason = "registered_seen"
+            rec.last_seen = now
+
+    def has_fresh_registered(self, mac: str, *, max_age_s: float = 120.0) -> bool:
+        """Return True when *mac* showed ``registered=1`` or ``0x1828`` newer than unprov beacons."""
+        nmac = try_normalize_mac(mac) if mac else ""
+        if not nmac:
+            return False
+        reg_ts = self._registered_seen.get(nmac)
+        if reg_ts is None:
+            return False
+        if (time.monotonic() - reg_ts) > max(0.0, float(max_age_s)):
+            return False
+        unprov_ts = self._unprov_seen_ts.get(nmac, -1.0)
+        return reg_ts > unprov_ts
+
     async def list_devices(self) -> list[DeviceInfo]:
         return [
             DeviceInfo(did=d.did, model=d.model, name=d.name or d.did, mac=d.mac, protocol="ble")
@@ -635,6 +671,8 @@ class BleAdapter:
         except MiBeaconError:
             self.stats["bad_frame"] += 1
             return 0
+        if frame.registered and frame.mac:
+            self._note_registered_seen(frame.mac, time.monotonic())
         if frame.is_mesh and frame.mesh_unprovisioned:
             self._record_unknown_frame(frame, rssi, source_node, time.monotonic(), reason="mesh_unprovisioned")
             return 0
@@ -884,7 +922,11 @@ class BleAdapter:
         snode = source_node or adv.source_node
         raw = adv.mibeacon
         sdata = adv.service_data
+        now = time.monotonic()
         has_prov_svc = bool(sdata and 0x1827 in sdata)
+        has_proxy_svc = bool(sdata and 0x1828 in sdata)
+        if has_proxy_svc and adv.mac:
+            self._note_registered_seen(adv.mac, now)
         check_unprov = bool(adv.mac and self.settings.enabled and (has_prov_svc or adv.mesh_beacons))
         unprov_recorded = False
         if raw is not None:
@@ -914,7 +956,7 @@ class BleAdapter:
                 pdid = 0
                 if unprov_beacon is not None and len(unprov_beacon) >= 5 and unprov_beacon[1:3] == b"\x03\x8f":
                     pdid = int.from_bytes(unprov_beacon[3:5], "big")
-                self._record_unprovisioned_adv(adv.mac, pdid, adv.rssi, snode, time.monotonic())
+                self._record_unprovisioned_adv(adv.mac, pdid, adv.rssi, snode, now)
         if sdata and not (raw is not None and len(sdata) == 1):
             for uuid16 in (BTHOME_V2_UUID16, BTHOME_V1_UUID16, BTHOME_V1_ENC_UUID16):
                 bth_raw = sdata.get(uuid16)

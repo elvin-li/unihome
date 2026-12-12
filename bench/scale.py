@@ -79,7 +79,15 @@ def _index_device_registry() -> None:
     if getattr(cls, "_bench_indexed", False):
         return
 
-    def async_get_device(self: Any, identifiers: set) -> Any:
+    orig_get_device = cls.async_get_device
+
+    def async_get_device(
+        self: Any,
+        identifiers: set | None = None,
+        connections: set | None = None,
+    ) -> Any:
+        if connections or not identifiers:
+            return orig_get_device(self, identifiers=identifiers, connections=connections)
         done, m = self.__dict__.setdefault("_bench_index", [0, {}])
         if done != len(self.devices):                  # index only the devices added since
             new = list(islice(reversed(self.devices.values()), len(self.devices) - done))

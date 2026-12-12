@@ -1354,6 +1354,328 @@ try {
   assert.match(src, /animation-timeline:scroll\(self inline\)/);
   assert.match(src, /const sl=el\.scrollLeft\|\|0/);
   assert.match(src, /"wheel",e=>.*scrollLeft\+=e\.deltaY/);
+  assert.match(src, /\.chips\.cats\{flex-wrap:wrap;gap:6px;margin-bottom:12px/);
+  assert.match(src, /\[\.\.\.cs\]\.sort\(\(a,b\)=>\(a==="other"\)-/);
+
+  // Settings BLE Xiaomi router listen/control section + XSS escaping + action dispatch
+  el._s.schema = [
+    { key: "ble_enabled", type: "bool", default: true, section: "ble", section_label: { zh: "蓝牙" }, label: { zh: "蓝牙监听" } },
+  ];
+  el._s.settings = { ble_enabled: true };
+  el._s.status.router_ble_proxies = [
+    { proxy_id: "router_ble:10.0.0.38", host: "10.0.0.38", port: 22, user: "root", name: "<b>x</b>", room: "走廊", enabled: true, control_enabled: true, connected: true, miio_bt_pid: 456, adv_count: 12, last_rssi: -58, has_password: true },
+  ];
+  const bleSettingsHtml = el._p_settings();
+  assert.match(bleSettingsHtml, /小米从网关蓝牙监听与控制/);
+  assert.match(bleSettingsHtml, /共存 miio_bt #456/);
+  assert.match(bleSettingsHtml, /控制\/自愈已启/);
+  assert.match(bleSettingsHtml, /lazy\.root\.rb_host/);
+  assert.match(bleSettingsHtml, /lazy\.root\.rb_control/);
+  assert.doesNotMatch(bleSettingsHtml, /<b>x<\/b>|undefined|NaN|\[object /);
+
+  sentMsgs.length = 0;
+  await el._act("lazy", { dataset: { mod: "root", fn: "rb_toggle_control", pid: "router_ble:10.0.0.38", host: "10.0.0.38", next: "0" } });
+  const ctlCall = sentMsgs.find((m) => m.type === "unihome/esphome_action" && m.action === "save_router_ble");
+  assert.ok(ctlCall && ctlCall.control_enabled === false && ctlCall.proxy_id === "router_ble:10.0.0.38");
+
+  // Mi Home Temp/Humidity stage + SVG curve chart, Daikin AQ chart, and AI/Energy/Migration layout cleanup
+  const htSens = [
+    { key: "temperature", platform: "sensor", name: "温度", device_class: "temperature", unit: "°C", entity_id: "sensor.kids_ht_temp" },
+    { key: "humidity", platform: "sensor", name: "湿度", device_class: "humidity", unit: "%", entity_id: "sensor.kids_ht_hum" },
+    { key: "battery", platform: "sensor", name: "电量", device_class: "battery", unit: "%", entity_id: "sensor.kids_ht_bat" },
+  ];
+  const htDev = {
+    did: "ht_kids_1", name: "儿童房温湿度计", model: "miaomiaoce.sensor_ht.t2", room: "儿童房",
+    protocol: "ble", online: true, path: "ble_mesh", entities: htSens,
+  };
+  assert.equal(Dev.isTempHumidityDevice(htDev, htSens, false, false), true);
+  assert.equal(Dev.isTempHumidityDevice(htDev, htSens, true, false), false);
+  assert.equal(Dev.isTempHumidityDevice({ did: "sw_ht", model: "x.switch.v1" }, htSens, false, true), false);
+
+  const nowSec = Date.now() / 1000;
+  hass.states["sensor.kids_ht_temp"] = { state: "23.6", attributes: { unit_of_measurement: "°C" }, last_updated: new Date().toISOString() };
+  hass.states["sensor.kids_ht_hum"] = { state: "52", attributes: { unit_of_measurement: "%" }, last_updated: new Date().toISOString() };
+  hass.states["sensor.kids_ht_bat"] = { state: "88", attributes: { unit_of_measurement: "%" } };
+
+  const origSend = hass.connection.sendMessagePromise;
+  hass.connection.sendMessagePromise = async (m) => {
+    sentMsgs.push(m);
+    if (m.type === "history/history_during_period") {
+      return {
+        "sensor.kids_ht_temp": [
+          { s: "22.8", lu: nowSec - 7200 },
+          { s: "23.2", lu: nowSec - 3600 },
+          { s: "23.6", lu: nowSec },
+        ],
+        "sensor.kids_ht_hum": [
+          { s: "49", lu: nowSec - 7200 },
+          { s: "51", lu: nowSec - 3600 },
+          { s: "52", lu: nowSec },
+        ],
+      };
+    }
+    return origSend(m);
+  };
+  try {
+    Dev.renderDeviceDialog({ dev: htDev, panel: el, esc: P.esc, icon: P.icon, sparkline: P.sparkline, localityOf: P.localityOf, deviceType: P.deviceType, deviceIcon: P.deviceIcon, KIND_ICONS: P.KIND_ICONS, lang: "zh", tab: "sensors", draft: {}, busy: new Set() });
+    await new Promise((r) => setTimeout(r, 20));
+    const htHtml = Dev.renderDeviceDialog({ dev: htDev, panel: el, esc: P.esc, icon: P.icon, sparkline: P.sparkline, localityOf: P.localityOf, deviceType: P.deviceType, deviceIcon: P.deviceIcon, KIND_ICONS: P.KIND_ICONS, lang: "zh", tab: "sensors", draft: {}, busy: new Set() });
+    assert.match(htHtml, /ht-stage/);
+    assert.match(htHtml, /ht-chart-card/);
+    assert.match(htHtml, /data-fn="ht_range" data-val="24h"/);
+    assert.match(htHtml, /data-fn="ht_range" data-val="7d"/);
+    assert.match(htHtml, /data-fn="ht_range" data-val="30d"/);
+    assert.match(htHtml, /<svg[^>]+ht-svg[^>]*>[\s\S]*<path d="M /);
+    assert.doesNotMatch(htHtml, /undefined|NaN|\[object /);
+  } finally {
+    hass.connection.sendMessagePromise = origSend;
+  }
+
+  // Daikin AQ monitor also includes the temp/humidity chart card
+  const aqSens = [
+    { key: "co2", platform: "sensor", name: "CO2", device_class: "carbon_dioxide", unit: "ppm", entity_id: "sensor.dk_co2" },
+    { key: "pm25", platform: "sensor", name: "PM2.5", device_class: "pm25", unit: "µg/m³", entity_id: "sensor.dk_pm25" },
+    { key: "temp", platform: "sensor", name: "温度", device_class: "temperature", unit: "°C", entity_id: "sensor.kids_ht_temp" },
+    { key: "hum", platform: "sensor", name: "湿度", device_class: "humidity", unit: "%", entity_id: "sensor.kids_ht_hum" },
+  ];
+  const aqDev = {
+    did: "daikin_aq_1", name: "大金空气检测仪", model: "BRY88AB151K", room: "客厅",
+    protocol: "esphome", online: true, path: "esphome", entities: aqSens,
+  };
+  hass.states["sensor.dk_co2"] = { state: "610", attributes: { unit_of_measurement: "ppm" } };
+  hass.states["sensor.dk_pm25"] = { state: "14", attributes: { unit_of_measurement: "µg/m³" } };
+  const aqHtml = Dev.renderDeviceDialog({ dev: aqDev, panel: el, esc: P.esc, icon: P.icon, sparkline: P.sparkline, localityOf: P.localityOf, deviceType: P.deviceType, deviceIcon: P.deviceIcon, KIND_ICONS: P.KIND_ICONS, lang: "zh", tab: "sensors", draft: {}, busy: new Set() });
+  assert.match(aqHtml, /aq-stage/);
+  assert.match(aqHtml, /ht-chart-card/);
+  assert.doesNotMatch(aqHtml, /undefined|NaN|\[object /);
+
+  // AI sub-tabs, Energy .eng-accts, Migration .mig-sources
+  const { render: renderAi } = await import(pathToFileURL(`${dir}/ai-view.js`));
+  const { render: renderEnergy } = await import(pathToFileURL(`${dir}/energy-view.js`));
+  const { render: renderMigration } = await import(pathToFileURL(`${dir}/migration-view.js`));
+  const aiVoiceHtml = renderAi({ data: { st: { enabled: true, actions_enabled: true, devices: [], presets: [], endpoint: "http://127.0.0.1:11434" }, voice: { voice: { enabled: true, targets: [] }, candidates: { media_players: [] } }, rules: [], audit: [], pending: [], models: [], settings: {} }, busy: new Set(), esc: P.esc, icon: P.icon, draft: { ai_tab: "voice" }, lang: "zh", rooms: [] });
+  assert.match(aiVoiceHtml, /data-fn="ai_tab"/);
+  assert.match(aiVoiceHtml, /form-grid/);
+  assert.doesNotMatch(aiVoiceHtml, /undefined|NaN|\[object /);
+  const engHtml = renderEnergy({ data: { accounts: [{ id: "a1", provider: "sgcc", label: "主户", ok: true, daily_budget: { used: 0, budget: 2, remaining: 2 } }] }, busy: new Set(), esc: P.esc, icon: P.icon, lang: "zh", draft: {}, states: hass.states, panel: el });
+  assert.match(engHtml, /eng-accts/);
+  assert.doesNotMatch(engHtml, /undefined|NaN|\[object /);
+  const migHtml = renderMigration({ data: { status: { scanned: false }, scan: {}, selected: [], conflicts: {}, backups: [] }, busy: new Set(), esc: P.esc, icon: P.icon, lang: "zh", draft: {} });
+  assert.match(migHtml, /mig-sources/);
+  assert.doesNotMatch(migHtml, /undefined|NaN|\[object /);
+
+  // Temp/Humidity edge cases: dual-invalid no-data state, 72°F comfort conversion, and dual-axis async bounds
+  hass.states["sensor.kids_ht_temp"] = { state: "unavailable", attributes: { unit_of_measurement: "°C" } };
+  hass.states["sensor.kids_ht_hum"] = { state: "unknown", attributes: { unit_of_measurement: "%" } };
+  const htNoData = Dev.renderDeviceDialog({ dev: htDev, panel: el, esc: P.esc, icon: P.icon, sparkline: P.sparkline, localityOf: P.localityOf, deviceType: P.deviceType, deviceIcon: P.deviceIcon, KIND_ICONS: P.KIND_ICONS, lang: "zh", tab: "sensors", draft: {}, busy: new Set() });
+  assert.match(htNoData, /暂无数据/);
+  assert.doesNotMatch(htNoData, /ht-comfort[^>]*>[\s\S]*舒适/);
+
+  hass.states["sensor.kids_ht_temp"] = { state: "72", attributes: { unit_of_measurement: "°F" } };
+  hass.states["sensor.kids_ht_hum"] = { state: "50", attributes: { unit_of_measurement: "%" } };
+  const htFahr = Dev.renderDeviceDialog({ dev: htDev, panel: el, esc: P.esc, icon: P.icon, sparkline: P.sparkline, localityOf: P.localityOf, deviceType: P.deviceType, deviceIcon: P.deviceIcon, KIND_ICONS: P.KIND_ICONS, lang: "zh", tab: "sensors", draft: { ht_metric: "temp" }, busy: new Set() });
+  assert.match(htFahr, /ht-comfort[\s\S]*舒适/);
+  assert.match(htFahr, /pill ok">舒适</);
+  assert.doesNotMatch(htFahr, /偏热|过热/);
+
+  const asyncDev = { ...htDev, did: "ht_async_bounds" };
+  hass.connection.sendMessagePromise = async (m) => {
+    if (m.type === "history/history_during_period") {
+      return {
+        "sensor.kids_ht_temp": [
+          { s: "22.0", lu: nowSec - 7200 },
+          { s: "23.0", lu: nowSec - 3600 },
+        ],
+        "sensor.kids_ht_hum": [
+          { s: "45", lu: nowSec - 1800 },
+          { s: "55", lu: nowSec },
+        ],
+      };
+    }
+    return origSend(m);
+  };
+  try {
+    Dev.renderDeviceDialog({ dev: asyncDev, panel: el, esc: P.esc, icon: P.icon, sparkline: P.sparkline, localityOf: P.localityOf, deviceType: P.deviceType, deviceIcon: P.deviceIcon, KIND_ICONS: P.KIND_ICONS, lang: "zh", tab: "sensors", draft: { ht_metric: "both" }, busy: new Set() });
+    await new Promise((r) => setTimeout(r, 20));
+    const asyncHtml = Dev.renderDeviceDialog({ dev: asyncDev, panel: el, esc: P.esc, icon: P.icon, sparkline: P.sparkline, localityOf: P.localityOf, deviceType: P.deviceType, deviceIcon: P.deviceIcon, KIND_ICONS: P.KIND_ICONS, lang: "zh", tab: "sensors", draft: { ht_metric: "both" }, busy: new Set() });
+    const svgMatch = asyncHtml.match(/<svg[^>]+class="ht-svg"[\s\S]*?<\/svg>/);
+    assert.ok(svgMatch, "expected dual-axis ht-svg");
+    const svg = svgMatch[0];
+    for (const m of svg.matchAll(/\sd="([^"]+)"/g)) {
+      const nums = m[1].match(/-?\d+(?:\.\d+)?/g) || [];
+      for (let i = 0; i + 1 < nums.length; i += 2) {
+        const x = Number(nums[i]);
+        assert.ok(x >= 37.9 && x <= 466.1, `SVG path X coordinate ${x} out of [38, 466] in ${m[1]}`);
+      }
+    }
+    for (const m of svg.matchAll(/\scx="([^"]+)"/g)) {
+      const x = Number(m[1]);
+      assert.ok(x === 0 || (x >= 37.9 && x <= 466.1), `SVG circle cx ${x} out of [38, 466]`);
+    }
+  } finally {
+    hass.connection.sendMessagePromise = origSend;
+  }
+
+  // Figma UI sync: word-boundary entIcon (no chu_fang->fan), 2x2 hero strip, collapsed Energy rate-limit, AI meta-grid
+  const spyIcon = (ic, sz = 16, cls = "") => `<svg data-ic="${ic}" data-cls="${cls}" width="${sz}" height="${sz}"></svg>`;
+  const stripDev = {
+    did: "strip_chu_fang", name: "冰箱洗碗机插线板", model: "esp12e", room: "厨房",
+    protocol: "esphome", online: true, path: "esphome",
+    entities: [
+      { key: "chu_fang_a1_kai_guan", platform: "switch", name: "总电源", entity_id: "switch.chu_fang_a1", primary: true, control: true, cur_val: "on" },
+      { key: "chu_fang_b1_gong_lu", platform: "sensor", name: "功率", device_class: "power", unit: "W", cur_val: "8.78" },
+      { key: "chu_fang_c1_yong_dian", platform: "sensor", name: "本次用电量", device_class: "energy", unit: "kWh", cur_val: "0.11" },
+      { key: "chu_fang_c2_shang_ci", platform: "sensor", name: "上次用电量", device_class: "energy", unit: "kWh", cur_val: "0.0" },
+      { key: "chu_fang_c3_jin_ri", platform: "sensor", name: "今日用电量", device_class: "energy", unit: "kWh", cur_val: "2.07" },
+    ],
+  };
+  const stripHtml = Dev.renderDeviceDialog({ dev: stripDev, panel: el, esc: P.esc, icon: spyIcon, sparkline: P.sparkline, localityOf: P.localityOf, deviceType: P.deviceType, deviceIcon: P.deviceIcon, KIND_ICONS: P.KIND_ICONS, lang: "zh", tab: "control", draft: {}, busy: new Set() });
+  assert.match(stripHtml, /mi-metric-strip cols2/);
+  assert.match(stripHtml, /mi-metric pri/);
+  assert.doesNotMatch(stripHtml, /data-ic="fan"/);
+  assert.match(stripHtml, /data-ic="flash"/);
+
+  const engBudgetHtml = renderEnergy({
+    data: {
+      accounts: [{ id: "a1", provider: "sgcc", label: "主户", ok: true, daily_budget: { used: 2, budget: 2, remaining: 0 } }],
+      daily_budget: { used: 2, budget: 2, remaining: 0 },
+      last_error: "daily login budget exhausted (2/2)",
+    },
+    busy: new Set(), esc: P.esc, icon: P.icon, lang: "zh", draft: {}, states: hass.states, panel: el,
+  });
+  assert.match(engBudgetHtml, /今日登录次数已达上限 \(2\/2\)/);
+  assert.doesNotMatch(engBudgetHtml, /<details class="eng-fold" open>/);
+
+  const aiCtrlHtml = renderAi({
+    data: {
+      st: { enabled: true, actions_enabled: true, endpoint: "http://127.0.0.1:8092/v1", protocol: "openai", model: "gpt6_2_astra", devices: [], presets: [{ id: "custom", base_url: "http://127.0.0.1:8092/v1", name: { zh: "本地" } }] },
+      voice: { voice: { enabled: false, targets: [] }, candidates: { media_players: [] } },
+      rules: [], audit: [], pending: [], models: ["gpt6_2_astra"], settings: {},
+    },
+    busy: new Set(), esc: P.esc, icon: P.icon, draft: { ai_tab: "ctrl" }, lang: "zh", rooms: [],
+  });
+  assert.match(aiCtrlHtml, /ai-meta-grid/);
+  assert.match(aiCtrlHtml, /ai-presets/);
+
+  // #106: multi-home Haier AC moves out of "未归属" on room match or explicit home selection
+  const origDevs = el._s.devices;
+  const origRooms = el._s.rooms;
+  const origHomeFilter = el._s.home;
+  const origLazyDraft = el._s.lazyDraft;
+  const origWs = hass.connection.sendMessagePromise;
+  const haierDev = {
+    did: "haier:aabbccddeeff",
+    name: "海尔空调",
+    model: "haier.ac.kfr35",
+    protocol: "haier",
+    room: null,
+    online: true,
+    paths: [{ name: "haier", kind: "haier", available: true, p50_ms: 12 }],
+    entities: [{ entity_id: "climate.haier_ac", platform: "climate", name: "海尔空调", primary: true, control: true, cur_val: "cool" }],
+  };
+  el._setDevices({
+    devices: [
+      { did: "mi_a1", name: "主卧灯", home: "HomeA", room: "MasterBedroom", model: "yeelink.light.v1", protocol: "cloud_http", online: true, paths: [], entities: [] },
+      { did: "mi_a2", name: "客厅灯A", home: "HomeA", room: "LivingRoom", model: "yeelink.light.v1", protocol: "cloud_http", online: true, paths: [], entities: [] },
+      { did: "mi_b1", name: "客厅灯B", home: "HomeB", room: "LivingRoom", model: "yeelink.light.v1", protocol: "cloud_http", online: true, paths: [], entities: [] },
+      haierDev,
+    ],
+    rooms: ["LivingRoom", "MasterBedroom"],
+  });
+  el._s.home = "-";
+  const haierSetHtml = Dev.renderDeviceDialog({ dev: haierDev, panel: el, esc: P.esc, icon: P.icon, sparkline: P.sparkline, localityOf: P.localityOf, deviceType: P.deviceType, deviceIcon: P.deviceIcon, KIND_ICONS: P.KIND_ICONS, lang: "zh", tab: "link", draft: {}, busy: new Set() });
+  assert.match(haierSetHtml, /data-bind="lazy\.device\.edit_home"/);
+  const ws106 = [];
+  hass.connection.sendMessagePromise = async (m) => {
+    ws106.push(m);
+    if (m.type === "config/device_registry/list") return [{ id: "reg_haier_1", identifiers: [["unihome", "haier:aabbccddeeff"]] }];
+    if (m.type === "config/area_registry/list") return [{ area_id: "ar_master", name: "MasterBedroom" }, { area_id: "ar_living", name: "LivingRoom" }];
+    if (m.type === "unihome/device_home_set") return { ok: true, did: m.did, home: m.home || null };
+    return { ok: true };
+  };
+  try {
+    el._s.lazyDraft = { device: { edit_name: "海尔空调", edit_room: "MasterBedroom" } };
+    await Dev.handleAction({ fn: "save_general", ds: { did: "haier:aabbccddeeff" }, panel: el });
+    assert.equal(haierDev.room, "MasterBedroom");
+    assert.equal(haierDev.home, "HomeA");
+    assert.equal(el._s.home, "HomeA");
+
+    el._s.lazyDraft = { device: { edit_name: "海尔空调", edit_room: "LivingRoom", edit_home: "HomeB" } };
+    await Dev.handleAction({ fn: "save_general", ds: { did: "haier:aabbccddeeff" }, panel: el });
+    assert.equal(haierDev.room, "LivingRoom");
+    assert.equal(haierDev.home, "HomeB");
+    assert.ok(ws106.some((m) => m.type === "unihome/device_home_set" && m.did === "haier:aabbccddeeff" && m.home === "HomeB"));
+  } finally {
+    hass.connection.sendMessagePromise = origWs;
+    el._setDevices({ devices: origDevs, rooms: origRooms });
+    el._s.home = origHomeFilter;
+    el._s.lazyDraft = origLazyDraft;
+  }
+
+  // Ecosystems UI polish: backup proxy roles, 2-col ESPHome metrics, single-line proto cards, compact video cards
+  const ecoMod = await import(pathToFileURL(`${dir}/ecosystems-view.js`));
+  const ecoNodesHtml = ecoMod.renderEcosystems({
+    ecoTab: "esphome", lang: "zh", icon: P.icon, esc: P.esc, busy: new Set(), draft: {},
+    data: {
+      counts: { esphome: 2, esphome_connected: 2 },
+      esphome: {
+        enabled: true, persistent: true, yaml_dir: "", idle_ttl_s: 120,
+        nodes: [
+          {
+            node_id: "dk3", name: "dk3", friendly_name: "大金空气检测仪 3", host: "10.0.0.40", port: 6053,
+            connected: true, bluetooth_proxy_feature_flags: 7, ble_proxy_capable: true,
+            supports_mesh_service: true, ble_slots_free: 2, mesh_role: "follower",
+            metrics: { co2: { name: "CO₂", value: 971, unit: "ppm" }, aqi: { name: "AQI", value: 9, unit: "" }, tvoc: { name: "TVOC", value: 54, unit: "ppb" }, pm25: { name: "PM2.5", value: 6, unit: "µg/m³" } },
+          },
+          {
+            node_id: "esp_sec", name: "esp_sec", friendly_name: "走廊节点", host: "10.0.0.42", port: 6053,
+            connected: true, bluetooth_proxy_feature_flags: 7, ble_proxy_capable: true, ble_slots_free: 3, mesh_role: "secondary",
+          },
+        ],
+      },
+      mesh_pool: { available: true, connected: true, proxy_count: 2, proxies: [] },
+    },
+  });
+  assert.match(ecoNodesHtml, /备代理 · 协作/);
+  assert.match(ecoNodesHtml, />备代理</);
+  assert.match(ecoNodesHtml, /eco-node-metrics/);
+
+  const ecoProtoHtml = ecoMod.renderEcosystems({
+    ecoTab: "protocols", lang: "zh", icon: P.icon, esc: P.esc, busy: new Set(), draft: {},
+    data: {
+      counts: { zigbee: 0, aqara: 1 },
+      protocols: {
+        zigbee: { id: "zigbee", enabled: true, ha_detected: false, ha_entries: [], config: {}, hints: {}, devices: [], device_count: 0 },
+        aqara: { id: "aqara", enabled: true, ha_detected: true, ha_entries: [{ domain: "aqara_gateway", title: "G2H-2" }], config: {}, hints: {}, devices: [{ name: "Hub", brand: "Aqara", entity_count: 1 }], device_count: 1 },
+      },
+    },
+  });
+  assert.match(ecoProtoHtml, /eco-proto-card/);
+  assert.match(ecoProtoHtml, /eco-hd-ctl/);
+  assert.match(ecoProtoHtml, /eco-proto-summary/);
+
+  const ecoVidHtml = ecoMod.renderEcosystems({
+    ecoTab: "cameras", lang: "zh", icon: P.icon, esc: P.esc, busy: new Set(), draft: {},
+    data: {
+      counts: { cameras: 1 },
+      video: { enabled: true, engine_running: false, engine_rss_mb: 0, active_streams: 0, p2p: { ready: true }, sources: [] },
+      cameras: [{
+        entity_id: "camera.cateye", name: "智能猫眼", domain: "unihome", state: "idle", model: "loock.cateye.v02",
+        entities: [
+          { entity_id: "sensor.cat_bat", domain: "sensor", name: "电池电量", state: "79", unit: "%" },
+          { entity_id: "sensor.cat_sens", domain: "sensor", name: "移动侦测侦测灵敏度", state: "中" },
+          { entity_id: "sensor.cat_mov", domain: "sensor", name: "移动侦测", state: "on" },
+          { entity_id: "sensor.cat_night", domain: "sensor", name: "夜视功能", state: "auto" },
+          { entity_id: "sensor.cat_wdr", domain: "sensor", name: "宽动态范围模式", state: "on" },
+          { entity_id: "sensor.cat_distort", domain: "sensor", name: "图像畸变矫正", state: "on" },
+        ],
+      }],
+    },
+  });
+  assert.match(ecoVidHtml, /cam-stat-chips/);
+  assert.match(ecoVidHtml, /设备状态与参数 \(6\)/);
+  assert.match(ecoVidHtml, /移动侦测灵敏度/);
+  assert.doesNotMatch(ecoVidHtml, /移动侦测侦测灵敏度/);
 }
 
 console.log("panel smoke ok");

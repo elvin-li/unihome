@@ -7,6 +7,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 import contextlib
 from dataclasses import dataclass, field
 import hmac
+import inspect
 import logging
 import math
 import time
@@ -23,6 +24,8 @@ from unihome.router.breaker import BreakerState, CircuitBreaker
 
 from .api import (
     BLE_HCI_ERR_CONN_FAIL_TO_ESTABLISH,
+    BLE_PROXY_FEATURE_ACTIVE_CONNECTIONS,
+    BLE_PROXY_FEATURE_PASSIVE,
     BLE_PROXY_FEATURE_REMOTE_CACHING,
     EspHomeApiError,
     EspHomeProxyClient,
@@ -489,7 +492,30 @@ class SharedProxyAdapter:
             elif not connected:
                 self._on_gatt_notify(self.name, address, 0, b"")
 
-        unsub = await conn_fn(address, _on_conn, timeout=timeout, address_type=address_type)
+        ff_fn = getattr(self._mgr, "ble_feature_flags", None)
+        feature_flags = int(ff_fn(self.name)) if callable(ff_fn) else 0
+        if not feature_flags:
+            health = self._mgr.node_health(self.name)
+            feature_flags = int(health.get("bluetooth_proxy_feature_flags") or 0)
+        if not feature_flags and self.supports_remote_caching:
+            feature_flags = (
+                BLE_PROXY_FEATURE_PASSIVE
+                | BLE_PROXY_FEATURE_ACTIVE_CONNECTIONS
+                | BLE_PROXY_FEATURE_REMOTE_CACHING
+            )
+
+        conn_kwargs: dict[str, Any] = {"timeout": timeout, "address_type": address_type}
+        try:
+            sig_params = inspect.signature(conn_fn).parameters
+        except (TypeError, ValueError):
+            sig_params = {}
+        has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values())
+        if has_varkw or "feature_flags" in sig_params:
+            conn_kwargs["feature_flags"] = feature_flags
+        if has_varkw or "has_cache" in sig_params:
+            conn_kwargs["has_cache"] = bool(use_cache)
+
+        unsub = await conn_fn(address, _on_conn, **conn_kwargs)
         if callable(unsub):
             self._conn_unsubs[address] = unsub
         try:
@@ -545,15 +571,29 @@ class SharedProxyAdapter:
         if callable(getattr(client, "ble_start_notify", None)):
             await client.ble_start_notify(address, handle, enable=enable, timeout=timeout)
             return
-        if enable:
-            def _on_data(data: bytes) -> None:
-                self._on_gatt_notify(self.name, address, handle, bytes(data))
+        if not enable:
+            unsub = self._notify_unsubs.pop((address, handle), None)
+            if callable(unsub):
+                with contextlib.suppress(Exception):
+                    unsub()
+            return
 
-            res = await asyncio.wait_for(client.bluetooth_gatt_start_notify(address, handle, _on_data), timeout=timeout)
-            if isinstance(res, tuple) and len(res) >= 2 and callable(res[1]):
-                self._notify_unsubs[(address, handle)] = res[1]
-            elif callable(res):
-                self._notify_unsubs[(address, handle)] = res
+        def _on_data(*args: Any) -> None:
+            if len(args) >= 2:
+                cb_handle = int(args[0] or handle)
+                raw_data = bytes(args[1])
+            elif len(args) == 1:
+                cb_handle = handle
+                raw_data = bytes(args[0])
+            else:
+                return
+            self._on_gatt_notify(self.name, address, cb_handle, raw_data)
+
+        res = await asyncio.wait_for(client.bluetooth_gatt_start_notify(address, handle, _on_data), timeout=timeout)
+        if isinstance(res, tuple) and len(res) >= 2 and callable(res[1]):
+            self._notify_unsubs[(address, handle)] = res[1]
+        elif callable(res):
+            self._notify_unsubs[(address, handle)] = res
 
     async def ble_write_gatt(
         self,
@@ -729,6 +769,8 @@ class EspHomeProxyPool:
 
     def _on_adapter_adv(self, adv: Advertisement) -> None:
         if self._in_adapter_forward or not adv.mesh_proxy:
+            return
+        if str(adv.source_node or "").startswith("router_ble:"):
             return
         if adv.source_node in self._shared_nodes and any(
             getattr(mgr, "_ble_adv_callback", None) == self.adapter.ingest_advertisement

@@ -181,14 +181,18 @@ def _snapshot_sig(data: Mapping[str, Any]) -> str:
 
 def snapshot_to_dict(snap: Any) -> dict[str, Any]:
     """AccountSnapshot -> JSON-able dict for the private store."""
-    rooms: dict[str, tuple[str, str]] = {}
+    rooms: dict[str, tuple[str, str, str, str]] = {}
     for home in getattr(snap, "homes", None) or ():
-        if home.name:
+        hname = str(getattr(home, "name", "") or "")
+        hid = str(getattr(home, "id", "") or "")
+        if hname or hid:
             for did in getattr(home, "dids", None) or ():
-                rooms[did] = ("", home.name)
+                rooms[did] = ("", hname, "", hid)
         for room in getattr(home, "rooms", None) or ():
-            for did in room.dids:
-                rooms[did] = (room.name, home.name)
+            rname = str(getattr(room, "name", "") or "")
+            rid = str(getattr(room, "id", "") or "")
+            for did in getattr(room, "dids", None) or ():
+                rooms[did] = (rname, hname, rid, hid)
     tokens = dict(getattr(snap, "miio_tokens", None) or {})
     devices = []
     for d in getattr(snap, "devices", None) or ():
@@ -207,9 +211,16 @@ def snapshot_to_dict(snap: Any) -> dict[str, Any]:
                 row["room"] = room[0]
             if room[1]:
                 row["home"] = room[1]
+            if room[2]:
+                row["room_id"] = room[2]
+            if room[3]:
+                row["home_id"] = room[3]
         fw = cloud_fw_version(extra_map := getattr(d, "extra", None))
         if fw:
             row["fw_version"] = fw
+        sub_id = _parse_subclass_id(extra_map.get("subclass_id") if isinstance(extra_map, Mapping) else None)
+        if sub_id is not None:
+            row["subclass_id"] = sub_id
         clean_splits = _clean_split_names(
             extra_map.get("split_names") if isinstance(extra_map, Mapping) else None,
             str_keys=True,
@@ -247,6 +258,7 @@ def snapshot_to_dict(snap: Any) -> dict[str, Any]:
         {
             "id": str(h.id),
             "name": str(h.name),
+            **({"uid": str(h.uid)} if getattr(h, "uid", "") else {}),
             "rooms": [
                 {"id": str(r.id), "name": str(r.name)}
                 for r in (getattr(h, "rooms", None) or ())
@@ -758,10 +770,16 @@ class CloudAccountManager:
             extra: dict[str, Any] = {}
             if row.get("room"):
                 extra["room"] = row["room"]
+            if row.get("room_id"):
+                extra["room_id"] = str(row["room_id"])
             if row.get("home"):
                 extra["home"] = row["home"]
+            if row.get("home_id"):
+                extra["home_id"] = str(row["home_id"])
             if row.get("fw_version"):
                 extra["cloud_fw_version"] = str(row["fw_version"])
+            if (sub_id := _parse_subclass_id(row.get("subclass_id"))) is not None:
+                extra["subclass_id"] = sub_id
             splits = _clean_split_names(row.get("split_names"), str_keys=False)
             if splits:
                 extra["split_names"] = splits
@@ -836,6 +854,272 @@ class CloudAccountManager:
         if changed and getattr(self, "_snap_store", None) is not None:
             with contextlib.suppress(Exception):
                 await self._async_save_snapshot(delay_s=5.0)
+
+    async def async_restore_cloud_device_metadata(
+        self,
+        did: str,
+        *,
+        name: str = "",
+        subclass_id: int | None = None,
+    ) -> dict[str, Any]:
+        """Restore Mi Home cloud device name and/or ``subclass_id`` via LegacyApi."""
+        did_s = str(did or "").strip()
+        want_name = str(name or "").strip()
+        want_sub = _parse_subclass_id(subclass_id)
+        if not did_s or (not want_name and want_sub is None):
+            return {"ok": False, "renamed": False, "subclass_restored": False, "reason": "nothing_to_restore"}
+
+        leg_own = False
+        api_obj: Any = None
+        if getattr(self.api, "style", "") == "legacy" and callable(getattr(self.api, "_call", None)):
+            api_obj = self.api
+        else:
+            api_obj = await self._open_sibling_legacy_api()
+            leg_own = api_obj is not None
+
+        if api_obj is None or not callable(getattr(api_obj, "_call", None)):
+            return {"ok": False, "renamed": False, "subclass_restored": False, "reason": "legacy_session_required"}
+
+        renamed = False
+        subclass_restored = False
+        try:
+            if want_name:
+                for path, body in (
+                    ("/v2/device/rename", {"did": did_s, "newName": want_name}),
+                    ("/device/rename", {"did": did_s, "newName": want_name}),
+                ):
+                    with contextlib.suppress(Exception):
+                        res = await api_obj._call(path, body)
+                        if (
+                            isinstance(res, Mapping)
+                            and res.get("code") in (0, None)
+                            and res.get("result") is not False
+                        ):
+                            renamed = True
+                            break
+
+            if want_sub is not None:
+                with contextlib.suppress(Exception):
+                    res = await api_obj._call(
+                        "/v2/device/set_sub_class",
+                        {"did": did_s, "type": "update", "class_id": want_sub},
+                    )
+                    if (
+                        isinstance(res, Mapping)
+                        and res.get("code") in (0, None)
+                        and res.get("result") is not False
+                    ):
+                        subclass_restored = True
+        finally:
+            if leg_own:
+                await _close_obj(api_obj)
+
+        if renamed or subclass_restored:
+            changed = False
+            for row in self.data.get("devices") or ():
+                if isinstance(row, dict) and str(row.get("did") or "") == did_s:
+                    if renamed:
+                        row["name"] = want_name
+                    if subclass_restored and want_sub is not None:
+                        row["subclass_id"] = want_sub
+                    changed = True
+            if changed:
+                self._devices_cache = None
+                if getattr(self, "_snap_store", None) is not None:
+                    with contextlib.suppress(Exception):
+                        await self._async_save_snapshot(delay_s=2.0)
+
+        return {"ok": renamed or subclass_restored, "renamed": renamed, "subclass_restored": subclass_restored}
+
+    async def async_restore_cloud_device_room(
+        self,
+        did: str,
+        *,
+        home_id: str = "",
+        room_id: str = "",
+        home_name: str = "",
+        room_name: str = "",
+    ) -> dict[str, Any]:
+        """Move ``did`` back to its cloud room via ``POST /homeroom/bind_device_to_room`` and verify via read-back."""
+        did_s = str(did or "").strip()
+        want_hid = str(home_id or "").strip()
+        want_rid = str(room_id or "").strip()
+        want_hname = str(home_name or "").strip()
+        want_rname = str(room_name or "").strip()
+        if not did_s or (not want_rid and not want_rname):
+            return {"ok": False, "moved": False, "skipped": False, "reason": "nothing_to_restore"}
+
+        leg_own = False
+        api_obj: Any = None
+        if getattr(self.api, "style", "") == "legacy" and callable(getattr(self.api, "_call", None)):
+            api_obj = self.api
+        else:
+            api_obj = await self._open_sibling_legacy_api()
+            leg_own = api_obj is not None
+
+        if api_obj is None or not callable(getattr(api_obj, "_call", None)):
+            return {"ok": False, "moved": False, "skipped": False, "reason": "legacy_session_required"}
+        get_homes_fn = getattr(api_obj, "get_homes", None)
+        if not callable(get_homes_fn):
+            if leg_own:
+                await _close_obj(api_obj)
+            return {"ok": False, "moved": False, "skipped": False, "reason": "get_homes_unsupported"}
+
+        def _room_memberships(homes_rows: Any) -> list[tuple[str, str]]:
+            out: list[tuple[str, str]] = []
+            for hm in homes_rows or ():
+                if not isinstance(hm, Mapping):
+                    continue
+                hid = str(hm.get("id") or "").strip()
+                for rm in hm.get("roomlist") or ():
+                    if not isinstance(rm, Mapping):
+                        continue
+                    rid = str(rm.get("id") or "").strip()
+                    rdids = {str(x).strip() for x in (rm.get("dids") or ())}
+                    if did_s in rdids:
+                        out.append((hid, rid))
+            return out
+
+        try:
+            homes_rows = await get_homes_fn()
+            current_homes: list[Mapping[str, Any]] = []
+            for hm in homes_rows or ():
+                if not isinstance(hm, Mapping):
+                    continue
+                hdids = {str(x).strip() for x in (hm.get("dids") or ())}
+                in_room = any(
+                    isinstance(rm, Mapping) and did_s in {str(x).strip() for x in (rm.get("dids") or ())}
+                    for rm in (hm.get("roomlist") or ())
+                )
+                if did_s in hdids or in_room:
+                    current_homes.append(hm)
+            if len(current_homes) != 1:
+                return {
+                    "ok": False,
+                    "moved": False,
+                    "skipped": False,
+                    "reason": "device_home_ambiguous_or_missing",
+                }
+            cur_home = current_homes[0]
+            cur_hid = str(cur_home.get("id") or "").strip()
+            cur_hname = str(cur_home.get("name") or "").strip()
+            if want_hid and cur_hid != want_hid:
+                return {"ok": False, "moved": False, "skipped": False, "reason": "cross_home_mismatch"}
+            if not want_hid and want_hname and cur_hname != want_hname:
+                return {"ok": False, "moved": False, "skipped": False, "reason": "cross_home_mismatch"}
+            if cur_home.get("shareflag"):
+                return {"ok": False, "moved": False, "skipped": False, "reason": "shared_home_not_owner"}
+            raw_owner = cur_home.get("uid")
+            if isinstance(raw_owner, bool) or raw_owner in (None, ""):
+                return {"ok": False, "moved": False, "skipped": False, "reason": "home_owner_missing"}
+            try:
+                home_owner = int(str(raw_owner).strip())
+            except ValueError:
+                return {"ok": False, "moved": False, "skipped": False, "reason": "home_owner_missing"}
+            if home_owner <= 0:
+                return {"ok": False, "moved": False, "skipped": False, "reason": "home_owner_missing"}
+            acct_uid = str(self.data.get("user_id") or "").strip()
+            if not acct_uid and callable(getattr(api_obj, "account_uid", None)):
+                with contextlib.suppress(Exception):
+                    acct_uid = str(api_obj.account_uid() or "").strip()
+            if not acct_uid:
+                return {"ok": False, "moved": False, "skipped": False, "reason": "account_uid_unverifiable"}
+            if acct_uid != str(home_owner):
+                return {"ok": False, "moved": False, "skipped": False, "reason": "shared_home_not_owner"}
+
+            roomlist = [r for r in (cur_home.get("roomlist") or ()) if isinstance(r, Mapping)]
+            if want_rid:
+                matched_rooms = [r for r in roomlist if str(r.get("id") or "").strip() == want_rid]
+            else:
+                matched_rooms = [r for r in roomlist if str(r.get("name") or "").strip() == want_rname]
+            if len(matched_rooms) != 1:
+                return {
+                    "ok": False,
+                    "moved": False,
+                    "skipped": False,
+                    "reason": "target_room_ambiguous_or_missing",
+                }
+            target_room = matched_rooms[0]
+            target_rid = str(target_room.get("id") or "").strip()
+            target_rname = str(target_room.get("name") or "").strip() or want_rname
+            if not target_rid:
+                return {
+                    "ok": False,
+                    "moved": False,
+                    "skipped": False,
+                    "reason": "target_room_ambiguous_or_missing",
+                }
+
+            current_rooms = _room_memberships(homes_rows)
+            already_in_room = current_rooms == [(cur_hid, target_rid)]
+            if not already_in_room:
+                bind_res = await api_obj._call(
+                    "/homeroom/bind_device_to_room",
+                    {"id": target_rid, "did": did_s, "home_owner": home_owner},
+                )
+                if not isinstance(bind_res, Mapping) or bind_res.get("code") != 0:
+                    return {
+                        "ok": False,
+                        "moved": False,
+                        "skipped": False,
+                        "reason": "bind_device_to_room_failed",
+                        "code": bind_res.get("code") if isinstance(bind_res, Mapping) else None,
+                    }
+
+                verify_homes = await get_homes_fn()
+                verified_rooms = _room_memberships(verify_homes)
+                if verified_rooms != [(cur_hid, target_rid)]:
+                    return {
+                        "ok": False,
+                        "moved": False,
+                        "skipped": False,
+                        "verified": False,
+                        "reason": "readback_mismatch",
+                    }
+        finally:
+            if leg_own:
+                await _close_obj(api_obj)
+
+        changed = False
+        for row in self.data.get("devices") or ():
+            if isinstance(row, dict) and str(row.get("did") or "") == did_s:
+                if target_rname and row.get("room") != target_rname:
+                    row["room"] = target_rname
+                    changed = True
+                if row.get("room_id") != target_rid:
+                    row["room_id"] = target_rid
+                    changed = True
+                if cur_hname and row.get("home") != cur_hname:
+                    row["home"] = cur_hname
+                    changed = True
+                if row.get("home_id") != cur_hid:
+                    row["home_id"] = cur_hid
+                    changed = True
+        if changed:
+            self._devices_cache = None
+            if getattr(self, "_snap_store", None) is not None:
+                with contextlib.suppress(Exception):
+                    await self._async_save_snapshot(delay_s=2.0)
+        if already_in_room:
+            return {
+                "ok": True,
+                "moved": False,
+                "skipped": True,
+                "verified": True,
+                "home_id": cur_hid,
+                "room_id": target_rid,
+                "room_name": target_rname,
+                "reason": "already_in_target_room",
+            }
+        return {
+            "ok": True,
+            "moved": True,
+            "skipped": False,
+            "verified": True,
+            "home_id": cur_hid,
+            "room_id": target_rid,
+            "room_name": target_rname,
+        }
 
     def cloud(self) -> Mapping[str, Any] | None:
         if self.api is None:
@@ -1187,7 +1471,10 @@ class CloudAccountManager:
                 else {}
             )
             for did, rec in parsed.items():
-                if existing.get(did) != rec:
+                prev = existing.get(did)
+                if _has_mesh_device_binding(prev) and not _has_mesh_device_binding(rec):
+                    continue
+                if prev != rec:
                     existing[did] = rec
                     changed = True
             if changed:
@@ -1197,7 +1484,9 @@ class CloudAccountManager:
                     self._refresh_keys()
         return {"ok": True, "count": len(parsed), "dids": sorted(parsed)}
 
-    async def async_refresh_devices_incremental(self) -> dict[str, Any]:
+    async def async_refresh_devices_incremental(
+        self, *, refresh_mesh_dids: Iterable[str] = ()
+    ) -> dict[str, Any]:
         """Pull new cloud devices, rooms, BLE bindkeys, and BLE Mesh keys without renewing certs."""
         lock = getattr(self, "_inc_sync_lock", None)
         if lock is None:
@@ -1242,8 +1531,11 @@ class CloudAccountManager:
             self._devices_cache = None
             self._cert_exp_cache = None
             mesh_keys_added = 0
-            if added_dids or not self.ble_mesh_keys():
-                mres = await self.async_sync_ble_mesh_keys(added_dids or None, _persist=False)
+            sync_mesh_dids = sorted(
+                {*added_dids, *(str(d).strip() for d in refresh_mesh_dids if str(d).strip())}
+            )
+            if sync_mesh_dids or not self.ble_mesh_keys():
+                mres = await self.async_sync_ble_mesh_keys(sync_mesh_dids or None, _persist=False)
                 mesh_keys_added = int(mres.get("count") or 0) if isinstance(mres, Mapping) else 0
             updated_key_dids: set[str] = {
                 str(r["did"])
@@ -1261,7 +1553,7 @@ class CloudAccountManager:
             updated_key_dids.update(
                 str(k)
                 for k, v in self.ble_mesh_keys().items()
-                if v and old_mesh.get(k) != v
+                if v and _mesh_binding_tuple(old_mesh.get(k)) != _mesh_binding_tuple(v) and _has_mesh_device_binding(v)
             )
             await self._async_save_snapshot()
             self._refresh_keys()
@@ -2047,6 +2339,18 @@ def _extract_ele_num(res: Any) -> int | None:
     return None
 
 
+def _has_mesh_device_binding(rec: Any) -> bool:
+    return isinstance(rec, Mapping) and bool(
+        rec.get("dev_key") or rec.get("unicast_addr") or rec.get("pri_address")
+    )
+
+
+def _mesh_binding_tuple(rec: Any) -> tuple[Any, ...]:
+    if not isinstance(rec, Mapping):
+        return ()
+    return tuple(rec.get(k) for k in ("dev_key", "unicast_addr", "pri_address", "net_key", "app_key"))
+
+
 def _parse_ble_mesh_keys(body: Any) -> dict[str, dict[str, Any]]:
     """Extract secret-free-indexed BLE Mesh key records from a ``/v2/blemesh/*`` payload."""
     res = body.get("result") if isinstance(body, Mapping) and "result" in body else body
@@ -2086,6 +2390,18 @@ def _parse_ble_mesh_keys(body: Any) -> dict[str, dict[str, Any]]:
         if rec:
             parsed[did] = rec
     return parsed
+
+
+def _parse_subclass_id(raw: Any) -> int | None:
+    if isinstance(raw, bool) or raw is None:
+        return None
+    if isinstance(raw, int):
+        return raw if raw >= 0 else None
+    if isinstance(raw, str):
+        s = raw.strip()
+        if s.isdigit():
+            return int(s)
+    return None
 
 
 def _clean_split_names(raw: Any, *, str_keys: bool) -> dict[Any, str]:

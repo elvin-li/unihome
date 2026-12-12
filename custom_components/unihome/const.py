@@ -145,6 +145,7 @@ DEFAULT_OPTIONS: dict[str, Any] = {
         "plaintext": True,
     },
     "gateways": [],                             # rooted gateways, filled by the root wizard
+    "ble_ssh_proxies": [],                      # SSH coexisting BLE proxy routers (zero-flash PTY tap)
     "ble_local_radio": False,                   # scan with this host's own BLE adapter (bleak)
     "ble_auto_discover_join": True,             # auto-discover new BLE/Mesh broadcasts & join to Xiaomi/HA
     "ble_mesh_reset_self_heal": True,           # auto re-provision accidentally reset BLE Mesh switches & restore state
@@ -154,6 +155,7 @@ DEFAULT_OPTIONS: dict[str, Any] = {
     "auto_assign_ble_mesh_room": True,          # auto-assign room to new roomless BLE/Mesh devices
     "log_level": "info",
     "pins": {},                                 # did -> router path name (panel "Switch path")
+    "device_homes": {},                         # did -> home name override for non-Xiaomi / multi-home devices
     # Import filters + home picker, see core/filters.py (edited in the panel only)
     "filters": {},
     # Per-entity display options {unique_id: {...}}, see core/display.py
@@ -220,8 +222,8 @@ DEFAULT_OPTIONS: dict[str, Any] = {
 # changing only these keys does not rebuild the stack (applied live)
 CONF_CENTRAL_CLIENT_ID = "central_client_id"   # persistent hub client id
 LIVE_KEYS = frozenset({
-    "pins", "central_pins", "filters", "display", "esphome", "sgcc", "customizes", "ecosystems", CONF_CENTRAL_CLIENT_ID,
-    "ai", "ai_rules", "panel", "ble_auto_discover_join", "ble_mesh_reset_self_heal",
+    "pins", "device_homes", "central_pins", "filters", "display", "esphome", "sgcc", "customizes", "ecosystems", CONF_CENTRAL_CLIENT_ID,
+    "ai", "ai_rules", "panel", "ble_ssh_proxies", "ble_auto_discover_join", "ble_mesh_reset_self_heal",
     "auto_enable_switch_flex_mode", "auto_assign_ble_mesh_room", "video",
 })
 SECRET_SETTING_KEYS = ("ble_bindkeys", "aqara_lan_password", "central_ssh_password", "sgcc_password", "haier_key",

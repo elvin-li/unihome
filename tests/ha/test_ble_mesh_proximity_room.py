@@ -379,3 +379,271 @@ def test_ble_auto_discover_join_setting_and_end_to_end_hot_join():
     assert adp.ingest_advertisement(Advertisement(mac=new_mac, rssi=-48, service_data={0xFE95: next_frame}, source_node="proxy_living")) == 2
     assert adp.best_proxy("blt.3.hot1")[0] == "proxy_living"  # type: ignore[index]
     assert all(c["mac"] != new_mac for c in adp.unknown_candidates())
+
+
+def test_esphome_proxy_reverse_rssi_room_adoption_and_router_isolation() -> None:
+    import asyncio
+    import time
+
+    from homeassistant.helpers import area_registry as ar, device_registry as dr
+
+    from custom_components.unihome.bridges.esphome import EspHomeHaBridge
+    from custom_components.unihome.core.proximity_room import _esphome_proxy_room, resolve_esphome_proxy_room
+    from custom_components.unihome.runtime import UniHomeRuntime
+    from unihome.ble.adapter import BleAdapter, BleKeyInfo, CachedKeyProvider, ProxyObs
+    from unihome.core.bus import EventBus
+    from unihome.core.types import DeviceInfo
+    from unihome.transports.esphome_mesh.pool import EspHomeProxyPool
+
+    hass = SimpleNamespace(data={})
+    areg = ar.async_get(hass)
+    dreg = dr.async_get(hass)
+    area_liv = areg.async_get_or_create("客厅")
+    area_bed = areg.async_get_or_create("次卧")
+
+    # Known roomed BLE/Mesh peers observed by roomless Daikin ESPHome node
+    d_liv1 = dreg.async_get_or_create(config_entry_id="e1", identifiers={("unihome", "did_liv1")}, name="客厅灯")
+    dreg.async_update_device(d_liv1.id, area_id=area_liv.id)
+    d_liv2 = dreg.async_get_or_create(config_entry_id="e1", identifiers={("unihome", "did_liv2")}, name="客厅温湿度")
+    dreg.async_update_device(d_liv2.id, area_id=area_liv.id)
+    d_bed1 = dreg.async_get_or_create(config_entry_id="e1", identifiers={("unihome", "did_bed1")}, name="次卧开关")
+    dreg.async_update_device(d_bed1.id, area_id=area_bed.id)
+
+    # Roomless Daikin node (only MAC connection on UniHome entry; official ESPHome holds bluetooth connection)
+    dreg.async_get_or_create(
+        config_entry_id="e1",
+        identifiers={("unihome", "esphome:A4:C1:38:11:22:33")},
+        connections={("mac", "a4:c1:38:11:22:33")},
+        name="daikin-bry88ab151k",
+    )
+
+    prov = CachedKeyProvider([
+        BleKeyInfo(mac="AA:BB:CC:00:00:01", bindkey=b"\x11" * 16, did="did_liv1", model="yeelink.light.a", name="客厅灯"),
+        BleKeyInfo(mac="AA:BB:CC:00:00:02", bindkey=b"\x22" * 16, did="did_liv2", model="miaomiaoce.sensor_ht.t2", name="客厅温湿度"),
+        BleKeyInfo(mac="AA:BB:CC:00:00:03", bindkey=b"\x33" * 16, did="did_bed1", model="lemesh.switch.sw0a02", name="次卧开关"),
+    ])
+    adp = BleAdapter(EventBus(), prov)
+    now = time.monotonic()
+    adp._proxy_obs["AA:BB:CC:00:00:01"] = {"daikin-bry88ab151k": ProxyObs(rssi_ewma=-46.0, last_rssi=-46, last_seen=now)}
+    adp._proxy_obs["AA:BB:CC:00:00:02"] = {"daikin-bry88ab151k": ProxyObs(rssi_ewma=-50.0, last_rssi=-50, last_seen=now)}
+    adp._proxy_obs["AA:BB:CC:00:00:03"] = {"daikin-bry88ab151k": ProxyObs(rssi_ewma=-79.0, last_rssi=-79, last_seen=now)}
+
+    node_spec = SimpleNamespace(node_id="daikin-bry88ab151k", name="daikin-bry88ab151k", mac="A4:C1:38:11:22:33")
+    node_dinfo = {"mac_address": "a4:c1:38:11:22:33", "bluetooth_mac_address": "A4:C1:38:11:22:35"}
+    node_obj = SimpleNamespace(spec=node_spec, device_info=node_dinfo)
+
+    peer_devs = {
+        "did_liv1": DeviceInfo(did="did_liv1", model="yeelink.light.a", name="客厅灯", mac="AA:BB:CC:00:00:01", protocol="mesh"),
+        "did_liv2": DeviceInfo(did="did_liv2", model="miaomiaoce.sensor_ht.t2", name="客厅温湿度", mac="AA:BB:CC:00:00:02", protocol="ble"),
+        "did_bed1": DeviceInfo(did="did_bed1", model="lemesh.switch.sw0a02", name="次卧开关", mac="AA:BB:CC:00:00:03", protocol="mesh"),
+    }
+    rt = SimpleNamespace(
+        _stopped=False,
+        entry=SimpleNamespace(entry_id="e1", options={"auto_assign_ble_mesh_room": True}),
+        hass=hass,
+        excluded=set(),
+        option=lambda k, d=None: {"auto_assign_ble_mesh_room": True}.get(k, d),
+        account=SimpleNamespace(
+            devices=lambda: [],
+            known_rooms=lambda: [("客厅", "我的家"), ("次卧", "我的家")],
+            cloud=lambda: {},
+        ),
+        esphome=SimpleNamespace(
+            _nodes={"daikin-bry88ab151k": node_obj},
+            node_ids=lambda: ["daikin-bry88ab151k"],
+            get_spec=lambda n: node_spec if n == "daikin-bry88ab151k" else None,
+            device_info=lambda n: node_dinfo if n == "daikin-bry88ab151k" else {},
+        ),
+        mesh_pool=SimpleNamespace(adapter=adp, _candidates={}, _device_proxy_rssi={}),
+        stack=SimpleNamespace(ble=adp),
+        hub=SimpleNamespace(devices=peer_devs, device=lambda d: peer_devs.get(d)),
+        _lookup_ha_device=lambda dr_arg, d: dr_arg.async_get_device(identifiers={("unihome", d)}),
+        router_ble=SimpleNamespace(room_for=lambda pid: "走廊" if pid == "rn01" else ""),
+        panel_push=lambda *_a: None,
+    )
+
+    assert _esphome_proxy_room(rt, "router_ble:rn01", dreg, areg) == "走廊"
+    res = resolve_esphome_proxy_room(rt, "daikin-bry88ab151k", dev_reg=dreg, area_reg=areg)
+    assert res is not None and res[0] == "客厅"
+    assert "ble_peers:2" in res[2]
+
+    assigned = asyncio.run(UniHomeRuntime.async_assign_esphome_rooms(rt, ["daikin-bry88ab151k"]))
+    assert assigned == 1
+    assert dreg.async_get_device(identifiers={("unihome", "esphome:A4:C1:38:11:22:33")}).area_id == area_liv.id
+
+    # Matter-style 3-tuple identifier in DeviceRegistry must never raise ValueError during lookup
+    matter_dev = dreg.async_get_or_create(
+        config_entry_id="matter",
+        identifiers={("matter", "node", "abc123")},
+        name="Matter 3-Tuple Device",
+    )
+    dreg.async_update_device(matter_dev.id, area_id=area_bed.id)
+
+    # Clear area_id and verify adopt_official_esphome_area picks up an official ESPHome device area via bluetooth MAC
+    off_dev = dreg.async_get_or_create(
+        config_entry_id="off_esp",
+        identifiers={("esphome", "official_daikin")},
+        connections={("bluetooth", "a4:c1:38:11:22:35")},
+        name="Daikin Official",
+    )
+    dreg.async_update_device(off_dev.id, area_id=area_bed.id)
+    unihome_dev = dreg.async_get_device(identifiers={("unihome", "esphome:A4:C1:38:11:22:33")})
+    dreg.async_update_device(unihome_dev.id, area_id=None)
+    adopted = EspHomeHaBridge.adopt_official_esphome_area(
+        hass,
+        "A4:C1:38:11:22:33",
+        spec=node_spec,
+        dinfo=node_dinfo,
+        dev_reg=dreg,
+    )
+    assert adopted == area_bed.id
+    assert dreg.async_get_device(identifiers={("unihome", "esphome:A4:C1:38:11:22:33")}).area_id == area_bed.id
+
+    # Pool must ignore router_ble:* advertisements so router proxies never look like ESPHome nodes
+    pool = EspHomeProxyPool.__new__(EspHomeProxyPool)
+    pool._in_adapter_forward = False
+    pool._shared_nodes = set()
+    pool._attached_managers = []
+    pool._candidates = {}
+    pool._device_proxy_rssi = {}
+    EspHomeProxyPool._on_adapter_adv(
+        pool,
+        SimpleNamespace(mesh_proxy=True, source_node="router_ble:rn01", mac="AA:BB:CC:00:00:01", rssi=-40),
+    )
+    assert pool._device_proxy_rssi == {}
+
+
+def test_assign_ble_mesh_room_caches_and_coalesces_get_homes_across_homes(hass) -> None:
+    from homeassistant.helpers import area_registry as ar, device_registry as dr
+    from custom_components.unihome.runtime import UniHomeRuntime
+    from unihome.ble.adapter import BleAdapter
+    from unihome.core.types import DeviceInfo
+
+    dreg = dr.async_get(hass)
+    areg = ar.async_get(hass)
+    area_b_bed = areg.async_get_or_create("卧室")
+    area_b_hall = areg.async_get_or_create("走廊")
+
+    d1 = DeviceInfo(did="101", model="yeelink.light.b1", name="灯1", mac="AA:BB:CC:10:00:01", protocol="mesh", extra={"room": "", "home": ""})
+    d2 = DeviceInfo(did="102", model="yeelink.light.b1", name="灯2", mac="AA:BB:CC:10:00:02", protocol="mesh", extra={"room": "", "home": ""})
+    for did in ("101", "102"):
+        dreg.async_get_or_create(config_entry_id="e1", identifiers={("unihome", did)}, name=did)
+
+    # Proxy points to "走廊" — only the cloud get_homes() result keeps both in Home B "卧室"
+    gw_b = dreg.async_get_or_create(config_entry_id="e1", identifiers={("unihome", "gw_hall_b")}, name="网关")
+    dreg.async_update_device(gw_b.id, area_id=area_b_hall.id)
+    gw_dev = DeviceInfo(did="gw_hall_b", model="xiaomi.router.r1", name="网关", mac="AA:BB:CC:10:00:FF", protocol="lan", extra={"room": "走廊", "home": "B家"})
+
+    adp = BleAdapter(EventBus())
+    now = time.monotonic()
+    adp._proxy_obs[d1.mac.upper()] = {"proxy_b": ProxyObs(rssi_ewma=-45.0, last_rssi=-45, last_seen=now)}
+    adp._proxy_obs[d2.mac.upper()] = {"proxy_b": ProxyObs(rssi_ewma=-45.0, last_rssi=-45, last_seen=now)}
+
+    get_homes_calls = 0
+
+    async def _get_homes() -> list[dict[str, Any]]:
+        nonlocal get_homes_calls
+        get_homes_calls += 1
+        await asyncio.sleep(0.01)
+        return [
+            {"id": "hA", "name": "A家", "dids": [], "roomlist": [{"id": "rA1", "name": "走廊", "dids": []}]},
+            {"id": "hB", "name": "B家", "dids": ["101", "102"], "roomlist": [{"id": "rB1", "name": "卧室", "dids": ["101", "102"]}, {"id": "rB2", "name": "走廊", "dids": []}]},
+        ]
+
+    hub_devs = {"101": d1, "102": d2, "gw_hall_b": gw_dev}
+    rt = SimpleNamespace(
+        _stopped=False,
+        hass=hass,
+        entry=SimpleNamespace(entry_id="e1", options={"auto_assign_ble_mesh_room": True}),
+        excluded=set(),
+        option=lambda k, d=None: {"auto_assign_ble_mesh_room": True}.get(k, d),
+        hub=SimpleNamespace(devices=hub_devs, device=lambda d: hub_devs.get(d)),
+        account=SimpleNamespace(
+            data={"user_id": "u1", "region": "cn"},
+            devices=lambda: [],
+            api=SimpleNamespace(get_homes=_get_homes),
+            async_record_device_room=lambda *_a: asyncio.sleep(0),
+            known_rooms=lambda: [("走廊", "A家"), ("卧室", "B家"), ("走廊", "B家")],
+        ),
+        mesh_pool=SimpleNamespace(adapter=adp, _candidates={}, _device_proxy_rssi={}),
+        stack=SimpleNamespace(ble=adp),
+        _lookup_ha_device=lambda dr_arg, d: dr_arg.async_get_device(identifiers={("unihome", d)}),
+        _panel_subs=set(),
+        panel_push=lambda *_a: None,
+    )
+
+    async def _run() -> tuple[int, int, int]:
+        c1, c2 = await asyncio.gather(
+            UniHomeRuntime.async_assign_ble_mesh_room(rt, ["101"]),
+            UniHomeRuntime.async_assign_ble_mesh_room(rt, ["102"]),
+        )
+        c3 = await UniHomeRuntime.async_assign_ble_mesh_room(rt, ["101", "102"])
+        return c1, c2, c3
+
+    c1, c2, c3 = asyncio.run(_run())
+    assert (c1, c2, c3) == (1, 1, 0)
+    assert get_homes_calls == 1
+    assert dreg.async_get_device(identifiers={("unihome", "101")}).area_id == area_b_bed.id
+    assert dreg.async_get_device(identifiers={("unihome", "102")}).area_id == area_b_bed.id
+    assert d1.extra == {"room": "卧室", "home": "B家"}
+    assert d2.extra == {"room": "卧室", "home": "B家"}
+
+
+def test_canonicalize_multi_home_corridor_ambiguity_and_preferred_home(hass) -> None:
+    from custom_components.unihome.core.proximity_room import canonicalize_xiaomi_room
+
+    acct = SimpleNamespace(
+        known_rooms=lambda: [("走廊", "A家"), ("走廊", "B家"), ("书房", "B家")],
+    )
+    assert canonicalize_xiaomi_room("走廊", acct, hass) == ("", "")
+    assert canonicalize_xiaomi_room("走廊", acct, hass, preferred_home="B家") == ("走廊", "B家")
+    assert canonicalize_xiaomi_room("书房", acct, hass) == ("书房", "B家")
+
+
+def test_adopt_official_esphome_area_ignores_other_domains_and_ambiguous_areas(hass) -> None:
+    from homeassistant.helpers import area_registry as ar, device_registry as dr
+    from custom_components.unihome.bridges.esphome import EspHomeHaBridge
+
+    dreg = dr.async_get(hass)
+    areg = ar.async_get(hass)
+    area_study = areg.async_get_or_create("书房")
+    area_living = areg.async_get_or_create("客厅")
+    mac = "AA:BB:CC:22:33:44"
+
+    uni_dev = dreg.async_get_or_create(config_entry_id="entry_uni", identifiers={("unihome", f"esphome:{mac}")}, name="UniNode")
+    other_dom = dreg.async_get_or_create(
+        config_entry_id="entry_other",
+        identifiers={("other_domain", "aabbcc223344")},
+        connections={("mac", mac.lower())},
+        name="Other Domain Device",
+    )
+    dreg.async_update_device(other_dom.id, area_id=area_living.id)
+
+    # Non-esphome domain must NEVER be adopted even if identifier/connection matches
+    assert EspHomeHaBridge.adopt_official_esphome_area(hass, mac, dev_reg=dreg, entry_id="entry_uni") == ""
+    assert dreg.async_get_device(identifiers={("unihome", f"esphome:{mac}")}).area_id is None
+
+    # Wrong entry_id must be skipped
+    off_1 = dreg.async_get_or_create(
+        config_entry_id="entry_off1",
+        identifiers={("esphome", "aabbcc223344")},
+        name="Official ESP 1",
+    )
+    dreg.async_update_device(off_1.id, area_id=area_study.id)
+    assert EspHomeHaBridge.adopt_official_esphome_area(hass, mac, dev_reg=dreg, entry_id="wrong_entry") == ""
+
+    # Ambiguous second official ESPHome match with different area -> skip safely
+    off_2 = dreg.async_get_or_create(
+        config_entry_id="entry_off2",
+        identifiers={("esphome", mac.lower())},
+        name="Official ESP 2",
+    )
+    dreg.async_update_device(off_2.id, area_id=area_living.id)
+    assert EspHomeHaBridge.adopt_official_esphome_area(hass, mac, dev_reg=dreg, entry_id="entry_uni") == ""
+
+    # Disambiguate official areas -> adopts unambiguously for matching entry_id
+    dreg.async_update_device(off_2.id, area_id=area_study.id)
+    assert EspHomeHaBridge.adopt_official_esphome_area(hass, mac, dev_reg=dreg, entry_id="entry_uni") == area_study.id
+    assert uni_dev.area_id == area_study.id
+
+

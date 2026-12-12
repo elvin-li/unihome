@@ -208,6 +208,9 @@ const MIG_CSS = `
 .mig-src{padding:14px 16px;cursor:pointer;background:color-mix(in oklab,var(--uh-s2) 34%,var(--uh-s1));border:1px solid var(--uh-div);transition:border-color .16s ease,background .16s ease,opacity .16s ease;min-inline-size:0;max-inline-size:100%}
 .mig-src.on{border-color:color-mix(in oklab,var(--uh-pri) 48%,var(--uh-div));background:color-mix(in oklab,var(--uh-pri) 6%,var(--uh-s1))}
 .mig-src.off{opacity:.62}
+.mig-sources{grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+@media(max-width:900px){.mig-sources{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:600px){.mig-sources{grid-template-columns:minmax(0,1fr)}}
 .mig-page .kv-rows .kv{padding:6px 0;gap:8px}
 .mig-page .kv-rows .kv>span:first-child{white-space:nowrap;flex-shrink:0}
 @media (max-width:640px){.mig-page .gd,.mig-page .form-grid{grid-template-columns:minmax(0,1fr)}.mig-page .card>h2{flex-wrap:wrap;row-gap:6px}.mig-page .card>h2 .acts{width:100%;flex-wrap:wrap;justify-content:flex-start;gap:6px}.mig-page .row{gap:8px}.mig-page .row .acts{justify-content:flex-start}.mig-page .btn{white-space:nowrap}}
@@ -259,7 +262,7 @@ function renderSources(plan, d, s, esc, isZh) {
     <h2><span>${esc(s.sources_title)}</span><span class="sp"></span>
       <button type="button" class="btn sm${!selected ? " pri" : ""}" data-a="lazy" data-mod="migration" data-fn="src_all">${esc(s.all_sources)}</button>
     </h2>
-    <div class="grid gd">${SOURCES.map((src) => {
+    <div class="grid mig-sources">${SOURCES.map((src) => {
       const st = bySrc[src] || { devices: 0, matched_devices: 0, entities: 0, exact_matches: 0, cross_domain: 0, unmatched: 0 };
       const on = !selected || selected.has(src);
       const hasAny = (st.devices || 0) > 0 || (st.entities || 0) > 0;
@@ -344,14 +347,17 @@ function renderBackups(backups, d, busy, s, icon, esc) {
         <button type="button" class="btn sm danger-ghost" data-a="lazy" data-mod="migration" data-fn="delete" data-id="${esc(b.backup_id)}">${icon("close", 14)}${esc(s.delete_btn)}</button>
       </div>
     </div>`).join("") : `<div class="empty" style="padding:20px 16px"><p>${esc(s.no_backups)}</p></div>`}
-    <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--uh-div)">
-      <div class="field"><span>${esc(s.import_title)}</span>
-        <textarea rows="3" data-bind="lazy.migration.import_json" placeholder="${esc(s.import_ph)}" spellcheck="false">${esc(d.import_json || "")}</textarea>
+    <details class="sub-card" style="margin-top:12px"${(d.import_json || "").trim() ? " open" : ""}>
+      <summary><span>${esc(s.import_title)}</span><span class="sp"></span>${icon("chevron-down", 16, "chev")}</summary>
+      <div class="sub-card-body">
+        <div class="field">
+          <textarea rows="3" data-bind="lazy.migration.import_json" placeholder="${esc(s.import_ph)}" aria-label="${esc(s.import_title)}" spellcheck="false">${esc(d.import_json || "")}</textarea>
+        </div>
+        <div class="acts" style="margin-top:8px">
+          <button type="button" class="btn sm" data-a="lazy" data-mod="migration" data-fn="import" ${isImp || !(d.import_json || "").trim() ? "disabled" : ""}>${icon("arrow-up", 14)}${esc(s.import_btn)}</button>
+        </div>
       </div>
-      <div class="acts" style="margin-top:8px">
-        <button type="button" class="btn sm" data-a="lazy" data-mod="migration" data-fn="import" ${isImp || !(d.import_json || "").trim() ? "disabled" : ""}>${icon("arrow-up", 14)}${esc(s.import_btn)}</button>
-      </div>
-    </div>
+    </details>
   </article>`;
 }
 
@@ -392,7 +398,7 @@ export function render({ data, busy, esc = _esc, icon, lang, draft }) {
     ${renderKpi(icon("alert-outline", 22), counts.cross_domain ? "warn" : "", counts.cross_domain ?? 0, s.cross, esc)}
     ${renderKpi(icon("information-outline", 22), refWarn ? "warn" : "ok", `${refPreserved}/${refTotal}`, s.refs, esc)}
   </div>
-  <div style="display:grid;gap:6px;margin-bottom:12px">
+  <div class="form-grid" style="gap:6px 18px;margin-bottom:12px">
     ${[
       ["backup", optBackup, s.opt_backup],
       ["rename_entity_ids", optRename, s.opt_rename],

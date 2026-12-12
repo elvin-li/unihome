@@ -42,7 +42,8 @@ _LOG = logging.getLogger(__name__)
 _EID_KEY = re.compile(r"^eid_([0-9a-fA-F]{4})$")
 _XHUB_BIN_HDR = struct.Struct("<BBbH")
 _SEEN_DEVICES_MAX = 256
-_CB_FILTER_UUID_STRS = ("FE95", "FCD2", "181C", "181E", "1828")
+_UUID_META_TTL_S = 60.0
+_CB_FILTER_UUID_STRS = ("FE95", "FCD2", "181C", "181E", "1828", "1827")
 MESH_PROXY_UUID128 = "00001828-0000-1000-8000-00805f9b34fb"
 MESH_PROV_UUID128 = "00001827-0000-1000-8000-00805f9b34fb"
 _RELEVANT_UUID16 = frozenset({0xFE95, 0xFCD2, 0x181C, 0x181E, 0x1828, 0x1827})
@@ -157,34 +158,42 @@ def _install_cb_service_data_filter(scanner: Any) -> None:
             obj_for_key = getattr(a, "objectForKey_", None)
             if obj_for_key is not None:
                 sd = obj_for_key("kCBAdvDataServiceData")
-                if not sd:
+                suuids = obj_for_key("kCBAdvDataServiceUUIDs")
+                if not sd and not suuids:
                     return None
-                sd_get = getattr(sd, "objectForKey_", None)
+                sd_get = getattr(sd, "objectForKey_", None) if sd else None
                 if sd_get is not None and _uuids is not None:
-                    matched = False
-                    for u in _uuids:
-                        if sd_get(u) is not None:
-                            matched = True
-                            break
+                    matched = any(sd_get(u) is not None for u in _uuids)
+                    if not matched and suuids is not None:
+                        matched = any(
+                            "1827" in str(u).upper() or "1828" in str(u).upper()
+                            for u in suuids
+                        )
                     if not matched:
+                        return None
+                elif not sd and suuids is not None:
+                    if not any("1827" in str(u).upper() or "1828" in str(u).upper() for u in suuids):
                         return None
                 return _orig(p, a, r)
             if isinstance(a, dict):
                 sd = a.get("kCBAdvDataServiceData")
-                if not sd:
+                suuids = a.get("kCBAdvDataServiceUUIDs") or ()
+                if not sd and not suuids:
                     return None
+                matched = False
                 if isinstance(sd, dict):
-                    matched = False
                     for k in sd:
                         ks = str(k).upper()
-                        for t in _CB_FILTER_UUID_STRS:
-                            if t in ks:
-                                matched = True
-                                break
-                        if matched:
+                        if any(t in ks for t in _CB_FILTER_UUID_STRS):
+                            matched = True
                             break
-                    if not matched:
-                        return None
+                if not matched and suuids:
+                    matched = any(
+                        "1827" in str(u).upper() or "1828" in str(u).upper()
+                        for u in suuids
+                    )
+                if not matched:
+                    return None
                 return _orig(p, a, r)
             return _orig(p, a, r)
 
@@ -255,19 +264,21 @@ def has_bleak() -> bool:
 class BleakSource:
     """Passive scanner. ``scanner_factory`` lets tests inject a fake instead of ``bleak``."""
 
-    __slots__ = ("_factory", "_last_err_ts", "_scanner", "_uuid_mac", "adapter", "running")
+    __slots__ = ("_factory", "_last_err_ts", "_scanner", "_uuid_mac", "_uuid_meta", "adapter", "running")
 
     def __init__(self, adapter: BleAdapter, *, scanner_factory: Callable[..., Any] | None = None) -> None:
         self.adapter = adapter
         self._factory = scanner_factory
         self._scanner: Any = None
         self._uuid_mac: dict[str, str] = {}
+        self._uuid_meta: dict[str, tuple[str, int, float]] = {}
         self.running = False
         self._last_err_ts = -60.0
 
     def _process_detect(self, device: Any, adv: Any) -> None:
         svc = adv.service_data or {}
-        if not svc:
+        suuids = getattr(adv, "service_uuids", None) or ()
+        if not svc and not suuids:
             return
         addr = str(getattr(device, "address", "") or "")
         mac = try_normalize_mac(addr) if addr else ""
@@ -288,6 +299,15 @@ class BleakSource:
                 mesh_sdata[u16] = bytes(v)
             else:
                 bthome_items.append((u16, bytes(v)))
+        for su in suuids:
+            u16 = _service_uuid16(su)
+            if u16 in (0x1828, 0x1827) and u16 not in mesh_sdata:
+                mesh_sdata[u16] = b""
+        if raw_fe95 is None and not bthome_items and not mesh_sdata:
+            return
+        now = time.monotonic()
+        fe95_pdid = int.from_bytes(raw_fe95[2:4], "little") if raw_fe95 is not None and len(raw_fe95) >= 4 else 0
+        cached_pdid = 0
         if not mac and addr:
             if (
                 raw_fe95 is not None
@@ -299,20 +319,40 @@ class BleakSource:
                     self._uuid_mac.pop(next(iter(self._uuid_mac)))
                 self._uuid_mac[addr] = mac
             else:
-                mac = self._uuid_mac.get(addr, "")
+                meta = self._uuid_meta.get(addr)
+                if meta is not None and (now - meta[2]) <= _UUID_META_TTL_S:
+                    mac, cached_pdid, _ = meta
+                else:
+                    mac = self._uuid_mac.get(addr, "")
+        if addr and mac and (raw_fe95 is not None or fe95_pdid):
+            if len(self._uuid_meta) >= 512:
+                self._uuid_meta.pop(next(iter(self._uuid_meta)))
+            prev_meta = self._uuid_meta.get(addr)
+            eff_pdid = fe95_pdid or (prev_meta[1] if prev_meta else 0)
+            self._uuid_meta[addr] = (mac, eff_pdid, now)
+        elif addr and mac and not cached_pdid:
+            prev_meta = self._uuid_meta.get(addr)
+            if prev_meta is not None and (now - prev_meta[2]) <= _UUID_META_TTL_S:
+                cached_pdid = prev_meta[1]
         if raw_fe95 is not None:
-            self.adapter.ingest_mibeacon(bytes(raw_fe95), rssi_val, fallback_mac=mac)
+            self.adapter.ingest_mibeacon(bytes(raw_fe95), rssi_val, fallback_mac=mac, source_node="local")
         for u16, bth_raw in bthome_items:
-            self.adapter.ingest_bthome(u16, bth_raw, rssi_val, mac=mac, name=name)
+            self.adapter.ingest_bthome(u16, bth_raw, rssi_val, mac=mac, name=name, source_node="local")
         if mesh_sdata:
+            beacons: tuple[bytes, ...] = ()
+            if 0x1827 in mesh_sdata and not mesh_sdata[0x1827] and cached_pdid > 0:
+                beacons = (b"\x00\x03\x8f" + cached_pdid.to_bytes(2, "big") + b"\x00" * 12,)
             self.adapter.ingest_advertisement(
                 Advertisement(
                     mac=mac,
                     rssi=rssi_val,
                     name=name,
                     service_data=mesh_sdata,
-                    rx_mono=time.monotonic(),
-                )
+                    mesh_beacons=beacons,
+                    source_node="local",
+                    rx_mono=now,
+                ),
+                source_node="local",
             )
 
     def _on_detect(self, device: Any, adv: Any) -> None:
@@ -407,13 +447,13 @@ def _extract_relevant_ad(
 class HaBluetoothSource:
     """Subscribe passive BLE advertisements from Home Assistant's Bluetooth stack."""
 
-    __slots__ = ("_last_err_ts", "_last_fp", "_unsub", "adapter", "hass")
+    __slots__ = ("_last_err_ts", "_recent_fps", "_unsub", "adapter", "hass")
 
     def __init__(self, adapter: BleAdapter, hass: Any) -> None:
         self.adapter = adapter
         self.hass = hass
         self._unsub: Callable[[], None] | None = None
-        self._last_fp: tuple[Any, ...] | None = None
+        self._recent_fps: dict[tuple[str, str], tuple[Any, float]] = {}
         self._last_err_ts = -60.0
 
     @property
@@ -484,16 +524,13 @@ class HaBluetoothSource:
             else:
                 fp = (s_fp, tuple(mesh_msgs) if mesh_msgs else (), tuple(mesh_bcns) if mesh_bcns else ())
 
-            if self._last_fp is not None:
-                prev_mac, prev_node, prev_fp, prev_ts = self._last_fp
-                if (
-                    prev_mac == norm_mac
-                    and prev_node == source_node
-                    and prev_fp == fp
-                    and (rx_mono - prev_ts) < 0.1
-                ):
-                    return
-            self._last_fp = (norm_mac, source_node, fp, rx_mono)
+            fp_key = (norm_mac, source_node)
+            prev_hit = self._recent_fps.get(fp_key)
+            if prev_hit is not None and prev_hit[0] == fp and (rx_mono - prev_hit[1]) < 0.1:
+                return
+            if len(self._recent_fps) >= 32:
+                self._recent_fps.pop(next(iter(self._recent_fps)))
+            self._recent_fps[fp_key] = (fp, rx_mono)
 
             adv = Advertisement(
                 mac=norm_mac,
@@ -523,11 +560,12 @@ class HaBluetoothSource:
         unsubs: list[Callable[[], None]] = []
 
         matchers = [
-            {"service_data_uuid": FE95_UUID128},
-            *({"service_data_uuid": u} for u in BTHOME_UUID128_TO_16),
-            {"service_data_uuid": MESH_PROXY_UUID128},
-            {"service_data_uuid": MESH_PROV_UUID128},
-            {"connectable": False},
+            {"service_data_uuid": FE95_UUID128, "connectable": False},
+            *({"service_data_uuid": u, "connectable": False} for u in BTHOME_UUID128_TO_16),
+            {"service_data_uuid": MESH_PROXY_UUID128, "connectable": False},
+            {"service_data_uuid": MESH_PROV_UUID128, "connectable": False},
+            {"service_uuid": MESH_PROXY_UUID128, "connectable": False},
+            {"service_uuid": MESH_PROV_UUID128, "connectable": False},
         ]
         for matcher in matchers:
             try:

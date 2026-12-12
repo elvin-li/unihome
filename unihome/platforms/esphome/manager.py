@@ -744,6 +744,7 @@ class EspHomeManager:
                         "name": str(getattr(dinfo, "name", "") or ""),
                         "friendly_name": str(getattr(dinfo, "friendly_name", "") or ""),
                         "mac_address": str(getattr(dinfo, "mac_address", "") or ""),
+                        "bluetooth_mac_address": str(getattr(dinfo, "bluetooth_mac_address", "") or ""),
                         "esphome_version": str(getattr(dinfo, "esphome_version", "") or ""),
                         "compilation_time": str(getattr(dinfo, "compilation_time", "") or ""),
                         "model": str(getattr(dinfo, "model", "") or ""),
