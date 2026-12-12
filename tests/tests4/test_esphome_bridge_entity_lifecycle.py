@@ -196,3 +196,83 @@ async def test_update_entity_removed_guard(method_name: str) -> None:
     mgr.dinfo["esphome_version"] = "2026.12.0"
     getattr(upd, method_name)()
     assert writes == [1]
+
+
+async def test_disabled_by_default_and_user_disabled_not_re_enabled_or_churned() -> None:
+    hass = HomeAssistant()
+    mgr = _FakeManager()
+    mgr.infos = {
+        1: type("SensorInfo", (), {"key": 1, "name": "Temp", "object_id": "temp", "disabled_by_default": False})(),
+        2: type("SensorInfo", (), {"key": 2, "name": "Free Heap", "object_id": "free_heap", "disabled_by_default": True})(),
+    }
+    entry = SimpleNamespace(entry_id="ce_unihome_test")
+    rt = SimpleNamespace(esphome=mgr, hass=hass, entry=entry, option=lambda _k: None)
+    bridge = EspHomeHaBridge(rt)
+    added: dict[str, list] = {}
+    ent_reg = er.async_get(hass)
+
+    def make_adder(domain: str):
+        def _adder(ents: list[Any]) -> None:
+            added.setdefault(domain, []).extend(ents)
+            for ent in ents:
+                dis_def = not getattr(ent, "_attr_entity_registry_enabled_default", True)
+                reg = ent_reg.async_get_or_create(
+                    domain,
+                    "unihome",
+                    ent.unique_id,
+                    config_entry=entry,
+                    suggested_object_id=getattr(ent, "_attr_suggested_object_id", None) or "obj",
+                    disabled_by=er.RegistryEntryDisabler.INTEGRATION if dis_def else None,
+                )
+                ent.entity_id = reg.entity_id
+                ent.registry_entry = reg
+                if dis_def:
+                    ent.add_to_platform_abort()
+                else:
+                    ent.hass = hass
+
+        return _adder
+
+    for dom in ("sensor", "update"):
+        bridge.register_platform(dom, make_adder(dom))
+
+    assert len(added["sensor"]) == 2
+    heap_uid = eb.esphome_unique_id(MAC, "sensor", "Free Heap")
+    heap_reg = ent_reg.async_get(ent_reg.async_get_entity_id("sensor", "unihome", heap_uid))
+    assert heap_reg is not None and heap_reg.disabled_by == er.RegistryEntryDisabler.INTEGRATION
+    assert ("n1", 2) not in bridge._entities_by_key
+
+    # Reconnect sync MUST keep disabled_by_default entity disabled and NOT re-create it.
+    added_before = len(added["sensor"])
+    assert bridge.sync_node_entities("n1") == 0
+    assert heap_reg.disabled_by == er.RegistryEntryDisabler.INTEGRATION
+    assert len(added["sensor"]) == added_before
+    assert ("n1", 2) not in bridge._entities_by_key
+
+    # User manually disables key 1 (Temp) -> must not churn/re-add until user re-enables.
+    temp_ent = bridge._entities_by_key[("n1", 1)]
+    temp_reg = temp_ent.registry_entry
+    await temp_ent.async_will_remove_from_hass()
+    temp_reg.disabled_by = er.RegistryEntryDisabler.USER
+    assert bridge.sync_node_entities("n1") == 0
+    assert len(added["sensor"]) == added_before
+
+    # User re-enables key 1 -> next sync creates & adds it cleanly.
+    temp_reg.disabled_by = None
+    assert bridge.sync_node_entities("n1") == 1
+    assert len(added["sensor"]) == added_before + 1
+    assert ("n1", 1) in bridge._entities_by_key
+
+
+def test_ws_esphome_action_accepts_ble_discover_alias() -> None:
+    from custom_components.unihome.ws import ecosystems as ws_eco
+
+    assert "ble_discover" in ws_eco._ESPHOME_PROXY_MESH_ACTIONS
+    assert "ble_discover_join" in ws_eco._ESPHOME_PROXY_MESH_ACTIONS
+    schema = ws_eco.ws_esphome_action._ws_schema  # type: ignore[attr-defined]
+    if isinstance(schema, dict):
+        import voluptuous as vol
+
+        schema = vol.Schema(schema)
+    assert schema({"action": "ble_discover"})["action"] == "ble_discover"
+    assert schema({"action": "ble_discover_join"})["action"] == "ble_discover_join"
