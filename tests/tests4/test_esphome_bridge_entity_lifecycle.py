@@ -1,0 +1,198 @@
+"""Regression tests for ESPHome bridge entity lifecycle, update unique_id parity, and state guards."""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+_STUBS = str(Path(__file__).resolve().parents[1] / "ha" / "stubs")
+if _STUBS not in sys.path:
+    sys.path.insert(0, _STUBS)
+
+from homeassistant.core import HomeAssistant  # noqa: E402
+from homeassistant.helpers import entity_registry as er  # noqa: E402
+
+from custom_components.unihome.bridges import esphome as eb  # noqa: E402
+from custom_components.unihome.bridges.esphome import EspHomeHaBridge  # noqa: E402
+
+MAC = "AA:BB:CC:DD:EE:01"
+
+
+class _FakeManager:
+    def __init__(self) -> None:
+        self.states: dict[int, Any] = {}
+        self.infos: dict[int, Any] = {}
+        self.connected = True
+        self.spec = SimpleNamespace(
+            node_id="n1",
+            name="n1",
+            friendly_name="Node 1",
+            mac=MAC,
+            host="10.0.0.9",
+            yaml_path="/c/n1.yaml",
+            project="proj",
+            ha_entry_id="",
+        )
+        self.dinfo: dict[str, Any] = {"mac_address": MAC, "esphome_version": "2026.11.3"}
+        self.state_cb = None
+        self.node_cb = None
+
+    def add_state_listener(self, cb: Any) -> Any:
+        self.state_cb = cb
+        return lambda: None
+
+    def add_node_listener(self, cb: Any) -> Any:
+        self.node_cb = cb
+        return lambda: None
+
+    def raw_states(self, nid: str) -> dict[int, Any]:
+        return self.states
+
+    def raw_infos(self, nid: str) -> dict[int, Any]:
+        return self.infos
+
+    def device_info(self, nid: str) -> dict[str, Any]:
+        return self.dinfo
+
+    def get_spec(self, nid: str) -> Any:
+        return self.spec if nid == "n1" else None
+
+    def node_ids(self) -> list[str]:
+        return ["n1"]
+
+    def snapshot_node(self, nid: str) -> dict[str, Any]:
+        return {"connected": self.connected, "mac": MAC}
+
+    def is_node_connected(self, nid: str) -> bool:
+        return self.connected
+
+
+def _setup_bridge(hass: HomeAssistant, mgr: _FakeManager) -> tuple[EspHomeHaBridge, Any, dict[str, list]]:
+    entry = SimpleNamespace(entry_id="ce_unihome_test")
+    rt = SimpleNamespace(esphome=mgr, hass=hass, entry=entry, option=lambda _k: None)
+    bridge = EspHomeHaBridge(rt)
+    added: dict[str, list] = {}
+    ent_reg = er.async_get(hass)
+
+    def make_adder(domain: str):
+        def _adder(ents: list[Any]) -> None:
+            added.setdefault(domain, []).extend(ents)
+            for ent in ents:
+                reg = ent_reg.async_get_or_create(
+                    domain,
+                    "unihome",
+                    ent.unique_id,
+                    config_entry=entry,
+                    suggested_object_id=getattr(ent, "_attr_suggested_object_id", None) or "obj",
+                )
+                ent.hass = hass
+                ent.entity_id = reg.entity_id
+                ent.registry_entry = reg
+
+        return _adder
+
+    for dom in ("sensor", "update"):
+        bridge.register_platform(dom, make_adder(dom))
+    return bridge, entry, added
+
+
+async def test_update_entity_not_self_disabled_and_missing_entity_readded() -> None:
+    hass = HomeAssistant()
+    mgr = _FakeManager()
+    mgr.infos = {
+        1: type("SensorInfo", (), {"key": 1, "name": "CO2", "object_id": "co2"})(),
+        2: type("SensorInfo", (), {"key": 2, "name": "CH2O", "object_id": "ch2o"})(),
+    }
+    bridge, _entry, added = _setup_bridge(hass, mgr)
+    ent_reg = er.async_get(hass)
+
+    assert len(added["update"]) == 1
+    upd = added["update"][0]
+    assert upd.unique_id == eb.esphome_unique_id(MAC, "update", "firmware")
+
+    # Full sync with both sensors active must NOT self-disable the update entity.
+    bridge.sync_node_entities("n1")
+    upd_reg = ent_reg.async_get(upd.entity_id)
+    assert upd_reg is not None and upd_reg.disabled_by is None
+    assert bridge._update_entities.get("n1") is upd
+
+    # Remove key 2 (CH2O) from node infos: must disable CH2O in registry AND detach live entity.
+    ch2o_ent = bridge._entities_by_key[("n1", 2)]
+    writes: list[int] = []
+    ch2o_ent.async_write_ha_state = lambda: writes.append(1)  # type: ignore[method-assign]
+    del mgr.infos[2]
+    bridge.sync_node_entities("n1")
+
+    ch2o_reg = ent_reg.async_get(ch2o_ent.entity_id)
+    assert ch2o_reg is not None and ch2o_reg.disabled_by == er.RegistryEntryDisabler.INTEGRATION
+    assert ("n1", 2) not in bridge._entities_by_key
+    assert ch2o_ent not in bridge._entities_by_node.get("n1", [])
+    assert ch2o_ent._removed is True
+
+    # Even if notify_state() or state frame fires on the detached wrapper, it must not write state.
+    mgr.states[2] = SimpleNamespace(state=12.0, missing_state=False)
+    ch2o_ent.notify_state()
+    mgr.state_cb("n1", 2, mgr.states[2])
+    assert writes == []
+
+    # Re-introduce key 2: pre-add pass clears disabled_by and re-creates/re-adds the entity cleanly.
+    mgr.infos[2] = type("SensorInfo", (), {"key": 2, "name": "CH2O", "object_id": "ch2o"})()
+    added_count = bridge.sync_node_entities("n1")
+    assert added_count == 1
+    assert ch2o_reg.disabled_by is None
+    new_ent = bridge._entities_by_key[("n1", 2)]
+    assert new_ent is not ch2o_ent
+    assert new_ent._removed is False
+
+
+async def test_removed_and_disabled_guards_block_state_writes() -> None:
+    hass = HomeAssistant()
+    mgr = _FakeManager()
+    mgr.infos = {1: type("SensorInfo", (), {"key": 1, "name": "Temp", "object_id": "temp"})()}
+    bridge, _entry, _added = _setup_bridge(hass, mgr)
+
+    ent = bridge._entities_by_key[("n1", 1)]
+    writes: list[int] = []
+    ent.async_write_ha_state = lambda: writes.append(1)  # type: ignore[method-assign]
+
+    # Registry disabled entry prevents writes even before removal hook runs.
+    ent.registry_entry.disabled_by = er.RegistryEntryDisabler.USER
+    mgr.states[1] = SimpleNamespace(state=24.0, missing_state=False)
+    ent.notify_state()
+    assert writes == []
+
+    # Clear disabled_by -> writes resume, then async_will_remove_from_hass blocks and detaches.
+    ent.registry_entry.disabled_by = None
+    ent.notify_state()
+    assert writes == [1]
+
+    await ent.async_will_remove_from_hass()
+    assert ("n1", 1) not in bridge._entities_by_key
+    assert ent not in bridge._entities_by_node.get("n1", [])
+    mgr.states[1] = SimpleNamespace(state=25.0, missing_state=False)
+    ent.notify_state()
+    assert writes == [1]
+
+    # Re-adding via async_added_to_hass clears _removed.
+    await ent.async_added_to_hass()
+    assert ent._removed is False
+
+
+@pytest.mark.parametrize("method_name", ["notify_state"])
+async def test_update_entity_removed_guard(method_name: str) -> None:
+    hass = HomeAssistant()
+    mgr = _FakeManager()
+    bridge = EspHomeHaBridge(SimpleNamespace(esphome=mgr, hass=hass, entry=SimpleNamespace(entry_id="ce"), option=lambda _k: None))
+    upd = eb.UniHomeEspUpdate(bridge, "n1", MAC)
+    upd.hass = hass
+    writes: list[int] = []
+    upd.async_write_ha_state = lambda: writes.append(1)  # type: ignore[method-assign]
+    getattr(upd, method_name)()
+    assert writes == [1]
+    upd._removed = True
+    mgr.dinfo["esphome_version"] = "2026.12.0"
+    getattr(upd, method_name)()
+    assert writes == [1]
