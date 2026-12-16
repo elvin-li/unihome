@@ -384,27 +384,26 @@ class LogBuffer(logging.Handler):
 
 
 def _trim_all_caches(loader: Any) -> None:
-    """Release spec, customize, market catalog, and miio2miot caches."""
+    """Release transient spec/miio2miot/derived customizes caches.
+
+    Keep shipped customizes and the XG3 converter catalog warm so event-loop
+    callbacks (BLE advertisement decoding, supervisor tick, and poll loop)
+    never re-open bundled data files synchronously on the event loop.
+    """
     trim = getattr(loader, "trim_caches", None)
     if callable(trim):
         with contextlib.suppress(Exception):
             trim()
     try:
-        from unihome.core.customizes.store import clear_shipped_cache
+        from unihome.core.customizes.store import clear_caches
 
-        clear_shipped_cache()
+        clear_caches()
     except Exception:
         pass
     try:
         from unihome.core.customizes import miio2miot
 
         miio2miot.clear_cache()
-    except Exception:
-        pass
-    try:
-        from unihome.transports.gateway_root.converters import catalog as xg3_catalog
-
-        xg3_catalog.clear_cache()
     except Exception:
         pass
     try:

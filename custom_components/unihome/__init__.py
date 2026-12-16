@@ -190,9 +190,31 @@ async def async_setup_entry(hass: HomeAssistant, entry: UniHomeConfigEntry) -> b
                 with contextlib.suppress(Exception):
                     await haier_manager(hass, entry).async_preload_profiles()
 
-        spec_loader, _ = await asyncio.gather(
+        async def _preload_event_loop_caches() -> None:
+            def _warm() -> None:
+                with contextlib.suppress(Exception):
+                    from unihome.transports.gateway_root.converters import catalog as xg3_catalog
+
+                    xg3_catalog.load()
+                with contextlib.suppress(Exception):
+                    from unihome.ble import catalog as ble_catalog
+
+                    ble_catalog._ble_eid_table()
+                with contextlib.suppress(Exception):
+                    from unihome.core.customizes.store import load_customizes
+
+                    load_customizes()
+
+            exec_job = getattr(hass, "async_add_executor_job", None)
+            if callable(exec_job):
+                await exec_job(_warm)
+            else:
+                await asyncio.to_thread(_warm)
+
+        spec_loader, _, _ = await asyncio.gather(
             _load_spec_loader(),
             _preload_haier(),
+            _preload_event_loop_caches(),
         )
         try:
             config_dir = getattr(getattr(hass, "config", None), "config_dir", None)
