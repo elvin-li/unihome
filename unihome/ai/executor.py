@@ -35,7 +35,7 @@ from .plan import Step
 _LOG = logging.getLogger(__name__)
 
 DEVICE_COOLDOWN_S = 2.0
-RATE_PER_MIN = 20
+RATE_PER_MIN = 128
 AUDIT_SIZE = 200
 CONFIRM_SOURCES = frozenset({"panel"})
 SOURCE_UNDO = "undo"
@@ -289,4 +289,4 @@ class Executor:
         return res
 
 
-__all__ = ["CONFIRM_SOURCES", "SOURCE_UNDO", "AuditEntry", "Executor", "RunResult"]
+__all__ = ["CONFIRM_SOURCES", "RATE_PER_MIN", "SOURCE_UNDO", "AuditEntry", "Executor", "RunResult"]

@@ -36,7 +36,7 @@ from unihome.core.codes import CLOUD_UNSUPPORTED_CODES  # noqa: E402
 from unihome.core.customizes.store import load_customizes  # noqa: E402
 from unihome.core.hub import Hub  # noqa: E402
 from unihome.core.native import get_native_core  # noqa: E402
-from unihome.core.types import DeviceInfo, PropKey, TransportKind  # noqa: E402
+from unihome.core.types import DeviceInfo, TransportKind  # noqa: E402
 from unihome.spatial.engine import SpatialHistoryRecorder, _PySpatialFallback  # noqa: E402
 from unihome.transports.base import TransportError  # noqa: E402
 

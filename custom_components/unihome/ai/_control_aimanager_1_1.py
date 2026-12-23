@@ -17,9 +17,10 @@ class _AiManagerSplitMixin1:
     @property
     def executor(self) -> Executor:
         if self._executor is None:
-            from unihome.ai.executor import Executor
+            from unihome.ai.executor import RATE_PER_MIN, Executor
 
-            ex = Executor(self.hub)
+            max_act = max(1, int(self.cfg.get("plan_max_actions") or 64))
+            ex = Executor(self.hub, rate_per_min=max(RATE_PER_MIN, max_act * 2))
             ex.enabled = self.enabled and bool(self.cfg.get("actions_enabled", True))
             ex.listeners.append(self._on_audit)
             self._executor = ex
@@ -30,12 +31,14 @@ class _AiManagerSplitMixin1:
             from unihome.ai.service import AiService
 
             ht = self.cfg.get("history_turns")
+            max_act = max(1, int(self.cfg.get("plan_max_actions") or 64))
             self._service = AiService(
                 client=self.client,
                 catalog=self.catalog,
                 executor=self.executor,
                 history_turns=int(6 if ht is None else ht),
                 strip_emoji_flag=bool(self.cfg.get("strip_emoji", False)),
+                max_actions=max_act,
             )
         return self._service
     @property
@@ -138,14 +141,19 @@ class _AiManagerSplitMixin1:
         self._stt_cfg = None
         self._tts_cfg = None
         self._task_cfg = None
+        max_act = max(1, int(self.cfg.get("plan_max_actions") or 64))
         if self._service is not None:
             ht = self.cfg.get("history_turns")
             self._service.memory.max_turns = max(0, int(6 if ht is None else ht))
             self._service.strip_emoji = bool(self.cfg.get("strip_emoji", False))
+            self._service.max_actions = max_act
             if not self.enabled:
                 self._service.memory.clear()
         if self._executor is not None:
+            from unihome.ai.executor import RATE_PER_MIN
+
             self._executor.enabled = self.enabled and bool(self.cfg.get("actions_enabled", True))
+            self._executor.rate_per_min = max(RATE_PER_MIN, max_act * 2)
         steward_on = self.enabled and bool(self.cfg.get("steward"))
         if self._steward is not None or steward_on:
             self.steward.lang = self._lang()

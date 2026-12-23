@@ -66,7 +66,7 @@ def test_ws_spatial_history_clear_is_fail_closed() -> None:
         errors: list[tuple[int, str]] = []
         conn = SimpleNamespace(
             user=bad_user,
-            send_error=lambda mid, code, msg: errors.append((mid, code)),
+            send_error=lambda mid, code, msg, errs=errors: errs.append((mid, code)),
             send_result=lambda mid, res: None,
         )
         ws_spatial_history(hass, conn, {"id": 7, "type": "unihome/spatial_history", "clear": True})

@@ -14,7 +14,6 @@
 """
 from __future__ import annotations
 
-import json
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -24,7 +23,6 @@ import pytest
 from unihome.core import bus as topics
 from unihome.core.bus import EventBus
 from unihome.core.customizes.apply import build_entities_for_model
-from unihome.core.entities import Platform
 from unihome.core.hub import Hub
 from unihome.core.spec import SpecLoader, parse_spec
 from unihome.core.types import ActionCall, DeviceInfo, PropKey, PropValue, TransportKind

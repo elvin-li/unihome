@@ -309,7 +309,7 @@ def _solve_slam_affine(calib_pts: Any, w_px: int, h_px: int) -> tuple[float, flo
                 # Standard SLAM frame has +Y up while image pixel frame has +Y down -> flip vy before similarity fit
                 denom = dvx * dvx + dvy * dvy
                 if denom > 1e-9:
-                    fvy0, fdvy = -vy0, -dvy
+                    fdvy = -dvy
                     a_s = (dmx * dvx + dmy * fdvy) / denom
                     b_s = (dmy * dvx - dmx * fdvy) / denom
                     # mx = a_s*vx - b_s*(-vy) + tx = a_s*vx + b_s*vy + tx

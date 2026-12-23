@@ -101,6 +101,7 @@ unihome:
     catalog_max_chars_per_device: 0  # 默认 0 = 关闭（范围 0..64000）
     catalog_max_props_per_device: 16 # 默认 16（范围 1..128）
     catalog_sensors_first: false     # 默认 false；true = 传感器优先于控制属性
+    plan_max_actions: 64             # 默认 64（范围 1..500）；单次 AI 计划允许的最大动作数
   features:
     primary_labels: false            # 默认 false
     fridge_card: false               # 默认 false
@@ -160,6 +161,7 @@ unihome:
     catalog_max_chars_per_device: 0   # default 0 = disabled (range 0..64000)
     catalog_max_props_per_device: 16  # default 16 (range 1..128)
     catalog_sensors_first: false      # default false; true = sensors before controls
+    plan_max_actions: 64              # default 64 (range 1..500); maximum actions in one AI plan
   features:
     primary_labels: false             # default false
     fridge_card: false                # default false

@@ -6,7 +6,8 @@ import json
 import pytest
 
 from unihome.ai.catalog import build_catalog, clean_text, device_from_spec, risk_of
-from unihome.ai.plan import PlanError, validate_plan
+from unihome.ai.executor import RATE_PER_MIN, Executor
+from unihome.ai.plan import MAX_ACTIONS, PlanError, validate_plan
 from unihome.core.spec import parse_spec
 
 from .conftest import LIGHT
@@ -161,11 +162,50 @@ def test_risky_needs_confirm(hub):
     assert plan.confirm_steps == plan.steps
 
 
-@pytest.mark.parametrize("obj", [[], "x", {"actions": {}}, {"actions": [], "run_shell": "rm"},
-                                 {"actions": [{}] * 11}])
+@pytest.mark.parametrize(
+    "obj",
+    [
+        [],
+        "x",
+        {"actions": {}},
+        {"actions": [], "run_shell": "rm"},
+        {"actions": [{}] * (MAX_ACTIONS + 1)},
+    ],
+)
 def test_whole_plan_errors(hub, obj):
     with pytest.raises(PlanError):
         validate_plan(obj, hub.catalog())
+
+
+async def test_plan_accepts_and_executes_up_to_default_max_actions():
+    assert MAX_ACTIONS == 64
+    assert RATE_PER_MIN >= MAX_ACTIONS * 2
+    light_spec = parse_spec(LIGHT)
+    devs = [device_from_spec(str(5000 + i), f"Lamp {i}", light_spec) for i in range(MAX_ACTIONS)]
+    cat = build_catalog(devs, max_devices=MAX_ACTIONS, max_chars=200_000)
+    actions = [{"device": f"d{i + 1}", "prop": "light.on", "value": True} for i in range(MAX_ACTIONS)]
+    plan = validate_plan({"actions": actions}, cat)
+    assert len(plan.steps) == MAX_ACTIONS
+    assert not plan.rejected
+    with pytest.raises(PlanError, match=f"at most {MAX_ACTIONS} actions"):
+        validate_plan({"actions": [*actions, {"device": "d1", "prop": "light.brightness", "value": 50}]}, cat)
+
+    from types import SimpleNamespace
+
+    from unihome.core.types import PropKey, PropValue
+
+    writes: list[str] = []
+
+    async def _set_props(did: str, vals: dict[tuple[int, int], object]) -> list[PropValue]:
+        writes.append(did)
+        return [PropValue(PropKey(did, s, p), v) for (s, p), v in vals.items()]
+
+    fake_ctl = SimpleNamespace(cached=lambda _k: None, set_props=_set_props)
+    ex = Executor(fake_ctl)
+    res = await ex.run(plan.steps, source="conversation", reason="all lamps on")
+    assert len(res.done) == MAX_ACTIONS
+    assert res.skipped == []
+    assert len(writes) == MAX_ACTIONS
 
 
 def test_duplicates_and_long_reply(hub):

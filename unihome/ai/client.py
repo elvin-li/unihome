@@ -563,7 +563,7 @@ class ChatClient:
             body: dict[str, Any] = {
                 "model": self.model,
                 "messages": conv,
-                "max_tokens": eff_max if eff_max > 0 else 1024,
+                "max_tokens": eff_max if eff_max > 0 else 4096,
                 "temperature": eff_temp,
                 "stream": False,
             }

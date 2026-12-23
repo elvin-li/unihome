@@ -24,6 +24,7 @@ DEFAULT_AI_CATALOG_BUDGETS: dict[str, Any] = {
     "catalog_max_chars_per_device": 0,
     "catalog_max_props_per_device": 16,
     "catalog_sensors_first": False,
+    "plan_max_actions": 64,
 }
 
 DEFAULT_FEATURES: dict[str, bool] = {
@@ -38,6 +39,7 @@ YAML_AI_INT_BOUNDS: dict[str, tuple[int, int]] = {
     "catalog_max_chars": (256, 1_000_000),
     "catalog_max_chars_per_device": (0, 64_000),
     "catalog_max_props_per_device": (1, 128),
+    "plan_max_actions": (1, 500),
 }
 
 CONF_MODE = "mode"

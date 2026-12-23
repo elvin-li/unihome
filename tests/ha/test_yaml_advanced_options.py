@@ -390,3 +390,20 @@ def test_yaml_ai_catalog_char_limit_is_one_million():
     ] == 1_000_000
     with pytest.raises(vol.Invalid):
         CONFIG_SCHEMA({DOMAIN: {"ai": {"catalog_max_chars": 1_000_001}}})
+
+
+def test_yaml_ai_plan_max_actions_default_and_override():
+    assert DEFAULT_AI_CATALOG_BUDGETS["plan_max_actions"] == 64
+    assert normalize_yaml_options({"ai": {"plan_max_actions": "150"}}) == {
+        "ai": {"plan_max_actions": 150}
+    }
+    assert normalize_yaml_options({"ai": {"plan_max_actions": 9999}}) == {
+        "ai": {"plan_max_actions": 500}
+    }
+    assert CONFIG_SCHEMA({DOMAIN: {"ai": {"plan_max_actions": 200}}})[DOMAIN]["ai"][
+        "plan_max_actions"
+    ] == 200
+    with pytest.raises(vol.Invalid):
+        CONFIG_SCHEMA({DOMAIN: {"ai": {"plan_max_actions": 0}}})
+    with pytest.raises(vol.Invalid):
+        CONFIG_SCHEMA({DOMAIN: {"ai": {"plan_max_actions": 501}}})

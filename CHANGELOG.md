@@ -7,6 +7,23 @@ that matches the tag as the GitHub release notes.
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-23
+
+### Added
+- **Robot Vacuum SLAM One-Click Floorplan Import & Spatial Studio Upgrade (`custom_components/unihome/spatial/vacuum_map.py`, `ws/spatial.py`, `frontend/spatial-view*.js`, `frontend/unihome-spatial-card.js`)**:
+  - Automatically discovers Home Assistant & UniHome SLAM robot vacuums and paired map `camera.*` / `image.*` entities across Xiaomi Map Extractor, Dreame, Roborock, and Valetudo, fetches live PNG/JPG/WebP floorplan images into `/unihome_static/floorplans/*` with strict header dimension parsing and slug traversal protection, solves full 2D affine/similarity LiDAR-to-pixel physical scale (including 90°/180°/270° rotated SLAM maps), auto-matches segmented rooms to Home Assistant Areas (binding door sensors & occupancy radars), and pins the vacuum/charger dock on the canvas.
+  - Added XiaoAI Speaker (`xiaomi.wifispeaker.l05c` / `l05b`) `play_text` & `execute_text_directive` Home Assistant `text` entities alongside MiNA `mibrain` `nlp_execute` (`{"tts": ..., "nlp": 1, "nlp_text": ...}`) and seamless OAuth/MIoT `cloud_http` action fallback in `unihome.intelligent_speaker`.
+- **AI Multi-Device Plan Scaling (`#134`, `unihome/ai/{plan,executor,service,client}.py`, `custom_components/unihome/const.py`)**:
+  - Raised the default whole-plan action limit `MAX_ACTIONS` from `10` to `64` (matching the default 60-device AI catalog budget so whole-home scenes fit in a single plan while preserving per-device action caps, duplicate filtering, and risk/lock safety gates), raised `Executor` default `RATE_PER_MIN` from `20` to `128` so multi-device plans are not mid-batch throttled, raised Anthropic's unset `max_tokens` fallback from `1024` to `4096`, and added optional `unihome.ai.plan_max_actions` (`1..500`) YAML override support.
+
+### Fixed & Performance
+- **XiaoAI Speaker (`xiaomi.wifispeaker.l05c`) MiNA & Multi-Path Availability Hardening (`unihome/core/{codes,hub}.py`, `transports/miio_lan/transport.py`, `transports/central_mips/transport.py`, `bridges/xiaoai.py`)**:
+  - Classified Xiaomi Cloud `-704220008` / `-704040003` / `-704220035` (`Invalid IID`) as `CLOUD_UNSUPPORTED_CODES` (`NotSupported` rather than `TransportError`) so unimplemented speaker properties never trip the `cloud_http` circuit breaker or mark the speaker offline, excluded broken phantom `clock` & `play_loop_mode` MIoT IIDs on `l05c`/`l05b` (with MiNA loop-mode fallback), parked `miio_lan` `rpc_unsupported` for 30 minutes on `-32601` speakers while keeping LAN UDP `HELLO` liveness active and self-healing false write-offline states, skipped cloud-MiBrain text actions on `central_mips` in `0 ms`, and added singleflight 401 `PassTokenExchange` refresh & `XiaoAiManager.async_load` locking.
+- **Round-2 Full-Stack Swarm Security, FFI & Hot-Path Optimizations (`smarthome-core@2805b68`)**:
+  - **PEP-552 `.pyc` Split-Loader Cache (`_split_loader.py`)**: Compiled and cached source-hash-checked `.pyc` bytecode across split modules, cutting cold integration import latency by **18.7x** (`739.94 ms -> 39.50 ms`).
+  - **`O(1)` Hub & Router Secondary Indexes (`unihome/core/hub.py`, `router/domains/{diagnostics,health_stats}.py`)**: Added `_unconfirmed_by_did` secondary index on `Hub` (`unconfirmed_write_keys` **83.2x** faster; `forget_devices` **52.8x** faster), replaced `O(N)` `min()` scan with `O(1)` FIFO `next(iter(...))` eviction in `RouterDiagnosticsMixin._note_confirmed`, and batched `RouterHealthStatsMixin._bump`.
+  - **Native Rust & Frontend/Entity Hardening**: Hardened RTSP `?flag&token=...` URL redaction, `CircuitBreakerCore` `NaN` sanitization, `O(N^2)` incremental spatial radar clustering + flat-buffer Hungarian tracker (`78.84 µs/tick`), fail-closed `ws_spatial_history(clear=True)` admin enforcement, `NaN`/`Inf` validation on `UniHomeRemote`, optimistic TTL/offline expiry on `UniHomeSelect`, concurrent `go2rtc` snapshot singleflight coalescing, and **zero CSS `:has()`** across all frontend ES modules for legacy WebView compatibility.
+
 ## [1.1.1] - 2026-12-23
 
 ### Added

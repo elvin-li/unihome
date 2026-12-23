@@ -20,7 +20,7 @@ from typing import Any
 
 from .catalog import _LOCK_OPEN_WORDS, RISK_LOCK, AiAction, AiDevice, AiProp, Catalog, clean_text
 
-MAX_ACTIONS = 10
+MAX_ACTIONS = 64
 REPLY_LEN = 300
 REASON_LEN = 200
 TOP_KEYS = frozenset({"actions", "reply", "reason"})

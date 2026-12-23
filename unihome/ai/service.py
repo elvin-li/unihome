@@ -23,7 +23,7 @@ from .catalog import Catalog, clean_text, is_zh
 from .client import AiError, ChatClient, strip_emoji
 from .executor import Executor
 from .fast import FastPlan, fast_plan
-from .plan import PlanError, Step, validate_plan
+from .plan import MAX_ACTIONS, PlanError, Step, validate_plan
 
 TEXT_LEN = 500
 PENDING_TTL = 600.0
@@ -212,6 +212,7 @@ class AiService:
         "clock",
         "executor",
         "fast_enabled",
+        "max_actions",
         "memory",
         "pending_ttl",
         "strip_emoji",
@@ -227,6 +228,7 @@ class AiService:
         pending_ttl: float = PENDING_TTL,
         history_turns: int = DEFAULT_HISTORY_TURNS,
         strip_emoji_flag: bool = False,
+        max_actions: int = MAX_ACTIONS,
     ) -> None:
         self._client = client
         self._catalog = catalog
@@ -237,6 +239,7 @@ class AiService:
         self.fast_enabled = True
         self.memory = ConversationMemory(max_turns=history_turns, clock=clock)
         self.strip_emoji = bool(strip_emoji_flag)
+        self.max_actions = max(1, int(max_actions))
 
     def client(self) -> ChatClient:
         c = self._client()
@@ -325,7 +328,7 @@ class AiService:
                 obj, cat = await self.ask(
                     text, lang, system=system, history=history, context_note=context_note
                 )
-                plan = validate_plan(obj, cat)
+                plan = validate_plan(obj, cat, max_actions=self.max_actions)
         except (AiError, PlanError) as e:
             code = getattr(e, "code", "ai_bad_plan")
             out["error"] = code
