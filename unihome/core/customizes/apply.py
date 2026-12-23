@@ -121,6 +121,7 @@ class _Plan:
     descs: set[tuple[int, int]] = field(default_factory=set)
     curated: set[tuple[int, int]] = field(default_factory=set)
     button_actions: list[tuple[int, int, str]] = field(default_factory=list)
+    text_actions: list[tuple[int, int, str]] = field(default_factory=list)
 
 
 def _forceable(p: SpecProperty, platform: Platform) -> bool:
@@ -297,6 +298,18 @@ def _plan_model(spec: DeviceSpec, model: str, cz: Customizes, plan: _Plan, rep: 
             label = (svc.description or svc.name) if svc else ""
             plan.button_actions.append((act.siid, act.aiid, f"{label} {act.description or act.name}".strip()))
 
+    ta_names = _as_list(opts.get("text_actions"))
+    if ta_names:
+        for act in match_actions(spec, ta_names):
+            svc = spec.services.get(act.siid)
+            if svc is None or not act.in_:
+                continue
+            first_p = svc.properties.get(act.in_[0])
+            if first_p is None or first_p.format != "string":
+                continue
+            label = svc.description or svc.name
+            plan.text_actions.append((act.siid, act.aiid, f"{label} {act.description or act.name}".strip()))
+
 
 def _spec_fingerprint(spec: DeviceSpec) -> tuple[Any, ...]:
     """Everything :func:`_plan_globals` and :func:`_plan_model` read from a spec, as one hashable value.
@@ -337,6 +350,7 @@ def _clone_plan(p: _Plan) -> _Plan:
         descs=set(p.descs),
         curated=set(p.curated),
         button_actions=list(p.button_actions),
+        text_actions=list(p.text_actions),
     )
 
 
@@ -485,6 +499,7 @@ def _post(spec: DeviceSpec, plan: _Plan, ents: list[EntityDesc]) -> list[EntityD
                     _apply_entity_options(ent, eopts, spec, ent_refs=er)
 
     ents = _add_button_actions(plan, ents)
+    ents = _add_text_actions(spec, plan, ents)
     if plan.action_opts:
         for ent in ents:
             if not ent.actions:
@@ -521,6 +536,38 @@ def _add_button_actions(plan: _Plan, ents: list[EntityDesc]) -> list[EntityDesc]
             options={"params": [], "customized": True},
         ))
         have.add((siid, aiid))
+    return ents
+
+
+def _add_text_actions(spec: DeviceSpec, plan: _Plan, ents: list[EntityDesc]) -> list[EntityDesc]:
+    if not plan.text_actions:
+        return ents
+    have_text = {
+        (a.siid, a.aiid)
+        for e in ents
+        if e.platform is Platform.TEXT
+        for a in e.actions.values()
+    }
+    for siid, aiid, name in plan.text_actions:
+        if (siid, aiid) in have_text:
+            continue
+        svc = spec.services.get(siid)
+        act = svc.actions.get(aiid) if svc is not None else None
+        if act is None:
+            continue
+        ents.append(EntityDesc(
+            platform=Platform.TEXT,
+            key=f"text_action_{siid}_{aiid}",
+            name=name,
+            siid=siid,
+            actions={"text": ActionRef(siid, aiid)},
+            options={
+                "action_inputs": list(act.in_),
+                "action_name": act.name,
+                "customized": True,
+            },
+        ))
+        have_text.add((siid, aiid))
     return ents
 
 

@@ -352,6 +352,17 @@ class _RodataCustomizes(Customizes):
     def entities(self) -> dict[str, dict[str, dict[str, Any]]]:
         return self._hydrate().entities
 
+    _EXTRA_SHIPPED_MODELS: dict[str, dict[str, Any]] = {
+        "xiaomi.wifispeaker.l05c": {
+            "exclude_miot_properties": ["play_loop_mode"],
+            "exclude_miot_services": ["clock"],
+        },
+        "xiaomi.wifispeaker.l05b": {
+            "exclude_miot_properties": ["play_loop_mode"],
+            "exclude_miot_services": ["clock"],
+        },
+    }
+
     def _exact_model_hits(self, model: str) -> list[tuple[str, Any]]:
         low = model.lower()
         with self._lock:
@@ -366,6 +377,8 @@ class _RodataCustomizes(Customizes):
                     hits.append((pat, opts))
             if model in raw_bucket and isinstance(raw_bucket[model], dict):
                 hits.append((model, raw_bucket[model]))
+        if low in self._EXTRA_SHIPPED_MODELS and not any(pat.lower() == low for pat, _ in hits):
+            hits.append((low, self._EXTRA_SHIPPED_MODELS[low]))
         with self._lock:
             if len(self._model_exact_cache) >= _PLAN_CACHE_MAX:
                 self._model_exact_cache.clear()

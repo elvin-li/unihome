@@ -329,6 +329,19 @@ class MinaClient:
     async def tts(self, dev: MinaDevice, text: str) -> bool:
         return await self.ubus(dev, "text_to_speech", "mibrain", {"text": text[:MAX_TEXT]})
 
+    async def nlp_execute(self, dev: MinaDevice, text: str, *, silent: bool = False) -> bool:
+        """Execute a natural-language text command on the speaker via MiNA ``mibrain/ai_service``."""
+        return await self.ubus(
+            dev,
+            "ai_service",
+            "mibrain",
+            {"tts": 0 if silent else 1, "nlp": 1, "nlp_text": text[:MAX_TEXT]},
+        )
+
+    async def set_loop(self, dev: MinaDevice, loop_type: int) -> bool:
+        """Set playback loop mode via MiNA ``mediaplayer/player_set_loop`` (0=single, 1=all, 3=shuffle)."""
+        return await self.ubus(dev, "player_set_loop", "mediaplayer", {"media": "common", "type": int(loop_type)})
+
 
 def _as_dict(v: Any) -> dict[str, Any] | None:
     if isinstance(v, str):

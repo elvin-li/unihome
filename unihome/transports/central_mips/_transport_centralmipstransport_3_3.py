@@ -288,6 +288,13 @@ class _CentralMipsTransportSplitMixin3:
         return out
     async def call_action(self, call: ActionCall) -> dict:
         self._check(call.did)
+        dev = self._devices.get(call.did)
+        if dev is not None and any(isinstance(p, str) for p in call.params):
+            model_low = str(dev.model or "").strip().lower()
+            if ".wifispeaker." in model_low or model_low.startswith("xiaomi.wifispeaker"):
+                # Speaker TTS / NLP text directives depend on Xiaomi Cloud MiBrain synthesis;
+                # local Central Hub MIPS action either returns a silent no-op or times out (-10006).
+                raise NotSupported("central_mips: speaker text action requires cloud MiBrain")
         res = await self._request(
             P.M_RPC,
             P.action_payload(call.did, call.siid, call.aiid, list(call.params),

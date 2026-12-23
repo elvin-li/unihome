@@ -2,15 +2,31 @@
 from __future__ import annotations
 
 import json
+import math
 from typing import Any
 
 from homeassistant.core import HomeAssistant
 import voluptuous as vol
 
-from ..spatial.manager import SpatialRadarManager, get_spatial_manager
-from ..spatial.vacuum_map import async_build_floorplan_from_vacuum
 from unihome.spatial import auto_layout_rooms, generate_auto_floorplan_svg
+
+from .. import _util
+from ..spatial.discovery import floorplan_storage_dir
+from ..spatial.manager import SpatialRadarManager, get_spatial_manager
+from ..spatial.vacuum_map import async_build_floorplan_from_vacuum, sanitize_map_slug
 from .common import _runtime, make_ws_cmd
+
+_MAX_B64_CHARS = 18 * 1024 * 1024
+_MAX_JSON_CHARS = 2 * 1024 * 1024
+
+
+def _pos_finite(val: Any, field: str, lo: float = 0.5, hi: float = 500.0) -> float:
+    if isinstance(val, bool):
+        raise ValueError(f"{field} must be a positive finite number")
+    num = float(val)
+    if not math.isfinite(num) or not (lo <= num <= hi):
+        raise ValueError(f"{field} must be between {lo} and {hi}")
+    return num
 
 
 def _norm_meta(meta: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -18,13 +34,19 @@ def _norm_meta(meta: dict[str, Any] | None) -> dict[str, Any] | None:
         return None
     out = dict(meta)
     if "floor_name" in out and "title" not in out:
-        out["title"] = out["floor_name"]
+        out["title"] = str(out["floor_name"])[:128]
     if "image_url" in out and "bg_image" not in out:
-        out["bg_image"] = out["image_url"]
-    if "width_m" in out and "physical_width_m" not in out:
-        out["physical_width_m"] = float(out["width_m"])
-    if "height_m" in out and "physical_height_m" not in out:
-        out["physical_height_m"] = float(out["height_m"])
+        out["bg_image"] = str(out["image_url"])
+    if "width_m" in out:
+        wm = _pos_finite(out["width_m"], "width_m")
+        out["width_m"] = wm
+        out.setdefault("physical_width_m", wm)
+    if "height_m" in out:
+        hm = _pos_finite(out["height_m"], "height_m")
+        out["height_m"] = hm
+        out.setdefault("physical_height_m", hm)
+    if "aspect_ratio" in out:
+        out["aspect_ratio"] = _pos_finite(out["aspect_ratio"], "aspect_ratio", lo=0.1, hi=20.0)
     return out
 
 
@@ -39,7 +61,7 @@ def _need_mgr(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) -> Spat
     return None
 
 
-@make_ws_cmd("unihome/spatial_status")
+@make_ws_cmd("unihome/spatial_status", require_admin=False)
 def ws_spatial_status(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) -> None:
     mgr = _need_mgr(hass, connection, msg)
     if mgr is None:
@@ -62,10 +84,10 @@ async def ws_spatial_map_save(hass: HomeAssistant, connection: Any, msg: dict[st
     mgr = _need_mgr(hass, connection, msg)
     if mgr is None:
         return
-    mid = str(msg["map_id"]).strip() or "default"
-    meta = _norm_meta(msg.get("meta"))
-    cfg = dict(msg["config"]) if isinstance(msg.get("config"), dict) else None
     try:
+        mid = sanitize_map_slug(msg["map_id"])
+        meta = _norm_meta(msg.get("meta"))
+        cfg = dict(msg["config"]) if isinstance(msg.get("config"), dict) else None
         mgr.facade.engine.upsert_map(mid, meta, cfg)
         if msg.get("auto_seed_rooms"):
             ctx = mgr.status_dict()["discovery"]
@@ -99,11 +121,25 @@ async def ws_spatial_map_delete(hass: HomeAssistant, connection: Any, msg: dict[
     mgr = _need_mgr(hass, connection, msg)
     if mgr is None:
         return
-    mid = str(msg["map_id"]).strip()
-    deleted = mgr.facade.engine.delete_map(mid)
-    mgr.facade.history.clear(mid)
-    await mgr.async_save()
-    connection.send_result(msg["id"], {"deleted": deleted, **mgr.status_dict()})
+    try:
+        mid = sanitize_map_slug(msg["map_id"])
+        deleted = mgr.facade.engine.delete_map(mid)
+        mgr.facade.history.clear(mid)
+        if deleted:
+            sdir = floorplan_storage_dir(hass)
+
+            def _cleanup_assets() -> None:
+                if sdir.is_dir():
+                    for f in sdir.glob(f"{mid}_*"):
+                        if f.is_file() and not f.is_symlink():
+                            f.unlink(missing_ok=True)
+
+            await _util.run_blocking(hass, _cleanup_assets)
+        mgr._sync_ha_entities()
+        await mgr.async_save()
+        connection.send_result(msg["id"], {"deleted": deleted, **mgr.status_dict()})
+    except Exception as exc:
+        connection.send_error(msg["id"], "spatial_map_delete_failed", str(exc))
 
 
 @make_ws_cmd(
@@ -120,10 +156,13 @@ async def ws_spatial_floorplan_upload(hass: HomeAssistant, connection: Any, msg:
     if mgr is None:
         return
     try:
+        b64 = str(msg["data_b64"])
+        if len(b64) > _MAX_B64_CHARS:
+            raise ValueError("Uploaded floorplan payload exceeds maximum allowed size")
         res = await mgr.async_upload_floorplan(
-            str(msg["map_id"]).strip() or "default",
-            str(msg["filename"]),
-            str(msg["data_b64"]),
+            sanitize_map_slug(msg["map_id"]),
+            str(msg["filename"])[:128],
+            b64,
         )
         connection.send_result(msg["id"], {"upload": res, **mgr.status_dict()})
     except Exception as exc:
@@ -143,7 +182,7 @@ async def ws_spatial_radar_save(hass: HomeAssistant, connection: Any, msg: dict[
     mgr = _need_mgr(hass, connection, msg)
     if mgr is None:
         return
-    rname = str(msg["radar_name"]).strip()
+    rname = str(msg["radar_name"]).strip()[:128]
     if not rname:
         connection.send_error(msg["id"], "invalid_radar", "radar_name cannot be empty")
         return
@@ -167,12 +206,16 @@ async def ws_spatial_radar_delete(hass: HomeAssistant, connection: Any, msg: dic
     mgr = _need_mgr(hass, connection, msg)
     if mgr is None:
         return
-    rname = str(msg["radar_name"]).strip()
-    removed = mgr.facade.engine.remove_radar(rname)
-    mgr._bindings.pop(rname, None)
-    mgr._rebuild_entity_watch_index()
-    await mgr.async_save()
-    connection.send_result(msg["id"], {"removed": removed, **mgr.status_dict()})
+    try:
+        rname = str(msg["radar_name"]).strip()
+        removed = mgr.facade.engine.remove_radar(rname)
+        mgr._bindings.pop(rname, None)
+        mgr._rebuild_entity_watch_index()
+        mgr._sync_ha_entities()
+        await mgr.async_save()
+        connection.send_result(msg["id"], {"removed": removed, **mgr.status_dict()})
+    except Exception as exc:
+        connection.send_error(msg["id"], "spatial_radar_delete_failed", str(exc))
 
 
 @make_ws_cmd(
@@ -190,7 +233,7 @@ async def ws_spatial_zone_save(hass: HomeAssistant, connection: Any, msg: dict[s
     if mgr is None:
         return
     try:
-        mid = str(msg.get("map_id") or "default")
+        mid = sanitize_map_slug(msg.get("map_id") or "default")
         rname = str(msg.get("radar_name") or "").strip() or None
         mgr.facade.engine.update_zones(mid, str(msg["zone_type"]), list(msg["zones"]), rname)
         mgr._rebuild_entity_watch_index()
@@ -224,26 +267,37 @@ async def ws_spatial_calibrate(hass: HomeAssistant, connection: Any, msg: dict[s
         return
     try:
         if msg["mode"] == "ruler":
-            pct_per_m = mgr.facade.engine.solve_ruler_scale(
-                float(msg["x1"]),
-                float(msg["y1"]),
-                float(msg["x2"]),
-                float(msg["y2"]),
-                float(msg["real_meters"]),
-            )
-            if pct_per_m is None:
-                connection.send_error(msg["id"], "invalid_ruler", "Ruler points are degenerate or distance <= 0")
+            missing = [k for k in ("x1", "y1", "x2", "y2", "real_meters") if k not in msg or msg[k] is None]
+            if missing:
+                connection.send_error(msg["id"], "invalid_ruler", f"Missing ruler fields: {', '.join(missing)}")
                 return
-            mid = str(msg.get("map_id") or "default")
-            width_m = round(100.0 / float(pct_per_m), 3)
+            x1, y1, x2, y2, rm = (float(msg["x1"]), float(msg["y1"]), float(msg["x2"]), float(msg["y2"]), float(msg["real_meters"]))
+            if not all(math.isfinite(v) for v in (x1, y1, x2, y2, rm)) or rm <= 0.01:
+                connection.send_error(msg["id"], "invalid_ruler", "Ruler coordinates must be finite and real_meters > 0.01")
+                return
+            mid = sanitize_map_slug(msg.get("map_id") or "default")
             cur_map = ((mgr.facade.engine.stream_payload().get("maps") or {}).get(mid) or {})
             cmeta = cur_map.get("meta") or {}
             wpx = float(cmeta.get("width_px") or 1200.0)
             hpx = float(cmeta.get("height_px") or 900.0)
             aspect = float(cmeta.get("aspect_ratio") or (wpx / max(hpx, 1.0)))
-            height_m = round(width_m / max(aspect, 0.2), 3)
+            if not math.isfinite(aspect) or aspect <= 0.05:
+                aspect = 1.3333
+            try:
+                pct_per_m = mgr.facade.engine.solve_ruler_scale(x1, y1, x2, y2, rm, aspect)
+            except TypeError:
+                pct_per_m = mgr.facade.engine.solve_ruler_scale(x1, y1, x2, y2, rm)
+            if pct_per_m is None or not math.isfinite(float(pct_per_m)) or float(pct_per_m) <= 1e-6:
+                connection.send_error(msg["id"], "invalid_ruler", "Ruler points are degenerate or distance <= 0")
+                return
+            width_m = round(max(1.0, min(200.0, 100.0 / float(pct_per_m))), 3)
+            height_m = round(max(1.0, min(200.0, width_m / max(aspect, 0.2))), 3)
             if msg.get("apply", True):
-                mgr.facade.engine.upsert_map(mid, {"physical_width_m": width_m, "physical_height_m": height_m, "width_m": width_m, "height_m": height_m}, None)
+                mgr.facade.engine.upsert_map(
+                    mid,
+                    {"physical_width_m": width_m, "physical_height_m": height_m, "width_m": width_m, "height_m": height_m},
+                    None,
+                )
                 await mgr.async_save()
             connection.send_result(
                 msg["id"],
@@ -257,7 +311,12 @@ async def ws_spatial_calibrate(hass: HomeAssistant, connection: Any, msg: dict[s
             return
 
         rname = str(msg.get("radar_name") or "").strip() or None
-        raw_pairs = [[float(p[0]), float(p[1]), float(p[2]), float(p[3])] for p in (msg.get("pairs") or []) if len(p) >= 4]
+        raw_pairs: list[list[float]] = []
+        for p in msg.get("pairs") or []:
+            if isinstance(p, (list, tuple)) and len(p) >= 4:
+                quad = [float(p[0]), float(p[1]), float(p[2]), float(p[3])]
+                if all(math.isfinite(v) for v in quad):
+                    raw_pairs.append(quad)
         solved = mgr.facade.engine.solve_radar_calibration(raw_pairs, rname, bool(msg.get("lock_origin", False)))
         if not isinstance(solved, dict):
             connection.send_error(msg["id"], "calibration_failed", "Need at least 2 non-collinear calibration spots")
@@ -312,7 +371,9 @@ async def ws_spatial_import_rmm(hass: HomeAssistant, connection: Any, msg: dict[
     try:
         raw = msg["config_json"]
         txt = raw if isinstance(raw, str) else json.dumps(raw, ensure_ascii=False)
-        tmap = str(msg["target_map"]).strip() if msg.get("target_map") else None
+        if len(txt) > _MAX_JSON_CHARS:
+            raise ValueError("RMM config JSON exceeds 2MB size limit")
+        tmap = sanitize_map_slug(msg["target_map"]) if msg.get("target_map") else None
         mgr.facade.engine.import_rmm_json(txt, tmap)
         mgr._sync_ha_entities()
         if mgr.facade.engine.stream_payload().get("radars"):
@@ -341,19 +402,28 @@ def ws_spatial_export_rmm(hass: HomeAssistant, connection: Any, msg: dict[str, A
         vol.Optional("max_points", default=1200): int,
         vol.Optional("clear", default=False): bool,
     },
+    require_admin=False,
 )
 def ws_spatial_history(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) -> None:
     mgr = _need_mgr(hass, connection, msg)
     if mgr is None:
         return
-    mid = str(msg.get("map_id") or "default")
-    if msg.get("clear"):
-        mgr.facade.history.clear(mid)
-        mgr.facade.engine.reset_history()
-    connection.send_result(
-        msg["id"],
-        mgr.facade.history.query(mid, msg.get("start_ts"), msg.get("end_ts"), int(msg.get("max_points") or 1200)),
-    )
+    try:
+        mid = sanitize_map_slug(msg.get("map_id") or "default")
+        if msg.get("clear"):
+            user = getattr(connection, "user", None)
+            if user is not None and not getattr(user, "is_admin", True):
+                connection.send_error(msg["id"], "unauthorized", "Admin privileges required to clear history")
+                return
+            mgr.facade.history.clear(mid)
+            mgr.facade.engine.reset_history()
+        cap = max(1, min(5000, int(msg.get("max_points") or 1200)))
+        connection.send_result(
+            msg["id"],
+            mgr.facade.history.query(mid, msg.get("start_ts"), msg.get("end_ts"), cap),
+        )
+    except Exception as exc:
+        connection.send_error(msg["id"], "spatial_history_failed", str(exc))
 
 
 @make_ws_cmd(
@@ -375,7 +445,7 @@ async def ws_spatial_import_vacuum(hass: HomeAssistant, connection: Any, msg: di
         res = await async_build_floorplan_from_vacuum(
             hass,
             mgr,
-            map_id=str(msg.get("map_id") or "default").strip() or "default",
+            map_id=sanitize_map_slug(msg.get("map_id") or "default"),
             source_id=str(msg.get("source_id") or "").strip(),
             vacuum_entity_id=str(msg.get("vacuum_entity_id") or "").strip(),
             map_entity_id=str(msg.get("map_entity_id") or "").strip(),

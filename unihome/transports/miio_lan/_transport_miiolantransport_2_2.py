@@ -109,6 +109,7 @@ class _MiioLanTransportSplitMixin2:
                         dev.stamp_base = now
                         dev.last_hello = now
                         dev.online = True
+                        dev.last_avail_pub = now
                         dev.seen_ev.set()
                         self.bus.publish(DEVICES, DevicesEvent(self.kind, [discovered], origin=self))
                         if discovered.did not in self._excluded:
@@ -134,8 +135,19 @@ class _MiioLanTransportSplitMixin2:
                 if dev is not None:
                     dev.last_seen = now
                     dev.seen_ev.set()
-                    if dev.online is False and dev.info.did not in self._excluded:
-                        self._mark(dev, True, now=now)
+                    if dev.info.did not in self._excluded:
+                        if dev.online is False or (
+                            dev.online is None
+                            and dev.did_int is not None
+                            and reply.did == dev.did_int
+                        ):
+                            self._mark(dev, True, now=now)
+                        elif dev.online is True and (now - dev.last_avail_pub) >= 30.0:
+                            dev.last_avail_pub = now
+                            self.bus.publish(
+                                AVAILABILITY,
+                                AvailEvent(dev.info.did, True, self.kind, origin=self),
+                            )
             fut = (
                 self._hello_wait.get((addr, dev.info.did))
                 if dev is not None
@@ -590,6 +602,7 @@ class _MiioLanTransportSplitMixin2:
                 self.health.last_error = ""
             if dev.online is not True:
                 dev.online = True
+                dev.last_avail_pub = now
                 self.bus.publish(AVAILABILITY, AvailEvent(dev.info.did, True, self.kind, origin=self))
                 if dev.rtt_ms_ewma is not None:
                     self._refresh_transport_rtt()

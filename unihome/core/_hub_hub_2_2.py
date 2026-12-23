@@ -468,16 +468,17 @@ class _HubSplitMixin2:
             self._mark_write_offline(did)
             raise
         except TransportError:
-            cnt = self._write_fail_count.get(did, 0) + 1
-            if cnt >= 2:
-                self._write_fail_count.pop(did, None)
-                self._mark_write_offline(did)
-            else:
-                self._write_fail_count[did] = cnt
+            if not self._has_live_local_online(did):
+                cnt = self._write_fail_count.get(did, 0) + 1
+                if cnt >= 2:
+                    self._write_fail_count.pop(did, None)
+                    self._mark_write_offline(did)
+                else:
+                    self._write_fail_count[did] = cnt
             raise
         if any(r.code in (0, 1) for r in res):
             self._write_fail_count.pop(did, None)
-        elif res and all(r.code in DEVICE_OFFLINE_CODES for r in res):
+        elif res and all(r.code in DEVICE_OFFLINE_CODES for r in res) and not self._has_live_local_online(did):
             self._write_fail_count.pop(did, None)
             self._mark_write_offline(did)
         if _LOG.isEnabledFor(logging.DEBUG):
@@ -547,6 +548,39 @@ class _HubSplitMixin2:
                 continue
             seen_ts = rec.availability_state.source_last_seen.get(k_src)
             if seen_ts is not None and (cur_now - seen_ts) <= max_age_s:
+                return True
+        return False
+    def _has_live_local_online(self, did: str, *, max_age_s: float = 90.0) -> bool:
+        """Return True when a connected local transport actively confirms *did* is alive."""
+        rec = self._devices.get(did)
+        if rec is None:
+            return False
+        cur_now = time.monotonic()
+        for key, online in rec.availability.items():
+            if online is not True or not isinstance(key, tuple):
+                continue
+            k_src, oid = key
+            if k_src in (TransportKind.CLOUD_HTTP, TransportKind.CLOUD_MQTT):
+                continue
+            orig = self._all_origins.get(oid)
+            if orig is None or not getattr(getattr(orig, "health", None), "connected", True):
+                continue
+            if k_src is TransportKind.MIIO_LAN:
+                dev = (getattr(orig, "_devs", None) or {}).get(did)
+                if (
+                    dev is not None
+                    and getattr(dev, "online", None) is True
+                    and float(getattr(dev, "last_seen", 0.0) or 0.0) > 0.0
+                    and (cur_now - float(dev.last_seen)) <= max_age_s
+                ):
+                    return True
+                continue
+            if k_src is TransportKind.CENTRAL_MIPS:
+                c_dev = (getattr(orig, "_devices", None) or {}).get(did)
+                if c_dev is not None and getattr(c_dev, "online", None) is not False:
+                    return True
+            chk = getattr(orig, "is_device_confirmed_online", None)
+            if callable(chk) and bool(chk(did)):
                 return True
         return False
     def _mark_write_offline(self, did: str) -> None:

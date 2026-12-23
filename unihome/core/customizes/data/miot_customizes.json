@@ -8502,6 +8502,14 @@
         "enhanced"
       ]
     },
+    "xiaomi.wifispeaker.l05c": {
+      "exclude_miot_properties": [
+        "play_loop_mode"
+      ],
+      "exclude_miot_services": [
+        "clock"
+      ]
+    },
     "xiaomi.wifispeaker.*": {
       "button_actions": [
         "wake_up",
@@ -9864,6 +9872,14 @@
       ],
       "sensor_properties": [
         "battery_level"
+      ]
+    },
+    "xiaomi.wifispeaker.l05b": {
+      "exclude_miot_properties": [
+        "play_loop_mode"
+      ],
+      "exclude_miot_services": [
+        "clock"
       ]
     }
   },

@@ -39,6 +39,7 @@ class UniHomeSpatialZoneOccupancySensor(BinarySensorEntity):
         self._attr_unique_id = f"{entry_id}_spatial_occ_{map_id}_{zone_id}"
         self._attr_name = f"{zone_name} Occupancy"
         self._attr_is_on = False
+        self._attr_available = True
         self._attr_device_info = _spatial_device_info(map_id, floor_name)
 
     @property
@@ -51,12 +52,21 @@ class UniHomeSpatialZoneOccupancySensor(BinarySensorEntity):
             "stationary_hold": self._stationary_hold,
         }
 
-    def apply_delta(self, occupied: bool, target_count: int, stationary_hold: bool, zone_name: str = "") -> None:
+    def apply_delta(
+        self,
+        occupied: bool,
+        target_count: int,
+        stationary_hold: bool,
+        zone_name: str = "",
+        available: bool = True,
+    ) -> None:
         changed = (
-            self._attr_is_on != bool(occupied)
+            self._attr_available != bool(available)
+            or self._attr_is_on != bool(occupied)
             or self._target_count != int(target_count)
             or self._stationary_hold != bool(stationary_hold)
         )
+        self._attr_available = bool(available)
         self._attr_is_on = bool(occupied)
         self._target_count = int(target_count)
         self._stationary_hold = bool(stationary_hold)
@@ -81,6 +91,7 @@ class UniHomeSpatialZoneCountSensor(SensorEntity):
         self._attr_unique_id = f"{entry_id}_spatial_cnt_{map_id}_{zone_id}"
         self._attr_name = f"{zone_name} Target Count"
         self._attr_native_value = 0
+        self._attr_available = True
         self._attr_device_info = _spatial_device_info(map_id, floor_name)
 
     @property
@@ -91,9 +102,10 @@ class UniHomeSpatialZoneCountSensor(SensorEntity):
             "area_id": self._area_id,
         }
 
-    def apply_count(self, target_count: int, zone_name: str = "") -> None:
+    def apply_count(self, target_count: int, zone_name: str = "", available: bool = True) -> None:
         cnt = max(0, int(target_count))
-        changed = self._attr_native_value != cnt
+        changed = self._attr_available != bool(available) or self._attr_native_value != cnt
+        self._attr_available = bool(available)
         self._attr_native_value = cnt
         if zone_name:
             self._attr_name = f"{zone_name} Target Count"

@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import logging
 import math
+import re
 import struct
 from typing import Any
 
@@ -14,7 +16,13 @@ from .. import _util
 from ..const import PANEL_STATIC_URL
 from .discovery import floorplan_storage_dir
 
+_LOG = logging.getLogger(__name__)
 _PALETTE = ("#0ea5e9", "#10b981", "#8b5cf6", "#f59e0b", "#ec4899", "#14b8a6", "#6366f1", "#f97316")
+_SAFE_MAP_ID_RE = re.compile(r"[^a-zA-Z0-9_-]+")
+
+
+def sanitize_map_slug(map_id: str) -> str:
+    return _SAFE_MAP_ID_RE.sub("_", str(map_id or "default").strip()).strip("_")[:64] or "default"
 
 
 def parse_image_dimensions(raw: bytes) -> tuple[int, int, str] | None:
@@ -23,7 +31,7 @@ def parse_image_dimensions(raw: bytes) -> tuple[int, int, str] | None:
         w, h = struct.unpack(">II", raw[16:24])
         if w > 0 and h > 0:
             return int(w), int(h), ".png"
-    if len(raw) >= 30 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+    if len(raw) >= 25 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
         chunk = raw[12:16]
         if chunk == b"VP8X" and len(raw) >= 30:
             w = 1 + int.from_bytes(raw[24:27], "little")
@@ -63,20 +71,32 @@ def parse_image_dimensions(raw: bytes) -> tuple[int, int, str] | None:
 
 def _extract_rooms_attr(attrs: dict[str, Any]) -> list[dict[str, Any]]:
     """Normalize room definitions across Xiaomi Map Extractor, Dreame, Roborock, and Valetudo."""
-    raw_rooms = attrs.get("rooms") or attrs.get("segments") or attrs.get("room_list") or attrs.get("room_mapping")
+    raw_rooms = attrs.get("rooms")
+    if raw_rooms is None:
+        raw_rooms = attrs.get("segments")
+    if raw_rooms is None:
+        raw_rooms = attrs.get("room_list")
+    if raw_rooms is None:
+        raw_rooms = attrs.get("room_mapping")
     out: list[dict[str, Any]] = []
     if isinstance(raw_rooms, dict):
         for k, v in raw_rooms.items():
             if isinstance(v, dict):
-                out.append({"seg_id": str(k), "name": str(v.get("name") or v.get("custom_name") or f"房间 {k}"), **v})
+                nm = str(v.get("name") or v.get("custom_name") or f"房间 {k}")
+                out.append({**v, "seg_id": str(k), "name": nm})
             elif isinstance(v, str):
                 out.append({"seg_id": str(k), "name": v})
     elif isinstance(raw_rooms, list):
         for idx, item in enumerate(raw_rooms):
             if isinstance(item, dict):
-                sid = str(item.get("id") or item.get("number") or item.get("segment_id") or (idx + 1))
+                raw_sid = item.get("id")
+                if raw_sid is None:
+                    raw_sid = item.get("number")
+                if raw_sid is None:
+                    raw_sid = item.get("segment_id")
+                sid = str(idx + 1 if raw_sid is None else raw_sid)
                 nm = str(item.get("name") or item.get("custom_name") or f"房间 {sid}")
-                out.append({"seg_id": sid, "name": nm, **item})
+                out.append({**item, "seg_id": sid, "name": nm})
             elif isinstance(item, (list, tuple)) and len(item) >= 2:
                 out.append({"seg_id": str(item[0]), "name": str(item[1])})
     return out
@@ -142,7 +162,6 @@ def discover_vacuum_sources(hass: HomeAssistant, rt: Any | None = None) -> list[
                 else:
                     standalone_map_cams.append(eid)
 
-    # Second pass in case camera was seen before vacuum in sorted order
     for eid in sorted(set(all_eids)):
         if eid.startswith(("camera.", "image.")):
             did = ent_dev.get(eid, "")
@@ -179,7 +198,6 @@ def discover_vacuum_sources(hass: HomeAssistant, rt: Any | None = None) -> list[
 
     for did, vac_eid in vacuums_by_dev.items():
         cams = map_cams_by_dev.get(did) or [""]
-        # Prefer camera/image with calibration_points
         cams_sorted = sorted(cams, key=lambda c: (0 if "calibration_points" in _attrs(c) else 1, c))
         best_cam = cams_sorted[0]
         if best_cam:
@@ -187,7 +205,6 @@ def discover_vacuum_sources(hass: HomeAssistant, rt: Any | None = None) -> list[
         _add_source(f"dev:{did}", vac_eid, best_cam, did=did)
 
     for vac_eid in standalone_vacs:
-        # Match standalone map camera by prefix stem if present
         stem = vac_eid.split(".", 1)[-1].replace("_vacuum", "")
         matched_cam = next((c for c in standalone_map_cams if stem in c and c not in seen_cams), "")
         if matched_cam:
@@ -217,21 +234,40 @@ def discover_vacuum_sources(hass: HomeAssistant, rt: Any | None = None) -> list[
     return sources
 
 
-def _solve_slam_affine(calib_pts: Any, w_px: int, h_px: int) -> tuple[float, float, Any]:
-    """Solve SLAM vacuum -> pixel mapping from ``calibration_points`` and return ``(width_m, height_m, slam_to_pct_fn)``."""
+def _solve_3x3(mat: list[list[float]], rhs: list[float]) -> tuple[float, float, float] | None:
+    """Solve 3x3 linear system via Gaussian elimination with partial pivoting."""
+    a = [row[:] + [rhs[i]] for i, row in enumerate(mat)]
+    for col in range(3):
+        piv = max(range(col, 3), key=lambda r: abs(a[r][col]))
+        if abs(a[piv][col]) < 1e-9:
+            return None
+        a[col], a[piv] = a[piv], a[col]
+        div = a[col][col]
+        for j in range(col, 4):
+            a[col][j] /= div
+        for r in range(3):
+            if r != col and abs(a[r][col]) > 0.0:
+                fac = a[r][col]
+                for j in range(col, 4):
+                    a[r][j] -= fac * a[col][j]
+    return a[0][3], a[1][3], a[2][3]
+
+
+def _solve_slam_affine(calib_pts: Any, w_px: int, h_px: int) -> tuple[float, float, Any, bool]:
+    """Solve full 2D affine/similarity SLAM -> pixel mapping (supports 90°/180°/270° rotated maps)."""
     pts: list[tuple[float, float, float, float]] = []
     if isinstance(calib_pts, list):
         for item in calib_pts:
             if not isinstance(item, dict):
                 continue
-            v = item.get("vacuum")
-            m = item.get("map")
+            v, m = item.get("vacuum"), item.get("map")
             if isinstance(v, dict) and isinstance(m, dict):
-                with contextlib.suppress(TypeError, ValueError):
-                    pts.append((float(v["x"]), float(v["y"]), float(m["x"]), float(m["y"])))
+                with contextlib.suppress(TypeError, ValueError, OverflowError):
+                    vx, vy, mx, my = float(v["x"]), float(v["y"]), float(m["x"]), float(m["y"])
+                    if all(math.isfinite(c) for c in (vx, vy, mx, my)):
+                        pts.append((vx, vy, mx, my))
 
     if len(pts) >= 2:
-        # Estimate scale (detect mm vs m automatically: SLAM spans > 100 are mm, else m)
         max_span = max(
             max(abs(p[0] - pts[0][0]) for p in pts),
             max(abs(p[1] - pts[0][1]) for p in pts),
@@ -244,53 +280,78 @@ def _solve_slam_affine(calib_pts: Any, w_px: int, h_px: int) -> tuple[float, flo
                 dm = math.hypot(pts[j][2] - pts[i][2], pts[j][3] - pts[i][3])
                 if dv > 0.25 and dm >= 1.0:
                     ratios.append(dm / dv)
-        if ratios:
-            px_per_m = sum(ratios) / len(ratios)
+        px_per_m = (sum(ratios) / len(ratios)) if ratios else 0.0
+        if px_per_m > 1e-6:
             width_m = round(max(3.0, min(40.0, w_px / px_per_m)), 2)
             height_m = round(max(3.0, min(40.0, h_px / px_per_m)), 2)
 
-            # Fit simple 2-axis linear mapping mx = ax * vx + bx, my = ay * vy + by
-            vxs = [p[0] for p in pts]
-            vys = [p[1] for p in pts]
-            mxs = [p[2] for p in pts]
-            mys = [p[3] for p in pts]
-            vx_mean, vy_mean = sum(vxs) / len(pts), sum(vys) / len(pts)
-            mx_mean, my_mean = sum(mxs) / len(pts), sum(mys) / len(pts)
-            denom_x = sum((x - vx_mean) ** 2 for x in vxs)
-            denom_y = sum((y - vy_mean) ** 2 for y in vys)
-            ax = (sum((vxs[k] - vx_mean) * (mxs[k] - mx_mean) for k in range(len(pts))) / denom_x) if denom_x > 1e-6 else (px_per_m / unit_per_m)
-            ay = (sum((vys[k] - vy_mean) * (mys[k] - my_mean) for k in range(len(pts))) / denom_y) if denom_y > 1e-6 else (-px_per_m / unit_per_m)
-            bx = mx_mean - ax * vx_mean
-            by = my_mean - ay * vy_mean
+            # Try full 2D affine least-squares (mx = a*vx + b*vy + tx, my = c*vx + d*vy + ty) for >= 3 non-collinear points
+            affine: tuple[float, float, float, float, float, float] | None = None
+            if len(pts) >= 3:
+                s_xx = sum(p[0] * p[0] for p in pts)
+                s_xy = sum(p[0] * p[1] for p in pts)
+                s_yy = sum(p[1] * p[1] for p in pts)
+                s_x = sum(p[0] for p in pts)
+                s_y = sum(p[1] for p in pts)
+                n_f = float(len(pts))
+                gram = [[s_xx, s_xy, s_x], [s_xy, s_yy, s_y], [s_x, s_y, n_f]]
+                rx = _solve_3x3(gram, [sum(p[0] * p[2] for p in pts), sum(p[1] * p[2] for p in pts), sum(p[2] for p in pts)])
+                ry = _solve_3x3(gram, [sum(p[0] * p[3] for p in pts), sum(p[1] * p[3] for p in pts), sum(p[3] for p in pts)])
+                if rx is not None and ry is not None and abs(rx[0] * ry[1] - rx[1] * ry[0]) > 1e-12:
+                    affine = (rx[0], rx[1], rx[2], ry[0], ry[1], ry[2])
 
-            def _to_pct(vx: float, vy: float) -> tuple[float, float]:
-                px = ax * vx + bx
-                py = ay * vy + by
-                return (
-                    round(max(1.0, min(99.0, (px / max(1, w_px)) * 100.0)), 2),
-                    round(max(1.0, min(99.0, (py / max(1, h_px)) * 100.0)), 2),
-                )
+            # Fallback to exact 2D similarity (with Y-flip auto-selection) for 2 points or collinear 3+ points
+            if affine is None:
+                vx0, vy0, mx0, my0 = pts[0]
+                best_k = max(range(1, len(pts)), key=lambda k: math.hypot(pts[k][0] - vx0, pts[k][1] - vy0))
+                dvx, dvy = pts[best_k][0] - vx0, pts[best_k][1] - vy0
+                dmx, dmy = pts[best_k][2] - mx0, pts[best_k][3] - my0
+                # Standard SLAM frame has +Y up while image pixel frame has +Y down -> flip vy before similarity fit
+                denom = dvx * dvx + dvy * dvy
+                if denom > 1e-9:
+                    fvy0, fdvy = -vy0, -dvy
+                    a_s = (dmx * dvx + dmy * fdvy) / denom
+                    b_s = (dmy * dvx - dmx * fdvy) / denom
+                    # mx = a_s*vx - b_s*(-vy) + tx = a_s*vx + b_s*vy + tx
+                    # my = b_s*vx + a_s*(-vy) + ty = b_s*vx - a_s*vy + ty
+                    tx = mx0 - (a_s * vx0 + b_s * vy0)
+                    ty = my0 - (b_s * vx0 - a_s * vy0)
+                    affine = (a_s, b_s, tx, b_s, -a_s, ty)
 
-            return width_m, height_m, _to_pct
+            if affine is not None:
+                a0, b0, tx0, c0, d0, ty0 = affine
 
-    # Standard 5cm/px LiDAR grid fallback clamped to realistic residential floor sizes
+                def _to_pct(vx: float, vy: float) -> tuple[float, float]:
+                    if not (math.isfinite(vx) and math.isfinite(vy)):
+                        return 50.0, 50.0
+                    px = a0 * vx + b0 * vy + tx0
+                    py = c0 * vx + d0 * vy + ty0
+                    return (
+                        round(max(1.0, min(99.0, (px / max(1, w_px)) * 100.0)), 2),
+                        round(max(1.0, min(99.0, (py / max(1, h_px)) * 100.0)), 2),
+                    )
+
+                return width_m, height_m, _to_pct, True
+
     width_m = round(max(6.0, min(22.0, w_px * 0.02 if w_px > 400 else w_px * 0.05)), 2)
-    height_m = round(max(4.5, round(width_m * (h_px / max(1, w_px)), 2)), 2)
+    height_m = round(max(4.5, min(40.0, width_m * (h_px / max(1, w_px)))), 2)
 
     def _px_to_pct(px: float, py: float) -> tuple[float, float]:
+        if not (math.isfinite(px) and math.isfinite(py)):
+            return 50.0, 50.0
         return (
             round(max(1.0, min(99.0, (px / max(1, w_px)) * 100.0)), 2),
             round(max(1.0, min(99.0, (py / max(1, h_px)) * 100.0)), 2),
         )
 
-    return width_m, height_m, _px_to_pct
+    return width_m, height_m, _px_to_pct, False
 
 
 async def _async_fetch_map_bytes(hass: HomeAssistant, map_entity_id: str) -> bytes | None:
     if not map_entity_id:
         return None
     if map_entity_id.startswith("camera."):
-        with contextlib.suppress(Exception):
+        try:
             from homeassistant.components import camera as ha_camera
 
             get_img = getattr(ha_camera, "async_get_image", None)
@@ -299,8 +360,10 @@ async def _async_fetch_map_bytes(hass: HomeAssistant, map_entity_id: str) -> byt
                 content = getattr(img, "content", None)
                 if isinstance(content, (bytes, bytearray)) and content:
                     return bytes(content)
+        except Exception as exc:
+            _LOG.debug("SLAM camera fetch skipped for %s: %s", map_entity_id, exc)
     if map_entity_id.startswith("image."):
-        with contextlib.suppress(Exception):
+        try:
             from homeassistant.components import image as ha_image
 
             get_img = getattr(ha_image, "async_get_image", None)
@@ -309,7 +372,8 @@ async def _async_fetch_map_bytes(hass: HomeAssistant, map_entity_id: str) -> byt
                 content = getattr(img, "content", None)
                 if isinstance(content, (bytes, bytearray)) and content:
                     return bytes(content)
-    # Fallback: check entity component registry in hass.data if exposed (also easy to mock in unit tests)
+        except Exception as exc:
+            _LOG.debug("SLAM image fetch skipped for %s: %s", map_entity_id, exc)
     dom = map_entity_id.split(".", 1)[0]
     comp = getattr(hass, "data", {}).get(dom)
     if comp is not None and callable(getattr(comp, "get_entity", None)):
@@ -318,9 +382,12 @@ async def _async_fetch_map_bytes(hass: HomeAssistant, map_entity_id: str) -> byt
             for mname in ("async_camera_image", "async_image"):
                 fn = getattr(ent, mname, None)
                 if callable(fn):
-                    raw = await fn()
-                    if isinstance(raw, (bytes, bytearray)) and raw:
-                        return bytes(raw)
+                    try:
+                        raw = await fn()
+                        if isinstance(raw, (bytes, bytearray)) and raw:
+                            return bytes(raw)
+                    except Exception as exc:
+                        _LOG.debug("SLAM entity %s.%s failed: %s", map_entity_id, mname, exc)
     mock_map = getattr(hass, "data", {}).get("_mock_vacuum_images", {})
     if isinstance(mock_map, dict) and map_entity_id in mock_map:
         return bytes(mock_map[map_entity_id])
@@ -332,8 +399,7 @@ def _match_area_id(room_name: str, ha_areas: list[dict[str, Any]]) -> dict[str, 
     if not clean:
         return None
     for a in ha_areas:
-        an = str(a.get("name") or "").strip().lower()
-        if an == clean:
+        if str(a.get("name") or "").strip().lower() == clean:
             return a
     for a in ha_areas:
         an = str(a.get("name") or "").strip().lower()
@@ -353,6 +419,7 @@ async def async_build_floorplan_from_vacuum(
     replace_rooms: bool = True,
 ) -> dict[str, Any]:
     """Import SLAM floorplan image, physical scale, room contours, and dock pin from a Robot Vacuum."""
+    safe_map = sanitize_map_slug(map_id)
     sources = discover_vacuum_sources(hass, mgr.rt)
     chosen = next((s for s in sources if s["id"] == source_id), None) if source_id else (sources[0] if sources else None)
     vac_eid = vacuum_entity_id or (chosen["vacuum_entity_id"] if chosen else "")
@@ -369,72 +436,106 @@ async def async_build_floorplan_from_vacuum(
     image_url = ""
     if img_bytes:
         parsed = parse_image_dimensions(img_bytes)
-        ext = ".png"
-        if parsed is not None:
-            w_px, h_px, ext = parsed
+        if parsed is None:
+            raise ValueError("扫地机地图图像格式不受支持或数据损坏 (仅支持 PNG / JPG / WebP)")
+        w_px, h_px, ext = parsed
         digest = hashlib.sha256(img_bytes).hexdigest()[:10]
-        fname = f"{map_id}_slam_{digest}{ext}"
+        fname = f"{safe_map}_slam_{digest}{ext}"
         sdir = floorplan_storage_dir(hass)
 
         def _write() -> None:
             sdir.mkdir(parents=True, exist_ok=True)
-            (sdir / fname).write_bytes(img_bytes)
+            base_resolved = sdir.resolve()
+            target = (base_resolved / fname).resolve()
+            if target.parent != base_resolved:
+                raise ValueError("Invalid floorplan storage destination")
+            target.write_bytes(img_bytes)
 
         await _util.run_blocking(hass, _write)
         image_url = f"{PANEL_STATIC_URL}/floorplans/{fname}"
 
-    width_m, height_m, to_pct = _solve_slam_affine(cat.get("calibration_points"), w_px, h_px)
+    width_m, height_m, to_pct, is_calibrated = _solve_slam_affine(cat.get("calibration_points"), w_px, h_px)
 
-    # Extract & project SLAM rooms -> HA-bound room_zones
     ctx_areas = mgr.status_dict()["discovery"]["areas"]
     raw_rooms = _extract_rooms_attr(cat) or _extract_rooms_attr(vat)
     room_zones: list[dict[str, Any]] = []
     unpositioned: list[dict[str, Any]] = []
 
+    # Detect uncalibrated LiDAR world-mm room coordinates (> 1.5x image pixel dimensions)
+    raw_bboxes: list[tuple[int, float, float, float, float]] = []
+    for idx, rm in enumerate(raw_rooms):
+        if all(k in rm for k in ("x0", "y0", "x1", "y1")):
+            with contextlib.suppress(TypeError, ValueError, OverflowError):
+                vals = (float(rm["x0"]), float(rm["y0"]), float(rm["x1"]), float(rm["y1"]))
+                if all(math.isfinite(v) for v in vals):
+                    raw_bboxes.append((idx, *vals))
+    needs_bbox_norm = (not is_calibrated) and any(
+        max(abs(b[1]), abs(b[2]), abs(b[3]), abs(b[4])) > max(w_px, h_px) * 1.5 for b in raw_bboxes
+    )
+    if needs_bbox_norm and raw_bboxes:
+        min_x = min(min(b[1], b[3]) for b in raw_bboxes)
+        max_x = max(max(b[1], b[3]) for b in raw_bboxes)
+        min_y = min(min(b[2], b[4]) for b in raw_bboxes)
+        max_y = max(max(b[2], b[4]) for b in raw_bboxes)
+        span_x, span_y = max(1.0, max_x - min_x), max(1.0, max_y - min_y)
+
+        def _room_to_pct(rx: float, ry: float) -> tuple[float, float]:
+            return (
+                round(8.0 + ((rx - min_x) / span_x) * 84.0, 2),
+                round(8.0 + ((max_y - ry) / span_y) * 84.0, 2),
+            )
+    else:
+        _room_to_pct = to_pct
+
+    bbox_by_idx = {b[0]: b[1:] for b in raw_bboxes}
     for idx, rm in enumerate(raw_rooms):
         rname = str(rm.get("name") or f"房间 {idx + 1}")
         matched_area = _match_area_id(rname, ctx_areas)
         aid = str(matched_area["area_id"]) if matched_area else ""
         color = _PALETTE[idx % len(_PALETTE)]
-        if all(k in rm for k in ("x0", "y0", "x1", "y1")):
-            with contextlib.suppress(TypeError, ValueError):
-                x0p, y0p = to_pct(float(rm["x0"]), float(rm["y0"]))
-                x1p, y1p = to_pct(float(rm["x1"]), float(rm["y1"]))
-                lx, rx = min(x0p, x1p), max(x0p, x1p)
-                ty, by = min(y0p, y1p), max(y0p, y1p)
-                if rx - lx >= 2.0 and by - ty >= 2.0:
-                    room_zones.append(
-                        {
-                            "id": f"slam_room_{rm.get('seg_id', idx + 1)}",
-                            "name": rname,
-                            "area_id": aid,
-                            "color": color,
-                            "door_ids": list(matched_area.get("door_entities") or []) if matched_area else [],
-                            "occupy_sensors": list(matched_area.get("occupy_dids") or []) if matched_area else [],
-                            "points": [[lx, ty], [rx, ty], [rx, by], [lx, by]],
-                        }
-                    )
-                    continue
-        unpositioned.append({"name": rname, "area_id": aid, "seg_id": rm.get("seg_id", idx + 1), "matched": matched_area})
+        if idx in bbox_by_idx:
+            rx0, ry0, rx1, ry1 = bbox_by_idx[idx]
+            x0p, y0p = _room_to_pct(rx0, ry0)
+            x1p, y1p = _room_to_pct(rx1, ry1)
+            lx, rx = min(x0p, x1p), max(x0p, x1p)
+            ty, by = min(y0p, y1p), max(y0p, y1p)
+            if rx - lx >= 2.0 and by - ty >= 2.0:
+                room_zones.append(
+                    {
+                        "id": f"slam_room_{rm.get('seg_id', idx + 1)}",
+                        "name": rname,
+                        "area_id": aid,
+                        "color": color,
+                        "door_ids": list(matched_area.get("door_entities") or []) if matched_area else [],
+                        "occupy_sensors": list(matched_area.get("occupy_dids") or []) if matched_area else [],
+                        "points": [[lx, ty], [rx, ty], [rx, by], [lx, by]],
+                    }
+                )
+                continue
+        unpositioned.append({"name": rname, "area_id": aid, "seg_id": rm.get("seg_id", idx + 1), "matched": matched_area, "color": color})
 
-    if not room_zones and unpositioned:
+    if unpositioned:
         n = len(unpositioned)
-        cols = max(1, math.ceil(math.sqrt(n * 1.35)))
-        rows = max(1, math.ceil(n / cols))
-        pad, gap = 6.0, 2.5
+        if not room_zones:
+            cols = max(1, math.ceil(math.sqrt(n * 1.35)))
+            rows = max(1, math.ceil(n / cols))
+            pad, gap, y_start, y_span = 6.0, 2.5, 6.0, 88.0
+        else:
+            cols, rows = max(1, n), 1
+            pad, gap, y_start, y_span = 6.0, 2.0, 82.0, 13.0
         cw = (100.0 - 2 * pad - (cols - 1) * gap) / cols
-        ch = (100.0 - 2 * pad - (rows - 1) * gap) / rows
+        ch = (y_span - (rows - 1) * gap) / rows
         for idx, u in enumerate(unpositioned):
             r_i, c_i = divmod(idx, cols)
             x0 = round(pad + c_i * (cw + gap), 2)
-            y0 = round(pad + r_i * (ch + gap), 2)
+            y0 = round(y_start + r_i * (ch + gap), 2)
             ma = u["matched"]
             room_zones.append(
                 {
                     "id": f"slam_room_{u['seg_id']}",
                     "name": u["name"],
                     "area_id": u["area_id"],
-                    "color": _PALETTE[idx % len(_PALETTE)],
+                    "color": u["color"],
                     "door_ids": list(ma.get("door_entities") or []) if ma else [],
                     "occupy_sensors": list(ma.get("occupy_dids") or []) if ma else [],
                     "points": [[x0, y0], [round(x0 + cw, 2), y0], [round(x0 + cw, 2), round(y0 + ch, 2)], [x0, round(y0 + ch, 2)]],
@@ -456,40 +557,41 @@ async def async_build_floorplan_from_vacuum(
         meta_patch["bg_image"] = image_url
         meta_patch["image_url"] = image_url
 
-    mgr.facade.engine.upsert_map(map_id, meta_patch, None)
+    mgr.facade.engine.upsert_map(safe_map, meta_patch, None)
     if replace_rooms and room_zones:
-        mgr.facade.engine.update_zones(map_id, "room_zones", room_zones, None)
+        mgr.facade.engine.update_zones(safe_map, "room_zones", room_zones, None)
 
-    # Place Robot Vacuum / Dock pin on the floorplan
     pos = cat.get("charger_position") or cat.get("vacuum_position")
     px_pct, py_pct = 50.0, 50.0
     if isinstance(pos, dict) and "x" in pos and "y" in pos:
-        with contextlib.suppress(TypeError, ValueError):
+        with contextlib.suppress(TypeError, ValueError, OverflowError):
             px_pct, py_pct = to_pct(float(pos["x"]), float(pos["y"]))
-    cur_map = (mgr.facade.engine.stream_payload().get("maps") or {}).get(map_id) or {}
+    cur_map = (mgr.facade.engine.stream_payload().get("maps") or {}).get(safe_map) or {}
+    pin_id = f"pin_vac_{safe_map}"
+    vac_target = (vac_eid or cam_eid) or None
     pins = [
         p
         for p in ((cur_map.get("zones") or {}).get("device_pins") or [])
-        if isinstance(p, dict) and p.get("entity_id") != (vac_eid or cam_eid)
+        if isinstance(p, dict) and p.get("id") != pin_id and (vac_target is None or p.get("entity_id") != vac_target)
     ]
     pins.append(
         {
-            "id": f"pin_vac_{map_id}",
+            "id": pin_id,
             "name": f"🤖 {(chosen['name'] if chosen else '扫地机')}",
             "kind": "vacuum",
-            "entity_id": (vac_eid or cam_eid) or None,
+            "entity_id": vac_target,
             "x": px_pct,
             "y": py_pct,
         }
     )
-    mgr.facade.engine.update_zones(map_id, "device_pins", pins, None)
+    mgr.facade.engine.update_zones(safe_map, "device_pins", pins, None)
     mgr._rebuild_entity_watch_index()
     mgr._sync_ha_entities()
     await mgr.async_save()
 
-    area_reg = ar.async_get(hass)
-    _ = area_reg  # keep registry warm
+    _ = ar.async_get(hass)
     return {
+        "map_id": safe_map,
         "imported_image": bool(image_url),
         "image_url": image_url,
         "width_m": width_m,

@@ -2,6 +2,7 @@
 const CARD_CSS = `
 :host{display:block;contain:content;font-family:var(--paper-font-body1_-_font-family,system-ui,sans-serif)}
 .sc-card{background:var(--ha-card-background,var(--card-background-color,#111827));color:var(--primary-text-color,#f8fafc);border-radius:var(--ha-card-border-radius,16px);border:1px solid var(--divider-color,rgba(148,163,184,.18));overflow:hidden;position:relative}
+.sc-card.light{background:var(--ha-card-background,var(--card-background-color,#ffffff));color:var(--primary-text-color,#0f172a)}
 .sc-hd{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 14px;border-bottom:1px solid var(--divider-color,rgba(148,163,184,.14));font-size:13px}
 .sc-title{font-weight:600;display:flex;align-items:center;gap:8px}
 .sc-badges{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
@@ -39,16 +40,29 @@ export class UniHomeSpatialCard extends HTMLElement {
   constructor() {
     super();
     this.attachShadow({ mode: "open" });
-    this._config = { map_group: "default", renderer: "kinematic", show_zones: true, show_radars: true, show_pins: true };
+    this._config = {
+      map_group: "default",
+      renderer: "kinematic",
+      show_zones: true,
+      show_radars: true,
+      show_fov: true,
+      show_trails: true,
+      show_pins: true,
+      dark_mode: true,
+    };
     this._hass = null;
+    this._conn = null;
     this._payload = null;
     this._unsub = null;
     this._subscribing = false;
+    this._streamGen = 0;
     this._inView = true;
     this._docVisible = typeof document === "undefined" ? true : !document.hidden;
     this._io = null;
+    this._ro = null;
     this._rafId = 0;
     this._trails = new Map();
+    this._pinSig = "";
     this._lastDrawTs = 0;
     this._built = false;
     this._onVis = () => {
@@ -59,14 +73,23 @@ export class UniHomeSpatialCard extends HTMLElement {
 
   setConfig(config) {
     if (!config || typeof config !== "object") throw new Error("Invalid configuration");
+    const nextMap = String(config.map_group || config.map_id || config.floor_id || "default");
+    if (this._config.map_group !== nextMap) {
+      this._trails.clear();
+      this._pinSig = "";
+    }
     this._config = {
-      map_group: String(config.map_group || config.map_id || "default"),
+      map_group: nextMap,
       title: config.title || "",
       renderer: config.renderer === "gpu" ? "gpu" : "kinematic",
       lod: config.lod || "normal",
       show_zones: config.show_zones !== false,
       show_radars: config.show_radars !== false,
+      show_fov: config.show_fov !== false,
+      show_trails: config.show_trails !== false,
       show_pins: config.show_pins !== false,
+      dark_mode: config.dark_mode !== false,
+      height: config.height || "",
       stream_source: config.stream_source || "unihome/spatial_stream",
     };
     this._ensureDom();
@@ -75,10 +98,15 @@ export class UniHomeSpatialCard extends HTMLElement {
   }
 
   set hass(hass) {
-    const first = !this._hass && hass;
+    const prevConn = this._conn;
+    const nextConn = hass?.connection || null;
     this._hass = hass;
+    this._conn = nextConn;
     this._ensureDom();
-    if (first) this._syncLifecycle();
+    if (prevConn !== nextConn) {
+      this._stopStream();
+      this._syncLifecycle();
+    }
     this._updateDevicePinStates();
   }
 
@@ -101,6 +129,13 @@ export class UniHomeSpatialCard extends HTMLElement {
       );
       this._io.observe(this);
     }
+    if (typeof ResizeObserver !== "undefined" && !this._ro) {
+      const stg = this.shadowRoot?.getElementById("sc-stage");
+      if (stg) {
+        this._ro = new ResizeObserver(() => this._scheduleFrame());
+        this._ro.observe(stg);
+      }
+    }
     this._syncLifecycle();
   }
 
@@ -111,6 +146,10 @@ export class UniHomeSpatialCard extends HTMLElement {
     if (this._io) {
       this._io.disconnect();
       this._io = null;
+    }
+    if (this._ro) {
+      this._ro.disconnect();
+      this._ro = null;
     }
     this._stopStream();
     this._cancelRaf();
@@ -131,49 +170,71 @@ export class UniHomeSpatialCard extends HTMLElement {
   }
 
   async _startStream() {
-    if (this._unsub || this._subscribing || !this._hass?.connection) return;
+    const conn = this._hass?.connection;
+    if (this._unsub || this._subscribing || !conn) return;
     this._subscribing = true;
-    const conn = this._hass.connection;
+    const gen = ++this._streamGen;
     const cmdType = this._config.stream_source || "unihome/spatial_stream";
     try {
       if (typeof conn.sendMessagePromise === "function" && cmdType === "unihome/spatial_stream") {
         try {
           const st = await conn.sendMessagePromise({ type: "unihome/spatial_status" });
-          if (st?.stream) this._ingestPayload(st.stream);
+          if (gen === this._streamGen && this._isActive() && st?.stream) this._ingestPayload(st.stream);
         } catch {
           // Non-admin tablet users fall through directly to unihome/spatial_stream or rmm/stream
         }
       }
+      if (gen !== this._streamGen || !this._isActive() || this._hass?.connection !== conn) return;
       if (typeof conn.subscribeMessage === "function") {
-        this._unsub = await conn.subscribeMessage(
+        const unsub = await conn.subscribeMessage(
           (ev) => {
             const d = ev?.data || ev;
             if (d && typeof d === "object") this._ingestPayload(d);
           },
           { type: cmdType }
         );
+        if (gen !== this._streamGen || !this._isActive() || this._hass?.connection !== conn) {
+          try {
+            unsub?.();
+          } catch {
+            // ignore
+          }
+          return;
+        }
+        this._unsub = unsub;
       }
     } catch {
-      if (cmdType !== "rmm/stream" && typeof conn.subscribeMessage === "function") {
+      if (gen === this._streamGen && this._isActive() && cmdType !== "rmm/stream" && typeof conn.subscribeMessage === "function") {
         try {
-          this._unsub = await conn.subscribeMessage(
+          const unsub = await conn.subscribeMessage(
             (ev) => {
               const d = ev?.data || ev;
               if (d && typeof d === "object") this._ingestPayload(d);
             },
             { type: "rmm/stream" }
           );
+          if (gen !== this._streamGen || !this._isActive() || this._hass?.connection !== conn) {
+            try {
+              unsub?.();
+            } catch {
+              // ignore
+            }
+            return;
+          }
+          this._unsub = unsub;
         } catch {
           // leave offline until next visibility wake
         }
       }
     } finally {
-      this._subscribing = false;
+      if (gen === this._streamGen) this._subscribing = false;
       if (!this._isActive()) this._stopStream();
     }
   }
 
   _stopStream() {
+    this._streamGen += 1;
+    this._subscribing = false;
     if (this._unsub) {
       try {
         this._unsub();
@@ -196,7 +257,7 @@ export class UniHomeSpatialCard extends HTMLElement {
     this._built = true;
     this.shadowRoot.innerHTML = `
       <style>${CARD_CSS}</style>
-      <div class="sc-card">
+      <div class="sc-card" id="sc-root">
         <div class="sc-hd">
           <div class="sc-title"><span id="sc-t">UniHome Spatial</span></div>
           <div class="sc-badges">
@@ -218,6 +279,14 @@ export class UniHomeSpatialCard extends HTMLElement {
       this._paintStatic();
       this._scheduleFrame();
     });
+    this.shadowRoot.getElementById("sc-bg")?.addEventListener("load", (e) => {
+      const im = e.target;
+      if (im?.naturalWidth > 0 && im?.naturalHeight > 0 && !this._config.height) {
+        const stg = this.shadowRoot.getElementById("sc-stage");
+        if (stg) stg.style.aspectRatio = `${(im.naturalWidth / im.naturalHeight).toFixed(4)} / 1`;
+        this._scheduleFrame();
+      }
+    });
     this.shadowRoot.getElementById("sc-pins")?.addEventListener("click", (e) => {
       const btn = e.target?.closest?.(".sc-pin");
       const eid = btn?.dataset?.eid;
@@ -227,9 +296,16 @@ export class UniHomeSpatialCard extends HTMLElement {
     });
   }
 
+  _mapKey() {
+    const maps = this._payload?.maps || {};
+    if (maps[this._config.map_group]) return this._config.map_group;
+    if (maps.default) return "default";
+    return Object.keys(maps)[0] || this._config.map_group || "default";
+  }
+
   _mapData() {
     const maps = this._payload?.maps || {};
-    return maps[this._config.map_group] || maps.default || Object.values(maps)[0] || null;
+    return maps[this._mapKey()] || null;
   }
 
   _ingestPayload(payload) {
@@ -238,26 +314,31 @@ export class UniHomeSpatialCard extends HTMLElement {
     const now = Date.now();
     const tracks = m?.tracks || m?.targets || [];
     const seen = new Set();
-    for (const t of tracks) {
-      const id = String(t.id ?? t.track_id ?? "1").replace(/^target_/, "");
-      const x = Number(t.x ?? t.map_x ?? 0);
-      const y = Number(t.y ?? t.map_y ?? 0);
-      seen.add(id);
-      let arr = this._trails.get(id);
-      if (!arr) {
-        arr = [];
-        this._trails.set(id, arr);
+    if (this._config.show_trails !== false) {
+      for (const t of tracks) {
+        const id = String(t.id ?? t.track_id ?? "1").replace(/^target_/, "");
+        const x = Number(t.x ?? t.map_x ?? 0);
+        const y = Number(t.y ?? t.map_y ?? 0);
+        if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+        seen.add(id);
+        let arr = this._trails.get(id);
+        if (!arr) {
+          arr = [];
+          this._trails.set(id, arr);
+        }
+        const last = arr[arr.length - 1];
+        if (!last || Math.hypot(x - last.x, y - last.y) > 0.15 || now - last.ts > 400) {
+          arr.push({ x, y, ts: now });
+          if (arr.length > 26) arr.shift();
+        }
       }
-      const last = arr[arr.length - 1];
-      if (!last || Math.hypot(x - last.x, y - last.y) > 0.15 || now - last.ts > 400) {
-        arr.push({ x, y, ts: now });
-        if (arr.length > 26) arr.shift();
+      for (const [id, arr] of this._trails.entries()) {
+        if (!seen.has(id) && (!arr.length || now - arr[arr.length - 1].ts > 3500)) {
+          this._trails.delete(id);
+        }
       }
-    }
-    for (const [id, arr] of this._trails.entries()) {
-      if (!seen.has(id) && (!arr.length || now - arr[arr.length - 1].ts > 3500)) {
-        this._trails.delete(id);
-      }
+    } else {
+      this._trails.clear();
     }
     this._paintStatic();
     this._scheduleFrame();
@@ -267,6 +348,7 @@ export class UniHomeSpatialCard extends HTMLElement {
     if (!this._built) return;
     const m = this._mapData();
     const meta = m?.meta || {};
+    const rootEl = this.shadowRoot.getElementById("sc-root");
     const titleEl = this.shadowRoot.getElementById("sc-t");
     const stageEl = this.shadowRoot.getElementById("sc-stage");
     const bgEl = this.shadowRoot.getElementById("sc-bg");
@@ -275,6 +357,7 @@ export class UniHomeSpatialCard extends HTMLElement {
     const modeBtn = this.shadowRoot.getElementById("sc-mode");
     const gpuEl = this.shadowRoot.getElementById("sc-gpu");
 
+    if (rootEl) rootEl.classList.toggle("light", this._config.dark_mode === false);
     if (titleEl) titleEl.textContent = this._config.title || meta.title || meta.floor_name || this._config.map_group;
     if (modeBtn) modeBtn.textContent = this._config.renderer === "gpu" ? "GPU" : "KIN";
     if (gpuEl) gpuEl.hidden = this._config.renderer !== "gpu";
@@ -282,8 +365,14 @@ export class UniHomeSpatialCard extends HTMLElement {
     const wM = Number(meta.physical_width_m || meta.width_m || 12);
     const hM = Number(meta.physical_height_m || meta.height_m || 9);
     const ar = Number(meta.aspect_ratio || (wM > 0 && hM > 0 ? wM / hM : 1.3333));
-    if (stageEl && Number.isFinite(ar) && ar > 0.2) {
-      stageEl.style.aspectRatio = `${ar.toFixed(4)} / 1`;
+    if (stageEl) {
+      if (this._config.height) {
+        stageEl.style.height = typeof this._config.height === "number" ? `${this._config.height}px` : String(this._config.height);
+        stageEl.style.aspectRatio = "";
+      } else if (Number.isFinite(ar) && ar > 0.2) {
+        stageEl.style.height = "";
+        stageEl.style.aspectRatio = `${ar.toFixed(4)} / 1`;
+      }
     }
     const imgUrl = String(meta.bg_image || meta.image_url || "");
     if (bgEl) {
@@ -296,7 +385,7 @@ export class UniHomeSpatialCard extends HTMLElement {
     }
 
     const tracks = m?.tracks || m?.targets || [];
-    const fallen = tracks.some((t) => t.fall_state === "fallen" || t.fall_state === "suspected");
+    const fallen = isFallActive(tracks);
     if (occEl) {
       occEl.textContent = tracks.length > 0 ? `${tracks.length} 人在场` : "空闲 · 0% 休眠";
       occEl.className = `sc-pill ${tracks.length > 0 ? "occ" : "idle"}`;
@@ -309,6 +398,7 @@ export class UniHomeSpatialCard extends HTMLElement {
     const pinsEl = this.shadowRoot.getElementById("sc-pins");
     if (!pinsEl) return;
     if (!this._config.show_pins) {
+      this._pinSig = "";
       pinsEl.innerHTML = "";
       return;
     }
@@ -322,19 +412,21 @@ export class UniHomeSpatialCard extends HTMLElement {
     pinsEl.innerHTML = pins
       .map(
         (p) =>
-          `<button type="button" class="sc-pin" data-eid="${escHtml(p.entity_id || "")}" style="left:${Number(p.x || 50)}%;top:${Number(p.y || 50)}%">${escHtml(p.name || p.label || p.did || "设备")}</button>`
+          `<button type="button" class="sc-pin" data-eid="${escHtml(p.entity_id || "")}" style="left:${Number(p.x ?? 50)}%;top:${Number(p.y ?? 50)}%">${escHtml(p.name || p.label || p.did || "设备")}</button>`
       )
       .join("");
     this._updateDevicePinStates();
   }
 
   _updateDevicePinStates() {
-    if (!this._built || !this._hass?.states) return;
+    if (!this._built || !this._isActive() || !this._config.show_pins || !this._pinSig || this._pinSig === "[]" || !this._hass?.states) {
+      return;
+    }
     const btns = this.shadowRoot.querySelectorAll(".sc-pin");
     for (const b of btns) {
       const eid = b.dataset?.eid;
       const st = eid ? this._hass.states[eid]?.state : "";
-      b.classList.toggle("on", st === "on" || st === "open" || st === "playing");
+      b.classList.toggle("on", st === "on" || st === "open" || st === "playing" || st === "cleaning");
     }
   }
 
@@ -360,8 +452,8 @@ export class UniHomeSpatialCard extends HTMLElement {
     if (!stageEl || !cv) return false;
 
     const rect = stageEl.getBoundingClientRect();
-    const w = Math.max(320, Math.round(rect.width || 640));
-    const h = Math.max(240, Math.round(rect.height || 480));
+    const w = Math.max(1, Math.round(rect.width || 640));
+    const h = Math.max(1, Math.round(rect.height || 480));
     const dpr = typeof window !== "undefined" ? Math.min(window.devicePixelRatio || 1, 2) : 1;
     if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) {
       cv.width = Math.round(w * dpr);
@@ -374,9 +466,12 @@ export class UniHomeSpatialCard extends HTMLElement {
 
     const m = this._mapData();
     if (!m) return false;
+    const activeMapKey = this._mapKey();
     const zones = m.zones || {};
     const tracks = m.tracks || m.targets || [];
     const now = Date.now();
+    const elapsedSinceLast = now - this._lastDrawTs;
+    this._lastDrawTs = now;
 
     if (this._config.show_zones && this._config.lod !== "clean") {
       const drawPolys = (list, stroke, fill, dashed = false) => {
@@ -402,9 +497,12 @@ export class UniHomeSpatialCard extends HTMLElement {
             const cx = (pts.reduce((a, p) => a + Number(p[0]), 0) / pts.length / 100) * w;
             const cy = (pts.reduce((a, p) => a + Number(p[1]), 0) / pts.length / 100) * h;
             ctx.font = "600 11px system-ui, sans-serif";
-            const tw = ctx.measureText(String(z.name)).width + 12;
-            ctx.fillStyle = "rgba(15,23,42,0.78)";
-            ctx.fillRect(cx - tw / 2, cy - 9, tw, 18);
+            const tw = ctx.measureText(String(z.name)).width + 14;
+            ctx.beginPath();
+            if (typeof ctx.roundRect === "function") ctx.roundRect(cx - tw / 2, cy - 10, tw, 20, 10);
+            else ctx.rect(cx - tw / 2, cy - 10, tw, 20);
+            ctx.fillStyle = "rgba(15,23,42,0.80)";
+            ctx.fill();
             ctx.fillStyle = "#f8fafc";
             ctx.textAlign = "center";
             ctx.textBaseline = "middle";
@@ -423,32 +521,34 @@ export class UniHomeSpatialCard extends HTMLElement {
     if (this._config.show_radars) {
       const radars = this._payload?.radars || {};
       for (const [rname, r] of Object.entries(radars)) {
-        if ((r.map_group || "default") !== (this._config.map_group || "default")) continue;
+        if ((r.map_group || "default") !== activeMapKey) continue;
         const lay = r.layout || {};
         const ox = (Number(lay.origin_x ?? 50) / 100) * w;
         const oy = (Number(lay.origin_y ?? 50) / 100) * h;
-        const rot = ((Number(lay.rotation || 0) + 90) * Math.PI) / 180;
+        const rot = ((Number(lay.rotation || 0) - 90) * Math.PI) / 180;
         const fovR = Math.min(w, h) * 0.22;
         ctx.save();
-        ctx.beginPath();
-        ctx.moveTo(ox, oy);
-        ctx.arc(ox, oy, fovR, rot - Math.PI / 3, rot + Math.PI / 3);
-        ctx.closePath();
-        ctx.fillStyle = r.paused ? "rgba(148,163,184,0.06)" : "rgba(56,189,248,0.08)";
-        ctx.fill();
+        if (this._config.show_fov !== false) {
+          ctx.beginPath();
+          ctx.moveTo(ox, oy);
+          ctx.arc(ox, oy, fovR, rot - Math.PI / 3, rot + Math.PI / 3);
+          ctx.closePath();
+          ctx.fillStyle = r.paused ? "rgba(148,163,184,0.06)" : "rgba(56,189,248,0.08)";
+          ctx.fill();
 
-        const mask = Number(r.sector_mask || 0);
-        if (mask > 0) {
-          for (let ring = 0; ring < 8; ring++) {
-            if (!(mask & (1 << ring))) continue;
-            const rIn = ((ring + 0.2) / 8) * fovR * 1.5;
-            const rOut = ((ring + 1) / 8) * fovR * 1.5;
-            ctx.beginPath();
-            ctx.arc(ox, oy, rOut, rot - Math.PI / 3, rot + Math.PI / 3);
-            ctx.arc(ox, oy, rIn, rot + Math.PI / 3, rot - Math.PI / 3, true);
-            ctx.closePath();
-            ctx.fillStyle = "rgba(52,211,153,0.18)";
-            ctx.fill();
+          const mask = Number(r.sector_mask || 0);
+          if (mask > 0) {
+            for (let ring = 0; ring < 8; ring++) {
+              if (!(mask & (1 << ring))) continue;
+              const rIn = ((ring + 0.2) / 8) * fovR * 1.5;
+              const rOut = ((ring + 1) / 8) * fovR * 1.5;
+              ctx.beginPath();
+              ctx.arc(ox, oy, rOut, rot - Math.PI / 3, rot + Math.PI / 3);
+              ctx.arc(ox, oy, rIn, rot + Math.PI / 3, rot - Math.PI / 3, true);
+              ctx.closePath();
+              ctx.fillStyle = "rgba(52,211,153,0.18)";
+              ctx.fill();
+            }
           }
         }
 
@@ -469,30 +569,34 @@ export class UniHomeSpatialCard extends HTMLElement {
           const id = String(t.id ?? t.track_id ?? "1").replace(/^target_/, "");
           const px = ((Number(t.x ?? t.map_x ?? 0) / 100) * w).toFixed(1);
           const py = ((Number(t.y ?? t.map_y ?? 0) / 100) * h).toFixed(1);
-          const cls = t.fall_state && t.fall_state !== "normal" ? "fall" : t.stationary_hold ? "hold" : "";
-          return `<div class="sc-dot ${cls}" style="transform:translate3d(${px}px,${py}px,0)">${id}</div>`;
+          const fstate = t.fall_state || t.posture || "normal";
+          const isFall = fstate === "fallen" || fstate === "suspected";
+          const cls = isFall ? "fall" : t.stationary_hold ? "hold" : "";
+          return `<div class="sc-dot ${cls}" style="transform:translate3d(${px}px,${py}px,0)">${escHtml(id)}</div>`;
         })
         .join("");
       return false;
     }
 
     let hasShockwave = false;
-    for (const [id, arr] of this._trails.entries()) {
-      if (arr.length < 2) continue;
-      ctx.save();
-      ctx.beginPath();
-      arr.forEach((pt, idx) => {
-        const px = (pt.x / 100) * w;
-        const py = (pt.y / 100) * h;
-        if (idx === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
-      });
-      ctx.strokeStyle = "rgba(56,189,248,0.42)";
-      ctx.lineWidth = 2.4;
-      ctx.lineCap = "round";
-      ctx.stroke();
-      ctx.restore();
-      if (now - arr[arr.length - 1].ts < 1200) hasShockwave = true;
+    if (this._config.show_trails !== false) {
+      for (const [, arr] of this._trails.entries()) {
+        if (arr.length < 2) continue;
+        ctx.save();
+        ctx.beginPath();
+        arr.forEach((pt, idx) => {
+          const px = (pt.x / 100) * w;
+          const py = (pt.y / 100) * h;
+          if (idx === 0) ctx.moveTo(px, py);
+          else ctx.lineTo(px, py);
+        });
+        ctx.strokeStyle = "rgba(56,189,248,0.42)";
+        ctx.lineWidth = 2.4;
+        ctx.lineCap = "round";
+        ctx.stroke();
+        ctx.restore();
+        if (now - arr[arr.length - 1].ts < 1200) hasShockwave = true;
+      }
     }
 
     for (const t of tracks) {
@@ -501,7 +605,8 @@ export class UniHomeSpatialCard extends HTMLElement {
       const py = (Number(t.y ?? t.map_y ?? 0) / 100) * h;
       const spd = Number(t.speed_mps ?? t.speed ?? 0);
       const hdg = (Number(t.heading_deg || 0) * Math.PI) / 180;
-      const isFall = t.fall_state === "fallen" || t.fall_state === "suspected";
+      const fstate = t.fall_state || t.posture || "normal";
+      const isFall = fstate === "fallen" || fstate === "suspected";
       const isHold = Boolean(t.stationary_hold);
 
       ctx.save();
@@ -533,7 +638,7 @@ export class UniHomeSpatialCard extends HTMLElement {
       ctx.shadowBlur = 12;
       ctx.fill();
       ctx.shadowBlur = 0;
-      ctx.fillStyle = "#0f172a";
+      ctx.fillStyle = isFall ? "#ffffff" : "#0f172a";
       ctx.font = "700 10px system-ui, sans-serif";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
@@ -542,12 +647,18 @@ export class UniHomeSpatialCard extends HTMLElement {
     }
 
     // Zero-idle guarantee: only request next animation frame while shockwave/trails actively decay!
-    return Boolean(isFallActive(tracks) || (tracks.length > 0 && hasShockwave && now - this._lastDrawTs > 80));
+    return Boolean(isFallActive(tracks) || (tracks.length > 0 && hasShockwave && elapsedSinceLast >= 80));
   }
 }
 
 function isFallActive(tracks) {
-  return Array.isArray(tracks) && tracks.some((t) => t.fall_state === "fallen" || t.fall_state === "suspected");
+  return (
+    Array.isArray(tracks) &&
+    tracks.some((t) => {
+      const fs = t?.fall_state || t?.posture;
+      return fs === "fallen" || fs === "suspected";
+    })
+  );
 }
 
 export class UniHomeSpatialCardEditor extends HTMLElement {

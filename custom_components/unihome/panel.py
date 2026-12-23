@@ -20,6 +20,7 @@ from .runtime import integration_version, reset_integration_version
 _LOG = logging.getLogger(__name__)
 FRONTEND_DIR = Path(__file__).parent / "frontend"
 PANEL_FILE = "unihome-panel.js"
+CARD_FILE = "unihome-spatial-card.js"
 _ASSET_FILES = (
     PANEL_FILE, "i18n.js", "mdi-icons.js",
     "ai-i18n.js", "ai-view.js", "customizes-view.js", "device-drawer.js", "device-topology.js",
@@ -228,16 +229,18 @@ async def async_register_panel(hass: HomeAssistant) -> None:
         static_paths.add(ver_path)
         data["static_registered"] = True
     mod_url = f"{PANEL_STATIC_URL}/{ver}/{PANEL_FILE}"
-    old_extra = data.get("extra_js_url")
-    if old_extra != mod_url:
-        from homeassistant.components import frontend
+    card_url = f"{PANEL_STATIC_URL}/{ver}/{CARD_FILE}"
+    for key, target_url in (("extra_js_url", mod_url), ("extra_card_js_url", card_url)):
+        old_extra = data.get(key)
+        if old_extra != target_url:
+            from homeassistant.components import frontend
 
-        if old_extra:
+            if old_extra:
+                with contextlib.suppress(KeyError):
+                    frontend.remove_extra_js_url(hass, old_extra)
             with contextlib.suppress(KeyError):
-                frontend.remove_extra_js_url(hass, old_extra)
-        with contextlib.suppress(KeyError):
-            frontend.add_extra_js_url(hass, mod_url)
-            data["extra_js_url"] = mod_url
+                frontend.add_extra_js_url(hass, target_url)
+                data[key] = target_url
     if data.get("panel_registered"):
         if data.get("panel_ver") == ver:
             return
@@ -266,12 +269,13 @@ def async_unregister_panel(hass: HomeAssistant) -> None:
     reset_integration_version()
     data = hass.data.get(DOMAIN, {})
     data.pop("panel_ver", None)
-    old_extra = data.pop("extra_js_url", None)
-    if old_extra:
-        from homeassistant.components import frontend
+    for key in ("extra_js_url", "extra_card_js_url"):
+        old_extra = data.pop(key, None)
+        if old_extra:
+            from homeassistant.components import frontend
 
-        with contextlib.suppress(KeyError):
-            frontend.remove_extra_js_url(hass, old_extra)
+            with contextlib.suppress(KeyError):
+                frontend.remove_extra_js_url(hass, old_extra)
     if not data.pop("panel_registered", False):
         return
     from homeassistant.components import frontend

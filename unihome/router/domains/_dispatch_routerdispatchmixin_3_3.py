@@ -229,7 +229,10 @@ class _RouterDispatchMixinSplitMixin3:
                                 code=pv.code,
                                 source=pv.source or tr.kind,
                             )
-                if codes and all(c in _UNSUPPORTED_CODES for c in codes):
+                if codes and all(
+                    c in _UNSUPPORTED_CODES or (is_cloud(tr.kind) and c in _CLOUD_UNSUPPORTED_CODES)
+                    for c in codes
+                ):
                     raise NotSupported(f"{self.name_of(tr)}: write unsupported ({codes[0]})")
                 # Only the cloud: its "offline" is about the device. A hub or LAN path that
                 # reports it may itself be the broken leg, so those still count as failures.
@@ -427,7 +430,9 @@ class _RouterDispatchMixinSplitMixin3:
             except TransportError as exc:
                 code = getattr(exc, "code", None)
                 if isinstance(code, int) and not isinstance(code, bool):
-                    if code in _ACTION_UNSUPPORTED_CODES:
+                    if code in _ACTION_UNSUPPORTED_CODES or (
+                        is_cloud(tr.kind) and code in _CLOUD_UNSUPPORTED_CODES
+                    ):
                         raise NotSupported(f"{self.name_of(tr)}: action unsupported ({code})") from exc
                     if code in _AMBIGUOUS_ACTION_CODES:
                         raise AmbiguousTransportError(
@@ -438,7 +443,9 @@ class _RouterDispatchMixinSplitMixin3:
                 raise TransportError(f"{self.name_of(tr)}: invalid action reply")
             code = _action_error_code(res)
             if code is not None:
-                if code in _ACTION_UNSUPPORTED_CODES:
+                if code in _ACTION_UNSUPPORTED_CODES or (
+                    is_cloud(tr.kind) and code in _CLOUD_UNSUPPORTED_CODES
+                ):
                     raise NotSupported(f"{self.name_of(tr)}: action unsupported ({code})")
                 if code in _AMBIGUOUS_ACTION_CODES:
                     raise AmbiguousTransportError(f"{self.name_of(tr)}: action ambiguous ({code})")

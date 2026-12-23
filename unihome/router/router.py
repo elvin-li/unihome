@@ -75,7 +75,12 @@ from dataclasses import dataclass, field
 from typing import Any, TypeVar
 
 from unihome.core.bus import AVAILABILITY, EVENT, PROP, EventBus
-from unihome.core.codes import ACTION_AMBIGUOUS_CODES, ACTION_UNSUPPORTED_CODES, UNSUPPORTED_CODES
+from unihome.core.codes import (
+    ACTION_AMBIGUOUS_CODES,
+    ACTION_UNSUPPORTED_CODES,
+    CLOUD_UNSUPPORTED_CODES,
+    UNSUPPORTED_CODES,
+)
 from unihome.core.native import get_native_core
 from unihome.core.types import (  # noqa: F401
     CLIENT_FILLED_ORIGIN,
@@ -104,6 +109,7 @@ ROUTER_ERROR = -1  # PropValue.code for a prop the router could not get/set
 _NO_CAP_HOLD = 10.0  # guard / stall hold (s) for a path without a timeout cap
 # MIoT error codes indicating this path cannot support/map the target vs unreachable/timeout.
 _UNSUPPORTED_CODES = UNSUPPORTED_CODES
+_CLOUD_UNSUPPORTED_CODES = CLOUD_UNSUPPORTED_CODES
 _ACTION_UNSUPPORTED_CODES = ACTION_UNSUPPORTED_CODES
 _AMBIGUOUS_ACTION_CODES = ACTION_AMBIGUOUS_CODES
 

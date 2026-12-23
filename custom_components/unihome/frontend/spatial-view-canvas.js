@@ -75,8 +75,8 @@ export function drawStudioCanvas(st) {
   const cv = st.shadowRoot.getElementById("st-cv");
   if (!stageEl || !cv) return;
   const rect = stageEl.getBoundingClientRect();
-  const w = Math.max(360, Math.round(rect.width || 720));
-  const h = Math.max(270, Math.round(rect.height || 540));
+  const w = Math.max(1, Math.round(rect.width || 720));
+  const h = Math.max(1, Math.round(rect.height || 540));
   const dpr = typeof window !== "undefined" ? Math.min(window.devicePixelRatio || 1, 2) : 1;
   if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) {
     cv.width = Math.round(w * dpr);
@@ -144,7 +144,7 @@ export function drawStudioCanvas(st) {
     ctx.fill();
     ctx.beginPath();
     ctx.arc(ox, oy, 7, 0, Math.PI * 2);
-    ctx.fillStyle = rn === st._selectedRadar ? "#38bdf8" : "#94a3b8";
+    ctx.fillStyle = r.online === false ? "#ef4444" : rn === st._selectedRadar ? "#38bdf8" : "#94a3b8";
     ctx.fill();
     ctx.restore();
     drawPillLabel(ctx, rn, ox, Math.min(h - 14, oy + 18), "#38bdf8");
@@ -157,16 +157,18 @@ export function drawStudioCanvas(st) {
   for (const t of activeTracks) {
     const px = (Number(t.x ?? t.map_x ?? 0) / 100) * w;
     const py = (Number(t.y ?? t.map_y ?? 0) / 100) * h;
+    const fstate = t.fall || t.fall_state || t.posture || "normal";
+    const isFall = fstate === "fallen" || fstate === "suspected";
     ctx.save();
     ctx.beginPath();
     ctx.arc(px, py, 9, 0, Math.PI * 2);
-    ctx.fillStyle = t.fall === "fallen" || t.fall_state === "fallen" ? "#ef4444" : t.hold || t.stationary_hold ? "#f59e0b" : "#34d399";
+    ctx.fillStyle = isFall ? "#ef4444" : t.hold || t.stationary_hold ? "#f59e0b" : "#34d399";
     ctx.fill();
-    ctx.fillStyle = "#064e3b";
+    ctx.fillStyle = isFall ? "#ffffff" : "#064e3b";
     ctx.font = "700 10px system-ui, sans-serif";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText(String(t.id ?? "1").replace(/^target_/, ""), px, py);
+    ctx.fillText(String(t.id ?? t.track_id ?? "1").replace(/^target_/, ""), px, py);
     ctx.restore();
   }
 
@@ -207,4 +209,252 @@ export function drawStudioCanvas(st) {
     ctx.stroke();
     ctx.restore();
   }
+}
+
+export function buildStudioHtml() {
+  return `
+      <style>${STUDIO_CSS}</style>
+      <div class="sp-wrap">
+        <div class="sp-card">
+          <div class="sp-bar">
+            <div class="sp-tools" id="st-floors"></div>
+            <div class="sp-tools">
+              <button class="sp-chip" data-tool="pan" type="button">浏览</button>
+              <button class="sp-chip" data-tool="ruler" type="button">标尺定标</button>
+              <button class="sp-chip" data-tool="poly" type="button">绘制分区</button>
+              <button class="sp-chip" data-tool="pin" type="button">放置设备</button>
+              <button class="sp-chip" data-tool="radar_drag" type="button">摆放雷达</button>
+              <button class="sp-chip" data-tool="calibrate" type="button">我在这里校准</button>
+              <button class="sp-chip" id="st-touch" type="button" title="触屏防手指遮挡偏移手柄">触屏偏移</button>
+            </div>
+          </div>
+          <div class="sp-stage" id="st-stage" style="aspect-ratio: 4 / 3;">
+            <img id="st-img" alt="" hidden />
+            <canvas id="st-cv"></canvas>
+          </div>
+          <div class="sp-scrub">
+            <span class="sp-badge" id="st-live-badge">LIVE 10Hz</span>
+            <input type="range" id="st-scrub" min="-1" max="0" value="-1" />
+            <button class="sp-chip" id="st-hist-load" type="button">加载 48h 轨迹</button>
+            <button class="sp-chip" id="st-poly-done" type="button" hidden>完成多边形</button>
+            <button class="sp-chip" id="st-poly-cancel" type="button" hidden>取消</button>
+          </div>
+        </div>
+
+        <div class="sp-side">
+          <div class="sp-card">
+            <div class="sp-bar">
+              <b>户型底图与比例尺</b>
+              <span class="sp-badge ok" id="st-kernel-badge">Rust spatial-core</span>
+            </div>
+            <div class="sp-row">
+              <label class="sp-fld"><span>楼层名称</span><input id="st-fname" placeholder="1F 客厅层"/></label>
+              <label class="sp-fld"><span>物理宽 × 高 (m)</span><input id="st-dim" placeholder="12.0 x 9.0"/></label>
+            </div>
+            <label class="sp-fld"><span>底图 URL (留空则保留当前上传/蓝图底图)</span><input id="st-url" placeholder="/local/floorplan.png"/></label>
+            <div class="sp-tools">
+              <label class="sp-chip pri" style="cursor:pointer">上传户型图<input type="file" id="st-file" accept=".png,.jpg,.jpeg,.webp,.svg" hidden/></label>
+              <button class="sp-chip" id="st-auto-svg" type="button">自动房间蓝图</button>
+              <button class="sp-chip" id="st-map-save" type="button">保存户型</button>
+              <button class="sp-chip" id="st-map-new" type="button">+ 新楼层</button>
+              <button class="sp-chip" id="st-map-del" type="button" hidden>删除楼层</button>
+            </div>
+            <div class="sp-vac">
+              <div class="sp-bar"><b>🤖 从扫地机器人建图 (SLAM)</b><span class="sp-muted">自动提取地图 + 比例尺 + 房间</span></div>
+              <div class="sp-fld"><select id="st-vac-sel"></select></div>
+              <div class="sp-row">
+                <label class="sp-fld"><span>可选指定地图相机实体</span><input id="st-vac-cam" placeholder="camera.roborock_map"/></label>
+                <div style="display:flex;align-items:end"><button class="sp-chip on" id="st-vac-build" type="button" style="width:100%">一键从扫地机生成户型</button></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="sp-card">
+            <div class="sp-bar"><b>雷达节点与五点校准</b><span class="sp-muted" id="st-rmse"></span></div>
+            <label class="sp-fld"><span>发现的雷达候选 (一键纳管)</span><select id="st-cand"></select></label>
+            <div class="sp-tools">
+              <button class="sp-chip" id="st-adopt" type="button">纳管所选雷达</button>
+              <button class="sp-chip" id="st-hwsync" type="button">下发 23 边形硬件区</button>
+            </div>
+            <div class="sp-list" id="st-radars"></div>
+            <div class="sp-row">
+              <label class="sp-fld"><span>安装高度 (m)</span><input id="st-mh" type="number" step="0.1" value="2.2"/></label>
+              <label class="sp-fld"><span>俯仰角 / 旋转角 (°)</span><input id="st-rot" placeholder="0 / 180"/></label>
+            </div>
+            <div class="sp-tools">
+              <button class="sp-chip" id="st-pose-save" type="button">更新位姿</button>
+              <button class="sp-chip" id="st-calib-solve" type="button">求解最小二乘位姿</button>
+            </div>
+          </div>
+
+          <div class="sp-card">
+            <div class="sp-bar"><b>房间、防区与设备图钉</b></div>
+            <div class="sp-row">
+              <label class="sp-fld"><span>分区类型</span>
+                <select id="st-ztype">${ZONE_TYPES.map(([k, zh]) => `<option value="${k}">${zh}</option>`).join("")}</select>
+              </label>
+              <label class="sp-fld"><span>名称 / 家具驻留预设</span><input id="st-zname" placeholder="主卧 / 沙发"/></label>
+            </div>
+            <div class="sp-row">
+              <label class="sp-fld"><span>绑定 HA 区域 / 设备</span><select id="st-bind-target"></select></label>
+              <label class="sp-fld"><span>静坐锁存延时 (秒)</span>
+                <select id="st-hold-s">
+                  <option value="300">书桌 300s (5m)</option>
+                  <option value="600" selected>沙发 600s (10m)</option>
+                  <option value="3600">床铺 3600s (1h)</option>
+                </select>
+              </label>
+            </div>
+            <div class="sp-list" id="st-zones"></div>
+            <div class="sp-tools">
+              <button class="sp-chip" id="st-copy-yaml" type="button">复制 Lovelace 卡片 YAML</button>
+              <button class="sp-chip" id="st-rmm-imp" type="button">导入 RMM JSON</button>
+              <button class="sp-chip" id="st-rmm-exp" type="button">导出快照</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+}
+
+export function syncStudioSidebar(st) {
+    if (!st._built || !st._data) return;
+    const sr = st.shadowRoot;
+    const active = sr.activeElement || (typeof document !== "undefined" ? document.activeElement : null);
+    const maps = st._data.stream?.maps || {};
+    const m = st._curMap();
+    const meta = m.meta || {};
+
+    sr.querySelectorAll("[data-tool]").forEach((b) => b.classList.toggle("on", b.dataset.tool === st._tool));
+    sr.getElementById("st-poly-done").hidden = st._draftPts.length < 3;
+    sr.getElementById("st-poly-cancel").hidden = st._draftPts.length === 0;
+    const delBtn = sr.getElementById("st-map-del");
+    if (delBtn) delBtn.hidden = st._mapId === "default" && Object.keys(maps).length <= 1;
+
+    const floorsEl = sr.getElementById("st-floors");
+    if (floorsEl) {
+      floorsEl.innerHTML = Object.entries(maps)
+        .map(
+          ([mid, md]) =>
+            `<button type="button" class="sp-chip ${mid === st._mapId ? "on" : ""}" data-mid="${_esc(mid)}">${_esc(md?.meta?.title || md?.meta?.floor_name || mid)}</button>`
+        )
+        .join("");
+    }
+    const kb = sr.getElementById("st-kernel-badge");
+    if (kb) kb.textContent = st._data.native_rust ? "Rust spatial-core" : "Python Fallback";
+
+    const fnIn = sr.getElementById("st-fname");
+    if (fnIn && active !== fnIn) fnIn.value = meta.title || meta.floor_name || st._mapId;
+    const dimIn = sr.getElementById("st-dim");
+    if (dimIn && active !== dimIn) {
+      dimIn.value = `${Number(meta.physical_width_m || meta.width_m || 12).toFixed(1)} x ${Number(meta.physical_height_m || meta.height_m || 9).toFixed(1)}`;
+    }
+    const bgStr = String(meta.bg_image || meta.image_url || "");
+    const urlIn = sr.getElementById("st-url");
+    if (urlIn && active !== urlIn) urlIn.value = bgStr.startsWith("data:") ? "" : bgStr;
+
+    const stageEl = sr.getElementById("st-stage");
+    const imgEl = sr.getElementById("st-img");
+    const ar = Number(meta.aspect_ratio || (meta.width_m && meta.height_m ? meta.width_m / meta.height_m : 1.3333));
+    if (stageEl && Number.isFinite(ar) && ar > 0.2) stageEl.style.aspectRatio = `${ar.toFixed(4)} / 1`;
+    if (imgEl) {
+      if (bgStr) {
+        if (imgEl.getAttribute("src") !== bgStr) imgEl.setAttribute("src", bgStr);
+        imgEl.hidden = false;
+      } else {
+        imgEl.hidden = true;
+      }
+    }
+
+    const setSelectKeepVal = (sel, html) => {
+      if (!sel || active === sel) return;
+      const prev = sel.value;
+      sel.innerHTML = html;
+      if (prev && Array.from(sel.options).some((o) => o.value === prev)) sel.value = prev;
+    };
+
+    const vacs = st._data.discovery?.vacuum_candidates || [];
+    setSelectKeepVal(
+      sr.getElementById("st-vac-sel"),
+      vacs.length
+        ? vacs.map((v) => `<option value="${_esc(v.id)}">${_esc(v.name)} (${v.map_entity_id ? _esc(v.map_entity_id) : "无地图相机"}${v.has_calibration ? " · SLAM激光标定" : ""}${v.room_count ? ` · ${v.room_count}房间` : ""})</option>`).join("")
+        : `<option value="">未自动发现扫地机 (可在下方直接填 camera.* 地图实体)</option>`
+    );
+
+    const cands = st._data.discovery?.radar_candidates || [];
+    setSelectKeepVal(
+      sr.getElementById("st-cand"),
+      cands.length
+        ? cands.map((c) => `<option value="${_esc(c.id)}">${_esc(c.radar_name)} (${_esc(c.kind)} · ${_esc(c.model)})</option>`).join("")
+        : `<option value="">未发现待纳管雷达 (支持手动添加或 UDP :18888)</option>`
+    );
+
+    const radars = st._data.stream?.radars || {};
+    const curRadarLay = radars[st._selectedRadar]?.layout;
+    const mhIn = sr.getElementById("st-mh");
+    if (mhIn && active !== mhIn && curRadarLay) mhIn.value = String(Number(curRadarLay.mount_height_m ?? 2.2));
+    const rotIn = sr.getElementById("st-rot");
+    if (rotIn && active !== rotIn && curRadarLay) {
+      rotIn.value = `${Number(curRadarLay.pitch_deg ?? 0).toFixed(0)} / ${Number(curRadarLay.rotation ?? 0).toFixed(0)}`;
+    }
+
+    const rList = sr.getElementById("st-radars");
+    if (rList) {
+      rList.innerHTML = Object.entries(radars)
+        .filter(([, r]) => (r.map_group || "default") === st._mapId)
+        .map(
+          ([rn, r]) => `
+          <div class="sp-item">
+            <div>
+              <b>${_esc(rn)}</b>
+              <div class="sp-muted">(${Number(r.layout?.origin_x ?? 50).toFixed(1)}%, ${Number(r.layout?.origin_y ?? 50).toFixed(1)}%) · ${Number(r.layout?.rotation ?? 0).toFixed(0)}°</div>
+            </div>
+            <div class="sp-tools">
+              <button class="sp-chip ${rn === st._selectedRadar ? "on" : ""}" data-ract="sel" data-rn="${_esc(rn)}" type="button">选中</button>
+              <button class="sp-chip" data-ract="del" data-rn="${_esc(rn)}" type="button">移除</button>
+            </div>
+          </div>`
+        )
+        .join("");
+    }
+
+    const rmseEl = sr.getElementById("st-rmse");
+    if (rmseEl) {
+      if (st._calibPairs.length) {
+        rmseEl.textContent = `已采点 ${st._calibPairs.length} 个`;
+      } else if (st._calibResult) {
+        rmseEl.textContent = `RMSE ${(st._calibResult.rmse_m * 100).toFixed(1)} cm${st._calibResult.high_residual_warning ? " ⚠" : " ✓"}`;
+      } else {
+        rmseEl.textContent = "";
+      }
+    }
+
+    const bindSel = sr.getElementById("st-bind-target");
+    if (st._tool === "pin") {
+      const devs = st._data.discovery?.unihome_devices || [];
+      setSelectKeepVal(bindSel, devs.map((d) => `<option value="${_esc(d.did)}">${_esc(d.name)} (${_esc(d.room || d.model)})</option>`).join(""));
+    } else {
+      const areas = st._data.discovery?.areas || [];
+      setSelectKeepVal(
+        bindSel,
+        `<option value="">-- 可选绑定 HA 区域 --</option>` + areas.map((a) => `<option value="${_esc(a.area_id)}">${_esc(a.name)} (门磁:${(a.door_entities || []).length})</option>`).join("")
+      );
+    }
+
+    const zList = sr.getElementById("st-zones");
+    if (zList) {
+      const rows = [];
+      for (const [zt, zh] of ZONE_TYPES) {
+        const arr = zt.startsWith("hw_") ? radars[st._selectedRadar]?.[zt] || [] : m.zones?.[zt] || [];
+        for (const z of arr) {
+          const zid = z.id || z.name;
+          rows.push(`<div class="sp-item"><span><span class="sp-badge">${_esc(zh.split(" ")[0])}</span> ${_esc(z.name || zid)}</span><button class="sp-chip" data-zdel="${_esc(zid)}" data-zt="${_esc(zt)}" type="button">删除</button></div>`);
+        }
+      }
+      for (const p of m.zones?.device_pins || []) {
+        rows.push(`<div class="sp-item"><span><span class="sp-badge">图钉</span> ${_esc(p.name || p.label || "")}</span><button class="sp-chip" data-zdel="${_esc(p.id)}" data-zt="device_pins" type="button">删除</button></div>`);
+      }
+      zList.innerHTML = rows.join("") || `<div class="sp-muted">点击顶部「绘制分区」或「放置设备」在户型图上点选顶点</div>`;
+    }
+
 }

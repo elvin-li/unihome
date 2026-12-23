@@ -161,11 +161,9 @@ class _MiioLanTransportSplitMixin3:
                         if attempt == 0 and retry and self.retries > 0 and dev.last_seen > 0.0 and isinstance(exc, TimeoutError):
                             self._maybe_send_subnet_wake(dev, offline_recovery=False)
                         continue
-                    dev.rpc_ok += 1
                     dev.rpc_fails = 0
                     dev.rpc_misses = 0
                     dev.rpc_backoff_until = 0.0
-                    dev.rpc_unsupported = False
                     if count_error:
                         self._mark(dev, True)
                     err = msg.get("error")
@@ -191,6 +189,8 @@ class _MiioLanTransportSplitMixin3:
                                 continue
                             raise MiioError(err_code, str(err.get("message", "")))
                         raise MiioError(-1, str(err))
+                    dev.rpc_ok += 1
+                    dev.rpc_unsupported = False
                     return msg.get("result")
         finally:
             self._detach_pending_keys(pending_keys, shared_fut)
@@ -467,6 +467,17 @@ class _MiioLanTransportSplitMixin3:
             if result == ["unknown_method"]:
                 return True
         return False
+    def _park_dev_unsupported(self, dev: _Dev, code: int, msg: str) -> _MiioNotSupported:
+        if dev.rpc_ok == 0 and not dev.legacy_rules and not dev.action_rules:
+            dev.rpc_unsupported = True
+            dev.rpc_unsupported_until = time.monotonic() + 1800.0
+            if not dev.park_logged:
+                dev.park_logged = True
+                _LOG.info(
+                    "miio %s (%s): local MIoT RPC unsupported (%s); parking for 30m",
+                    dev.info.did, dev.info.model, code,
+                )
+        return _MiioNotSupported(code, msg)
     async def _get_chunk_list(self, dev: _Dev, chunk: list[PropKey]) -> list[PropValue] | None:
         """One ``get_properties`` packet; None means the device turned out to be legacy."""
         legacy_probe = dev.legacy is None and (bool(dev.legacy_map) or dev.is_roborock)
@@ -478,7 +489,7 @@ class _MiioLanTransportSplitMixin3:
                     dev.legacy = True
                     return None
                 if not dev.legacy_map and not dev.is_roborock:
-                    raise _MiioNotSupported(exc.code, str(exc)) from exc
+                    raise self._park_dev_unsupported(dev, exc.code, str(exc)) from exc
             raise
         except _InvalidJsonReplyError:
             raise

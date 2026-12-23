@@ -67,57 +67,46 @@ impl SpatialEnginePy {
         meta: Option<&Bound<'_, PyAny>>,
         config: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<()> {
-        let parsed_meta = match meta {
-            Some(m) if !m.is_none() => {
-                let v = py_any_to_serde_val(m, 0)?;
-                let eng = self.lock();
-                let mut cur = eng
-                    .store
-                    .maps
-                    .get(map_id)
-                    .map(|x| x.meta.clone())
-                    .unwrap_or_default();
-                if let (Ok(mut cur_v), Some(patch_obj)) = (serde_json::to_value(&cur), v.as_object())
-                {
-                    if let Some(co) = cur_v.as_object_mut() {
-                        for (k, pv) in patch_obj {
-                            co.insert(k.clone(), pv.clone());
-                        }
-                    }
-                    cur = serde_json::from_value::<FloorplanMeta>(cur_v)
-                        .map_err(|e| PyValueError::new_err(e.to_string()))?;
-                }
-                drop(eng);
-                Some(cur)
-            }
+        let meta_val = match meta {
+            Some(m) if !m.is_none() => Some(py_any_to_serde_val(m, 0)?),
             _ => None,
         };
-        let parsed_cfg = match config {
-            Some(c) if !c.is_none() => {
-                let v = py_any_to_serde_val(c, 0)?;
-                let eng = self.lock();
-                let mut cur = eng
-                    .store
-                    .maps
-                    .get(map_id)
-                    .map(|x| x.config.clone())
-                    .unwrap_or_default();
-                if let (Ok(mut cur_v), Some(patch_obj)) = (serde_json::to_value(&cur), v.as_object())
-                {
-                    if let Some(co) = cur_v.as_object_mut() {
-                        for (k, pv) in patch_obj {
-                            co.insert(k.clone(), pv.clone());
-                        }
-                    }
-                    cur = serde_json::from_value::<MapConfig>(cur_v)
-                        .map_err(|e| PyValueError::new_err(e.to_string()))?;
-                }
-                drop(eng);
-                Some(cur)
-            }
+        let cfg_val = match config {
+            Some(c) if !c.is_none() => Some(py_any_to_serde_val(c, 0)?),
             _ => None,
         };
-        self.lock().upsert_map(map_id, parsed_meta, parsed_cfg);
+        let mut eng = self.lock();
+        let parsed_meta = if let Some(v) = meta_val {
+            let mut cur = eng.store.maps.get(map_id).map(|x| x.meta.clone()).unwrap_or_default();
+            if let (Ok(mut cur_v), Some(patch_obj)) = (serde_json::to_value(&cur), v.as_object()) {
+                if let Some(co) = cur_v.as_object_mut() {
+                    for (k, pv) in patch_obj {
+                        co.insert(k.clone(), pv.clone());
+                    }
+                }
+                cur = serde_json::from_value::<FloorplanMeta>(cur_v)
+                    .map_err(|e| PyValueError::new_err(e.to_string()))?;
+            }
+            Some(cur)
+        } else {
+            None
+        };
+        let parsed_cfg = if let Some(v) = cfg_val {
+            let mut cur = eng.store.maps.get(map_id).map(|x| x.config.clone()).unwrap_or_default();
+            if let (Ok(mut cur_v), Some(patch_obj)) = (serde_json::to_value(&cur), v.as_object()) {
+                if let Some(co) = cur_v.as_object_mut() {
+                    for (k, pv) in patch_obj {
+                        co.insert(k.clone(), pv.clone());
+                    }
+                }
+                cur = serde_json::from_value::<MapConfig>(cur_v)
+                    .map_err(|e| PyValueError::new_err(e.to_string()))?;
+            }
+            Some(cur)
+        } else {
+            None
+        };
+        eng.upsert_map(map_id, parsed_meta, parsed_cfg);
         Ok(())
     }
 
@@ -283,28 +272,25 @@ impl SpatialEnginePy {
         now_ts: f64,
     ) -> &'static str {
         let mut pts = Vec::with_capacity(xy_texts.len());
-        let mut any_present = false;
-        let mut all_link_lost = false;
+        let mut saw_link_lost = false;
+        let mut saw_healthy = false;
         for (idx, item) in xy_texts.iter().enumerate() {
             let Some(ref txt) = item else { continue };
-            any_present = true;
             match parse_ld2450_xy_outcome(txt, (idx + 1) as u8) {
                 ParseXyOutcome::Point(p) => {
-                    all_link_lost = false;
+                    saw_healthy = true;
                     pts.push(p);
                 }
                 ParseXyOutcome::Empty => {
-                    all_link_lost = false;
+                    saw_healthy = true;
                 }
                 ParseXyOutcome::LinkLost => {
-                    if pts.is_empty() && idx == 0 {
-                        all_link_lost = true;
-                    }
+                    saw_link_lost = true;
                 }
             }
         }
         let mut eng = self.lock();
-        if any_present && all_link_lost && pts.is_empty() {
+        if saw_link_lost && !saw_healthy && pts.is_empty() {
             eng.set_radar_online(radar_name, false, now_ts);
             return "link_lost";
         }
@@ -360,6 +346,7 @@ impl SpatialEnginePy {
         serde_val_to_py(py, &val)
     }
 
+    #[pyo3(signature = (x1, y1, x2, y2, real_meters, aspect_ratio=None))]
     pub fn solve_ruler_scale(
         &self,
         x1: f64,
@@ -367,8 +354,10 @@ impl SpatialEnginePy {
         x2: f64,
         y2: f64,
         real_meters: f64,
+        aspect_ratio: Option<f64>,
     ) -> Option<f64> {
-        solve_ruler_scale(x1, y1, x2, y2, real_meters)
+        let ar = aspect_ratio.filter(|v| v.is_finite() && *v > 0.05).unwrap_or(1.0);
+        solve_ruler_scale(x1, y1 / ar, x2, y2 / ar, real_meters)
     }
 
     #[pyo3(signature = (pairs, radar_name=None, lock_origin=false))]

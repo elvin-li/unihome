@@ -8,6 +8,9 @@ from types import MappingProxyType
 
 # MIoT error codes meaning this path cannot support / map the target (not "unreachable")
 UNSUPPORTED_CODES = frozenset({-4003, -4004, -32601, -4001})
+# Xiaomi Cloud MIoT-Spec-v2 unsupported / invalid-IID codes (-704220008 Invalid IID,
+# -704040003 Service/Property/Action not exist, -704220035 Property op unsupported)
+CLOUD_UNSUPPORTED_CODES = frozenset({-704220008, -704040003, -704220035})
 # the same for an action, plus two cloud codes
 ACTION_UNSUPPORTED_CODES = UNSUPPORTED_CODES | frozenset({-704042011, -704083036})
 # an action reply that leaves open whether the action ran

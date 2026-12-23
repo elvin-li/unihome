@@ -135,7 +135,7 @@ def ensure_spatial_http_views(hass: HomeAssistant, frontend_dir: Path) -> None:
 
             async def get(self, _request: Any) -> web.StreamResponse:
                 card_path = frontend_dir / "unihome-spatial-card.js"
-                if not card_path.is_file():
+                if not await _util.run_blocking(hass, card_path.is_file):
                     raise web.HTTPNotFound
                 resp = web.FileResponse(card_path)
                 resp.content_type = "text/javascript"
@@ -223,16 +223,16 @@ def discover_spatial_context(hass: HomeAssistant, rt: Any | None = None) -> dict
         return b
 
     doors: list[dict[str, str]] = []
+    pending_target_counts: dict[str, str] = {}
     for eid in sorted(set(all_eids)):
         if eid.startswith("binary_sensor."):
             st = states_obj.get(eid) if states_obj is not None and hasattr(states_obj, "get") else None
             dc = str((getattr(st, "attributes", {}) or {}).get("device_class") or "")
-            if dc in ("door", "opening", "window") or eid.endswith(("_door", "_contact")):
+            if dc in ("door", "opening") or eid.endswith(("_door", "_contact")):
                 aid = ent_area.get(eid, "")
-                if dc in ("door", "opening") or eid.endswith(("_door", "_contact")):
-                    doors.append({"entity_id": eid, "area_id": aid})
-                    if aid in areas_by_id and eid not in areas_by_id[aid]["door_entities"]:
-                        areas_by_id[aid]["door_entities"].append(eid)
+                doors.append({"entity_id": eid, "area_id": aid})
+                if aid in areas_by_id and eid not in areas_by_id[aid]["door_entities"]:
+                    areas_by_id[aid]["door_entities"].append(eid)
             continue
 
         if m := _TARGET_XY_RE.match(eid):
@@ -249,9 +249,15 @@ def discover_spatial_context(hass: HomeAssistant, rt: Any | None = None) -> dict
         elif m := _HW_RECT_NUM_RE.match(eid):
             _bucket(m.group(1), eid)["hw_rects"].setdefault(int(m.group(2)), {})[m.group(3)] = eid
         elif eid.startswith("sensor.") and eid.endswith(("_presence_target_count", "_target_count")):
-            pfx = eid[len("sensor."):].rsplit("_presence_target_count", 1)[0].rsplit("_target_count", 1)[0]
-            if pfx in prefixes:
-                prefixes[pfx]["target_count_entity"] = eid
+            stem = eid[len("sensor."):]
+            is_pres = stem.endswith("_presence_target_count")
+            pfx = stem[:-len("_presence_target_count")] if is_pres else stem[:-len("_target_count")]
+            if pfx and (pfx not in pending_target_counts or is_pres):
+                pending_target_counts[pfx] = eid
+
+    for pfx, tce in pending_target_counts.items():
+        if pfx in prefixes:
+            prefixes[pfx]["target_count_entity"] = tce
 
     candidates: list[dict[str, Any]] = []
     for pfx, b in sorted(prefixes.items()):

@@ -408,6 +408,63 @@ def speaker_call(spec: Any, text: str, mode: str, silent: bool) -> tuple[int, in
         else:
             raise HomeAssistantError("this device's text action needs inputs UniHome does not know")
     return act.siid, act.aiid, params
+async def async_run_speaker_text(
+    hass: Any,
+    rt: Any,
+    did: str,
+    text: str,
+    *,
+    mode: str = "play",
+    silent: bool = False,
+) -> dict[str, Any]:
+    """Execute ``play``, ``execute``, or ``wake_up`` on an intelligent speaker with MiNA fallback."""
+    from .bridges.xiaoai import async_try_mina_execute, async_try_mina_tts, prefers_mina_tts
+
+    hub = getattr(rt, "hub", None)
+    info = hub.device(did) if hub is not None and callable(getattr(hub, "device", None)) else None
+    model = str(getattr(info, "model", "") or "")
+
+    async def _try_mina() -> dict[str, Any] | None:
+        if mode == "play":
+            dev = await async_try_mina_tts(hass, rt, did, text)
+            method = "mina_tts"
+        elif mode == "execute":
+            dev = await async_try_mina_execute(hass, rt, did, text, silent=silent)
+            method = "mina_nlp"
+        else:
+            return None
+        if dev is None:
+            return None
+        return {
+            "did": did,
+            "mode": mode,
+            "method": method,
+            "device_id": dev.device_id,
+            "result": {"code": 0},
+        }
+
+    if mode in ("play", "execute") and prefers_mina_tts(model):
+        mina_res = await _try_mina()
+        if mina_res is not None:
+            return mina_res
+    await rt.hub.ensure_spec(did)
+    siid, aiid, params = speaker_call(rt.hub.spec_for(did), text, mode, silent)
+    try:
+        res = await rt.async_action(did, siid, aiid, tuple(params))
+    except Exception:
+        mina_res = await _try_mina()
+        if mina_res is not None:
+            return mina_res
+        raise
+    if (
+        mode in ("play", "execute")
+        and isinstance(res, dict)
+        and (isinstance(res.get("code", 0), bool) or res.get("code", 0) != 0)
+    ):
+        mina_res = await _try_mina()
+        if mina_res is not None:
+            return mina_res
+    return {"did": did, "siid": siid, "aiid": aiid, "mode": mode, "result": _jsonable(res)}
 async def _intelligent_speaker(hass: HomeAssistant, call: ServiceCall) -> dict[str, Any]:
     rt = get_runtime(hass)
     did = _device(rt, call.data)
@@ -418,51 +475,14 @@ async def _intelligent_speaker(hass: HomeAssistant, call: ServiceCall) -> dict[s
     if mode != "wake_up" and (not text or len(text) > MAX_SPEAKER_TEXT):
         raise HomeAssistantError(f"text must be 1..{MAX_SPEAKER_TEXT} characters")
     await _authorize_device_call(hass, rt, call, did, mode="control")
-    from .bridges.xiaoai import async_try_mina_tts, prefers_mina_tts
-
-    info = rt.hub.device(did)
-    model = str(getattr(info, "model", "") or "")
-    if mode == "play" and prefers_mina_tts(model):
-        dev = await async_try_mina_tts(hass, rt, did, text)
-        if dev is not None:
-            return {
-                "did": did,
-                "mode": mode,
-                "method": "mina_tts",
-                "device_id": dev.device_id,
-                "result": {"code": 0},
-            }
-    await rt.hub.ensure_spec(did)
-    siid, aiid, params = speaker_call(rt.hub.spec_for(did), text, mode, call.data.get("silent") is True)
-    try:
-        res = await rt.async_action(did, siid, aiid, tuple(params))
-    except Exception:
-        if mode == "play":
-            dev = await async_try_mina_tts(hass, rt, did, text)
-            if dev is not None:
-                return {
-                    "did": did,
-                    "mode": mode,
-                    "method": "mina_tts",
-                    "device_id": dev.device_id,
-                    "result": {"code": 0},
-                }
-        raise
-    if (
-        mode == "play"
-        and isinstance(res, dict)
-        and (isinstance(res.get("code", 0), bool) or res.get("code", 0) != 0)
-    ):
-        dev = await async_try_mina_tts(hass, rt, did, text)
-        if dev is not None:
-            return {
-                "did": did,
-                "mode": mode,
-                "method": "mina_tts",
-                "device_id": dev.device_id,
-                "result": {"code": 0},
-            }
-    return {"did": did, "siid": siid, "aiid": aiid, "mode": mode, "result": _jsonable(res)}
+    return await async_run_speaker_text(
+        hass,
+        rt,
+        did,
+        text,
+        mode=mode,
+        silent=call.data.get("silent") is True,
+    )
 async def _xiaoai_speak(hass: HomeAssistant, call: ServiceCall) -> dict[str, Any]:
     rt = get_runtime(hass)
     did = _device(rt, call.data)

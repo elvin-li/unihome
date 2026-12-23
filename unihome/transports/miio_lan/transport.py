@@ -219,6 +219,7 @@ class _Dev:
     plain_hellos: int = 0
     sub_retry_after: float = 0.0
     last_seen: float = 0.0
+    last_avail_pub: float = 0.0
     dead_until: float = 0.0      # cooldown after repeated initial timeouts (non-miio host)
     rpc_fails: int = 0
     rpc_misses: int = 0

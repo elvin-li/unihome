@@ -1,4 +1,4 @@
-"""Select platform: writable value-list props."""
+"""Select platform: writable value-list props (with MiNA ubus fallback for speaker play-loop-mode)."""
 from __future__ import annotations
 
 from homeassistant.components.select import SelectEntity
@@ -8,7 +8,12 @@ from .entity import UniHomeEntity
 
 
 class UniHomeSelect(UniHomeEntity, SelectEntity):
-    __slots__ = ()
+    __slots__ = ("_model", "_optimistic_code")
+
+    def __init__(self, rt, info, desc, use_device_name=False) -> None:
+        super().__init__(rt, info, desc, use_device_name)
+        self._model = str(getattr(info, "model", "") or "")
+        self._optimistic_code = None
 
     @property
     def options(self) -> list[str]:
@@ -17,10 +22,37 @@ class UniHomeSelect(UniHomeEntity, SelectEntity):
     @property
     def current_option(self) -> str | None:
         v = self.pv()
+        if v is None:
+            v = self._optimistic_code
         return None if v is None else self._enum_label_of(v)
 
+    def _is_speaker_loop_prop(self) -> bool:
+        model = self._model.lower()
+        if not model:
+            dev = (getattr(getattr(self.rt, "hub", None), "devices", None) or {}).get(self.did)
+            model = str(getattr(dev, "model", "") or "").lower()
+        if ".wifispeaker." not in model and not model.startswith("xiaomi.wifispeaker"):
+            return False
+        prop = self._spec_prop("value")
+        pname = str(getattr(prop, "name", "") or getattr(self.desc, "key", "") or "").lower().replace("_", "-")
+        return "loop-mode" in pname
+
     async def async_select_option(self, option: str) -> None:
-        await self.async_set_roles({"value": self.lookup_label("value", option)})
+        code = self.lookup_label("value", option)
+        try:
+            await self.async_set_roles({"value": code})
+            self._optimistic_code = code
+        except Exception:
+            if isinstance(code, int) and not isinstance(code, bool) and self._is_speaker_loop_prop():
+                from .bridges.xiaoai import async_try_mina_set_loop
+
+                hass = getattr(self, "hass", None) or getattr(self.rt, "hass", None)
+                if await async_try_mina_set_loop(hass, self.rt, self.did, code) is not None:
+                    self._optimistic_code = code
+                    if getattr(self, "hass", None) is not None and callable(getattr(self, "async_write_ha_state", None)):
+                        self.async_write_ha_state()
+                    return
+            raise
 
 
 async_setup_entry = make_platform_setup("select", UniHomeSelect, esphome=True)

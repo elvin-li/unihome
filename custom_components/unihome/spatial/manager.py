@@ -6,6 +6,7 @@ from collections.abc import Callable
 import contextlib
 import json
 import logging
+import math
 from pathlib import Path
 import time
 from typing import Any
@@ -21,7 +22,6 @@ from unihome.spatial import SpatialFacade, auto_layout_rooms, generate_auto_floo
 
 from .. import _util
 from ..const import DOMAIN
-from .vacuum_map import discover_vacuum_sources
 from .discovery import (
     discover_spatial_context,
     ensure_spatial_http_views,
@@ -33,12 +33,15 @@ from .entities import (
     UniHomeSpatialZoneCountSensor,
     UniHomeSpatialZoneOccupancySensor,
 )
+from .vacuum_map import discover_vacuum_sources
 
 _LOG = logging.getLogger(__name__)
 _STORE_VERSION = 1
 _STORE_KEY = "unihome.spatial"
 _RMM_DOMAIN = "radar_map_manager"
 _RMM_SIGNAL = "rmm_stream_update"
+_OFFLINE_STATES = frozenset(("unknown", "unavailable", "none", "na"))
+_UNIT_MM = {"m": 1000.0, "cm": 10.0, "mm": 1.0, "in": 25.4, "ft": 304.8}
 
 
 def is_lumi_magnet_model(model: str) -> bool:
@@ -83,6 +86,7 @@ class SpatialRadarManager:
         self._sensor_adder: Callable[[list[Any]], None] | None = None
         self._occ_entities: dict[tuple[str, str], UniHomeSpatialZoneOccupancySensor] = {}
         self._cnt_entities: dict[tuple[str, str], UniHomeSpatialZoneCountSensor] = {}
+        self._zone_aliases: dict[tuple[str, str], str] = {}
         self._fall_entities: dict[str, UniHomeSpatialFallAlertSensor] = {}
         self._rmm_services_registered = False
         self._started = False
@@ -128,9 +132,7 @@ class SpatialRadarManager:
             self._ensure_tick_task()
 
     def _ensure_tick_task(self) -> None:
-        if not self._started:
-            return
-        if self._tick_task is None or self._tick_task.done():
+        if self._started and (self._tick_task is None or self._tick_task.done()):
             self._tick_task = asyncio.get_running_loop().create_task(self._tick_loop())
 
     async def async_stop(self) -> None:
@@ -167,12 +169,15 @@ class SpatialRadarManager:
                     svcs.async_remove(_RMM_DOMAIN, name)
             self._rmm_services_registered = False
         self._stream_subs.clear()
+        self._occ_entities.clear()
+        self._cnt_entities.clear()
+        self._zone_aliases.clear()
+        self._fall_entities.clear()
 
     async def async_save(self) -> None:
-        snap = self.facade.engine.dump_snapshot_json()
         await self._store.async_save(
             {
-                "snapshot_json": snap,
+                "snapshot_json": self.facade.engine.dump_snapshot_json(),
                 "bindings": self._bindings,
                 "udp_enabled": self._udp_enabled,
                 "udp_port": self._udp_port,
@@ -191,9 +196,7 @@ class SpatialRadarManager:
         ctx = discover_spatial_context(self.hass, self.rt)
         for d in ctx["doors"]:
             self._door_entities[d["entity_id"]] = d["area_id"]
-        payload = self.facade.engine.stream_payload()
-        maps = payload.get("maps") or {}
-        def_map = maps.get("default")
+        def_map = (self.facade.engine.stream_payload().get("maps") or {}).get("default")
         if isinstance(def_map, dict):
             zones = def_map.get("zones") or {}
             meta = def_map.get("meta") or {}
@@ -220,41 +223,48 @@ class SpatialRadarManager:
         radars = payload.get("radars") or {}
         new_bin: list[Any] = []
         new_sen: list[Any] = []
+        active_keys: set[tuple[str, str]] = set()
+        self._zone_aliases.clear()
         for mid, mdata in maps.items():
             if not isinstance(mdata, dict):
                 continue
             meta_d = mdata.get("meta") or {}
             floor_name = str(meta_d.get("title") or meta_d.get("floor_name") or mid)
-            map_radars = [
-                r
-                for r in radars.values()
-                if isinstance(r, dict) and str(r.get("map_group") or "default") == mid
-            ]
+            map_radars = [r for r in radars.values() if isinstance(r, dict) and str(r.get("map_group") or "default") == mid]
             zones = mdata.get("zones") or {}
-            has_include = bool(zones.get("include_zones"))
             if map_radars and mid not in self._fall_entities and self._binary_adder is not None:
                 fe = UniHomeSpatialFallAlertSensor(self.entry_id, mid, floor_name)
                 self._fall_entities[mid] = fe
                 new_bin.append(fe)
-            ztypes = ("include_zones", "room_zones") if (map_radars or has_include) else ("include_zones",)
+            ztypes = ("include_zones", "room_zones") if (map_radars or zones.get("include_zones")) else ("include_zones",)
             for ztype in ztypes:
                 for z in zones.get(ztype) or []:
                     if not isinstance(z, dict):
                         continue
                     zname = str(z.get("name") or z.get("id") or "").strip()
+                    zid = str(z.get("id") or zname).strip()
                     if not zname:
                         continue
-                    zid = zname
                     aid = str(z.get("area_id") or "")
-                    key = (mid, zid)
+                    key = (mid, zname)
+                    active_keys.add(key)
+                    self._zone_aliases[(mid, zname)] = zname
+                    if zid:
+                        self._zone_aliases[(mid, zid)] = zname
                     if key not in self._occ_entities and self._binary_adder is not None:
-                        oe = UniHomeSpatialZoneOccupancySensor(self.entry_id, mid, floor_name, zid, zname, aid)
+                        oe = UniHomeSpatialZoneOccupancySensor(self.entry_id, mid, floor_name, zname, zname, aid)
                         self._occ_entities[key] = oe
                         new_bin.append(oe)
                     if key not in self._cnt_entities and self._sensor_adder is not None:
-                        ce = UniHomeSpatialZoneCountSensor(self.entry_id, mid, floor_name, zid, zname, aid)
+                        ce = UniHomeSpatialZoneCountSensor(self.entry_id, mid, floor_name, zname, zname, aid)
                         self._cnt_entities[key] = ce
                         new_sen.append(ce)
+        for stale_key, oe in self._occ_entities.items():
+            if stale_key not in active_keys:
+                oe.apply_delta(False, 0, False, available=False)
+        for stale_key, ce in self._cnt_entities.items():
+            if stale_key not in active_keys:
+                ce.apply_count(0, available=False)
         if new_bin and self._binary_adder is not None:
             self._binary_adder(new_bin)
         if new_sen and self._sensor_adder is not None:
@@ -262,19 +272,14 @@ class SpatialRadarManager:
 
     def _rebuild_entity_watch_index(self) -> None:
         idx: dict[str, tuple[str, str, int]] = {}
-        doors: dict[str, str] = {}
-        ctx = discover_spatial_context(self.hass, self.rt)
-        for d in ctx["doors"]:
-            doors[d["entity_id"]] = d["area_id"]
-        payload = self.facade.engine.stream_payload()
-        for mdata in (payload.get("maps") or {}).values():
-            if not isinstance(mdata, dict):
-                continue
-            for rm in (mdata.get("zones") or {}).get("room_zones") or []:
-                if isinstance(rm, dict):
-                    aid = str(rm.get("area_id") or "")
-                    for deid in (rm.get("door_ids") or rm.get("door_entities") or []):
-                        doors[str(deid)] = aid
+        doors = {d["entity_id"]: d["area_id"] for d in discover_spatial_context(self.hass, self.rt)["doors"]}
+        for mdata in (self.facade.engine.stream_payload().get("maps") or {}).values():
+            if isinstance(mdata, dict):
+                for rm in (mdata.get("zones") or {}).get("room_zones") or []:
+                    if isinstance(rm, dict):
+                        aid = str(rm.get("area_id") or "")
+                        for deid in rm.get("door_ids") or rm.get("door_entities") or []:
+                            doors[str(deid)] = aid
         self._door_entities = doors
 
         for rname, b in self._bindings.items():
@@ -282,12 +287,11 @@ class SpatialRadarManager:
                 if eid:
                     idx[str(eid)] = (rname, "xy", i)
             for slot_cfg in b.get("split_slots") or []:
-                if not isinstance(slot_cfg, dict):
-                    continue
-                snum = int(slot_cfg.get("slot", 1))
-                for axis in ("x", "y", "z", "speed", "direction"):
-                    if eid := slot_cfg.get(axis):
-                        idx[str(eid)] = (rname, f"split_{axis}", snum)
+                if isinstance(slot_cfg, dict):
+                    snum = int(slot_cfg.get("slot", 1))
+                    for axis in ("x", "y", "z", "speed", "direction"):
+                        if eid := slot_cfg.get(axis):
+                            idx[str(eid)] = (rname, f"split_{axis}", snum)
             if tce := b.get("target_count_entity"):
                 idx[str(tce)] = (rname, "target_count", 0)
             for deid in b.get("distance_entities") or ([b["distance_entity"]] if b.get("distance_entity") else []):
@@ -306,18 +310,16 @@ class SpatialRadarManager:
         if st is None:
             return None
         sval = str(getattr(st, "state", "")).strip()
-        if not sval or sval.lower() in ("unknown", "unavailable", "na", "none"):
+        if not sval or sval.lower() in _OFFLINE_STATES:
             return None
         try:
             num = float(sval)
-        except ValueError:
+        except (ValueError, OverflowError):
+            return None
+        if not math.isfinite(num):
             return None
         unit = str((getattr(st, "attributes", {}) or {}).get("unit_of_measurement") or "").strip().lower()
-        if unit == "m":
-            return num * 1000.0
-        if unit == "cm":
-            return num * 10.0
-        return num
+        return num * _UNIT_MM.get(unit, 1.0)
 
     @callback
     def _on_ha_state_changed(self, event: Any) -> None:
@@ -341,45 +343,50 @@ class SpatialRadarManager:
         rname, mode, _slot = hit
         b = self._bindings.get(rname, {})
         if mode == "xy":
-            xy_eids = b.get("xy_entities") or []
-            texts = [self._read_state_str(x) for x in xy_eids]
+            texts = [self._read_state_str(x) for x in (b.get("xy_entities") or [])]
             self.facade.engine.ingest_xy_frame(rname, texts, now)
             self._wake_ev.set()
         elif mode.startswith("split_") or mode == "target_count":
-            # Respect presence_target_count == 0 and direction == "NA" (fixes RMM Issue #4 stale ghost points)
             tce = str(b.get("target_count_entity") or "")
             if tce:
                 tc_raw = self._read_state_str(tce)
-                if tc_raw in ("unknown", "unavailable"):
+                tc_norm = (tc_raw or "").strip().lower()
+                if tc_raw is not None and tc_norm in _OFFLINE_STATES:
                     self.facade.engine.set_radar_online(rname, False, now)
                     self._wake_ev.set()
                     return
-                with contextlib.suppress(ValueError):
-                    if tc_raw is not None and int(float(tc_raw)) <= 0:
-                        self.facade.engine.ingest_points(rname, [], now)
-                        self._wake_ev.set()
-                        return
+                if tc_raw is not None:
+                    with contextlib.suppress(ValueError, OverflowError, TypeError):
+                        tcv = float(tc_raw)
+                        if math.isfinite(tcv) and int(tcv) <= 0:
+                            self.facade.engine.ingest_points(rname, [], now)
+                            self._wake_ev.set()
+                            return
             pts: list[tuple[int, float, float, float, float, bool]] = []
             for sc in b.get("split_slots") or []:
                 snum = int(sc.get("slot", 1))
                 if dir_eid := sc.get("direction"):
-                    dval = (self._read_state_str(str(dir_eid)) or "").strip().upper()
-                    if dval == "NA":
+                    if (self._read_state_str(str(dir_eid)) or "").strip().upper() == "NA":
                         continue
                 xv = self._read_axis_mm(str(sc.get("x") or ""))
                 yv = self._read_axis_mm(str(sc.get("y") or ""))
                 if xv is None or yv is None or (abs(xv) < 1.0 and abs(yv) < 1.0):
                     continue
                 zv = self._read_axis_mm(str(sc.get("z") or "")) or 0.0
-                sp_str = self._read_state_str(str(sc.get("speed") or "")) if sc.get("speed") else None
                 spd = 0.0
-                if sp_str:
-                    with contextlib.suppress(ValueError):
-                        spd = float(sp_str)
+                if sc.get("speed") and (sp_str := self._read_state_str(str(sc["speed"]))):
+                    with contextlib.suppress(ValueError, OverflowError):
+                        cand = float(sp_str)
+                        spd = cand if math.isfinite(cand) else 0.0
                 pts.append((snum, xv, yv, zv, spd, False))
             self.facade.engine.ingest_points(rname, pts, now)
             self._wake_ev.set()
         elif mode == "dist_1d":
+            raw_d = (self._read_state_str(eid) or "").strip().lower()
+            if raw_d in ("unknown", "unavailable"):
+                self.facade.engine.set_radar_online(rname, False, now)
+                self._wake_ev.set()
+                return
             dist_mm = self._read_axis_mm(eid)
             if dist_mm is not None and dist_mm > 10.0:
                 dist_m = dist_mm / 1000.0
@@ -396,23 +403,19 @@ class SpatialRadarManager:
         if key is None:
             return
         did = str(getattr(key, "did", ""))
-        siid = int(getattr(key, "siid", 0))
-        piid = int(getattr(key, "piid", 0))
+        siid, piid = int(getattr(key, "siid", 0)), int(getattr(key, "piid", 0))
         val = getattr(pv, "value", None)
         now = time.time()
-        stack_devs = getattr(getattr(self.rt, "stack", None), "devices", {}) or {}
-        info = stack_devs.get(did)
+        info = (getattr(getattr(self.rt, "stack", None), "devices", {}) or {}).get(did)
         model = str(getattr(info, "model", "") or "").lower()
         room = str(getattr(info, "room", "") or "")
 
-        # Door contact sensors (BLE MiBeacon (4, 1) or Zigbee magnet (2, 1))
         if (siid == 4 and piid == 1) or (siid == 2 and piid == 1 and is_lumi_magnet_model(model)):
             is_open = bool(val) if isinstance(val, bool) else (int(val) == 0 if is_lumi_magnet_model(model) and isinstance(val, int) else bool(val))
             self.facade.engine.notify_door_event(f"uh:{did}", room, is_open, now)
             self._wake_ev.set()
             return
 
-        # Bound UniHome 1D occupancy / MiBeacon 0x484E radar
         for rname, b in self._bindings.items():
             if str(b.get("did") or "") != did:
                 continue
@@ -420,7 +423,7 @@ class SpatialRadarManager:
                 occ = bool(val)
                 self.facade.engine.ingest_1d_sector(rname, 1 if occ else 0, occ, now, None)
                 self._wake_ev.set()
-            elif siid == 100 and piid in (0x40, 0x41) and isinstance(val, (int, float)):
+            elif siid == 100 and piid in (0x40, 0x41) and not isinstance(val, bool) and isinstance(val, (int, float)) and math.isfinite(float(val)):
                 dist_m = float(val) / 1000.0 if piid == 0x40 else float(val)
                 ring = min(7, max(0, int(dist_m / 0.75)))
                 self.facade.engine.ingest_1d_sector(rname, 1 << ring, dist_m > 0.05, now, dist_m)
@@ -428,11 +431,9 @@ class SpatialRadarManager:
 
     def _on_unihome_event(self, ev: Any) -> None:
         did = str(getattr(ev, "did", ""))
-        siid = int(getattr(ev, "siid", 0))
-        eiid = int(getattr(ev, "eiid", 0))
+        siid, eiid = int(getattr(ev, "siid", 0)), int(getattr(ev, "eiid", 0))
         if siid == 4 and eiid in (1, 2):
-            stack_devs = getattr(getattr(self.rt, "stack", None), "devices", {}) or {}
-            info = stack_devs.get(did)
+            info = (getattr(getattr(self.rt, "stack", None), "devices", {}) or {}).get(did)
             room = str(getattr(info, "room", "") or "")
             self.facade.engine.notify_door_event(f"uh:{did}", room, eiid == 1, time.time())
             self._wake_ev.set()
@@ -450,9 +451,8 @@ class SpatialRadarManager:
     async def _async_start_udp(self) -> None:
         if self._udp_transport is not None:
             return
-        loop = asyncio.get_running_loop()
         try:
-            transport, _ = await loop.create_datagram_endpoint(
+            transport, _ = await asyncio.get_running_loop().create_datagram_endpoint(
                 lambda: _UdpRadarProtocol(self),
                 local_addr=("0.0.0.0", self._udp_port),
             )
@@ -490,21 +490,16 @@ class SpatialRadarManager:
         """Press ESPHome `xy_unfiltered` button every 3.0s ONLY while live UI subscribers > 0 (`esphome#22285`)."""
         try:
             while self._started and self._stream_subs:
+                radars_map = self.facade.engine.stream_payload().get("radars") or {}
                 btns = [
                     str(b["unfiltered_button"])
                     for rname, b in self._bindings.items()
-                    if b.get("unfiltered_button")
-                    and not ((self.facade.engine.stream_payload().get("radars") or {}).get(rname) or {}).get("paused")
+                    if b.get("unfiltered_button") and not (radars_map.get(rname) or {}).get("paused")
                 ]
                 if btns and hasattr(self.hass, "services"):
                     for btn_eid in btns:
                         with contextlib.suppress(Exception):
-                            await self.hass.services.async_call(
-                                "button",
-                                "press",
-                                {"entity_id": btn_eid},
-                                blocking=False,
-                            )
+                            await self.hass.services.async_call("button", "press", {"entity_id": btn_eid}, blocking=False)
                 await asyncio.sleep(3.0)
         except asyncio.CancelledError:
             return
@@ -513,16 +508,19 @@ class SpatialRadarManager:
         ts = float(now if now is not None else time.time())
         rep = self.facade.engine.tick(ts)
         for zd in rep.get("zone_deltas") or []:
+            mid = str(zd["map_group"])
             zname = str(zd.get("zone_name") or zd.get("zone_id") or "")
-            key = (str(zd["map_group"]), zname)
+            raw_id = str(zd.get("zone_id") or zname)
+            zid = self._zone_aliases.get((mid, raw_id)) or self._zone_aliases.get((mid, zname)) or raw_id
+            key = (mid, zid)
             cnt = int(zd.get("person_count", zd.get("target_count", 0)))
+            avail = bool(zd.get("available", True))
             if oe := self._occ_entities.get(key):
-                oe.apply_delta(bool(zd["occupied"]), cnt, bool(zd.get("stationary_hold", False)), zname)
+                oe.apply_delta(bool(zd["occupied"]), cnt, bool(zd.get("stationary_hold", False)), zname, available=avail)
             if ce := self._cnt_entities.get(key):
-                ce.apply_count(cnt, zname)
+                ce.apply_count(cnt, zname, available=avail)
         for fd in rep.get("fall_deltas") or []:
-            mid = str(fd["map_group"])
-            if fe := self._fall_entities.get(mid):
+            if fe := self._fall_entities.get(str(fd["map_group"])):
                 fe.apply_fall_delta(
                     bool(fd.get("available", True)),
                     bool(fd.get("is_fallen", False)),
@@ -542,8 +540,7 @@ class SpatialRadarManager:
         try:
             while self._started:
                 rep = self._run_single_tick()
-                is_idle = bool(rep.get("is_idle", True))
-                if is_idle and not self._stream_subs:
+                if bool(rep.get("is_idle", True)) and not self._stream_subs:
                     self._wake_ev.clear()
                     if not self._bindings and not (self.facade.engine.stream_payload().get("radars") or {}):
                         await self._wake_ev.wait()
@@ -594,34 +591,21 @@ class SpatialRadarManager:
         if poly_eids and hasattr(self.hass, "services"):
             for idx, teid in enumerate(poly_eids[:3]):
                 val = polys[idx] if idx < len(polys) else ""
-                await self.hass.services.async_call(
-                    "text",
-                    "set_value",
-                    {"entity_id": teid, "value": val},
-                    blocking=False,
-                )
+                await self.hass.services.async_call("text", "set_value", {"entity_id": teid, "value": val}, blocking=False)
                 pushed.append(teid)
         elif rect_eids and hasattr(self.hass, "services"):
             for idx, rmap in enumerate(rect_eids[:3]):
                 rc = rects[idx] if idx < len(rects) else {"x1_mm": 0, "y1_mm": 0, "x2_mm": 0, "y2_mm": 0}
                 for axis, key in (("x1", "x1_mm"), ("y1", "y1_mm"), ("x2", "x2_mm"), ("y2", "y2_mm")):
                     if neid := rmap.get(axis):
-                        await self.hass.services.async_call(
-                            "number",
-                            "set_value",
-                            {"entity_id": neid, "value": float(rc[key])},
-                            blocking=False,
-                        )
+                        await self.hass.services.async_call("number", "set_value", {"entity_id": neid, "value": float(rc[key])}, blocking=False)
                         pushed.append(str(neid))
 
         if hasattr(self.hass, "services") and self.hass.services.has_service("mqtt", "publish"):
             await self.hass.services.async_call(
                 "mqtt",
                 "publish",
-                {
-                    "topic": f"rmm_radar/{radar_name}/hw_zone/set",
-                    "payload": json.dumps(comp, ensure_ascii=False),
-                },
+                {"topic": f"rmm_radar/{radar_name}/hw_zone/set", "payload": json.dumps(comp, ensure_ascii=False)},
                 blocking=False,
             )
             pushed.append(f"mqtt:rmm_radar/{radar_name}/hw_zone/set")
@@ -646,9 +630,9 @@ class SpatialRadarManager:
         if bucket.get("spatial_stream_ws_registered"):
             return
 
-        # RMM v1.3.13 + ha-rmm-replay WebSocket drop-in compatibility (when RMM is not installed)
-        ws_map = self.hass.data.get("_ws", {})
-        if _RMM_DOMAIN not in getattr(self.hass, "data", {}) and "rmm/stream" not in ws_map:
+        ws_map = self.hass.data.get("websocket_api") or self.hass.data.get("_ws") or {}
+        existing_ws = ws_map if isinstance(ws_map, dict) else {}
+        if _RMM_DOMAIN not in getattr(self.hass, "data", {}) and "rmm/stream" not in existing_ws:
             @websocket_api.websocket_command({vol.Required("type"): "rmm/stream"})
             @callback
             def _ws_rmm_stream(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) -> None:
@@ -677,12 +661,8 @@ class SpatialRadarManager:
                 if mgr is None:
                     connection.send_result(msg["id"], {"frames": [], "total_frames": 0})
                     return
-                res = mgr.facade.history.query(
-                    str(msg.get("map_group") or "default"),
-                    msg.get("start_ts"),
-                    msg.get("end_ts"),
-                    int(msg.get("max_points") or 1200),
-                )
+                cap = max(1, min(5000, int(msg.get("max_points") or 1200)))
+                res = mgr.facade.history.query(str(msg.get("map_group") or "default"), msg.get("start_ts"), msg.get("end_ts"), cap)
                 connection.send_result(msg["id"], res)
 
             websocket_api.async_register_command(self.hass, _ws_rmm_stream)
@@ -695,7 +675,6 @@ class SpatialRadarManager:
             return
         svcs = self.hass.services
 
-        # Register radar_map_manager.* drop-in services (used by ha-rmm-calibrate & automations) if RMM isn't active
         if _RMM_DOMAIN not in getattr(self.hass, "data", {}) and not svcs.has_service(_RMM_DOMAIN, "update_radar_layout"):
             async def _rmm_add_radar(call: Any) -> None:
                 mgr = get_spatial_manager(self.hass)
@@ -712,6 +691,7 @@ class SpatialRadarManager:
                     mgr.facade.engine.remove_radar(rn)
                     mgr._bindings.pop(rn, None)
                     mgr._rebuild_entity_watch_index()
+                    mgr._sync_ha_entities()
                     await mgr.async_save()
 
             async def _rmm_pause(call: Any) -> None:
@@ -741,29 +721,25 @@ class SpatialRadarManager:
 
             async def _rmm_zone(call: Any) -> None:
                 mgr = get_spatial_manager(self.hass)
-                if not mgr:
-                    return
-                mid = str(call.data.get("map_group") or "default")
-                ztype = str(call.data.get("zone_type") or "include_zones")
-                zones = list(call.data.get("zones") or [])
-                rn = str(call.data.get("radar_name") or "").strip() or None
-                mgr.facade.engine.update_zones(mid, ztype, zones, rn)
-                mgr._sync_ha_entities()
-                await mgr.async_save()
+                if mgr:
+                    mid = str(call.data.get("map_group") or "default")
+                    ztype = str(call.data.get("zone_type") or "include_zones")
+                    rn = str(call.data.get("radar_name") or "").strip() or None
+                    mgr.facade.engine.update_zones(mid, ztype, list(call.data.get("zones") or []), rn)
+                    mgr._sync_ha_entities()
+                    await mgr.async_save()
 
             async def _rmm_map_cfg(call: Any) -> None:
                 mgr = get_spatial_manager(self.hass)
                 if mgr:
                     mid = str(call.data.get("map_group") or "default")
-                    cfg = {k: v for k, v in call.data.items() if k != "map_group"}
-                    mgr.facade.engine.upsert_map(mid, None, cfg)
+                    mgr.facade.engine.upsert_map(mid, None, {k: v for k, v in call.data.items() if k != "map_group"})
                     await mgr.async_save()
 
             async def _rmm_import(call: Any) -> None:
                 mgr = get_spatial_manager(self.hass)
                 if mgr and (raw := call.data.get("config_json")):
-                    txt = raw if isinstance(raw, str) else json.dumps(raw)
-                    mgr.facade.engine.import_rmm_json(txt, call.data.get("map_group"))
+                    mgr.facade.engine.import_rmm_json(raw if isinstance(raw, str) else json.dumps(raw), call.data.get("map_group"))
                     mgr._sync_ha_entities()
                     await mgr.async_save()
 
@@ -773,12 +749,15 @@ class SpatialRadarManager:
                     mgr.facade.engine.reset_history()
                     mgr.facade.history.clear()
 
-            svcs.async_register(_RMM_DOMAIN, "add_radar", _rmm_add_radar)
-            svcs.async_register(_RMM_DOMAIN, "remove_radar", _rmm_remove_radar)
-            svcs.async_register(_RMM_DOMAIN, "set_radar_pause", _rmm_pause)
-            svcs.async_register(_RMM_DOMAIN, "update_radar_layout", _rmm_layout)
-            svcs.async_register(_RMM_DOMAIN, "update_radar_zone", _rmm_zone)
-            svcs.async_register(_RMM_DOMAIN, "update_map_config", _rmm_map_cfg)
-            svcs.async_register(_RMM_DOMAIN, "import_config", _rmm_import)
-            svcs.async_register(_RMM_DOMAIN, "reset_tracking_history", _rmm_reset)
+            for sname, handler in (
+                ("add_radar", _rmm_add_radar),
+                ("remove_radar", _rmm_remove_radar),
+                ("set_radar_pause", _rmm_pause),
+                ("update_radar_layout", _rmm_layout),
+                ("update_radar_zone", _rmm_zone),
+                ("update_map_config", _rmm_map_cfg),
+                ("import_config", _rmm_import),
+                ("reset_tracking_history", _rmm_reset),
+            ):
+                svcs.async_register(_RMM_DOMAIN, sname, handler)
             self._rmm_services_registered = True

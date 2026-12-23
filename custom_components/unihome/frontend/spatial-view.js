@@ -1,6 +1,8 @@
 // UniHome Spatial Floorplan & Radar Studio View (<= 800 lines, Firefox/WebView safe CSS)
 import "./unihome-spatial-card.js";
-import { STUDIO_CSS, ZONE_TYPES, _esc, drawStudioCanvas } from "./spatial-view-canvas.js";
+import { ZONE_TYPES, buildStudioHtml, drawStudioCanvas, syncStudioSidebar } from "./spatial-view-canvas.js";
+
+const _MAX_UPLOAD_BYTES = 12 * 1024 * 1024;
 
 export class UniHomeSpatialStudio extends HTMLElement {
   constructor() {
@@ -19,11 +21,23 @@ export class UniHomeSpatialStudio extends HTMLElement {
     this._calibPairs = [];
     this._calibResult = null;
     this._touchOffset = false;
+    this._draggingRadar = false;
     this._cursor = null;
     this._historyFrames = [];
     this._replayIdx = -1;
     this._unsub = null;
+    this._subscribing = false;
+    this._streamGen = 0;
+    this._ro = null;
     this._built = false;
+  }
+
+  connectedCallback() {
+    this._ensureResizeObserver();
+    if (this._built && this._panel) {
+      this._startLiveStream();
+      this._drawCanvas();
+    }
   }
 
   bindContext({ data, panel, lang, WS }) {
@@ -35,16 +49,29 @@ export class UniHomeSpatialStudio extends HTMLElement {
     if (!maps[this._mapId]) {
       this._mapId = maps.default ? "default" : Object.keys(maps)[0] || "default";
     }
-    const radars = Object.keys(data?.stream?.radars || {});
-    if (!this._selectedRadar && radars.length) this._selectedRadar = radars[0];
+    const radarsMap = data?.stream?.radars || {};
+    if (this._selectedRadar && !radarsMap[this._selectedRadar]) {
+      this._selectedRadar = "";
+    }
+    if (!this._selectedRadar) {
+      const floorRadars = Object.keys(radarsMap).filter((k) => (radarsMap[k]?.map_group || "default") === this._mapId);
+      this._selectedRadar = floorRadars[0] || Object.keys(radarsMap)[0] || "";
+    }
     this._ensureBuilt();
+    this._ensureResizeObserver();
     this._startLiveStream();
     this._syncSidebar();
     this._drawCanvas();
   }
 
   disconnectedCallback() {
-    if (this._ro) { this._ro.disconnect(); this._ro = null; }
+    this._streamGen += 1;
+    this._subscribing = false;
+    this._draggingRadar = false;
+    if (this._ro) {
+      this._ro.disconnect();
+      this._ro = null;
+    }
     if (this._unsub) {
       try {
         this._unsub();
@@ -55,10 +82,22 @@ export class UniHomeSpatialStudio extends HTMLElement {
     }
   }
 
+  _ensureResizeObserver() {
+    if (!this._built || this._ro || typeof ResizeObserver === "undefined") return;
+    const stg = this.shadowRoot?.getElementById("st-stage");
+    if (stg) {
+      this._ro = new ResizeObserver(() => this._drawCanvas());
+      this._ro.observe(stg);
+    }
+  }
+
   async _startLiveStream() {
-    if (this._unsub || !this._panel?._hass?.connection?.subscribeMessage) return;
+    const conn = this._panel?._hass?.connection;
+    if (this._unsub || this._subscribing || !conn?.subscribeMessage) return;
+    this._subscribing = true;
+    const gen = ++this._streamGen;
     try {
-      this._unsub = await this._panel._hass.connection.subscribeMessage(
+      const unsub = await conn.subscribeMessage(
         (ev) => {
           const st = ev?.data || ev;
           if (st?.maps && this._data) {
@@ -68,21 +107,46 @@ export class UniHomeSpatialStudio extends HTMLElement {
         },
         { type: "unihome/spatial_stream" }
       );
+      if (gen !== this._streamGen || !this.isConnected) {
+        try {
+          unsub?.();
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      this._unsub = unsub;
     } catch {
       // fallback to manual status refresh
+    } finally {
+      if (gen === this._streamGen) this._subscribing = false;
     }
   }
 
   async _callWs(type, payload = {}) {
     if (!this._panel) return null;
-    const res = await this._panel._ws(type, payload);
-    if (res?.stream && this._data) {
-      this._data = res;
-      if (this._panel._s) this._panel._s.spatial = res;
-      this._syncSidebar();
-      this._drawCanvas();
+    try {
+      const res = await this._panel._ws(type, payload);
+      if (res?.stream && this._data) {
+        this._data = res;
+        if (this._panel._s) this._panel._s.spatial = res;
+        const maps = res.stream?.maps || {};
+        if (!maps[this._mapId]) {
+          this._mapId = maps.default ? "default" : Object.keys(maps)[0] || "default";
+        }
+        const radarsMap = res.stream?.radars || {};
+        if (this._selectedRadar && !radarsMap[this._selectedRadar]) {
+          const floorRadars = Object.keys(radarsMap).filter((k) => (radarsMap[k]?.map_group || "default") === this._mapId);
+          this._selectedRadar = floorRadars[0] || Object.keys(radarsMap)[0] || "";
+        }
+        this._syncSidebar();
+        this._drawCanvas();
+      }
+      return res;
+    } catch (err) {
+      this._panel?._toast?.(err?.message || String(err || "操作失败"));
+      return null;
     }
-    return res;
   }
 
   _zh() {
@@ -96,108 +160,7 @@ export class UniHomeSpatialStudio extends HTMLElement {
   _ensureBuilt() {
     if (this._built) return;
     this._built = true;
-    this.shadowRoot.innerHTML = `
-      <style>${STUDIO_CSS}</style>
-      <div class="sp-wrap">
-        <div class="sp-card">
-          <div class="sp-bar">
-            <div class="sp-tools" id="st-floors"></div>
-            <div class="sp-tools">
-              <button class="sp-chip" data-tool="pan" type="button">浏览</button>
-              <button class="sp-chip" data-tool="ruler" type="button">标尺定标</button>
-              <button class="sp-chip" data-tool="poly" type="button">绘制分区</button>
-              <button class="sp-chip" data-tool="pin" type="button">放置设备</button>
-              <button class="sp-chip" data-tool="radar_drag" type="button">摆放雷达</button>
-              <button class="sp-chip" data-tool="calibrate" type="button">我在这里校准</button>
-              <button class="sp-chip" id="st-touch" type="button" title="触屏防手指遮挡偏移手柄">触屏偏移</button>
-            </div>
-          </div>
-          <div class="sp-stage" id="st-stage" style="aspect-ratio: 4 / 3;">
-            <img id="st-img" alt="" hidden />
-            <canvas id="st-cv"></canvas>
-          </div>
-          <div class="sp-scrub">
-            <span class="sp-badge" id="st-live-badge">LIVE 10Hz</span>
-            <input type="range" id="st-scrub" min="-1" max="0" value="-1" />
-            <button class="sp-chip" id="st-hist-load" type="button">加载 48h 轨迹</button>
-            <button class="sp-chip" id="st-poly-done" type="button" hidden>完成多边形</button>
-            <button class="sp-chip" id="st-poly-cancel" type="button" hidden>取消</button>
-          </div>
-        </div>
-
-        <div class="sp-side">
-          <div class="sp-card">
-            <div class="sp-bar">
-              <b>户型底图与比例尺</b>
-              <span class="sp-badge ok" id="st-kernel-badge">Rust spatial-core</span>
-            </div>
-            <div class="sp-row">
-              <label class="sp-fld"><span>楼层名称</span><input id="st-fname" placeholder="1F 客厅层"/></label>
-              <label class="sp-fld"><span>物理宽 × 高 (m)</span><input id="st-dim" placeholder="12.0 x 9.0"/></label>
-            </div>
-            <label class="sp-fld"><span>底图 URL (或上传 PNG/JPG/WebP/SVG)</span><input id="st-url" placeholder="/local/floorplan.png"/></label>
-            <div class="sp-tools">
-              <label class="sp-chip pri" style="cursor:pointer">上传户型图<input type="file" id="st-file" accept=".png,.jpg,.jpeg,.webp,.svg" hidden/></label>
-              <button class="sp-chip" id="st-auto-svg" type="button">自动房间蓝图</button>
-              <button class="sp-chip" id="st-map-save" type="button">保存户型</button>
-              <button class="sp-chip" id="st-map-new" type="button">+ 新楼层</button>
-            </div>
-            <div class="sp-vac">
-              <div class="sp-bar"><b>🤖 从扫地机器人建图 (SLAM)</b><span class="sp-muted">自动提取地图 + 比例尺 + 房间</span></div>
-              <div class="sp-fld"><select id="st-vac-sel"></select></div>
-              <div class="sp-row">
-                <label class="sp-fld"><span>可选指定地图相机实体</span><input id="st-vac-cam" placeholder="camera.roborock_map"/></label>
-                <div style="display:flex;align-items:end"><button class="sp-chip on" id="st-vac-build" type="button" style="width:100%">一键从扫地机生成户型</button></div>
-              </div>
-            </div>
-          </div>
-
-          <div class="sp-card">
-            <div class="sp-bar"><b>雷达节点与五点校准</b><span class="sp-muted" id="st-rmse"></span></div>
-            <label class="sp-fld"><span>发现的雷达候选 (一键纳管)</span><select id="st-cand"></select></label>
-            <div class="sp-tools">
-              <button class="sp-chip" id="st-adopt" type="button">纳管所选雷达</button>
-              <button class="sp-chip" id="st-hwsync" type="button">下发 23 边形硬件区</button>
-            </div>
-            <div class="sp-list" id="st-radars"></div>
-            <div class="sp-row">
-              <label class="sp-fld"><span>安装高度 (m)</span><input id="st-mh" type="number" step="0.1" value="2.2"/></label>
-              <label class="sp-fld"><span>俯仰角 / 旋转角 (°)</span><input id="st-rot" placeholder="0 / 180"/></label>
-            </div>
-            <div class="sp-tools">
-              <button class="sp-chip" id="st-pose-save" type="button">更新位姿</button>
-              <button class="sp-chip" id="st-calib-solve" type="button">求解最小二乘位姿</button>
-            </div>
-          </div>
-
-          <div class="sp-card">
-            <div class="sp-bar"><b>房间、防区与设备图钉</b></div>
-            <div class="sp-row">
-              <label class="sp-fld"><span>分区类型</span>
-                <select id="st-ztype">${ZONE_TYPES.map(([k, zh, en]) => `<option value="${k}">${zh}</option>`).join("")}</select>
-              </label>
-              <label class="sp-fld"><span>名称 / 家具驻留预设</span><input id="st-zname" placeholder="主卧 / 沙发"/></label>
-            </div>
-            <div class="sp-row">
-              <label class="sp-fld"><span>绑定 HA 区域 / 设备</span><select id="st-bind-target"></select></label>
-              <label class="sp-fld"><span>静坐锁存延时 (秒)</span>
-                <select id="st-hold-s">
-                  <option value="300">书桌 300s (5m)</option>
-                  <option value="600" selected>沙发 600s (10m)</option>
-                  <option value="3600">床铺 3600s (1h)</option>
-                </select>
-              </label>
-            </div>
-            <div class="sp-list" id="st-zones"></div>
-            <div class="sp-tools">
-              <button class="sp-chip" id="st-copy-yaml" type="button">复制 Lovelace 卡片 YAML</button>
-              <button class="sp-chip" id="st-rmm-imp" type="button">导入 RMM JSON</button>
-              <button class="sp-chip" id="st-rmm-exp" type="button">导出快照</button>
-            </div>
-          </div>
-        </div>
-      </div>
-    `;
+    this.shadowRoot.innerHTML = buildStudioHtml();
     this._bindEvents();
   }
 
@@ -208,6 +171,7 @@ export class UniHomeSpatialStudio extends HTMLElement {
         this._tool = btn.dataset.tool;
         this._draftPts = [];
         this._rulerPts = [];
+        this._draggingRadar = false;
         this._syncSidebar();
         this._drawCanvas();
       });
@@ -218,16 +182,31 @@ export class UniHomeSpatialStudio extends HTMLElement {
     });
     sr.getElementById("st-floors")?.addEventListener("click", (e) => {
       const mid = e.target?.closest?.("[data-mid]")?.dataset?.mid;
-      if (mid) {
+      if (mid && mid !== this._mapId) {
         this._mapId = mid;
         this._replayIdx = -1;
+        this._historyFrames = [];
+        this._draftPts = [];
+        this._rulerPts = [];
+        this._calibPairs = [];
+        this._calibResult = null;
+        const radarsMap = this._data?.stream?.radars || {};
+        if (!radarsMap[this._selectedRadar] || (radarsMap[this._selectedRadar]?.map_group || "default") !== mid) {
+          this._selectedRadar = Object.keys(radarsMap).find((k) => (radarsMap[k]?.map_group || "default") === mid) || "";
+        }
         this._syncSidebar();
         this._drawCanvas();
       }
     });
     sr.getElementById("st-file")?.addEventListener("change", (e) => {
-      const file = e.target?.files?.[0];
+      const input = e.target;
+      const file = input?.files?.[0];
       if (!file) return;
+      if (file.size > _MAX_UPLOAD_BYTES) {
+        this._panel?._toast?.("户型图文件不能超过 12MB");
+        input.value = "";
+        return;
+      }
       const reader = new FileReader();
       reader.onload = async () => {
         await this._callWs(this._ws.SPATIAL_FLOORPLAN_UPLOAD, {
@@ -235,6 +214,11 @@ export class UniHomeSpatialStudio extends HTMLElement {
           filename: file.name,
           data_b64: String(reader.result || ""),
         });
+        input.value = "";
+      };
+      reader.onerror = () => {
+        this._panel?._toast?.("读取户型图文件失败");
+        input.value = "";
       };
       reader.readAsDataURL(file);
     });
@@ -246,13 +230,7 @@ export class UniHomeSpatialStudio extends HTMLElement {
         this._drawCanvas();
       }
     });
-    if (typeof ResizeObserver !== "undefined" && !this._ro) {
-      const stg = sr.getElementById("st-stage");
-      if (stg) {
-        this._ro = new ResizeObserver(() => this._drawCanvas());
-        this._ro.observe(stg);
-      }
-    }
+    this._ensureResizeObserver();
     sr.getElementById("st-vac-build")?.addEventListener("click", async () => {
       const source_id = sr.getElementById("st-vac-sel")?.value || "";
       const map_entity_id = sr.getElementById("st-vac-cam")?.value?.trim() || "";
@@ -279,27 +257,39 @@ export class UniHomeSpatialStudio extends HTMLElement {
       const dimRaw = (sr.getElementById("st-dim")?.value || "12 x 9").split(/[x×,]/i);
       const width_m = Math.max(1, parseFloat(dimRaw[0]) || 12);
       const height_m = Math.max(1, parseFloat(dimRaw[1]) || 9);
-      const image_url = sr.getElementById("st-url")?.value?.trim() || "";
-      await this._callWs(this._ws.SPATIAL_MAP_SAVE, {
-        map_id: this._mapId,
-        meta: { floor_name: fname, width_m, height_m, aspect_ratio: Number((width_m / height_m).toFixed(4)), image_url },
-      });
+      const curBg = String(this._curMap().meta?.bg_image || this._curMap().meta?.image_url || "");
+      const typedUrl = sr.getElementById("st-url")?.value?.trim() || "";
+      const image_url = typedUrl || curBg;
+      const meta = { floor_name: fname, width_m, height_m, aspect_ratio: Number((width_m / height_m).toFixed(4)) };
+      if (image_url) meta.image_url = image_url;
+      await this._callWs(this._ws.SPATIAL_MAP_SAVE, { map_id: this._mapId, meta });
     });
     sr.getElementById("st-map-new")?.addEventListener("click", async () => {
-      const idx = Object.keys(this._data?.stream?.maps || {}).length + 1;
+      const maps = this._data?.stream?.maps || {};
+      let idx = Object.keys(maps).length + 1;
+      while (maps[`floor_${idx}f`]) idx += 1;
       const mid = `floor_${idx}f`;
       this._mapId = mid;
+      this._calibPairs = [];
+      this._calibResult = null;
       await this._callWs(this._ws.SPATIAL_MAP_SAVE, {
         map_id: mid,
         meta: { floor_name: `${idx}F`, width_m: 12, height_m: 9, aspect_ratio: 1.3333 },
         auto_generate_svg: true,
       });
     });
+    sr.getElementById("st-map-del")?.addEventListener("click", async () => {
+      const maps = this._data?.stream?.maps || {};
+      if (this._mapId === "default" && Object.keys(maps).length <= 1) return;
+      const delId = this._mapId;
+      await this._callWs(this._ws.SPATIAL_MAP_DELETE, { map_id: delId });
+    });
     sr.getElementById("st-adopt")?.addEventListener("click", async () => {
       const cid = sr.getElementById("st-cand")?.value;
       const cand = (this._data?.discovery?.radar_candidates || []).find((c) => c.id === cid);
       if (!cand) return;
       this._selectedRadar = cand.radar_name;
+      this._calibPairs = [];
       await this._callWs(this._ws.SPATIAL_RADAR_SAVE, {
         radar_name: cand.radar_name,
         node: {
@@ -318,17 +308,32 @@ export class UniHomeSpatialStudio extends HTMLElement {
     });
     sr.getElementById("st-pose-save")?.addEventListener("click", async () => {
       if (!this._selectedRadar) return;
-      const mh = parseFloat(sr.getElementById("st-mh")?.value) || 2.2;
-      const parts = (sr.getElementById("st-rot")?.value || "0 / 0").split("/");
-      const pitch_deg = parseFloat(parts[0]) || 0;
-      const rotation = parseFloat(parts[1] ?? parts[0]) || 0;
+      const curLay = this._data?.stream?.radars?.[this._selectedRadar]?.layout || {};
+      const mhRaw = parseFloat(sr.getElementById("st-mh")?.value ?? "");
+      const mh = Number.isFinite(mhRaw) && mhRaw >= 0.1 ? mhRaw : Number(curLay.mount_height_m ?? 2.2);
+      const rotInput = String(sr.getElementById("st-rot")?.value ?? "").trim();
+      let pitch_deg = Number(curLay.pitch_deg ?? 0);
+      let rotation = Number(curLay.rotation ?? 0);
+      if (rotInput.includes("/")) {
+        const parts = rotInput.split("/");
+        const p0 = parseFloat(parts[0]);
+        const p1 = parseFloat(parts[1]);
+        if (Number.isFinite(p0)) pitch_deg = p0;
+        if (Number.isFinite(p1)) rotation = p1;
+      } else if (rotInput) {
+        const rOnly = parseFloat(rotInput);
+        if (Number.isFinite(rOnly)) rotation = rOnly;
+      }
       await this._callWs(this._ws.SPATIAL_RADAR_SAVE, {
         radar_name: this._selectedRadar,
         node: { map_group: this._mapId, layout: { mount_height_m: mh, pitch_deg, rotation } },
       });
     });
     sr.getElementById("st-calib-solve")?.addEventListener("click", async () => {
-      if (!this._selectedRadar || this._calibPairs.length < 2) return;
+      if (!this._selectedRadar || this._calibPairs.length < 2) {
+        this._panel?._toast?.("请至少采集 2 个非共线的校准点");
+        return;
+      }
       const res = await this._callWs(this._ws.SPATIAL_CALIBRATE, {
         mode: "pose",
         map_id: this._mapId,
@@ -354,13 +359,21 @@ export class UniHomeSpatialStudio extends HTMLElement {
     });
     sr.getElementById("st-hist-load")?.addEventListener("click", async () => {
       const res = await this._callWs(this._ws.SPATIAL_HISTORY, { map_id: this._mapId, max_points: 600 });
-      this._historyFrames = res?.frames || [];
+      if (!res) return;
+      this._historyFrames = res.frames || [];
       const sc = sr.getElementById("st-scrub");
       if (sc) {
         sc.max = String(Math.max(0, this._historyFrames.length - 1));
         sc.value = String(this._historyFrames.length ? this._historyFrames.length - 1 : -1);
       }
       this._replayIdx = this._historyFrames.length ? this._historyFrames.length - 1 : -1;
+      const b = sr.getElementById("st-live-badge");
+      if (b) {
+        b.textContent =
+          this._replayIdx >= 0 && this._historyFrames[this._replayIdx]
+            ? `REPLAY ${new Date(this._historyFrames[this._replayIdx].ts * 1000).toLocaleTimeString()}`
+            : "LIVE 10Hz";
+      }
       this._drawCanvas();
     });
     sr.getElementById("st-scrub")?.addEventListener("input", (e) => {
@@ -377,16 +390,24 @@ export class UniHomeSpatialStudio extends HTMLElement {
       }
       this._drawCanvas();
     });
-    sr.getElementById("st-copy-yaml")?.addEventListener("click", () => {
+    sr.getElementById("st-copy-yaml")?.addEventListener("click", async () => {
       const yaml = `type: custom:unihome-spatial-card\nmap_group: ${this._mapId}\nrenderer: kinematic\nshow_zones: true\nshow_radars: true\nshow_pins: true\n`;
-      navigator.clipboard?.writeText?.(yaml);
-      this._panel?._toast?.("已复制 Lovelace 卡片 YAML");
+      try {
+        await navigator.clipboard?.writeText?.(yaml);
+        this._panel?._toast?.("已复制 Lovelace 卡片 YAML");
+      } catch {
+        this._panel?._toast?.("剪贴板写入受限，请手动复制");
+      }
     });
     sr.getElementById("st-rmm-exp")?.addEventListener("click", async () => {
       const res = await this._callWs(this._ws.SPATIAL_EXPORT_RMM, {});
       if (res?.snapshot_json) {
-        navigator.clipboard?.writeText?.(res.snapshot_json);
-        this._panel?._toast?.("已复制空间快照 JSON 到剪贴板");
+        try {
+          await navigator.clipboard?.writeText?.(res.snapshot_json);
+          this._panel?._toast?.("已复制空间快照 JSON 到剪贴板");
+        } catch {
+          this._panel?._toast?.("剪贴板写入受限");
+        }
       }
     });
     sr.getElementById("st-rmm-imp")?.addEventListener("click", async () => {
@@ -400,10 +421,19 @@ export class UniHomeSpatialStudio extends HTMLElement {
       if (!btn) return;
       const rn = btn.dataset.rn;
       if (btn.dataset.ract === "sel") {
-        this._selectedRadar = rn;
+        if (this._selectedRadar !== rn) {
+          this._selectedRadar = rn;
+          this._calibPairs = [];
+          this._calibResult = null;
+        }
         this._syncSidebar();
         this._drawCanvas();
       } else if (btn.dataset.ract === "del") {
+        if (this._selectedRadar === rn) {
+          this._selectedRadar = "";
+          this._calibPairs = [];
+          this._calibResult = null;
+        }
         await this._callWs(this._ws.SPATIAL_RADAR_DELETE, { radar_name: rn });
       }
     });
@@ -413,6 +443,7 @@ export class UniHomeSpatialStudio extends HTMLElement {
       const zid = btn.dataset.zdel;
       const zt = btn.dataset.zt;
       const isHw = zt.startsWith("hw_");
+      if (isHw && !this._selectedRadar) return;
       const curList = isHw
         ? this._data?.stream?.radars?.[this._selectedRadar]?.[zt] || []
         : this._curMap().zones?.[zt] || [];
@@ -430,7 +461,7 @@ export class UniHomeSpatialStudio extends HTMLElement {
     cv?.addEventListener("pointermove", (e) => {
       const pt = this._eventToPct(e);
       this._cursor = pt;
-      if (this._tool === "radar_drag" && e.buttons === 1 && this._selectedRadar) {
+      if (this._tool === "radar_drag" && this._draggingRadar && e.buttons === 1 && this._selectedRadar) {
         const r = this._data?.stream?.radars?.[this._selectedRadar];
         if (r?.layout) {
           r.layout.origin_x = Number(pt[0].toFixed(2));
@@ -441,8 +472,10 @@ export class UniHomeSpatialStudio extends HTMLElement {
         this._drawCanvas();
       }
     });
-    cv?.addEventListener("pointerup", async () => {
-      if (this._tool === "radar_drag" && this._selectedRadar && this._cursor) {
+    const finishRadarDrag = async () => {
+      if (!this._draggingRadar) return;
+      this._draggingRadar = false;
+      if (this._tool === "radar_drag" && this._selectedRadar) {
         const r = this._data?.stream?.radars?.[this._selectedRadar];
         if (r?.layout) {
           await this._callWs(this._ws.SPATIAL_RADAR_SAVE, {
@@ -451,6 +484,10 @@ export class UniHomeSpatialStudio extends HTMLElement {
           });
         }
       }
+    };
+    cv?.addEventListener("pointerup", finishRadarDrag);
+    cv?.addEventListener("pointercancel", () => {
+      this._draggingRadar = false;
     });
   }
 
@@ -464,6 +501,16 @@ export class UniHomeSpatialStudio extends HTMLElement {
 
   async _onCanvasPointer(e) {
     const pt = this._eventToPct(e);
+    if (this._tool === "radar_drag" && this._selectedRadar) {
+      const r = this._data?.stream?.radars?.[this._selectedRadar];
+      if (r?.layout) {
+        this._draggingRadar = true;
+        r.layout.origin_x = Number(pt[0].toFixed(2));
+        r.layout.origin_y = Number(pt[1].toFixed(2));
+        this._drawCanvas();
+      }
+      return;
+    }
     if (this._tool === "poly") {
       this._draftPts.push([Number(pt[0].toFixed(2)), Number(pt[1].toFixed(2))]);
       this._syncSidebar();
@@ -477,7 +524,7 @@ export class UniHomeSpatialStudio extends HTMLElement {
         this._rulerPts = [];
         const rawM = typeof window !== "undefined" && typeof window.prompt === "function" ? window.prompt("输入这两点之间的真实墙体长度 (米):", "4.2") : "4.2";
         const real_meters = parseFloat(rawM || "0");
-        if (real_meters > 0.05) {
+        if (Number.isFinite(real_meters) && real_meters > 0.05) {
           await this._callWs(this._ws.SPATIAL_CALIBRATE, {
             mode: "ruler",
             map_id: this._mapId,
@@ -508,11 +555,20 @@ export class UniHomeSpatialStudio extends HTMLElement {
       await this._callWs(this._ws.SPATIAL_ZONE_SAVE, { map_id: this._mapId, zone_type: "device_pins", zones: pins });
       return;
     }
-    if (this._tool === "calibrate" && this._selectedRadar) {
+    if (this._tool === "calibrate") {
+      if (!this._selectedRadar) {
+        this._panel?._toast?.("请先纳管并选中一台雷达");
+        return;
+      }
       const r = this._data?.stream?.radars?.[this._selectedRadar];
       const live = (r?.targets || r?.live_points)?.[0];
-      const rx_mm = live ? Number(live.x ?? live.x_mm ?? 0) : (pt[0] - 50) * 100;
-      const ry_mm = live ? Number(live.y ?? live.y_mm ?? 2000) : pt[1] * 100;
+      if (!live) {
+        this._panel?._toast?.("未检测到雷达实时目标点，请先站到雷达视野内再点击");
+        return;
+      }
+      const rx_mm = Number(live.x ?? live.x_mm ?? 0);
+      const ry_mm = Number(live.y ?? live.y_mm ?? 0);
+      if (!Number.isFinite(rx_mm) || !Number.isFinite(ry_mm)) return;
       this._calibPairs.push([rx_mm, ry_mm, Number(pt[0].toFixed(2)), Number(pt[1].toFixed(2))]);
       this._syncSidebar();
       this._drawCanvas();
@@ -524,6 +580,10 @@ export class UniHomeSpatialStudio extends HTMLElement {
     const sr = this.shadowRoot;
     const zt = this._zoneType;
     const isHw = zt.startsWith("hw_");
+    if (isHw && !this._selectedRadar) {
+      this._panel?._toast?.("绘制硬件下发区前请先选中一台雷达");
+      return;
+    }
     const name = sr.getElementById("st-zname")?.value?.trim() || `${zt}_${Date.now() % 1000}`;
     const targetId = sr.getElementById("st-bind-target")?.value || "";
     const holdSecs = parseInt(sr.getElementById("st-hold-s")?.value || "600", 10);
@@ -562,123 +622,8 @@ export class UniHomeSpatialStudio extends HTMLElement {
   }
 
   _syncSidebar() {
-    if (!this._built || !this._data) return;
-    const sr = this.shadowRoot;
-    const maps = this._data.stream?.maps || {};
-    const m = this._curMap();
-    const meta = m.meta || {};
-
-    sr.querySelectorAll("[data-tool]").forEach((b) => b.classList.toggle("on", b.dataset.tool === this._tool));
-    sr.getElementById("st-poly-done").hidden = this._draftPts.length < 3;
-    sr.getElementById("st-poly-cancel").hidden = this._draftPts.length === 0;
-
-    const floorsEl = sr.getElementById("st-floors");
-    if (floorsEl) {
-      floorsEl.innerHTML = Object.entries(maps)
-        .map(
-          ([mid, md]) =>
-            `<button type="button" class="sp-chip ${mid === this._mapId ? "on" : ""}" data-mid="${_esc(mid)}">${_esc(md?.meta?.title || md?.meta?.floor_name || mid)}</button>`
-        )
-        .join("");
-    }
-    const kb = sr.getElementById("st-kernel-badge");
-    if (kb) kb.textContent = this._data.native_rust ? "Rust spatial-core" : "Python Fallback";
-
-    const fnIn = sr.getElementById("st-fname");
-    if (fnIn && document.activeElement !== fnIn) fnIn.value = meta.title || meta.floor_name || this._mapId;
-    const dimIn = sr.getElementById("st-dim");
-    if (dimIn && document.activeElement !== dimIn) dimIn.value = `${Number(meta.physical_width_m || meta.width_m || 12).toFixed(1)} x ${Number(meta.physical_height_m || meta.height_m || 9).toFixed(1)}`;
-    const urlIn = sr.getElementById("st-url");
-    if (urlIn && document.activeElement !== urlIn) urlIn.value = String((meta.bg_image || meta.image_url || "") || "").startsWith("data:") ? "" : String((meta.bg_image || meta.image_url || "") || "");
-
-    const stageEl = sr.getElementById("st-stage");
-    const imgEl = sr.getElementById("st-img");
-    const ar = Number(meta.aspect_ratio || (meta.width_m && meta.height_m ? meta.width_m / meta.height_m : 1.3333));
-    if (stageEl && ar > 0.2) stageEl.style.aspectRatio = `${ar.toFixed(4)} / 1`;
-    if (imgEl) {
-      if ((meta.bg_image || meta.image_url || "")) {
-        if (imgEl.getAttribute("src") !== (meta.bg_image || meta.image_url || "")) imgEl.setAttribute("src", (meta.bg_image || meta.image_url || ""));
-        imgEl.hidden = false;
-      } else {
-        imgEl.hidden = true;
-      }
-    }
-
-    const vacs = this._data.discovery?.vacuum_candidates || [];
-    const vacSel = sr.getElementById("st-vac-sel");
-    if (vacSel) {
-      vacSel.innerHTML = vacs.length
-        ? vacs.map((v) => `<option value="${_esc(v.id)}">${_esc(v.name)} (${v.map_entity_id ? _esc(v.map_entity_id) : "无地图相机"}${v.has_calibration ? " · SLAM激光标定" : ""}${v.room_count ? ` · ${v.room_count}房间` : ""})</option>`).join("")
-        : `<option value="">未自动发现扫地机 (可在下方直接填 camera.* 地图实体)</option>`;
-    }
-    const cands = this._data.discovery?.radar_candidates || [];
-    const candSel = sr.getElementById("st-cand");
-    if (candSel) {
-      candSel.innerHTML = cands.length
-        ? cands.map((c) => `<option value="${_esc(c.id)}">${_esc(c.radar_name)} (${_esc(c.kind)} · ${_esc(c.model)})</option>`).join("")
-        : `<option value="">未发现待纳管雷达 (支持手动添加或 UDP :18888)</option>`;
-    }
-
-    const radars = this._data.stream?.radars || {};
-    const rList = sr.getElementById("st-radars");
-    if (rList) {
-      rList.innerHTML = Object.entries(radars)
-        .filter(([, r]) => (r.map_group || "default") === this._mapId)
-        .map(
-          ([rn, r]) => `
-          <div class="sp-item">
-            <div>
-              <b>${_esc(rn)}</b>
-              <div class="sp-muted">(${Number(r.layout?.origin_x ?? 50).toFixed(1)}%, ${Number(r.layout?.origin_y ?? 50).toFixed(1)}%) · ${Number(r.layout?.rotation ?? 0).toFixed(0)}°</div>
-            </div>
-            <div class="sp-tools">
-              <button class="sp-chip ${rn === this._selectedRadar ? "on" : ""}" data-ract="sel" data-rn="${_esc(rn)}" type="button">选中</button>
-              <button class="sp-chip" data-ract="del" data-rn="${_esc(rn)}" type="button">移除</button>
-            </div>
-          </div>`
-        )
-        .join("");
-    }
-
-    const rmseEl = sr.getElementById("st-rmse");
-    if (rmseEl) {
-      if (this._calibPairs.length) {
-        rmseEl.textContent = `已采点 ${this._calibPairs.length} 个`;
-      } else if (this._calibResult) {
-        rmseEl.textContent = `RMSE ${(this._calibResult.rmse_m * 100).toFixed(1)} cm${this._calibResult.high_residual_warning ? " ⚠" : " ✓"}`;
-      } else {
-        rmseEl.textContent = "";
-      }
-    }
-
-    const bindSel = sr.getElementById("st-bind-target");
-    if (bindSel) {
-      if (this._tool === "pin") {
-        const devs = this._data.discovery?.unihome_devices || [];
-        bindSel.innerHTML = devs.map((d) => `<option value="${_esc(d.did)}">${_esc(d.name)} (${_esc(d.room || d.model)})</option>`).join("");
-      } else {
-        const areas = this._data.discovery?.areas || [];
-        bindSel.innerHTML = `<option value="">-- 可选绑定 HA 区域 --</option>` + areas.map((a) => `<option value="${_esc(a.area_id)}">${_esc(a.name)} (门磁:${(a.door_entities || []).length})</option>`).join("");
-      }
-    }
-
-    const zList = sr.getElementById("st-zones");
-    if (zList) {
-      const rows = [];
-      for (const [zt, zh] of ZONE_TYPES) {
-        const arr = zt.startsWith("hw_") ? radars[this._selectedRadar]?.[zt] || [] : m.zones?.[zt] || [];
-        for (const z of arr) {
-          const zid = z.id || z.name;
-          rows.push(`<div class="sp-item"><span><span class="sp-badge">${_esc(zh.split(" ")[0])}</span> ${_esc(z.name || zid)}</span><button class="sp-chip" data-zdel="${_esc(zid)}" data-zt="${_esc(zt)}" type="button">删除</button></div>`);
-        }
-      }
-      for (const p of m.zones?.device_pins || []) {
-        rows.push(`<div class="sp-item"><span><span class="sp-badge">图钉</span> ${_esc(p.name || p.label || "")}</span><button class="sp-chip" data-zdel="${_esc(p.id)}" data-zt="device_pins" type="button">删除</button></div>`);
-      }
-      zList.innerHTML = rows.join("") || `<div class="sp-muted">点击顶部「绘制分区」或「放置设备」在户型图上点选顶点</div>`;
-    }
+    syncStudioSidebar(this);
   }
-
   _drawCanvas() {
     drawStudioCanvas(this);
   }
@@ -726,10 +671,14 @@ export function render({ data, lang, panel }) {
 
 export async function handleAction({ fn, panel, WS }) {
   if (fn === "refresh" && panel) {
-    const res = await panel._ws(WS.SPATIAL_STATUS || "unihome/spatial_status");
-    if (res && panel._s) {
-      panel._s.spatial = res;
-      panel._render();
+    try {
+      const res = await panel._ws(WS.SPATIAL_STATUS || "unihome/spatial_status");
+      if (res && panel._s) {
+        panel._s.spatial = res;
+        panel._render();
+      }
+    } catch (err) {
+      panel._toast?.(err?.message || String(err || "刷新失败"));
     }
   }
 }

@@ -41,8 +41,21 @@ TTS_DEDUP_WINDOW_S = 5.0
 MINA_TTS_PREFERRED_MODELS: frozenset[str] = frozenset({
     "xiaomi.wifispeaker.oh2p",
     "xiaomi.wifispeaker.oh2",
+    "xiaomi.wifispeaker.l05c",
+    "xiaomi.wifispeaker.l05b",
+    "xiaomi.wifispeaker.lx04",
+    "xiaomi.wifispeaker.lx01",
+    "xiaomi.wifispeaker.l06a",
 })
-MINA_TTS_PREFERRED_HARDWARE: frozenset[str] = frozenset({"OH2P", "OH2"})
+MINA_TTS_PREFERRED_HARDWARE: frozenset[str] = frozenset({
+    "OH2P",
+    "OH2",
+    "L05C",
+    "L05B",
+    "LX04",
+    "LX01",
+    "L06A",
+})
 _SESSION_CACHE_TTL_S = 30.0
 _MAX_RECORD_DEVICES = 32
 _MAX_RECORDS_PER_DEV = 8
@@ -50,7 +63,7 @@ _ALLOWED_SETTINGS = frozenset({"enabled", "triggers", "interval_s", "stop_xiaoai
 
 
 def prefers_mina_tts(model: str | None = None, hardware: str | None = None) -> bool:
-    """Return True when the speaker model/hardware reliably needs MiNA TTS instead of MIoT play-text."""
+    """Return True when the speaker model/hardware reliably needs MiNA ubus over MIoT text actions."""
     m = str(model or "").strip().lower()
     hw = str(hardware or "").strip().upper()
     return (bool(m) and m in MINA_TTS_PREFERRED_MODELS) or (bool(hw) and hw in MINA_TTS_PREFERRED_HARDWARE)
@@ -428,6 +441,25 @@ class XiaoAiManager(ManagedBridge):
             raise RuntimeError("speaker refused MiNA text-to-speech")
         return dev
 
+    async def async_execute_mina(self, did: str, text: str, *, silent: bool = False) -> MinaDevice:
+        """Execute ``text`` as a voice command via MiNA ``mibrain/ai_service``."""
+        await self.async_load()
+        dev = await self.async_find_speaker(did)
+        if dev is None:
+            raise RuntimeError(f"speaker {did} not found in MiNA account")
+        if not await self.client.nlp_execute(dev, text, silent=silent):
+            raise RuntimeError("speaker refused MiNA text command")
+        return dev
+
+    async def async_set_loop_mina(self, did: str, loop_type: int) -> MinaDevice:
+        await self.async_load()
+        dev = await self.async_find_speaker(did)
+        if dev is None:
+            raise RuntimeError(f"speaker {did} not found in MiNA account")
+        if not await self.client.set_loop(dev, int(loop_type)):
+            raise RuntimeError("speaker refused MiNA player_set_loop")
+        return dev
+
     # -------------------------------------------------------- bridge callbacks
     async def _ask(self, text: str, did: str) -> str:
         ai = getattr(self.rt, "ai", None)
@@ -580,10 +612,17 @@ async def async_speak_via_mina(hass: Any, rt: Any, did: str, text: str) -> MinaD
     return await mgr.async_speak_mina(did, text)
 
 
-async def async_try_mina_tts(hass: Any, rt: Any, did: str, text: str) -> MinaDevice | None:
-    """Best-effort MiNA TTS helper that returns ``None`` if unavailable or unsuccessful."""
+async def async_execute_via_mina(
+    hass: Any, rt: Any, did: str, text: str, *, silent: bool = False
+) -> MinaDevice:
+    """Execute ``text`` as a voice directive on speaker ``did`` via MiNA ``mibrain/ai_service``."""
+    mgr = get_manager(hass, rt)
+    return await mgr.async_execute_mina(did, text, silent=silent)
+
+
+async def _can_try_mina(hass: Any, rt: Any) -> bool:
     if hass is None or rt is None:
-        return None
+        return False
     data = getattr(hass, "data", None)
     u_data = data.get(DOMAIN) if isinstance(data, Mapping) else None
     managers = u_data.get(_MANAGERS) if isinstance(u_data, Mapping) else None
@@ -593,11 +632,42 @@ async def async_try_mina_tts(hass: Any, rt: Any, did: str, text: str) -> MinaDev
     if not has_existing and not (isinstance(u_data, Mapping) and u_data.get("xiaoai_session") is not None):
         acc = await account_session_source(rt)()
         if acc is None:
-            return None
+            return False
+    return True
+
+
+async def async_try_mina_tts(hass: Any, rt: Any, did: str, text: str) -> MinaDevice | None:
+    """Best-effort MiNA TTS helper that returns ``None`` if unavailable or unsuccessful."""
+    if not await _can_try_mina(hass, rt):
+        return None
     try:
         return await async_speak_via_mina(hass, rt, did, text)
     except Exception as e:
         _LOG.debug("xiaoai: MiNA tts failed on %s (%s)", did, type(e).__name__)
+        return None
+
+
+async def async_try_mina_execute(
+    hass: Any, rt: Any, did: str, text: str, *, silent: bool = False
+) -> MinaDevice | None:
+    """Best-effort MiNA NLP directive helper returning ``None`` if unavailable or unsuccessful."""
+    if not await _can_try_mina(hass, rt):
+        return None
+    try:
+        return await async_execute_via_mina(hass, rt, did, text, silent=silent)
+    except Exception as e:
+        _LOG.debug("xiaoai: MiNA nlp_execute failed on %s (%s)", did, type(e).__name__)
+        return None
+
+
+async def async_try_mina_set_loop(hass: Any, rt: Any, did: str, loop_type: int) -> MinaDevice | None:
+    """Best-effort MiNA playback loop setter for speakers rejecting MIoT play-loop-mode."""
+    if not await _can_try_mina(hass, rt):
+        return None
+    try:
+        return await get_manager(hass, rt).async_set_loop_mina(did, int(loop_type))
+    except Exception as e:
+        _LOG.debug("xiaoai: MiNA set_loop failed on %s (%s)", did, type(e).__name__)
         return None
 
 
@@ -610,7 +680,10 @@ __all__ = [
     "account_session_source",
     "async_attach",
     "async_detach",
+    "async_execute_via_mina",
     "async_speak_via_mina",
+    "async_try_mina_execute",
+    "async_try_mina_set_loop",
     "async_try_mina_tts",
     "get_manager",
     "prefers_mina_tts",

@@ -100,7 +100,7 @@ class _MiioLanTransportSplitMixin4:
                             dev.legacy = True          # first contact was a write: learn it here
                             return await (self._set_roborock(dev, vals) if dev.is_roborock else self._set_legacy(dev, vals))
                         if not dev.legacy_map and not dev.is_roborock:
-                            raise _MiioNotSupported(exc.code, str(exc)) from exc
+                            raise self._park_dev_unsupported(dev, exc.code, str(exc)) from exc
                     raise
                 if i == 0 and dev.legacy is None and (dev.legacy_rules or dev.is_roborock) and self._looks_legacy_unsupported_result(result):
                     dev.legacy = True
@@ -178,6 +178,7 @@ class _MiioLanTransportSplitMixin4:
                 if fallback is not None:
                     return fallback
             if child is None and exc.code in METHOD_NOT_FOUND and not dev.legacy_map and not dev.is_roborock:
+                self._park_dev_unsupported(dev, exc.code, str(exc))
                 raise NotSupported(f"miio {call.did}: action unsupported ({exc.code})") from exc
             if child is not None and exc.code in _CHILD_UNSUPPORTED_CODES:
                 raise self._park_child_unsupported(child, dev, str(exc)) from exc
