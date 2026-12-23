@@ -95,13 +95,7 @@ class _HaierLanTransportSplitMixin1:
         self._publish_attr(dev, "dual_heater", False)
         self._publish_attr(dev, "mode", "heat_pump")
     def _schedule_lock_enforce(self, dev: _HaierDev) -> None:
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            return
-        task = loop.create_task(self._enforce_dual_heater_off(dev))
-        self._enforce_tasks.add(task)
-        task.add_done_callback(self._enforce_tasks.discard)
+        spawn_bg_task(self._enforce_tasks, self._enforce_dual_heater_off(dev))
     async def _send_dual_heater_off_locked(self, dev: _HaierDev) -> None:
         cloud_id = dev.cfg.mac or dev.info.did.removeprefix("haier:")
         sent = False

@@ -33,9 +33,21 @@ class _BleAdapterSplitMixin1:
                 return None
             info = BleKeyInfo(mac=mac, model=default_model, name=default_name)
         return self._add(info)
+    def _inc_did_ref(self, did: str) -> None:
+        self._did_counts[did] = self._did_counts.get(did, 0) + 1
+        self._by_did.add(did)
+    def _dec_did_ref(self, did: str) -> None:
+        rem = self._did_counts.get(did, 0) - 1
+        if rem <= 0:
+            self._did_counts.pop(did, None)
+            self._by_did.discard(did)
+        else:
+            self._did_counts[did] = rem
     def _add(self, info: BleKeyInfo) -> _Dev:
         mac = normalize_mac(info.mac)
-        self._devs.pop(mac, None)
+        prev_dev = self._devs.pop(mac, None)
+        if prev_dev is not None:
+            self._dec_did_ref(prev_dev.did)
         while len(self._devs) >= _MAX_DEVS:
             old_mac = next((m for m, d in self._devs.items() if d.key is None), next(iter(self._devs)))
             old_dev = self._devs.pop(old_mac)
@@ -46,8 +58,7 @@ class _BleAdapterSplitMixin1:
                 self._unreg_key_fn(old_u64)
             elif self._unpin_dev_fn is not None:
                 self._unpin_dev_fn(old_u64)
-            if not any(d.did == old_dev.did for d in self._devs.values()):
-                self._by_did.discard(old_dev.did)
+            self._dec_did_ref(old_dev.did)
             old_hub = hub_node_id(old_dev.hub_did or old_dev.did)
             if self._by_hub_node.get(old_hub) == old_mac:
                 self._by_hub_node.pop(old_hub, None)
@@ -61,7 +72,7 @@ class _BleAdapterSplitMixin1:
         mac_u64 = int(mac.replace(":", ""), 16)
         self._devs[mac] = dev
         self._devs_u64[mac_u64] = dev
-        self._by_did.add(dev.did)
+        self._inc_did_ref(dev.did)
         self._by_hub_node[hub_node_id(dev.hub_did or dev.did)] = mac
         if info.bindkey:
             key_b = bytes(info.bindkey)
@@ -119,9 +130,8 @@ class _BleAdapterSplitMixin1:
             if info.hub_did:
                 dev.hub_did = info.hub_did
             dev._eid_convs = None
-            if not any(d.did == old_did for d in self._devs.values()):
-                self._by_did.discard(old_did)
-            self._by_did.add(dev.did)
+            self._dec_did_ref(old_did)
+            self._inc_did_ref(dev.did)
             if self._by_hub_node.get(old_hub) == dev.mac:
                 self._by_hub_node.pop(old_hub, None)
             self._by_hub_node[hub_node_id(dev.hub_did or dev.did)] = dev.mac
@@ -140,6 +150,7 @@ class _BleAdapterSplitMixin1:
         self._devs.clear()
         self._devs_u64.clear()
         self._by_did.clear()
+        self._did_counts.clear()
         self._by_hub_node.clear()
         self._avail_published.clear()
         self._last_heard_did.clear()

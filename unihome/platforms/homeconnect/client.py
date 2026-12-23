@@ -621,6 +621,12 @@ class HomeConnectLanClient:
         self._pong_waiter = None
         if pw is not None and not pw.done():
             pw.cancel()
+        if self._pending:
+            closed_err = ConnectionError("Home Connect WebSocket closed")
+            for fut in list(self._pending.values()):
+                if not fut.done():
+                    fut.set_exception(closed_err)
+            self._pending.clear()
         t = self._recv_task
         self._recv_task = None
         if t is not None:

@@ -161,7 +161,9 @@ class PanasonicChinaSession:
         if self._session is None or getattr(self._session, "closed", False):
             import aiohttp
 
-            self._session = aiohttp.ClientSession()
+            self._session = aiohttp.ClientSession(
+                timeout=aiohttp.ClientTimeout(total=max(1.0, self._timeout))
+            )
             self._owns_session = True
         return self._session
 
@@ -205,6 +207,9 @@ class PanasonicChinaSession:
         headers: Mapping[str, str] | None = None,
         allow_non_json: bool = False,
     ) -> Any:
+        import json as _json
+        from unihome.net.engine import read_bounded_response
+
         sess = self._get_session()
         hdrs = dict(headers) if headers is not None else self.request_headers()
         async with asyncio.timeout(self._timeout):
@@ -214,6 +219,19 @@ class PanasonicChinaSession:
                 headers=hdrs,
                 ssl=psmartcloud_ssl(),
             ) as resp:
+                status = int(getattr(resp, "status", 200) or 200)
+                if status >= 400:
+                    raise RuntimeError(f"Panasonic Smart Cloud HTTP {status}")
+                if getattr(resp, "content", None) is not None:
+                    raw = await read_bounded_response(resp, 524_288) or b""
+                    if len(raw) > 524_288:
+                        raise RuntimeError("Panasonic Smart Cloud response exceeded 512 KiB")
+                    try:
+                        return _json.loads(raw.decode("utf-8", errors="replace"))
+                    except Exception:
+                        if allow_non_json:
+                            return {}
+                        raise
                 try:
                     return await resp.json()
                 except Exception:

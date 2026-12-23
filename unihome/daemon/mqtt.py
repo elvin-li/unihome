@@ -77,9 +77,11 @@ class MqttClient(_n.MqttClient):
             max_packet=MAX_PACKET, ready_after_restore=True, ping_tick=keepalive / 2,
             name="mqtt-client")
         self._tls, self._tls_insecure, self._ca = tls, tls_insecure, ca_file
+        self._cached_ssl: ssl.SSLContext | None = None
         self._handlers: dict[str, list[MessageHandler]] = {}
         self._exact_handlers: dict[str, list[MessageHandler]] = {}
         self._wild_handlers: list[tuple[str, list[MessageHandler]]] = []
+        self._wild_tuple: tuple[tuple[str, list[MessageHandler]], ...] = ()
         self._tasks: set[asyncio.Task] = set()
 
     # ---- lifecycle
@@ -110,6 +112,7 @@ class MqttClient(_n.MqttClient):
             lst = self._handlers[topic_filter] = []
             if "+" in topic_filter or "#" in topic_filter:
                 self._wild_handlers.append((topic_filter, lst))
+                self._wild_tuple = tuple(self._wild_handlers)
             else:
                 self._exact_handlers[topic_filter] = lst
         if handler not in lst:
@@ -173,9 +176,16 @@ class MqttClient(_n.MqttClient):
         return ctx
 
     async def _connect_once(self) -> None:
-        self._ssl = await asyncio.to_thread(self._make_ssl) if self._tls else None
+        if self._tls and self._cached_ssl is None:
+            self._cached_ssl = await asyncio.to_thread(self._make_ssl)
+        self._ssl = self._cached_ssl if self._tls else None
         await super()._connect_once()
         _LOG.info("MQTT connected to %s:%s", self.host, self.port)
+
+    def _on_task_done(self, task: asyncio.Task) -> None:
+        self._tasks.discard(task)
+        if not task.cancelled():
+            task.exception()
 
     def _invoke_handler(self, handler: MessageHandler, msg: Message) -> None:
         try:
@@ -183,7 +193,7 @@ class MqttClient(_n.MqttClient):
             if asyncio.iscoroutine(res):
                 t = asyncio.get_running_loop().create_task(self._guard(res))
                 self._tasks.add(t)
-                t.add_done_callback(self._tasks.discard)
+                t.add_done_callback(self._on_task_done)
         except Exception:
             _LOG.exception("MQTT handler failed for %s", msg.topic)
 
@@ -193,7 +203,7 @@ class MqttClient(_n.MqttClient):
         if exact:
             for h in tuple(exact):
                 self._invoke_handler(h, msg)
-        for filt, handlers in tuple(self._wild_handlers):
+        for filt, handlers in self._wild_tuple:
             if topic_matches(filt, m.topic):
                 for h in tuple(handlers):
                     self._invoke_handler(h, msg)

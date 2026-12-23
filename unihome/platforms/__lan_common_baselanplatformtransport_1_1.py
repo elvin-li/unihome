@@ -206,15 +206,7 @@ class _BaseLanPlatformTransportSplitMixin1:
             dev.timer.cancel()
             dev.timer = None
     def _schedule_bg(self, coro: Any) -> None:
-        try:
-            task = asyncio.get_running_loop().create_task(coro)
-        except RuntimeError:
-            close = getattr(coro, "close", None)
-            if callable(close):
-                close()
-            return
-        self._bg_tasks.add(task)
-        task.add_done_callback(self._bg_tasks.discard)
+        spawn_bg_task(self._bg_tasks, coro)
     async def _poll_device(self, dev: ManagedLanDevice) -> None: ...
     async def _write_props(self, dev: ManagedLanDevice, items: list[PropValue]) -> dict[tuple[int, int], int | None]: ...
     def _should_schedule_readback(self, dev: ManagedLanDevice) -> bool:
@@ -244,43 +236,49 @@ class _BaseLanPlatformTransportSplitMixin1:
         now = self._clock()
         if not force and (dev.next_poll_at > now or dev.readback_timer is not None):
             return
-        prev_activity = dev.last_activity_at
-        was_online = dev.online
-        try:
-            if sem is None:
-                await self._poll_device(dev)
-            else:
-                async with sem:
-                    if not self._started:
-                        return
+        async with dev.poll_lock:
+            if not self._started:
+                return
+            now = self._clock()
+            if not force and (dev.next_poll_at > now or dev.readback_timer is not None):
+                return
+            prev_activity = dev.last_activity_at
+            was_online = dev.online
+            try:
+                if sem is None:
                     await self._poll_device(dev)
-            dev.fail_streak = 0
-            if dev.last_activity_at > prev_activity or was_online is not True or dev.pending:
-                dev.idle_polls = 0
-                dev.next_poll_at = 0.0
-            else:
-                dev.idle_polls += 1
-                is_off = dev.values.get((2, 1)) is False
-                cap = self._max_off_idle_poll if is_off else self._max_idle_poll
-                if cap > self._poll_interval and dev.idle_polls >= 3:
-                    step = min(dev.idle_polls - 2, 6 if is_off else 4)
-                    delay = min(cap, self._poll_interval * (2 ** step))
-                    dev.next_poll_at = self._clock() + delay
                 else:
+                    async with sem:
+                        if not self._started:
+                            return
+                        await self._poll_device(dev)
+                dev.fail_streak = 0
+                if dev.last_activity_at > prev_activity or was_online is not True or dev.pending:
+                    dev.idle_polls = 0
                     dev.next_poll_at = 0.0
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            dev.fail_streak += 1
-            base = max(0.5, self._poll_interval)
-            cap = max(base * 6.0, self._max_idle_poll, min(120.0, base * 30.0))
-            backoff = min(base * (2 ** min(dev.fail_streak - 1, 5)), cap)
-            dev.next_poll_at = self._clock() + backoff
-            self._set_online(dev, False)
-            self._record_error(exc, disconnect=False)
-            if dev.fail_streak == 3:
-                with contextlib.suppress(Exception):
-                    await self._on_device_offline(dev)
+                else:
+                    dev.idle_polls += 1
+                    is_off = dev.values.get((2, 1)) is False
+                    cap = self._max_off_idle_poll if is_off else self._max_idle_poll
+                    if cap > self._poll_interval and dev.idle_polls >= 3:
+                        step = min(dev.idle_polls - 2, 6 if is_off else 4)
+                        delay = min(cap, self._poll_interval * (2 ** step))
+                        dev.next_poll_at = self._clock() + delay
+                    else:
+                        dev.next_poll_at = 0.0
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                dev.fail_streak += 1
+                base = max(0.5, self._poll_interval)
+                cap = max(base * 6.0, self._max_idle_poll, min(120.0, base * 30.0))
+                backoff = min(base * (2 ** min(dev.fail_streak - 1, 5)), cap)
+                dev.next_poll_at = self._clock() + backoff
+                self._set_online(dev, False)
+                self._record_error(exc, disconnect=False)
+                if dev.fail_streak == 3:
+                    with contextlib.suppress(Exception):
+                        await self._on_device_offline(dev)
     async def _run_poll_cycle(self) -> None:
         devs = list(self._devices.values())
         if len(devs) <= 1 or self._poll_concurrency <= 1:
@@ -368,10 +366,12 @@ class _BaseLanPlatformTransportSplitMixin1:
                 and (dev.online is not False or self._clock() >= dev.next_poll_at)
             ):
                 polled.add(k.did)
-                with contextlib.suppress(Exception):
-                    await self._poll_device(dev)
-                    if self.health.rtt_ms_ewma is not None:
-                        self._last_op_rtt_ms[k.did] = float(self.health.rtt_ms_ewma)
+                async with dev.poll_lock:
+                    if not dev.values and not dev.pending:
+                        with contextlib.suppress(Exception):
+                            await self._poll_device(dev)
+                            if self.health.rtt_ms_ewma is not None:
+                                self._last_op_rtt_ms[k.did] = float(self.health.rtt_ms_ewma)
             val = dev.shown(prop)
             if val is None and prop not in dev.values:
                 out.append(PropValue(k, None, code=CODE_NO_DATA, source=self.kind))
@@ -391,11 +391,14 @@ class _BaseLanPlatformTransportSplitMixin1:
         async def _write_did(did: str, group: list[PropValue]) -> None:
             dev = self._devices[did]
             before: dict[tuple[int, int], Any] = {}
+            was_known: dict[tuple[int, int], bool] = {}
             for pv in group:
                 p = (pv.key.siid, pv.key.piid)
+                known = p in dev.values or p in dev.pending
+                was_known[p] = known
                 before[p] = dev.shown(p)
                 dev.pending[p] = (pv.value, now + self._confirm_window)
-                if before[p] != pv.value:
+                if known and before[p] != pv.value:
                     self._publish_prop(did, p, pv.value)
             t_wire = self._clock()
             try:
@@ -404,7 +407,7 @@ class _BaseLanPlatformTransportSplitMixin1:
                 for pv in group:
                     p = (pv.key.siid, pv.key.piid)
                     dev.pending.pop(p, None)
-                    if dev.shown(p) != pv.value:
+                    if p in dev.values and dev.shown(p) != pv.value:
                         self._publish_prop(did, p, dev.shown(p))
                 raise
             except Exception as exc:
@@ -412,7 +415,7 @@ class _BaseLanPlatformTransportSplitMixin1:
                 for pv in group:
                     p = (pv.key.siid, pv.key.piid)
                     dev.pending.pop(p, None)
-                    if dev.shown(p) != pv.value:
+                    if p in dev.values and dev.shown(p) != pv.value:
                         self._publish_prop(did, p, dev.shown(p))
                     codes[(did, p[0], p[1])] = CODE_TIMEOUT
                 return
@@ -423,10 +426,12 @@ class _BaseLanPlatformTransportSplitMixin1:
                 code = per_prop.get(p) if isinstance(per_prop, Mapping) else 0
                 if code:
                     dev.pending.pop(p, None)
-                    if dev.shown(p) != pv.value and (p in dev.values or before[p] != pv.value):
+                    if p in dev.values and dev.shown(p) != pv.value:
                         self._publish_prop(did, p, dev.shown(p))
                     codes[(did, p[0], p[1])] = int(code)
                 else:
+                    if not was_known[p]:
+                        self._publish_prop(did, p, pv.value)
                     codes[(did, p[0], p[1])] = 0
                     accepted = True
             self._arm_pending(dev)
@@ -459,7 +464,7 @@ class _BaseLanPlatformTransportSplitMixin1:
                     for pv in group:
                         p = (pv.key.siid, pv.key.piid)
                         dev.pending.pop(p, None)
-                        if dev.shown(p) != pv.value:
+                        if p in dev.values and dev.shown(p) != pv.value:
                             self._publish_prop(did, p, dev.shown(p))
                         codes[(did, p[0], p[1])] = CODE_TIMEOUT
         return [

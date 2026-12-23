@@ -22,6 +22,7 @@ class ManagedLanDevice:
     idle_polls: int = 0
     last_activity_at: float = 0.0
     meta: dict[str, Any] = field(default_factory=dict)
+    poll_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False, compare=False)
 
     def shown(self, prop: tuple[int, int]) -> Any:
         pend = self.pending.get(prop)

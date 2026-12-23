@@ -299,6 +299,19 @@ def _parse_lenient_http_response(raw: bytes) -> tuple[int, bytes]:
     return status, body
 
 
+MAX_TAISEIA_HTTP_BYTES = 262_144
+
+
+def _find_http_body_start(buf: bytearray) -> int:
+    idx_crlf = buf.find(b"\r\n\r\n")
+    idx_lf = buf.find(b"\n\n")
+    if idx_crlf >= 0 and (idx_lf < 0 or idx_crlf < idx_lf):
+        return idx_crlf + 4
+    if idx_lf >= 0:
+        return idx_lf + 2
+    return -1
+
+
 class TaiseiaClient:
     """Lenient TCP/SOAP client for Panasonic TaiSEIA 101 Wi-Fi adapters (TCP 57223)."""
 
@@ -326,30 +339,44 @@ class TaiseiaClient:
             writer.write(req_bytes)
             await asyncio.wait_for(writer.drain(), timeout=self.timeout)
             buf = bytearray()
+            body_start = -1
+            expected_clen: int | None = None
             while True:
                 try:
                     chunk = await asyncio.wait_for(reader.read(4096), timeout=self.timeout)
                 except TimeoutError:
-                    norm_so_far = bytes(buf).replace(b"\r\n", b"\n")
-                    if not buf or b"\n\n" not in norm_so_far:
+                    if not buf or body_start < 0:
                         raise
                     break
                 if not chunk:
                     break
                 buf.extend(chunk)
-                norm = bytes(buf).replace(b"\r\n", b"\n")
-                head_b, sep, body_b = norm.partition(b"\n\n")
-                if sep:
-                    m = _RE_CONTENT_LEN.search(head_b.decode("latin-1", errors="replace"))
-                    if m and len(body_b) >= int(m.group(1)):
+                if len(buf) > MAX_TAISEIA_HTTP_BYTES:
+                    raise ValueError("TaiSEIA HTTP response exceeded maximum allowed size")
+                if body_start < 0:
+                    body_start = _find_http_body_start(buf)
+                    if body_start >= 0:
+                        head_txt = bytes(buf[:body_start]).decode("latin-1", errors="replace")
+                        m = _RE_CONTENT_LEN.search(head_txt)
+                        if m:
+                            expected_clen = int(m.group(1))
+                            if expected_clen > MAX_TAISEIA_HTTP_BYTES:
+                                raise ValueError("TaiSEIA Content-Length exceeded maximum allowed size")
+                if body_start >= 0:
+                    body_len = len(buf) - body_start
+                    if expected_clen is not None and body_len >= expected_clen:
                         break
-                    if b"</s:Envelope>" in body_b or b"</root>" in body_b or b"</RetSaanetValue>" in body_b:
+                    if (
+                        buf.find(b"</s:Envelope>", body_start) >= 0
+                        or buf.find(b"</root>", body_start) >= 0
+                        or buf.find(b"</RetSaanetValue>", body_start) >= 0
+                    ):
                         break
             return _parse_lenient_http_response(bytes(buf))
         finally:
             writer.close()
-            with contextlib.suppress(Exception):
-                await writer.wait_closed()
+            with contextlib.suppress(Exception, asyncio.CancelledError):
+                await asyncio.wait_for(writer.wait_closed(), timeout=0.5)
 
     async def get_device_xml(self) -> dict[str, str]:
         req = (

@@ -23,15 +23,21 @@ class _RouterOrderingMixinSplitMixin2:
         marks = self._stall.get(name)
         if marks:
             hold = self.config.timeout_for(t.kind) or _NO_CAP_HOLD
+            hset = self._stall_healthy.get(name)
             for d, (ts, ok) in list(marks.items()):
                 if now - ts > hold:
                     del marks[d]
+                    if hset is not None:
+                        hset.discard(d)
                     continue
                 stalled_dids.add(d)
                 if ok:
                     healthy.add(d)
+            if hset is not None and not hset:
+                del self._stall_healthy[name]
             if not marks:
                 del self._stall[name]
+                self._stall_healthy.pop(name, None)
                 if not self._stall:
                     self._stall_min_expiry = _INF
         fl = self._inflight.get(name)

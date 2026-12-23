@@ -19,7 +19,7 @@ from typing import Any
 
 from unihome.core.bus import AVAILABILITY, DEVICES, PROP, AvailEvent, DevicesEvent, EventBus
 from unihome.core.types import ActionCall, DeviceInfo, PropKey, PropValue, TransportKind
-from unihome.net.engine import record_connected
+from unihome.net.engine import record_connected, spawn_bg_task
 from unihome.platforms._lan_common import (
     CODE_NO_DATA,
     CODE_TIMEOUT as CODE_NO_ECHO,
@@ -219,12 +219,14 @@ class ZhongHongTransport(Transport):
             out, ind = self._by_did[pv.key.did]
             try:
                 rtt = await self.client.send_command(fn, raw, out, ind)
-            except (TimeoutError, ConnectionError, OSError) as exc:
+            except BaseException as exc:
                 unit.pending.pop(prop, None)
                 if not unit.pending:
                     self._pending_addrs.discard((out, ind))
-                if unit.shown(prop) != shown:
+                if prop in unit.values and unit.shown(prop) != shown:
                     self._publish(unit, prop, unit.shown(prop))
+                if not isinstance(exc, (TimeoutError, ConnectionError, OSError)):
+                    raise
                 self._record_error(exc)
                 results.append(PropValue(pv.key, pv.value, code=CODE_NO_ECHO, source=self.kind))
                 continue
@@ -263,7 +265,9 @@ class ZhongHongTransport(Transport):
             loop = asyncio.get_running_loop()
         except RuntimeError:
             return
-        self._readback_tasks[addr] = loop.create_task(self._run_readback(addr))
+        task = loop.create_task(self._run_readback(addr))
+        task.add_done_callback(lambda tk: None if tk.cancelled() else tk.exception())
+        self._readback_tasks[addr] = task
 
     async def _run_readback(self, addr: tuple[int, int]) -> None:
         current = asyncio.current_task()
@@ -311,14 +315,10 @@ class ZhongHongTransport(Transport):
         now = self._clock()
         if now < getattr(self, cooldown_attr):
             return False
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
+        task = spawn_bg_task(self._bg_tasks, self._run_query(coro_fn))
+        if task is None:
             return False
         setattr(self, cooldown_attr, now + cooldown_s)
-        task = loop.create_task(self._run_query(coro_fn))
-        self._bg_tasks.add(task)
-        task.add_done_callback(self._bg_tasks.discard)
         return True
 
     @staticmethod

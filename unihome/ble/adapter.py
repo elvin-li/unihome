@@ -284,6 +284,7 @@ class BleAdapter(_BleAdapterSplitMixin1, _BleAdapterSplitMixin2, _BleAdapterSpli
         "_last_mesh_bri",
         "_sig_u16_seen",
         "_by_did",
+        "_did_counts",
         "_by_hub_node",
         "_clear_keys_fn",
         "_devs",
@@ -334,6 +335,7 @@ class BleAdapter(_BleAdapterSplitMixin1, _BleAdapterSplitMixin2, _BleAdapterSpli
         self._devs: OrderedDict[str, _Dev] = OrderedDict()
         self._devs_u64: dict[int, _Dev] = {}
         self._by_did: set[str] = set()
+        self._did_counts: dict[str, int] = {}
         self._by_hub_node: dict[str, str] = {}
         self._proxy_obs: OrderedDict[str, OrderedDict[str, ProxyObs]] = OrderedDict()
         native = get_native_core()

@@ -139,7 +139,7 @@ async def async_discover_tuya(
                 sock = _make_udp_listen_socket(bind_host, int(port))
                 try:
                     tr, _proto = await loop.create_datagram_endpoint(proto_factory, sock=sock)
-                except OSError:
+                except BaseException:
                     sock.close()
                     raise
             transports.append(tr)
@@ -326,15 +326,15 @@ class TuyaLanClient:
             self._open_connection(self.cfg.host, int(self.cfg.port)),
             self.cfg.connect_timeout,
         )
-        configure_tcp_socket(writer)
-        self._reader = reader
-        self._writer = writer
-        loop = asyncio.get_running_loop()
-        self._read_task = loop.create_task(
-            self._read_loop(reader),
-            name=f"tuya-rx:{self.cfg.device_id}",
-        )
         try:
+            configure_tcp_socket(writer)
+            self._reader = reader
+            self._writer = writer
+            loop = asyncio.get_running_loop()
+            self._read_task = loop.create_task(
+                self._read_loop(reader),
+                name=f"tuya-rx:{self.cfg.device_id}",
+            )
             if self.version in ("3.4", "3.5"):
                 await self._negotiate_session_key()
             self.connected = True
@@ -348,6 +348,8 @@ class TuyaLanClient:
                     name=f"tuya-hb:{self.cfg.device_id}",
                 )
         except BaseException:
+            if self._writer is None:
+                await safe_close_writer(writer)
             await self._teardown_session("")
             raise
 

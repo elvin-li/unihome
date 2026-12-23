@@ -588,7 +588,14 @@ class _EspHomeProxyPoolSplitMixin2:
         if t is not None and not t.done():
             t.cancel()
             self._bg_tasks.add(t)
-            t.add_done_callback(self._bg_tasks.discard)
+
+            def _reap_stopped(done_t: asyncio.Task[Any]) -> None:
+                self._bg_tasks.discard(done_t)
+                if not done_t.cancelled():
+                    with contextlib.suppress(BaseException):
+                        done_t.exception()
+
+            t.add_done_callback(_reap_stopped)
         client = self._clients.pop(key, None)
         if client is not None and not isinstance(client, SharedProxyAdapter):
             self._spawn_bg(client.close(), name=f"mesh-proxy-close-{key}")

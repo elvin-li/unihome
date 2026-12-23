@@ -9,6 +9,7 @@ if not globals().get('__load_split_active__'):
 
 class _AsyncIoHubSplitMixin1:
     __slots__ = ()
+    _closes_tap_fd = True
 
     def has_active_sessions(self) -> bool:
         """Return True while any native transport or tap session is registered on this hub."""

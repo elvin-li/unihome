@@ -70,16 +70,30 @@ class _RouterDispatchMixinSplitMixin1:
                 marks = self._stall.setdefault(inflight_key, {})
                 ts_now = self._clock()
                 marks[did] = (ts_now, healthy)
+                if healthy:
+                    self._stall_healthy.setdefault(inflight_key, set()).add(did)
+                else:
+                    hset = self._stall_healthy.get(inflight_key)
+                    if hset is not None:
+                        hset.discard(did)
+                        if not hset:
+                            del self._stall_healthy[inflight_key]
                 hold = self.config.timeout_for(t.kind) or _NO_CAP_HOLD
                 dl_stall = ts_now + hold
                 if dl_stall < self._stall_min_expiry:
                     self._stall_min_expiry = dl_stall
                 self._bump_did(did)
                 if len(marks) > 4096:
+                    hset = self._stall_healthy.get(inflight_key)
                     for d_old in [d_old for d_old, (ts_old, _) in marks.items() if ts_now - ts_old > hold]:
                         del marks[d_old]
+                        if hset is not None:
+                            hset.discard(d_old)
+                    if hset is not None and not hset:
+                        del self._stall_healthy[inflight_key]
                     if not marks:
                         del self._stall[inflight_key]
+                        self._stall_healthy.pop(inflight_key, None)
                         if not self._stall:
                             self._stall_min_expiry = _INF
             raise _AttemptTimeout(f"{name} timed out") from e
@@ -137,13 +151,17 @@ class _RouterDispatchMixinSplitMixin1:
             marks = self._stall.get(inflight_key)
             if marks:
                 marks.pop(did, None)
+                hset = self._stall_healthy.pop(inflight_key, None)
                 self._bump_did(did)
                 if not marks:
                     del self._stall[inflight_key]
-                else:
-                    for d_rem, (ts_rem, ok_rem) in marks.items():
-                        if ok_rem:
-                            marks[d_rem] = (ts_rem, False)
+                    if not self._stall:
+                        self._stall_min_expiry = _INF
+                elif hset:
+                    for d_rem in hset:
+                        prev_m = marks.get(d_rem)
+                        if prev_m is not None and prev_m[1]:
+                            marks[d_rem] = (prev_m[0], False)
         if self._guards:
             g = self._guards.get(did, {}).get(name)
             if g is not None:
@@ -364,6 +382,7 @@ class _RouterDispatchMixinSplitMixin1:
                 if (
                     hedge
                     and len(running) == 1
+                    and len(self._bg_tasks) < 512
                     and cur_has_tail
                     and self._hedge_allowed_for(next(iter(running.values()))[0], did)
                     and peek_hedge() is not None
@@ -429,8 +448,7 @@ class _RouterDispatchMixinSplitMixin1:
             if to_wait:
                 if winner_found:
                     for ltask in to_wait:
-                        if len(self._bg_tasks) < 512:
-                            self._bg_tasks.add(ltask)
+                        self._bg_tasks.add(ltask)
                         ltask.add_done_callback(self._retrieve_bg)
                 else:
                     await asyncio.gather(*to_wait, return_exceptions=True)

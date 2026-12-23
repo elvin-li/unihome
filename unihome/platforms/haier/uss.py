@@ -47,6 +47,7 @@ class HaierUssSession(_HaierUssSessionSplitMixin1):
         "_cmd_lock",
         "_connected",
         "_hb_fut",
+        "_hb_lock",
         "_hb_sn",
         "_ka_task",
         "_last_biz_at",
@@ -126,6 +127,7 @@ class HaierUssSession(_HaierUssSessionSplitMixin1):
         self._ready_ev = asyncio.Event()
         self._send_lock = asyncio.Lock()
         self._cmd_lock = asyncio.Lock()
+        self._hb_lock = asyncio.Lock()
         self._cmd_fut: asyncio.Future[dict[str, Any]] | None = None
         self._hb_fut: asyncio.Future[float] | None = None
         self._biz_waiters: list[asyncio.Future[None]] = []

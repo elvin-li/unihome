@@ -186,7 +186,11 @@ class MideaLanClient:
         except OSError as exc:
             raise ConnectionError(f"Midea connect failed to {self.host}:{self.port}: {exc}") from exc
 
-        configure_tcp_socket(writer)
+        try:
+            configure_tcp_socket(writer)
+        except BaseException:
+            await safe_close_writer(writer)
+            raise
         self._reader = reader
         self._writer = writer
         self._rx_buf.clear()

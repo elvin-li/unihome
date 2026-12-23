@@ -307,13 +307,16 @@ class AqaraLanTransport(Transport):
                         except TransportError:
                             _LOG.debug("aqara lan: no read reply for %s", sid)
 
-                loop = asyncio.get_running_loop()
-                tasks = [loop.create_task(_read_initial(sid)) for sid in sids]
-                for task in tasks:
-                    self._bg_tasks.add(task)
-                    task.add_done_callback(self._bg_tasks.discard)
-                budget = min(0.8, max(0.05, float(self.config.timeout)))
-                await asyncio.wait(tasks, timeout=budget)
+                from unihome.net.engine import spawn_bg_task
+
+                tasks = [
+                    t
+                    for sid in sids
+                    if (t := spawn_bg_task(self._bg_tasks, _read_initial(sid))) is not None
+                ]
+                if tasks:
+                    budget = min(0.8, max(0.05, float(self.config.timeout)))
+                    await asyncio.wait(tasks, timeout=budget)
         except BaseException as exc:
             self._started = False
             bg = list(self._bg_tasks)

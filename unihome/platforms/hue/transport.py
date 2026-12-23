@@ -205,17 +205,17 @@ class HueTransport(BaseLanPlatformTransport):
         )
         await super().start()
         if self._bridges:
-            loop = asyncio.get_running_loop()
+            from unihome.net.engine import spawn_bg_task
+
             tasks = [
-                loop.create_task(self._sync_one_bridge(idx, cfg, client))
+                t
                 for idx, (cfg, client) in enumerate(self._bridges)
+                if (t := spawn_bg_task(self._bg_tasks, self._sync_one_bridge(idx, cfg, client))) is not None
             ]
-            for task in tasks:
-                self._bg_tasks.add(task)
-                task.add_done_callback(self._bg_tasks.discard)
             budget = min(0.8, max((float(cfg.timeout) for cfg, _ in self._bridges), default=0.8))
             try:
-                await asyncio.wait(tasks, timeout=budget)
+                if tasks:
+                    await asyncio.wait(tasks, timeout=budget)
             except asyncio.CancelledError:
                 for task in tasks:
                     if not task.done():

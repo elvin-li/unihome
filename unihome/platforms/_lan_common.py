@@ -21,7 +21,7 @@ from typing import Any, TypeVar
 from unihome.core.bus import AVAILABILITY, DEVICES, PROP, AvailEvent, DevicesEvent, EventBus
 from unihome.core.types import ActionCall, DeviceInfo, Event, PropKey, PropValue, TransportKind
 from unihome.core.values import safe_bool
-from unihome.net.engine import cancel_task, cancel_tasks, record_connected
+from unihome.net.engine import cancel_task, cancel_tasks, record_connected, spawn_bg_task
 from unihome.transports.base import NotSupported, Transport, TransportError
 _load_split_part('__lan_common_part_2', globals())
 _load_split_part('__lan_common_part_3', globals())

@@ -37,6 +37,56 @@ def floorplan_storage_dir(hass: HomeAssistant) -> Path:
     return base / ".storage" / "unihome_floorplans"
 
 
+_FORBIDDEN_SVG_TAGS = frozenset({
+    "script",
+    "foreignobject",
+    "iframe",
+    "frame",
+    "frameset",
+    "object",
+    "embed",
+    "applet",
+    "audio",
+    "video",
+    "meta",
+    "link",
+    "base",
+})
+
+
+def _validate_safe_svg(raw: bytes) -> bool:
+    """Reject XXE/DOCTYPE declarations, active scripting elements, event handlers, and unsafe URIs."""
+    import xml.etree.ElementTree as ET
+
+    low_head = raw[:4096].lower()
+    if b"<!doctype" in low_head or b"<!entity" in low_head or b"<?xml-stylesheet" in low_head:
+        return False
+    try:
+        text = raw.decode("utf-8")
+        root = ET.fromstring(text)
+    except (UnicodeDecodeError, ET.ParseError, RecursionError):
+        return False
+    root_local = root.tag.rsplit("}", 1)[-1].lower()
+    if root_local != "svg":
+        return False
+    for elem in root.iter():
+        local_tag = elem.tag.rsplit("}", 1)[-1].lower() if isinstance(elem.tag, str) else ""
+        if local_tag in _FORBIDDEN_SVG_TAGS:
+            return False
+        for attr_k, attr_v in elem.attrib.items():
+            local_attr = attr_k.rsplit("}", 1)[-1].lower()
+            val_norm = "".join(str(attr_v).split()).lower()
+            if local_attr.startswith("on"):
+                return False
+            if local_attr in ("href", "src", "action", "formaction") and (
+                val_norm.startswith(("javascript:", "vbscript:", "data:text/html", "data:application/"))
+            ):
+                return False
+            if "javascript:" in val_norm or "vbscript:" in val_norm or "expression(" in val_norm:
+                return False
+    return True
+
+
 def _detect_image_ext_and_bytes(filename: str, data_b64: str) -> tuple[str, bytes]:
     raw_str = data_b64.strip()
     mime_hint = ""
@@ -62,7 +112,7 @@ def _detect_image_ext_and_bytes(filename: str, data_b64: str) -> tuple[str, byte
     if len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
         return ".webp", raw
     head_txt = raw[:512].lstrip().lower()
-    if b"<svg" in head_txt and b"<script" not in raw.lower() and b"onload=" not in raw.lower():
+    if b"<svg" in head_txt and _validate_safe_svg(raw):
         return ".svg", raw
     ext = Path(filename or "").suffix.lower()
     if mime_hint == "image/png" or ext == ".png":
@@ -85,6 +135,10 @@ def save_floorplan_upload_sync(storage_dir: Path, map_id: str, filename: str, da
         "mime_type": _MIME_BY_EXT[ext],
         "image_url": f"{PANEL_STATIC_URL}/floorplans/{stored_name}",
     }
+
+
+def _is_regular_non_symlink(path: Path) -> bool:
+    return path.is_file() and not path.is_symlink()
 
 
 def ensure_spatial_http_views(hass: HomeAssistant, frontend_dir: Path) -> None:
@@ -112,7 +166,7 @@ def ensure_spatial_http_views(hass: HomeAssistant, frontend_dir: Path) -> None:
             app = getattr(request, "app", None)
             hass_inst = (app.get("hass") if isinstance(app, dict) else None) or hass
             fpath = floorplan_storage_dir(hass_inst) / clean
-            exists = await _util.run_blocking(hass_inst, fpath.is_file)
+            exists = await _util.run_blocking(hass_inst, _is_regular_non_symlink, fpath)
             if not exists:
                 raise web.HTTPNotFound
             resp = web.FileResponse(fpath)
@@ -135,7 +189,7 @@ def ensure_spatial_http_views(hass: HomeAssistant, frontend_dir: Path) -> None:
 
             async def get(self, _request: Any) -> web.StreamResponse:
                 card_path = frontend_dir / "unihome-spatial-card.js"
-                if not await _util.run_blocking(hass, card_path.is_file):
+                if not await _util.run_blocking(hass, _is_regular_non_symlink, card_path):
                     raise web.HTTPNotFound
                 resp = web.FileResponse(card_path)
                 resp.content_type = "text/javascript"

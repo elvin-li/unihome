@@ -171,6 +171,8 @@ class PathStats:
 
     @property
     def fast_ms(self) -> Window:
+        if self.fast_window <= 0:
+            return _EMPTY_WINDOW
         if self._native_ps is not None:
             w = Window(self.fast_window)
             for v in self._native_ps.fast_samples():

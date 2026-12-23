@@ -464,7 +464,18 @@ class MqttClient:
                 err = e
                 connect_err = True
             if err is None:
-                err = await self._serve()
+                try:
+                    err = await self._serve()
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:
+                    _LOG.debug(
+                        "mqtt %s:%s: unexpected %s during session; retrying",
+                        self.host,
+                        self.port,
+                        type(e).__name__,
+                    )
+                    err = e
             if err is not None:
                 self.last_exception = err
                 self.last_error = type(err).__name__ + (
@@ -514,6 +525,9 @@ class MqttClient:
         except asyncio.CancelledError:
             raise
         except (*LINK_ERRORS, MqttError) as e:
+            err = e
+        except Exception as e:
+            _LOG.debug("mqtt %s:%s: unexpected %s while serving", self.host, self.port, type(e).__name__)
             err = e
         finally:
             self._connected.clear()

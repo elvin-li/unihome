@@ -111,35 +111,38 @@ class _HaierUssSessionSplitMixin1:
     async def probe_heartbeat(self, *, timeout_s: float = 1.5, record_rtt: bool = True) -> float | None:
         if self._stopped or self._writer is None:
             return None
-        loop = asyncio.get_running_loop()
-        fut: asyncio.Future[float] = loop.create_future()
-        self._hb_fut = fut
-        try:
-            async with self._send_lock:
-                writer = self._writer
-                if writer is None:
-                    return None
-                sn = self._hb_sn
-                self._hb_sn += 1
-                t0 = self._clock()
-                idle_s = max(0.0, t0 - self._last_rx_at) if self._last_rx_at > 0.0 else 0.0
-                writer.write(encode_uss(INFO_HEARTBEAT, sn, b"", type_byte=self._speak, session=self._session_id))
-                await asyncio.wait_for(writer.drain(), timeout=min(self.timeout, timeout_s))
-            t1 = await asyncio.wait_for(fut, timeout=timeout_s)
-            rtt_ms = max(0.05, (t1 - t0) * 1000.0)
-            had_rtt = self._last_rtt_ms is not None
-            if record_rtt:
-                self._last_rtt_ms = rtt_ms
-            is_idle_wake = had_rtt and idle_s >= 0.8 and rtt_ms >= 40.0
-            if record_rtt and not is_idle_wake and self._on_rtt is not None:
-                with contextlib.suppress(Exception):
-                    self._on_rtt(rtt_ms)
-            return rtt_ms
-        except Exception:
-            return None
-        finally:
-            if self._hb_fut is fut:
-                self._hb_fut = None
+        async with self._hb_lock:
+            if self._stopped or self._writer is None:
+                return None
+            loop = asyncio.get_running_loop()
+            fut: asyncio.Future[float] = loop.create_future()
+            self._hb_fut = fut
+            try:
+                async with self._send_lock:
+                    writer = self._writer
+                    if writer is None:
+                        return None
+                    sn = self._hb_sn
+                    self._hb_sn += 1
+                    t0 = self._clock()
+                    idle_s = max(0.0, t0 - self._last_rx_at) if self._last_rx_at > 0.0 else 0.0
+                    writer.write(encode_uss(INFO_HEARTBEAT, sn, b"", type_byte=self._speak, session=self._session_id))
+                    await asyncio.wait_for(writer.drain(), timeout=min(self.timeout, timeout_s))
+                t1 = await asyncio.wait_for(fut, timeout=timeout_s)
+                rtt_ms = max(0.05, (t1 - t0) * 1000.0)
+                had_rtt = self._last_rtt_ms is not None
+                if record_rtt:
+                    self._last_rtt_ms = rtt_ms
+                is_idle_wake = had_rtt and idle_s >= 0.8 and rtt_ms >= 40.0
+                if record_rtt and not is_idle_wake and self._on_rtt is not None:
+                    with contextlib.suppress(Exception):
+                        self._on_rtt(rtt_ms)
+                return rtt_ms
+            except Exception:
+                return None
+            finally:
+                if self._hb_fut is fut:
+                    self._hb_fut = None
     async def send_command(self, attr: str, value: Any, *, timeout: float | None = None) -> dict[str, Any]:
         """Send an EPP control write over the live TCP session, falling back if disconnected."""
         epp = _encode_command_for_target(attr, value, model=self.model, category=self.category)

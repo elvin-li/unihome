@@ -17,27 +17,27 @@ smartcore-matter = ["smartcore-omni", "dep:smartcore-matter"]
 smartcore-gemini = ["smartcore-omni", "dep:smartcore-gemini"]
 
 [dependencies]
-catalog-engine = { git = "https://github.com/elvin-li/smarthome-core.git", rev = "2805b68e6abd0cd15a9f6ef33ed5c70295cbfb50", default-features = false, features = ["reader", "spec-extract"] }
-energy-core = { git = "https://github.com/elvin-li/smarthome-core.git", rev = "2805b68e6abd0cd15a9f6ef33ed5c70295cbfb50", default-features = false, features = ["smcrypto", "tariff"] }
-media-core = { git = "https://github.com/elvin-li/smarthome-core.git", rev = "2805b68e6abd0cd15a9f6ef33ed5c70295cbfb50", default-features = false, features = ["annexb", "camera", "rtsp", "g2h-patch", "webrtc-sdp", "camera-x25519", "ts-remux"] }
-mesh-core = { git = "https://github.com/elvin-li/smarthome-core.git", rev = "2805b68e6abd0cd15a9f6ef33ed5c70295cbfb50", default-features = false, features = ["crypto-rc4", "crypto-aes", "crypto-hash", "engine", "mibeacon", "bthome", "health", "esphome", "mesh-pdu", "mesh-provision", "hci-tap", "macos-ble"] }
-mesh-proto = { git = "https://github.com/elvin-li/smarthome-core.git", rev = "2805b68e6abd0cd15a9f6ef33ed5c70295cbfb50", default-features = false, features = ["runtime", "proximity", "mibeacon"], optional = true }
-protocols-core = { git = "https://github.com/elvin-li/smarthome-core.git", rev = "2805b68e6abd0cd15a9f6ef33ed5c70295cbfb50", default-features = false, features = ["lan-all", "cloud-ot", "cloud-rc4", "wire-mips", "wire-mqtt", "wire-link", "esphome-frame", "esphome-api", "upnp-igd", "prop-diff", "route-stats"] }
+catalog-engine = { git = "https://github.com/elvin-li/smarthome-core.git", rev = "36c6a5871f3147e957020888ef2ae86facaefae8", default-features = false, features = ["reader", "spec-extract"] }
+energy-core = { git = "https://github.com/elvin-li/smarthome-core.git", rev = "36c6a5871f3147e957020888ef2ae86facaefae8", default-features = false, features = ["smcrypto", "tariff"] }
+media-core = { git = "https://github.com/elvin-li/smarthome-core.git", rev = "36c6a5871f3147e957020888ef2ae86facaefae8", default-features = false, features = ["annexb", "camera", "rtsp", "g2h-patch", "webrtc-sdp", "camera-x25519", "ts-remux"] }
+mesh-core = { git = "https://github.com/elvin-li/smarthome-core.git", rev = "36c6a5871f3147e957020888ef2ae86facaefae8", default-features = false, features = ["crypto-rc4", "crypto-aes", "crypto-hash", "engine", "mibeacon", "bthome", "health", "esphome", "mesh-pdu", "mesh-provision", "hci-tap", "macos-ble"] }
+mesh-proto = { git = "https://github.com/elvin-li/smarthome-core.git", rev = "36c6a5871f3147e957020888ef2ae86facaefae8", default-features = false, features = ["runtime", "proximity", "mibeacon"], optional = true }
+protocols-core = { git = "https://github.com/elvin-li/smarthome-core.git", rev = "36c6a5871f3147e957020888ef2ae86facaefae8", default-features = false, features = ["lan-all", "cloud-ot", "cloud-rc4", "wire-mips", "wire-mqtt", "wire-link", "esphome-frame", "esphome-api", "upnp-igd", "prop-diff", "route-stats"] }
 pyo3 = { version = "0.22", features = ["extension-module", "abi3-py312"] }
 rustc-hash = "2.1"
 serde_json = "1"
-smartcore-gemini = { git = "https://github.com/elvin-li/smarthome-core.git", rev = "2805b68e6abd0cd15a9f6ef33ed5c70295cbfb50", default-features = false, features = ["http-client"], optional = true }
-smartcore-hap = { git = "https://github.com/elvin-li/smarthome-core.git", rev = "2805b68e6abd0cd15a9f6ef33ed5c70295cbfb50", optional = true }
-smartcore-matter = { git = "https://github.com/elvin-li/smarthome-core.git", rev = "2805b68e6abd0cd15a9f6ef33ed5c70295cbfb50", optional = true }
-smartcore-omni = { git = "https://github.com/elvin-li/smarthome-core.git", rev = "2805b68e6abd0cd15a9f6ef33ed5c70295cbfb50", features = ["io-hub", "io-hub-net"], optional = true }
-spatial-core = { git = "https://github.com/elvin-li/smarthome-core.git", rev = "2805b68e6abd0cd15a9f6ef33ed5c70295cbfb50" }
+smartcore-gemini = { git = "https://github.com/elvin-li/smarthome-core.git", rev = "36c6a5871f3147e957020888ef2ae86facaefae8", default-features = false, features = ["http-client"], optional = true }
+smartcore-hap = { git = "https://github.com/elvin-li/smarthome-core.git", rev = "36c6a5871f3147e957020888ef2ae86facaefae8", optional = true }
+smartcore-matter = { git = "https://github.com/elvin-li/smarthome-core.git", rev = "36c6a5871f3147e957020888ef2ae86facaefae8", optional = true }
+smartcore-omni = { git = "https://github.com/elvin-li/smarthome-core.git", rev = "36c6a5871f3147e957020888ef2ae86facaefae8", features = ["io-hub", "io-hub-net"], optional = true }
+spatial-core = { git = "https://github.com/elvin-li/smarthome-core.git", rev = "36c6a5871f3147e957020888ef2ae86facaefae8" }
 tracing = { version = "0.1", default-features = false, features = ["release_max_level_off"], optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [build-dependencies]
-catalog-engine = { git = "https://github.com/elvin-li/smarthome-core.git", rev = "2805b68e6abd0cd15a9f6ef33ed5c70295cbfb50", default-features = false, features = ["builder", "spec-extract"] }
+catalog-engine = { git = "https://github.com/elvin-li/smarthome-core.git", rev = "36c6a5871f3147e957020888ef2ae86facaefae8", default-features = false, features = ["builder", "spec-extract"] }
 flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 serde_json = "1"
 

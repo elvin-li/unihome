@@ -188,7 +188,14 @@ class DaikinLanClient:
         if self.use_ssl:
             kwargs["ssl"] = self._ssl_context or cached_insecure_ssl_context()
         async with sess.get(f"{self._base_url}{path}", **kwargs) as resp:
-            body = await resp.read()
+            from unihome.net.engine import read_bounded_response
+
+            if getattr(resp, "content", None) is not None:
+                body = await read_bounded_response(resp, 262_144) or b""
+            else:
+                body = await resp.read()
+            if len(body) > 262_144:
+                raise P.DaikinProtocolError("Daikin HTTP response exceeded 256 KiB limit")
             return resp.status, {}, body
 
     async def _raw_get(self, path: str) -> tuple[int, dict[str, str], bytes]:

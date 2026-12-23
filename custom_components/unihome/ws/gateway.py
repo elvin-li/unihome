@@ -126,7 +126,7 @@ async def ws_gateway_control(hass: HomeAssistant, connection: Any, msg: dict, rt
                 g["auto_recover_mqtt"] = enabled_val
                 found = True
         if not found:
-            connection.send_error(msg["id"], "not_found", f"rooted gateway not found: {host}")
+            connection.send_error(msg["id"], "not_found", f"rooted gateway not found: {scrub(host)[:64]}")
             return
         try:
             update_entry_options(hass, rt.entry, gateways=raw_gws)

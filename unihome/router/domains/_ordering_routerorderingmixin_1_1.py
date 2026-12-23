@@ -581,6 +581,7 @@ class _RouterOrderingMixinSplitMixin1:
         return self.config.timeout_for(kind) or _NO_CAP_HOLD
     def _prune_stall(self, now: float) -> bool:
         if not self._stall:
+            self._stall_healthy.clear()
             self._stall_min_expiry = _INF
             return False
         if self._stall_min_expiry != _INF and now < self._stall_min_expiry:
@@ -588,13 +589,19 @@ class _RouterOrderingMixinSplitMixin1:
         min_exp = _INF
         for path, marks in list(self._stall.items()):
             hold = self._hold_for_path(path)
+            hset = self._stall_healthy.get(path)
             for d, (ts, _ok) in list(marks.items()):
                 exp = ts + hold
                 if now > exp:
                     del marks[d]
+                    if hset is not None:
+                        hset.discard(d)
                 elif exp < min_exp:
                     min_exp = exp
+            if hset is not None and not hset:
+                del self._stall_healthy[path]
             if not marks:
                 del self._stall[path]
+                self._stall_healthy.pop(path, None)
         self._stall_min_expiry = min_exp
         return bool(self._stall)

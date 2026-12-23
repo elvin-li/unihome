@@ -33,7 +33,8 @@ from .entities import (
     UniHomeSpatialZoneCountSensor,
     UniHomeSpatialZoneOccupancySensor,
 )
-from .vacuum_map import discover_vacuum_sources
+from ..core.redact import scrub
+from .vacuum_map import discover_vacuum_sources, sanitize_map_slug
 
 _LOG = logging.getLogger(__name__)
 _STORE_VERSION = 1
@@ -539,7 +540,14 @@ class SpatialRadarManager:
     async def _tick_loop(self) -> None:
         try:
             while self._started:
-                rep = self._run_single_tick()
+                try:
+                    rep = self._run_single_tick()
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    _LOG.exception("Spatial radar tick failed")
+                    await asyncio.sleep(1.0)
+                    continue
                 if bool(rep.get("is_idle", True)) and not self._stream_subs:
                     self._wake_ev.clear()
                     if not self._bindings and not (self.facade.engine.stream_payload().get("radars") or {}):
@@ -661,9 +669,13 @@ class SpatialRadarManager:
                 if mgr is None:
                     connection.send_result(msg["id"], {"frames": [], "total_frames": 0})
                     return
-                cap = max(1, min(5000, int(msg.get("max_points") or 1200)))
-                res = mgr.facade.history.query(str(msg.get("map_group") or "default"), msg.get("start_ts"), msg.get("end_ts"), cap)
-                connection.send_result(msg["id"], res)
+                try:
+                    mid = sanitize_map_slug(msg.get("map_group") or "default")
+                    cap = max(1, min(5000, int(msg.get("max_points") or 1200)))
+                    res = mgr.facade.history.query(mid, msg.get("start_ts"), msg.get("end_ts"), cap)
+                    connection.send_result(msg["id"], res)
+                except Exception as exc:
+                    connection.send_error(msg["id"], "spatial_history_failed", scrub(str(exc))[:200])
 
             websocket_api.async_register_command(self.hass, _ws_rmm_stream)
             websocket_api.async_register_command(self.hass, _ws_rmm_history)

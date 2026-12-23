@@ -187,6 +187,19 @@ def normalize_base_url(url: Any) -> str:
         raise AiConfigError("AI endpoint must not carry credentials, a query or a fragment")
     if any(c.isspace() for c in u):
         raise AiConfigError("AI endpoint must be an http(s) URL")
+    host_ip_str = parts.hostname.split("%", 1)[0]
+    try:
+        raw_ip = ipaddress.ip_address(host_ip_str)
+    except ValueError:
+        raw_ip = None
+    if raw_ip is not None:
+        eff_ip = getattr(raw_ip, "ipv4_mapped", None) or raw_ip
+        if (
+            eff_ip.is_unspecified
+            or eff_ip.is_multicast
+            or (isinstance(eff_ip, ipaddress.IPv4Address) and eff_ip.is_link_local)
+        ):
+            raise AiConfigError("AI endpoint must not target link-local metadata, unspecified, or multicast addresses")
     return u
 
 

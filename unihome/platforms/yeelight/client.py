@@ -102,11 +102,17 @@ class YeelightLanClient:
             if self._closing:
                 await safe_close_writer(writer, timeout=0.5)
                 raise ConnectionError("yeelight client closed during connect")
-            if hasattr(writer, "get_extra_info"):
-                configure_tcp_socket(writer)
-            self._reader = reader
-            self._writer = writer
-            self._reader_task = asyncio.get_running_loop().create_task(self._read_loop())
+            try:
+                if hasattr(writer, "get_extra_info"):
+                    configure_tcp_socket(writer)
+                self._reader = reader
+                self._writer = writer
+                self._reader_task = asyncio.get_running_loop().create_task(self._read_loop())
+            except BaseException:
+                self._reader = None
+                self._writer = None
+                await safe_close_writer(writer, timeout=0.5)
+                raise
 
     async def close(self) -> None:
         """Close the persistent TCP connection and cancel pending RPC futures."""

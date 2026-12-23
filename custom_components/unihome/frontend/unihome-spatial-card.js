@@ -69,10 +69,10 @@ export class UniHomeSpatialCard extends HTMLElement {
     this._io = null;
     this._ro = null;
     this._rafId = 0;
+    this._decayTimer = 0;
     this._trails = new Map();
     this._gpuDots = new Map();
     this._pinSig = "";
-    this._lastDrawTs = 0;
     this._built = false;
     this._onVis = () => {
       this._docVisible = typeof document === "undefined" ? true : !document.hidden;
@@ -259,6 +259,10 @@ export class UniHomeSpatialCard extends HTMLElement {
       cancelAnimationFrame(this._rafId);
     }
     this._rafId = 0;
+    if (this._decayTimer) {
+      clearTimeout(this._decayTimer);
+      this._decayTimer = 0;
+    }
   }
 
   _ensureDom() {
@@ -448,15 +452,25 @@ export class UniHomeSpatialCard extends HTMLElement {
 
   _scheduleFrame() {
     if (!this._built || !this._isActive() || this._rafId) return;
+    if (this._decayTimer) {
+      clearTimeout(this._decayTimer);
+      this._decayTimer = 0;
+    }
     if (typeof requestAnimationFrame !== "function") {
       this._drawFrame();
       return;
     }
     this._rafId = requestAnimationFrame(() => {
       this._rafId = 0;
-      const keepAnimating = this._drawFrame();
-      if (keepAnimating && this._isActive()) {
+      const nextMode = this._drawFrame();
+      if (!nextMode || !this._isActive()) return;
+      if (nextMode === "raf") {
         this._scheduleFrame();
+      } else if (!this._decayTimer) {
+        this._decayTimer = setTimeout(() => {
+          this._decayTimer = 0;
+          this._scheduleFrame();
+        }, 90);
       }
     });
   }
@@ -486,8 +500,6 @@ export class UniHomeSpatialCard extends HTMLElement {
     const zones = m.zones || {};
     const tracks = m.tracks || m.targets || [];
     const now = Date.now();
-    const elapsedSinceLast = now - this._lastDrawTs;
-    this._lastDrawTs = now;
 
     if (this._config.show_zones && this._config.lod !== "clean") {
       const drawPolys = (list, stroke, fill, dashed = false) => {
@@ -677,8 +689,10 @@ export class UniHomeSpatialCard extends HTMLElement {
       ctx.restore();
     }
 
-    // Zero-idle guarantee: only request next animation frame while shockwave/trails actively decay!
-    return Boolean(isFallActive(tracks) || (tracks.length > 0 && hasShockwave && elapsedSinceLast >= 80));
+    // Zero-idle guarantee: 60fps RAF during active 3D fall pulse, 90ms timer during trail decay, 0% idle otherwise!
+    if (isFallActive(tracks)) return "raf";
+    if (tracks.length > 0 && hasShockwave) return "decay";
+    return false;
   }
 }
 

@@ -44,26 +44,29 @@ _REGEX_WORDS = frozenset({
 })
 _NO_SPACE_BEFORE = frozenset(".,;:([{)]}?&|+-*/%=<>!^~")
 _NO_SPACE_AFTER = frozenset(".,;:([{)]}?&|+-*/%=<>!^~")
+_CSS_MATH_FN_RE = re.compile(r"\b(?:calc|min|max|clamp)\(")
 def _fix_calc_spaces(css: str) -> str:
-    """Restore spacing around binary '+' inside calc(...) without corrupting '--*' tokens."""
+    """Restore spacing around binary '+' inside calc/min/max/clamp(...) without corrupting '--*' tokens."""
     out: list[str] = []
     i, n = 0, len(css)
     while i < n:
-        pos = css.find("calc(", i)
-        if pos < 0:
+        m = _CSS_MATH_FN_RE.search(css, i)
+        if m is None:
             out.append(css[i:])
             break
+        pos, open_end = m.start(), m.end()
+        fn_head = css[pos:open_end]
         out.append(css[i:pos])
-        j, depth = pos + 5, 1
+        j, depth = open_end, 1
         while j < n and depth > 0:
             if css[j] == "(":
                 depth += 1
             elif css[j] == ")":
                 depth -= 1
             j += 1
-        expr = css[pos + 5 : j - 1] if depth == 0 else css[pos + 5 :]
+        expr = css[open_end : j - 1] if depth == 0 else css[open_end:]
         fixed = re.sub(r"(?<=[\w%)])\+(?=[\w(.+-])", " + ", expr)
-        out.append(f"calc({fixed}{')' if depth == 0 else ''}")
+        out.append(f"{fn_head}{fixed}{')' if depth == 0 else ''}")
         i = j
     return "".join(out)
 def _minify_css(css: str) -> str:

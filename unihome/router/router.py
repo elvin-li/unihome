@@ -434,6 +434,7 @@ class TransportRouter(_TransportRouterSplitMixin1, RouterHealthStatsMixin,
         self._inflight: dict[str, dict[int, tuple[float, float, str, bool]]] = {}
         # path -> did -> (cut timestamp, device healthy on this path at attempt start)
         self._stall: dict[str, dict[str, tuple[float, bool]]] = {}
+        self._stall_healthy: dict[str, set[str]] = {}
         self._stall_min_expiry: float = _INF
         self._stall_memo: dict[str, tuple[bool, set[str]]] | None = None
         self._confirmed: dict[PropKey, tuple[Any, float, TransportKind | None]] = {}

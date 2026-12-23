@@ -203,43 +203,46 @@ class _RouterBleProxyClientSplitMixin1:
         hub = get_io_hub() if use_native else None
         attached_native = False
         if hub is not None and pause_transport is not None and raw_fd >= 0:
-            dup_fd = os.dup(raw_fd)
             pause_transport.pause_reading()
-            buf = getattr(reader, "_buffer", None)
-            leftover = bytes(buf) if buf else b""
-            if buf is not None:
-                buf.clear()
-            closed_fut: asyncio.Future[str] = asyncio.get_running_loop().create_future()
-
-            def _on_native_adv(adv_tuple: tuple[Any, ...]) -> None:
-                now = time.monotonic()
-                mac, rssi, atype, name, svc, mfr, mesh_msgs, mesh_bcns = adv_tuple
-                self.last_heartbeat_ts = now
-                adv = Advertisement(
-                    mac=mac,
-                    rssi=rssi,
-                    address_type=atype,
-                    name=name,
-                    service_data=svc,
-                    manufacturer_data=mfr,
-                    mesh_messages=mesh_msgs,
-                    mesh_beacons=mesh_bcns,
-                    source_node=self.proxy_id,
-                    rx_mono=now,
-                )
-                self.adv_count += 1
-                self.last_adv_ts = now
-                self.last_rssi = rssi
-                self._on_adv(adv, self.proxy_id)
-
-            def _on_native_hb() -> None:
-                self.last_heartbeat_ts = time.monotonic()
-
-            def _on_native_closed(reason: str) -> None:
-                if not closed_fut.done():
-                    closed_fut.set_result(reason)
-
+            dup_fd = -1
+            handed_to_closing_hub = False
             try:
+                dup_fd = os.dup(raw_fd)
+                buf = getattr(reader, "_buffer", None)
+                leftover = bytes(buf) if buf else b""
+                if buf is not None:
+                    buf.clear()
+                closed_fut: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+
+                def _on_native_adv(adv_tuple: tuple[Any, ...]) -> None:
+                    now = time.monotonic()
+                    mac, rssi, atype, name, svc, mfr, mesh_msgs, mesh_bcns = adv_tuple
+                    self.last_heartbeat_ts = now
+                    adv = Advertisement(
+                        mac=mac,
+                        rssi=rssi,
+                        address_type=atype,
+                        name=name,
+                        service_data=svc,
+                        manufacturer_data=mfr,
+                        mesh_messages=mesh_msgs,
+                        mesh_beacons=mesh_bcns,
+                        source_node=self.proxy_id,
+                        rx_mono=now,
+                    )
+                    self.adv_count += 1
+                    self.last_adv_ts = now
+                    self.last_rssi = rssi
+                    self._on_adv(adv, self.proxy_id)
+
+                def _on_native_hb() -> None:
+                    self.last_heartbeat_ts = time.monotonic()
+
+                def _on_native_closed(reason: str) -> None:
+                    if not closed_fut.done():
+                        closed_fut.set_result(reason)
+
+                handed_to_closing_hub = bool(getattr(hub, "_closes_tap_fd", False))
                 tap_id = hub.attach_hci_tap_fd(
                     dup_fd,
                     leftover,
@@ -249,7 +252,10 @@ class _RouterBleProxyClientSplitMixin1:
                     on_closed=_on_native_closed,
                     tracked_provider=self._resolve_tracked_macs_or_none,
                 )
-            except Exception:
+            except BaseException:
+                if dup_fd >= 0 and not handed_to_closing_hub:
+                    with contextlib.suppress(OSError):
+                        os.close(dup_fd)
                 with contextlib.suppress(Exception):
                     pause_transport.resume_reading()
                 raise

@@ -266,8 +266,14 @@ class _TransportRouterSplitMixin1:
             self._inflight_min_deadline = _INF
         for path, marks in list(self._stall.items()):
             marks.pop(did, None)
+            hset = self._stall_healthy.get(path)
+            if hset is not None:
+                hset.discard(did)
+                if not hset:
+                    del self._stall_healthy[path]
             if not marks:
                 del self._stall[path]
+                self._stall_healthy.pop(path, None)
         if not self._stall:
             self._stall_min_expiry = _INF
         open_b = self._open_batch.pop(did, None)
@@ -348,9 +354,15 @@ class _TransportRouterSplitMixin1:
             for t in self._transports:
                 self._push.pop((self._names[id(t)], did), None)
         for path, marks in list(self._stall.items()):
+            hset = self._stall_healthy.get(path)
             for did in evict:
                 marks.pop(did, None)
+                if hset is not None:
+                    hset.discard(did)
+            if hset is not None and not hset:
+                del self._stall_healthy[path]
             if not marks:
                 del self._stall[path]
+                self._stall_healthy.pop(path, None)
         if not self._stall:
             self._stall_min_expiry = _INF

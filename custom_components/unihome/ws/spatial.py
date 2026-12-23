@@ -11,6 +11,7 @@ import voluptuous as vol
 from unihome.spatial import auto_layout_rooms, generate_auto_floorplan_svg
 
 from .. import _util
+from ..core.redact import scrub
 from ..spatial.discovery import floorplan_storage_dir
 from ..spatial.manager import SpatialRadarManager, get_spatial_manager
 from ..spatial.vacuum_map import async_build_floorplan_from_vacuum, sanitize_map_slug
@@ -18,6 +19,10 @@ from .common import _runtime, make_ws_cmd
 
 _MAX_B64_CHARS = 18 * 1024 * 1024
 _MAX_JSON_CHARS = 2 * 1024 * 1024
+
+
+def _err_msg(exc: BaseException) -> str:
+    return scrub(str(exc))[:200]
 
 
 def _pos_finite(val: Any, field: str, lo: float = 0.5, hi: float = 500.0) -> float:
@@ -61,7 +66,7 @@ def _need_mgr(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) -> Spat
     return None
 
 
-@make_ws_cmd("unihome/spatial_status", require_admin=False)
+@make_ws_cmd("unihome/spatial_status")
 def ws_spatial_status(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) -> None:
     mgr = _need_mgr(hass, connection, msg)
     if mgr is None:
@@ -109,7 +114,7 @@ async def ws_spatial_map_save(hass: HomeAssistant, connection: Any, msg: dict[st
         await mgr.async_save()
         connection.send_result(msg["id"], mgr.status_dict())
     except Exception as exc:
-        connection.send_error(msg["id"], "spatial_map_save_failed", str(exc))
+        connection.send_error(msg["id"], "spatial_map_save_failed", _err_msg(exc))
 
 
 @make_ws_cmd(
@@ -139,7 +144,7 @@ async def ws_spatial_map_delete(hass: HomeAssistant, connection: Any, msg: dict[
         await mgr.async_save()
         connection.send_result(msg["id"], {"deleted": deleted, **mgr.status_dict()})
     except Exception as exc:
-        connection.send_error(msg["id"], "spatial_map_delete_failed", str(exc))
+        connection.send_error(msg["id"], "spatial_map_delete_failed", _err_msg(exc))
 
 
 @make_ws_cmd(
@@ -166,7 +171,7 @@ async def ws_spatial_floorplan_upload(hass: HomeAssistant, connection: Any, msg:
         )
         connection.send_result(msg["id"], {"upload": res, **mgr.status_dict()})
     except Exception as exc:
-        connection.send_error(msg["id"], "floorplan_upload_failed", str(exc))
+        connection.send_error(msg["id"], "floorplan_upload_failed", _err_msg(exc))
 
 
 @make_ws_cmd(
@@ -194,7 +199,7 @@ async def ws_spatial_radar_save(hass: HomeAssistant, connection: Any, msg: dict[
         )
         connection.send_result(msg["id"], mgr.status_dict())
     except Exception as exc:
-        connection.send_error(msg["id"], "spatial_radar_save_failed", str(exc))
+        connection.send_error(msg["id"], "spatial_radar_save_failed", _err_msg(exc))
 
 
 @make_ws_cmd(
@@ -215,7 +220,7 @@ async def ws_spatial_radar_delete(hass: HomeAssistant, connection: Any, msg: dic
         await mgr.async_save()
         connection.send_result(msg["id"], {"removed": removed, **mgr.status_dict()})
     except Exception as exc:
-        connection.send_error(msg["id"], "spatial_radar_delete_failed", str(exc))
+        connection.send_error(msg["id"], "spatial_radar_delete_failed", _err_msg(exc))
 
 
 @make_ws_cmd(
@@ -241,7 +246,7 @@ async def ws_spatial_zone_save(hass: HomeAssistant, connection: Any, msg: dict[s
         await mgr.async_save()
         connection.send_result(msg["id"], mgr.status_dict())
     except Exception as exc:
-        connection.send_error(msg["id"], "spatial_zone_save_failed", str(exc))
+        connection.send_error(msg["id"], "spatial_zone_save_failed", _err_msg(exc))
 
 
 @make_ws_cmd(
@@ -337,7 +342,7 @@ async def ws_spatial_calibrate(hass: HomeAssistant, connection: Any, msg: dict[s
             )
         connection.send_result(msg["id"], {"calibration": solved, **mgr.status_dict()})
     except Exception as exc:
-        connection.send_error(msg["id"], "spatial_calibrate_failed", str(exc))
+        connection.send_error(msg["id"], "spatial_calibrate_failed", _err_msg(exc))
 
 
 @make_ws_cmd(
@@ -353,7 +358,7 @@ async def ws_spatial_hw_sync(hass: HomeAssistant, connection: Any, msg: dict[str
         res = await mgr.async_sync_hardware_zones(str(msg["radar_name"]).strip())
         connection.send_result(msg["id"], res)
     except Exception as exc:
-        connection.send_error(msg["id"], "spatial_hw_sync_failed", str(exc))
+        connection.send_error(msg["id"], "spatial_hw_sync_failed", _err_msg(exc))
 
 
 @make_ws_cmd(
@@ -382,7 +387,7 @@ async def ws_spatial_import_rmm(hass: HomeAssistant, connection: Any, msg: dict[
         await mgr.async_save()
         connection.send_result(msg["id"], mgr.status_dict())
     except Exception as exc:
-        connection.send_error(msg["id"], "spatial_import_rmm_failed", str(exc))
+        connection.send_error(msg["id"], "spatial_import_rmm_failed", _err_msg(exc))
 
 
 @make_ws_cmd("unihome/spatial_export_rmm")
@@ -423,7 +428,7 @@ def ws_spatial_history(hass: HomeAssistant, connection: Any, msg: dict[str, Any]
             mgr.facade.history.query(mid, msg.get("start_ts"), msg.get("end_ts"), cap),
         )
     except Exception as exc:
-        connection.send_error(msg["id"], "spatial_history_failed", str(exc))
+        connection.send_error(msg["id"], "spatial_history_failed", _err_msg(exc))
 
 
 @make_ws_cmd(
@@ -453,7 +458,7 @@ async def ws_spatial_import_vacuum(hass: HomeAssistant, connection: Any, msg: di
         )
         connection.send_result(msg["id"], {"vacuum_import": res, **mgr.status_dict()})
     except Exception as exc:
-        connection.send_error(msg["id"], "spatial_import_vacuum_failed", str(exc))
+        connection.send_error(msg["id"], "spatial_import_vacuum_failed", _err_msg(exc))
 
 
 @make_ws_cmd("unihome/spatial_stream", require_admin=False)
