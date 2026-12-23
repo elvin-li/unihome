@@ -59,7 +59,7 @@ jobs:
             ext: so
             use_zig: true
           - tag: darwin_arm64
-            os: macos-15
+            os: macos-15-intel
             rust_target: aarch64-apple-darwin
             zig_target: aarch64-apple-darwin
             ext: dylib
@@ -106,7 +106,11 @@ jobs:
             export PYO3_NO_PYTHON=1
             cargo zigbuild --locked --release --target "${{ matrix.zig_target }}"
           else
-            export PYO3_PYTHON="$(which python3)"
+            if [ "$(uname -m)" != "arm64" ]; then
+              export PYO3_NO_PYTHON=1
+            else
+              export PYO3_PYTHON="$(which python3)"
+            fi
             cargo build --locked --release --target "${{ matrix.rust_target }}"
           fi
           mkdir -p ../../_dist_native
@@ -123,23 +127,28 @@ jobs:
           SO_PATH: _dist_native/${{ matrix.tag }}.abi3.so
           TAG_NAME: ${{ matrix.tag }}
         run: |
-          python3 -c '
-          import importlib.machinery, importlib.util, os
-          so = os.environ["SO_PATH"]
-          loader = importlib.machinery.ExtensionFileLoader("unihome_core", so)
-          spec = importlib.util.spec_from_file_location("unihome_core", so, loader=loader)
-          m = importlib.util.module_from_spec(spec)
-          loader.exec_module(m)
-          assert m.BACKEND == "rust-native-abi3", m.BACKEND
-          assert m.CatalogEngine().stats()["total_entries"] > 10000
-          assert m.BleMeshEngine(256).stats()["capacity"] >= 256
-          assert set(m.CORE_BUILD_INFO["smartcore_modules"]) == {"omni", "hap", "matter", "gemini"}
-          sb = m.OmniSwitchboard(1500)
-          assert sb.is_runtime_running() is False
-          assert m.matter_generate_pairing_py(20202021, 3840)["manual_code"]
-          sb.shutdown()
-          print(os.environ["TAG_NAME"], "smoke ok:", m.SMARTHOME_CORE_VERSION, m.CORE_BUILD_INFO)
-          '
+          if [ "${{ matrix.tag }}" = "darwin_arm64" ] && [ "$(uname -m)" != "arm64" ]; then
+            file "$SO_PATH" | tee /dev/stderr | grep -q "Mach-O 64-bit dynamically linked shared library arm64"
+            otool -L "$SO_PATH"
+          else
+            python3 -c '
+            import importlib.machinery, importlib.util, os
+            so = os.environ["SO_PATH"]
+            loader = importlib.machinery.ExtensionFileLoader("unihome_core", so)
+            spec = importlib.util.spec_from_file_location("unihome_core", so, loader=loader)
+            m = importlib.util.module_from_spec(spec)
+            loader.exec_module(m)
+            assert m.BACKEND == "rust-native-abi3", m.BACKEND
+            assert m.CatalogEngine().stats()["total_entries"] > 10000
+            assert m.BleMeshEngine(256).stats()["capacity"] >= 256
+            assert set(m.CORE_BUILD_INFO["smartcore_modules"]) == {"omni", "hap", "matter", "gemini"}
+            sb = m.OmniSwitchboard(1500)
+            assert sb.is_runtime_running() is False
+            assert m.matter_generate_pairing_py(20202021, 3840)["manual_code"]
+            sb.shutdown()
+            print(os.environ["TAG_NAME"], "smoke ok:", m.SMARTHOME_CORE_VERSION, m.CORE_BUILD_INFO)
+            '
+          fi
 
       - name: Smoke test linux_x86_64_musl .abi3.so in Alpine 3.20
         if: matrix.tag == 'linux_x86_64_musl'

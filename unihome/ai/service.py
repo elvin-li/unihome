@@ -376,13 +376,22 @@ class AiService:
 
     async def confirm(self, plan_id: str, *, indices: list[int] | None = None) -> dict[str, Any]:
         """Run a pending plan after the user confirmed it in the panel."""
-        p = self._pending.pop(plan_id, None) if isinstance(plan_id, str) else None
-        if p is None or p.expires <= self.clock():
+        now = self.clock()
+        p = self._pending.get(plan_id) if isinstance(plan_id, str) else None
+        if p is None or p.expires <= now:
+            if isinstance(plan_id, str):
+                self._pending.pop(plan_id, None)
             raise KeyError("unknown or expired plan")
-        steps = p.steps if indices is None else [
-            p.steps[i] for i in dict.fromkeys(indices)
-            if type(i) is int and 0 <= i < len(p.steps)
-        ]
+        if indices is not None:
+            if isinstance(indices, (str, bytes)) or not isinstance(indices, Sequence):
+                raise TypeError("indices must be a sequence of integers")
+            steps = [
+                p.steps[i] for i in dict.fromkeys(indices)
+                if type(i) is int and 0 <= i < len(p.steps)
+            ]
+        else:
+            steps = p.steps
+        self._pending.pop(plan_id, None)
         res = await self.executor.run(steps, source="panel", reason=p.reason, confirm=True)
         return res.to_dict()
 

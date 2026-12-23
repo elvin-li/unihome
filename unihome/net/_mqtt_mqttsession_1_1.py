@@ -529,27 +529,28 @@ class _MqttSessionSplitMixin1:
     async def _ack_loop(self) -> None:
         try:
             while self._ack_queue and not self._closed:
-                batch = bytearray()
-                while self._ack_queue and len(batch) < 4096:
-                    item = self._ack_queue.popleft()
-                    if item:
-                        batch.extend(item)
-                if self._ack_space is not None and len(self._ack_queue) < _MAX_ACK_QUEUE:
-                    self._ack_space.set()
-                if batch:
-                    await self.send(bytes(batch))
-                else:
+                async with self._wlock:
+                    batch = bytearray()
+                    while self._ack_queue and len(batch) < 4096:
+                        item = self._ack_queue.popleft()
+                        if item:
+                            batch.extend(item)
+                    if self._ack_space is not None and len(self._ack_queue) < _MAX_ACK_QUEUE:
+                        self._ack_space.set()
                     w = self.writer
-                    if w is not None and not self._closed and writer_needs_drain(w):
-                        async with self._wlock:
-                            w = self.writer
-                            if w is not None and not self._closed and writer_needs_drain(w):
-                                try:
-                                    async with asyncio.timeout(self.write_timeout):
-                                        await w.drain()
-                                except (OSError, RuntimeError, TimeoutError) as exc:
-                                    self._lost(exc)
-                                    raise MqttError(f"send failed: {type(exc).__name__}") from exc
+                    if self._closed or w is None:
+                        break
+                    try:
+                        if batch:
+                            w.write(bytes(batch))
+                        if writer_needs_drain(w):
+                            async with asyncio.timeout(self.write_timeout):
+                                await w.drain()
+                    except (OSError, RuntimeError, TimeoutError) as exc:
+                        self._lost(exc)
+                        raise MqttError(f"send failed: {type(exc).__name__}") from exc
+                if batch:
+                    self.last_tx = asyncio.get_running_loop().time()
         except asyncio.CancelledError:
             raise
         except (MqttError, OSError) as exc:

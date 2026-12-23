@@ -101,7 +101,9 @@ async def ws_smartcore_hap_action(hass: HomeAssistant, connection: Any, msg: dic
             return await sc.hap.async_rollback((msg.get("entry_id") or "").strip() or None)
         if action == "create_bridge":
             raw_port = msg.get("port")
-            port = _int_in_range(0 if raw_port is None else raw_port, "port", 0, 65535)
+            port = None if raw_port is None else _int_in_range(raw_port, "port", 0, 65535)
+            if port == 0 and raw_port in ("", 0) and not msg.get("as_sub_bridge", False):
+                port = None
             return await sc.hap.async_create_bridge(
                 bridge_name=str(msg.get("bridge_name") or "UniHome SmartCore Bridge"),
                 port=port,

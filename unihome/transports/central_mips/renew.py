@@ -38,11 +38,17 @@ def cert_not_after(cert_pem: bytes | str | None) -> float | None:
     """Expiry as a Unix timestamp, None when unreadable."""
     if not cert_pem:
         return None
+    import datetime as dt
+
     from cryptography import x509
 
     data = cert_pem.encode() if isinstance(cert_pem, str) else cert_pem
     try:
-        return x509.load_pem_x509_certificate(data).not_valid_after_utc.timestamp()
+        cert = x509.load_pem_x509_certificate(data)
+        nva = getattr(cert, "not_valid_after_utc", None)
+        if nva is None:
+            nva = cert.not_valid_after.replace(tzinfo=dt.UTC)
+        return nva.timestamp()
     except ValueError:
         return None
 

@@ -64,7 +64,10 @@ class UniHomeWebRTCProvider(_UniHomeWebRTCProviderSplitMixin1, CameraWebRTCProvi
         self._hass = hass
         self._supervisor = supervisor
         self._resolve_stream = resolve_stream
-        self._resolve_accepts_offer = len(inspect.signature(resolve_stream).parameters) >= 2
+        try:
+            self._resolve_accepts_offer = len(inspect.signature(resolve_stream).parameters) >= 2
+        except (TypeError, ValueError):
+            self._resolve_accepts_offer = False
         self._on_close = on_close
         self._get_image = get_image
         self._get_stream_codecs = get_stream_codecs

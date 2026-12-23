@@ -552,7 +552,6 @@ class SpatialHistoryRecorder:
         maps = payload.get("maps")
         if not isinstance(maps, dict):
             return
-        cutoff = ts - self._retention_s
         for mid, mdata in maps.items():
             if not isinstance(mdata, dict):
                 continue
@@ -584,12 +583,15 @@ class SpatialHistoryRecorder:
                 )
 
             last = self._last_recorded.get(mid)
+            eff_ts = ts
             should_write = False
             if last is None:
                 should_write = True
             else:
                 last_ts, last_sig = last
-                dt = max(0.0, ts - last_ts)
+                if eff_ts < last_ts:
+                    eff_ts = last_ts
+                dt = eff_ts - last_ts
                 if set(cur_sig) != set(last_sig):
                     should_write = True
                 elif dt >= self._min_interval_s:
@@ -609,10 +611,11 @@ class SpatialHistoryRecorder:
             if buf is None:
                 buf = deque(maxlen=self._max_frames)
                 self._buffers[mid] = buf
-            while buf and buf[0]["ts"] < cutoff:
+            map_cutoff = eff_ts - self._retention_s
+            while buf and buf[0]["ts"] < map_cutoff:
                 buf.popleft()
-            buf.append({"ts": round(ts, 3), "tracks": compact_tracks, "count": len(compact_tracks)})
-            self._last_recorded[mid] = (ts, cur_sig)
+            buf.append({"ts": round(eff_ts, 3), "tracks": compact_tracks, "count": len(compact_tracks)})
+            self._last_recorded[mid] = (eff_ts, cur_sig)
 
     def query(
         self,

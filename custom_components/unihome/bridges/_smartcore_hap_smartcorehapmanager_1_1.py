@@ -407,7 +407,7 @@ class _SmartCoreHapManagerSplitMixin1:
         self,
         *,
         bridge_name: str = "UniHome SmartCore Bridge",
-        port: int = 0,
+        port: int | None = None,
         pincode: str = "",
         room: str = "",
         filter_cfg: Mapping[str, Any] | None = None,
@@ -420,7 +420,7 @@ class _SmartCoreHapManagerSplitMixin1:
         has_subs = bool(self._config.get("bridges"))
 
         if not has_active and not has_subs and not as_sub_bridge:
-            eff_port = int(port) if port else 21065
+            eff_port = 21065 if port is None else int(port)
             cfg = {
                 "bridge_name": bridge_name.strip() or "UniHome SmartCore Bridge",
                 "bind_ip": "0.0.0.0",
@@ -436,6 +436,9 @@ class _SmartCoreHapManagerSplitMixin1:
             }
             res = await self.async_start(cfg, _fresh_bridge=True)
             if res.get("ok"):
+                bound_port = int(res.get("port") or eff_port)
+                if bound_port > 0:
+                    cfg["port"] = bound_port
                 self._config["enabled"] = True
                 self._config["active"] = cfg
                 self._trimmed_import_state = False
@@ -444,7 +447,7 @@ class _SmartCoreHapManagerSplitMixin1:
                     "hap",
                     {
                         "enabled": True,
-                        "port": res.get("port", cfg["port"]),
+                        "port": cfg["port"],
                         "bridge_name": cfg["bridge_name"],
                     },
                 )
@@ -452,7 +455,7 @@ class _SmartCoreHapManagerSplitMixin1:
 
         # Active primary bridge or sub-bridges already exist -> create an independent sub-bridge
         reserved_ports = self._reserved_ports()
-        desired_port = int(port or 0)
+        desired_port = 0 if port is None else int(port)
         if desired_port > 0 and (desired_port in reserved_ports or not _is_tcp_port_bindable(desired_port)):
             return {"ok": False, "error": "port_in_use", "port": desired_port}
         bind_port = desired_port

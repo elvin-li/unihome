@@ -154,30 +154,30 @@ class _RichEntity:
     disabled: bool = False
     on_value: Any = True
     off_value: Any = False
-    props: Mapping[str, tuple[int, int]] = _EMPTY_MAP
-    actions: Mapping[str, tuple[int, int, tuple[Any, ...]]] = _EMPTY_MAP
+    props: Mapping[str, tuple[int, int]] = field(default_factory=lambda: _EMPTY_MAP)
+    actions: Mapping[str, tuple[int, int, tuple[Any, ...]]] = field(default_factory=lambda: _EMPTY_MAP)
     readable_props: set[tuple[int, int]] | None = None
     # climate
-    mode_map: Mapping[str, Any] = _EMPTY_MAP
-    mode_rev: Mapping[Any, str] = _EMPTY_MAP
+    mode_map: Mapping[str, Any] = field(default_factory=lambda: _EMPTY_MAP)
+    mode_rev: Mapping[Any, str] = field(default_factory=lambda: _EMPTY_MAP)
     hvac_modes: list[str] = field(default_factory=list)
     default_hvac_mode: str = "auto"
     temp_range: tuple[float, float, float | None] | None = None
     temp_is_int: bool = False
-    fan_options: Mapping[Any, str] = _EMPTY_MAP
-    swing_options: Mapping[Any, str] = _EMPTY_MAP
+    fan_options: Mapping[Any, str] = field(default_factory=lambda: _EMPTY_MAP)
+    swing_options: Mapping[Any, str] = field(default_factory=lambda: _EMPTY_MAP)
     # fan
     speed_range: tuple[float, float, float] | None = None
     fan_levels: list[tuple[Any, str]] = field(default_factory=list)
     preset_role: str | None = None
-    preset_options: Mapping[Any, str] = _EMPTY_MAP
+    preset_options: Mapping[Any, str] = field(default_factory=lambda: _EMPTY_MAP)
     # cover
-    motor_values: Mapping[str, Any] = _EMPTY_MAP
+    motor_values: Mapping[str, Any] = field(default_factory=lambda: _EMPTY_MAP)
     pos_range: tuple[float, float] = (0.0, 100.0)
     target_pos_range: tuple[float, float] = (0.0, 100.0)
     motor_reverse: bool = False
     position_reverse: bool = False
-    status_options: Mapping[Any, str] = _EMPTY_MAP
+    status_options: Mapping[Any, str] = field(default_factory=lambda: _EMPTY_MAP)
 
     def prop_key(self, did: str, role: str) -> PropKey | None:
         ref = self.props.get(role)

@@ -367,7 +367,7 @@ class PathStats:
                 self.last_ok = now
             else:
                 self.last_fail = now
-            self.gen = int(self._native_ps.gen)
+            self.gen = max(self.gen, int(self._native_ps.gen))
             return
         had_fail = self.last_fail is not None
         evicting_fail = False

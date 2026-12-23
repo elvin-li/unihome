@@ -224,6 +224,7 @@ class _TransportRouterSplitMixin1:
         if len(self._recent_events) != self._recent_events_known:
             for k in [k for k in self._recent_events if k[0] == did]:
                 del self._recent_events[k]
+            self._recent_events_known = len(self._recent_events)
         for k in self._confirmed_by_did.pop(did, ()):
             self._confirmed.pop(k, None)
     def forget_device(self, did: str) -> None:

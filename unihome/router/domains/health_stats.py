@@ -384,6 +384,11 @@ class RouterHealthStatsMixin:
                     ps.outcomes.clear()
                     ps.last_fail = None
                     ps.gen += 1
+                    if ps._native_ps is not None:
+                        try:
+                            ps._native_ps.gen = ps.gen
+                        except AttributeError:
+                            pass
         self._bump_did(did)
 
     def _end_name(self, t: Transport, start: str) -> str:

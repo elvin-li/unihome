@@ -231,7 +231,10 @@ impl SpatialEnginePy {
         radar_name: &str,
         points: Vec<(u8, f64, f64, f64, f64, bool)>,
         now_ts: f64,
-    ) {
+    ) -> PyResult<()> {
+        if !now_ts.is_finite() {
+            return Err(PyValueError::new_err("now_ts must be finite"));
+        }
         let pts: Vec<RawRadarPoint> = points
             .into_iter()
             .map(|(slot, x_mm, y_mm, z_mm, speed_mps, is_1d)| RawRadarPoint {
@@ -244,9 +247,13 @@ impl SpatialEnginePy {
             })
             .collect();
         self.lock().ingest_points(radar_name, pts, now_ts);
+        Ok(())
     }
 
     pub fn ingest_udp_datagram(&self, payload: BytesLike, now_ts: f64) -> PyResult<String> {
+        if !now_ts.is_finite() {
+            return Err(PyValueError::new_err("now_ts must be finite"));
+        }
         self.lock()
             .ingest_udp_datagram(payload.as_slice(), now_ts)
             .map_err(|e| PyValueError::new_err(e.to_string()))
@@ -258,6 +265,9 @@ impl SpatialEnginePy {
         buf: BytesLike,
         now_ts: f64,
     ) -> PyResult<usize> {
+        if !now_ts.is_finite() {
+            return Err(PyValueError::new_err("now_ts must be finite"));
+        }
         self.lock()
             .ingest_ld2450_raw(radar_name, buf.as_slice(), now_ts)
             .map_err(|e| PyValueError::new_err(e.to_string()))
@@ -270,13 +280,19 @@ impl SpatialEnginePy {
         radar_name: &str,
         xy_texts: Vec<Option<String>>,
         now_ts: f64,
-    ) -> &'static str {
-        let mut pts = Vec::with_capacity(xy_texts.len());
+    ) -> PyResult<&'static str> {
+        if !now_ts.is_finite() {
+            return Err(PyValueError::new_err("now_ts must be finite"));
+        }
+        let mut pts = Vec::with_capacity(xy_texts.len().min(u8::MAX as usize));
         let mut saw_link_lost = false;
         let mut saw_healthy = false;
         for (idx, item) in xy_texts.iter().enumerate() {
+            let Ok(slot) = u8::try_from(idx + 1) else {
+                break;
+            };
             let Some(ref txt) = item else { continue };
-            match parse_ld2450_xy_outcome(txt, (idx + 1) as u8) {
+            match parse_ld2450_xy_outcome(txt, slot) {
                 ParseXyOutcome::Point(p) => {
                     saw_healthy = true;
                     pts.push(p);
@@ -292,10 +308,10 @@ impl SpatialEnginePy {
         let mut eng = self.lock();
         if saw_link_lost && !saw_healthy && pts.is_empty() {
             eng.set_radar_online(radar_name, false, now_ts);
-            return "link_lost";
+            return Ok("link_lost");
         }
         eng.ingest_points(radar_name, pts, now_ts);
-        "ok"
+        Ok("ok")
     }
 
     #[pyo3(signature = (radar_name, zones_mask, occupied, now_ts, distance_m=None))]
@@ -306,14 +322,22 @@ impl SpatialEnginePy {
         occupied: bool,
         now_ts: f64,
         distance_m: Option<f64>,
-    ) {
+    ) -> PyResult<()> {
+        if !now_ts.is_finite() {
+            return Err(PyValueError::new_err("now_ts must be finite"));
+        }
         self.lock()
             .ingest_1d_sector(radar_name, zones_mask, distance_m, occupied, now_ts);
+        Ok(())
     }
 
-    pub fn notify_door_event(&self, door_id: &str, area_id: &str, is_open: bool, now_ts: f64) {
+    pub fn notify_door_event(&self, door_id: &str, area_id: &str, is_open: bool, now_ts: f64) -> PyResult<()> {
+        if !now_ts.is_finite() {
+            return Err(PyValueError::new_err("now_ts must be finite"));
+        }
         self.lock()
             .notify_door_event(door_id, area_id, is_open, now_ts);
+        Ok(())
     }
 
     pub fn reset_history(&self) {
@@ -391,6 +415,9 @@ impl SpatialEnginePy {
     }
 
     pub fn tick(&self, py: Python<'_>, now_ts: f64) -> PyResult<PyObject> {
+        if !now_ts.is_finite() {
+            return Err(PyValueError::new_err("now_ts must be finite"));
+        }
         let rep = self.lock().tick(now_ts);
         let val = serde_json::to_value(&rep).map_err(|e| PyValueError::new_err(e.to_string()))?;
         serde_val_to_py(py, &val)

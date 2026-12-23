@@ -263,8 +263,9 @@ def spawn_bg_task(
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
-        if asyncio.iscoroutine(coro):
-            coro.close()
+        close_fn = getattr(coro, "close", None)
+        if callable(close_fn):
+            close_fn()
         return None
     task = loop.create_task(coro, name=name or None)
     tasks.add(task)

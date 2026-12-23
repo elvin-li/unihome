@@ -162,6 +162,10 @@ class _RouterDispatchMixinSplitMixin1:
                         prev_m = marks.get(d_rem)
                         if prev_m is not None and prev_m[1]:
                             marks[d_rem] = (prev_m[0], False)
+                else:
+                    for d_rem, prev_m in list(marks.items()):
+                        if prev_m[1]:
+                            marks[d_rem] = (prev_m[0], False)
         if self._guards:
             g = self._guards.get(did, {}).get(name)
             if g is not None:
@@ -272,6 +276,7 @@ class _RouterDispatchMixinSplitMixin1:
                     skipped += 1
                     self._bump(t, did, "skipped_open", op=kind_op)
                     continue
+                attempt_entered = False
                 try:
                     adaptive = self._adaptive(t, did, kind_op, sname)
                     if adaptive is None:
@@ -284,6 +289,7 @@ class _RouterDispatchMixinSplitMixin1:
                             did, cands, qi, snames_t if use_snames else None
                         )
                         to = th if has_next else cap
+                    attempt_entered = True
                     return await self._attempt(
                         t, did, fn, kind_op, to, _sname=sname, _th=th,
                         _is_probe=d_probe, _t_probe=t_probe,
@@ -302,6 +308,9 @@ class _RouterDispatchMixinSplitMixin1:
                         cuts.append((t, self._clock()))
                     if not timeout_failover and (_is_timeout(exc) or _is_ambiguous(exc)):
                         break
+                finally:
+                    if not attempt_entered:
+                        self._release_path(t, did, d_probe, t_probe, sname)
             return self._route_failed(op, did, errors_fast or [], skipped, timeout_failover=timeout_failover)
 
         remaining = list(cands)

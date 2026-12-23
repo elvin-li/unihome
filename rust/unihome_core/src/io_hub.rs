@@ -1,7 +1,7 @@
 mod events;
-use pyo3::exceptions::{PyRuntimeError, PyValueError};
+use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList, PyTuple};
+use pyo3::types::{PyBool, PyDict, PyList, PyTuple};
 use smartcore_omni::{
     IoEvent, LinkEndpointConfig, MqttPropDiffMode, MqttTlsMode, SmartCoreIoHub as InnerIoHub,
     SmartCoreRuntime,
@@ -83,7 +83,11 @@ impl PySmartCoreIoHub {
     pub fn set_tracked_macs(&self, py: Python<'_>, macs: &Bound<'_, PyAny>) -> PyResult<()> {
         let mut buf = Vec::with_capacity(macs.len().unwrap_or(0));
         for item in macs.iter()? {
-            buf.push(item?.extract::<u64>()?);
+            let obj = item?;
+            if obj.is_instance_of::<PyBool>() {
+                return Err(PyTypeError::new_err("tracked MAC cannot be bool"));
+            }
+            buf.push(obj.extract::<u64>()?);
         }
         py.allow_threads(|| self.inner.set_tracked_macs(&buf));
         Ok(())

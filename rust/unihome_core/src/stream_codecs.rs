@@ -33,7 +33,7 @@ pub struct PyPropDiffCache {
 
 #[pyclass(name = "RouteLatencyTable")]
 pub struct PyRouteLatencyTable {
-    inner: RouteLatencyTable,
+    inner: Mutex<RouteLatencyTable>,
 }
 
 struct LinkDecoderState {
@@ -349,20 +349,26 @@ impl PyRouteLatencyTable {
     #[pyo3(signature = (max_series = 4096))]
     pub fn new(max_series: usize) -> Self {
         Self {
-            inner: RouteLatencyTable::new(max_series),
+            inner: Mutex::new(RouteLatencyTable::new(max_series)),
         }
     }
 
-    pub fn record(&mut self, path: &str, scope: &str, op: u8, rtt_us: u32, ok: bool) {
-        self.inner.record(path, scope, op, rtt_us, ok);
+    pub fn record(&self, path: &str, scope: &str, op: u8, rtt_us: u32, ok: bool) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .record(path, scope, op, rtt_us, ok);
     }
 
     pub fn quantiles(&self, path: &str, scope: &str, op: u8) -> Option<(u32, u32, u32, usize, f64)> {
-        self.inner.quantiles(path, scope, op)
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .quantiles(path, scope, op)
     }
 
     pub fn record_4level(
-        &mut self,
+        &self,
         path: &str,
         did: &str,
         model: &str,
@@ -370,7 +376,10 @@ impl PyRouteLatencyTable {
         rtt_us: u32,
         ok: bool,
     ) {
-        self.inner.record_4level(path, did, model, op, rtt_us, ok);
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .record_4level(path, did, model, op, rtt_us, ok);
     }
 
     pub fn score_4level(
@@ -380,19 +389,31 @@ impl PyRouteLatencyTable {
         model: &str,
         op: u8,
     ) -> Option<(u32, u32, u32, usize, f64)> {
-        self.inner.score_4level(path, did, model, op)
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .score_4level(path, did, model, op)
     }
 
-    pub fn reset_path(&mut self, path: &str) {
-        self.inner.reset_path(path);
+    pub fn reset_path(&self, path: &str) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .reset_path(path);
     }
 
     pub fn series_count(&self) -> usize {
-        self.inner.series_count()
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .series_count()
     }
 
-    pub fn clear(&mut self) {
-        self.inner.clear();
+    pub fn clear(&self) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
     }
 }
 

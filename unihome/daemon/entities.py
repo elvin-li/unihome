@@ -9,7 +9,7 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any
 
@@ -44,7 +44,7 @@ class EntitySpec:
     min: float | None = None
     max: float | None = None
     step: float | None = None
-    options: Mapping[Any, str] = _EMPTY_MAP  # select: device value -> label
+    options: Mapping[Any, str] = field(default_factory=lambda: _EMPTY_MAP)  # select: device value -> label
     # light extras (all optional): brightness property and color temperature (kelvin)
     bright_siid: int | None = None
     bright_piid: int | None = None

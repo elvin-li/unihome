@@ -244,11 +244,13 @@ class _RouterDispatchMixinSplitMixin3:
                 bad_code = codes[0] if codes else ROUTER_ERROR
                 raise TransportError(f"{self.name_of(tr)}: write failed (code {bad_code})")
 
+            attempt_entered = False
             try:
                 has_next = qi < n_cands and self._has_usable_next(
                     did, cands, qi, snames_t if use_snames else None
                 )
                 to, th = self._timeout_and_th(t, did, "write", has_next, sn_t)
+                attempt_entered = True
                 res = await self._attempt(
                     t, did, _attempt_write, "write", to,
                     _sname=sn_t, _th=th, _is_probe=d_probe, _t_probe=t_probe,
@@ -278,6 +280,9 @@ class _RouterDispatchMixinSplitMixin3:
                 if _is_timeout(exc):
                     cuts.append((t, self._clock()))
                 continue
+            finally:
+                if not attempt_entered:
+                    self._release_path(t, did, d_probe, t_probe, sn_t)
 
             if len(batch) == 1 and len(res) == 1 and res[0].key == batch[0].key:
                 v = batch[0]

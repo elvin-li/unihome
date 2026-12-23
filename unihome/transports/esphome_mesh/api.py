@@ -295,7 +295,8 @@ class NoiseCipherState:
         n = self.n
         if n >= self._MAX_NONCE:
             raise ValueError("Noise cipher nonce exhausted; reconnect required")
-        pt = aead.decrypt(_NOISE_NONCE.pack(0, n), ciphertext, ad)
+        ct_bytes = bytes(ciphertext) if isinstance(ciphertext, memoryview) else ciphertext
+        pt = aead.decrypt(_NOISE_NONCE.pack(0, n), ct_bytes, ad)
         self.n = n + 1
         return pt
 

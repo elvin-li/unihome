@@ -181,9 +181,15 @@ class Executor:
     ) -> RunResult:
         res = RunResult(batch=next(self._batches))
         confirmed = confirm and source in CONFIRM_SOURCES
+        batch_allowed_dids: set[str] = set()
+        batch_seen_targets: set[tuple[str, str, int, int]] = set()
         for step in steps:
             row = self._row(res.batch, step, source, reason)
-            why = self._gate(step, source, confirmed, cooldown)
+            target_key = (step.did, step.kind, step.siid, step.iid)
+            eff_cooldown = cooldown and not (
+                step.did in batch_allowed_dids and target_key not in batch_seen_targets
+            )
+            why = self._gate(step, source, confirmed, eff_cooldown)
             if why:
                 row.error = why
                 self._record(row)
@@ -191,6 +197,8 @@ class Executor:
                 if outcomes is not None:
                     outcomes.append(False)
                 continue
+            batch_allowed_dids.add(step.did)
+            batch_seen_targets.add(target_key)
             now = self.clock()
             if len(self._last_by_did) > 256:
                 cutoff = now - self.cooldown_s

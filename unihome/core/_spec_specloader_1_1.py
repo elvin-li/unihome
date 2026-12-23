@@ -66,6 +66,7 @@ class _SpecLoaderSplitMixin1:
             return
         self.patches = patches
         self._generation += 1
+        self._urn_gen.clear()
         self._specs.clear()
         self._inflight.clear()
         for urn, spec in self._direct_specs.items():
@@ -88,10 +89,11 @@ class _SpecLoaderSplitMixin1:
         task = self._inflight.get(urn)
         if task is None:
             gen = self._generation
+            ugen = self._urn_gen.get(urn, 0)
 
             async def _fetch_and_cache() -> DeviceSpec:
                 loaded = await self._load(urn)
-                if self._generation == gen:
+                if self._generation == gen and self._urn_gen.get(urn, 0) == ugen:
                     self._specs[urn] = loaded
                 return loaded
 
@@ -380,7 +382,7 @@ class _SpecLoaderSplitMixin1:
     async def forget(self, urn: str) -> None:
         """Drop the cached instance and translations of ``urn`` (memory and disk) so the next
         ``get`` / ``translations`` fetches them again."""
-        self._generation += 1
+        self._urn_gen[urn] = self._urn_gen.get(urn, 0) + 1
         self._specs.pop(urn, None)
         self._inline_docs.pop(urn, None)
         self._direct_specs.pop(urn, None)
@@ -390,7 +392,7 @@ class _SpecLoaderSplitMixin1:
         self._trans.pop(urn, None)
         self._drop_trans_picked(urn)
         self._trans_failed.pop(urn, None)
-        self._trans_gen.pop(urn, None)
+        self._trans_gen[urn] = self._trans_gen.get(urn, 0) + 1
         self._trans_inflight.pop(urn, None)
         for path in (self._instance_path(urn), self._lang_path(urn)):
             if path is not None:
@@ -400,6 +402,7 @@ class _SpecLoaderSplitMixin1:
         if self._fetcher is None:
             raise SpecError("no spec fetcher")
         gen = self._generation
+        ugen = self._urn_gen.get(urn, 0)
         try:
             doc = await self._fetcher.fetch_instance(urn)
         except SpecError:
@@ -407,16 +410,16 @@ class _SpecLoaderSplitMixin1:
         except Exception as e:
             raise SpecError(f"fetch {urn!r} failed: {e}") from e
         spec = await asyncio.to_thread(self._parse, doc, urn=urn)
-        if self._generation != gen:
+        if self._generation != gen or self._urn_gen.get(urn, 0) != ugen:
             return spec
         path = self._instance_path(urn)
         if path is not None:
             old_doc = await asyncio.to_thread(_read_json, path)
-            if self._generation != gen:
+            if self._generation != gen or self._urn_gen.get(urn, 0) != ugen:
                 return spec
             if old_doc != doc:
                 await asyncio.to_thread(_write_json, path, doc)
-        if self._generation != gen:
+        if self._generation != gen or self._urn_gen.get(urn, 0) != ugen:
             return spec
         self._specs[urn] = spec
         self._trans_gen[urn] = self._trans_gen.get(urn, 0) + 1
@@ -434,6 +437,7 @@ class _SpecLoaderSplitMixin1:
 
     async def _load(self, urn: str) -> DeviceSpec:
         gen = self._generation
+        ugen = self._urn_gen.get(urn, 0)
         path = self._instance_path(urn)
         if path is not None:
             doc = await asyncio.to_thread(_read_json, path)
@@ -451,7 +455,7 @@ class _SpecLoaderSplitMixin1:
         except Exception as e:
             raise SpecError(f"fetch {urn!r} failed: {e}") from e
         spec = await asyncio.to_thread(self._parse, doc, urn=urn)
-        if path is not None and self._generation == gen:
+        if path is not None and self._generation == gen and self._urn_gen.get(urn, 0) == ugen:
             await asyncio.to_thread(_write_json, path, doc)
         return spec
     def _instance_path(self, urn: str) -> Path | None:

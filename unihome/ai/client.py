@@ -13,6 +13,7 @@ import ipaddress
 import json
 import logging
 import re
+import socket
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 from urllib.parse import urlsplit
@@ -719,8 +720,21 @@ class ChatClient:
             img_host = parts.hostname.strip().rstrip(".").lower()
             base_parts = urlsplit(self.base_url)
             base_host = (base_parts.hostname or "").strip().rstrip(".").lower()
-            if _is_non_public_host(img_host) and (img_host, img_port) != (base_host, _effective_port(base_parts)):
-                raise AiReplyError("generated image URL targets a non-public host")
+            if (img_host, img_port) != (base_host, _effective_port(base_parts)):
+                if _is_non_public_host(img_host):
+                    raise AiReplyError("generated image URL targets a non-public host")
+                try:
+                    addr_infos = await asyncio.get_running_loop().getaddrinfo(
+                        img_host, img_port, type=socket.SOCK_STREAM
+                    )
+                except OSError as exc:
+                    raise AiError(f"cannot resolve generated image host: {type(exc).__name__}") from None
+                if not addr_infos:
+                    raise AiReplyError("generated image URL host did not resolve")
+                for info in addr_infos:
+                    resolved_ip = str(info[4][0]).split("%", 1)[0]
+                    if _is_non_public_host(resolved_ip):
+                        raise AiReplyError("generated image URL targets a non-public host")
             raw, ctype = await self._once_bytes(
                 "GET", img_url, None, timeout or self.timeout, MAX_IMAGE_BYTES, headers={}
             )

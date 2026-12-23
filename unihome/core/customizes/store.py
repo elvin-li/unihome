@@ -736,10 +736,11 @@ _shipped.cache_clear = _shipped_cached.cache_clear  # type: ignore[attr-defined]
 def load_customizes(user: Mapping[str, Mapping[str, Any]] | None = None) -> Customizes:
     """The shipped data, optionally with user overrides layered on top."""
     global _LAYERED
-    base = _shipped()
     if user is not None:
+        base = _shipped()
         return base.with_user(user) if user else base
     with _SHIPPED_LOCK:
+        base = _shipped()
         if not _USER_OVERRIDES:
             return base
         # Shared until set_user_customizes changes the stored user overrides.

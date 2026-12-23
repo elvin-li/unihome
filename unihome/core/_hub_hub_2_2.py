@@ -476,7 +476,8 @@ class _HubSplitMixin2:
             res = await self.router.set_props(out)
         except DeviceOffline:
             self._write_fail_count.pop(did, None)
-            self._mark_write_offline(did)
+            if not self._has_live_local_online(did):
+                self._mark_write_offline(did)
             raise
         except TransportError:
             if not self._has_live_local_online(did):

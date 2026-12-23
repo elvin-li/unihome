@@ -153,6 +153,7 @@ class SpecLoader(_SpecLoaderSplitMixin1):
         "_trans_gen",
         "_trans_inflight",
         "_trans_picked",
+        "_urn_gen",
         "__dict__",
         "patch_paths",
         "patches",
@@ -192,6 +193,7 @@ class SpecLoader(_SpecLoaderSplitMixin1):
         self._trans_failed: dict[str, float] = {}
         self._trans_gen: dict[str, int] = {}
         self._trans_inflight: dict[str, asyncio.Future[dict[str, dict[str, str]]]] = {}
+        self._urn_gen: dict[str, int] = {}
         self._generation = 0
         self._loop: asyncio.AbstractEventLoop | None = None
 
