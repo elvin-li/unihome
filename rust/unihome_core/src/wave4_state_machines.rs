@@ -1,11 +1,11 @@
 //! PyO3 bindings for `MiioSessionCore`, `MqttSessionStateCore`, and `RouteOrderCore`
 //! (`smarthome-core::protocols_core::{miio_session, mqtt_state, route_arbiter}`).
 
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
 use protocols_core::miio_session::MiioSessionCore;
 use protocols_core::mqtt_state::{mqtt_topic_matches, MqttSessionStateCore};
-use crate::py_util::{dict_set, serde_val_to_py, BytesLike};
+use crate::py_util::{dict_set, maybe_allow_threads, serde_val_to_py, BytesLike};
 use protocols_core::route_arbiter::{rank_route_candidates, RouteOrderCore};
 use protocols_core::zigbee_lumi::{
     format_lumi_res_name, parse_lumi_res_key, parse_zigbee_report_json, ZigbeeTelemetryGate,
@@ -13,6 +13,11 @@ use protocols_core::zigbee_lumi::{
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
+
+#[inline]
+fn lock_inner<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 #[pyclass(name = "NativeMiioSession")]
 pub struct PyNativeMiioSession {
@@ -42,62 +47,54 @@ impl PyNativeMiioSession {
     }
 
     fn did(&self) -> u32 {
-        self.inner.lock().unwrap().did()
+        lock_inner(&self.inner).did()
     }
 
     fn current_batch_size(&self) -> usize {
-        self.inner.lock().unwrap().current_batch_size()
+        lock_inner(&self.inner).current_batch_size()
     }
 
     fn fail_streak(&self) -> u32 {
-        self.inner.lock().unwrap().fail_streak()
+        lock_inner(&self.inner).fail_streak()
     }
 
     fn calibrate_hello(&self, did: u32, device_stamp: u32, now_mono_ms: u64) {
-        self.inner
-            .lock()
-            .unwrap()
-            .calibrate_hello(did, device_stamp, now_mono_ms);
+        lock_inner(&self.inner).calibrate_hello(did, device_stamp, now_mono_ms);
     }
 
     fn invalidate_stamp(&self) {
-        self.inner.lock().unwrap().invalidate_stamp();
+        lock_inner(&self.inner).invalidate_stamp();
     }
 
     fn stamp_at(&self, now_mono_ms: u64) -> Option<u32> {
-        self.inner.lock().unwrap().stamp_at(now_mono_ms)
+        lock_inner(&self.inner).stamp_at(now_mono_ms)
     }
 
     fn next_id(&self) -> u32 {
-        self.inner.lock().unwrap().next_id()
+        lock_inner(&self.inner).next_id()
     }
 
     fn backoff_remaining_ms(&self, now_mono_ms: u64) -> u64 {
-        self.inner
-            .lock()
-            .unwrap()
-            .backoff_remaining_ms(now_mono_ms)
+        lock_inner(&self.inner).backoff_remaining_ms(now_mono_ms)
     }
 
     fn record_ok(&self) {
-        self.inner.lock().unwrap().record_ok();
+        lock_inner(&self.inner).record_ok();
     }
 
     #[pyo3(signature = (now_mono_ms, is_stamp_error=false))]
     fn record_failure_ms(&self, now_mono_ms: u64, is_stamp_error: bool) -> u64 {
-        self.inner
-            .lock()
-            .unwrap()
+        lock_inner(&self.inner)
             .record_failure(now_mono_ms, is_stamp_error)
             .as_millis() as u64
     }
 
     fn shrink_batch_on_overflow(&self) -> usize {
-        self.inner.lock().unwrap().shrink_batch_on_overflow()
+        lock_inner(&self.inner).shrink_batch_on_overflow()
     }
 
     fn batch_ranges(&self, total_items: usize) -> Vec<(usize, usize)> {
-        self.inner.lock().unwrap().batch_ranges(total_items)
+        lock_inner(&self.inner).batch_ranges(total_items)
     }
 }
 
@@ -122,35 +119,35 @@ impl PyNativeMqttSessionState {
     }
 
     fn inflight_len(&self) -> usize {
-        self.inner.lock().unwrap().inflight_len()
+        lock_inner(&self.inner).inflight_len()
     }
 
     fn can_send_qos(&self) -> bool {
-        self.inner.lock().unwrap().can_send_qos()
+        lock_inner(&self.inner).can_send_qos()
     }
 
     fn alloc_packet_id(&self) -> Option<u16> {
-        self.inner.lock().unwrap().alloc_packet_id()
+        lock_inner(&self.inner).alloc_packet_id()
     }
 
     fn ack_packet_id(&self, pid: u16) -> bool {
-        self.inner.lock().unwrap().ack_packet_id(pid)
+        lock_inner(&self.inner).ack_packet_id(pid)
     }
 
     fn pending_outbound_ids(&self) -> Vec<u16> {
-        self.inner.lock().unwrap().pending_outbound_ids()
+        lock_inner(&self.inner).pending_outbound_ids()
     }
 
     fn accept_inbound_qos2(&self, pid: u16) -> bool {
-        self.inner.lock().unwrap().accept_inbound_qos2(pid)
+        lock_inner(&self.inner).accept_inbound_qos2(pid)
     }
 
     fn release_inbound_qos2(&self, pid: u16) -> bool {
-        self.inner.lock().unwrap().release_inbound_qos2(pid)
+        lock_inner(&self.inner).release_inbound_qos2(pid)
     }
 
     fn reset(&self) {
-        self.inner.lock().unwrap().reset();
+        lock_inner(&self.inner).reset();
     }
 }
 
@@ -175,11 +172,11 @@ impl PyNativeRouteOrderEngine {
     }
 
     fn issue_ticket(&self, did: &str) -> u64 {
-        self.inner.lock().unwrap().issue_ticket(did)
+        lock_inner(&self.inner).issue_ticket(did)
     }
 
     fn is_latest_ticket(&self, did: &str, seq: u64) -> bool {
-        self.inner.lock().unwrap().is_latest_ticket(did, seq)
+        lock_inner(&self.inner).is_latest_ticket(did, seq)
     }
 
     fn record_optimistic_write(
@@ -190,7 +187,7 @@ impl PyNativeRouteOrderEngine {
         now_mono_ms: u64,
         hold_window_ms: u64,
     ) -> u64 {
-        self.inner.lock().unwrap().record_optimistic_write(
+        lock_inner(&self.inner).record_optimistic_write(
             did,
             prop_key,
             value_hash,
@@ -206,7 +203,7 @@ impl PyNativeRouteOrderEngine {
         observed_value_hash: u64,
         now_mono_ms: u64,
     ) -> bool {
-        self.inner.lock().unwrap().should_suppress_readback(
+        lock_inner(&self.inner).should_suppress_readback(
             did,
             prop_key,
             observed_value_hash,
@@ -215,7 +212,7 @@ impl PyNativeRouteOrderEngine {
     }
 
     fn clear_device(&self, did: &str) {
-        self.inner.lock().unwrap().clear_device(did);
+        lock_inner(&self.inner).clear_device(did);
     }
 }
 
@@ -235,7 +232,7 @@ pub fn parse_zigbee_report_py<'py>(
     py: Python<'py>,
     payload: BytesLike,
 ) -> PyResult<Option<Bound<'py, PyDict>>> {
-    let parsed = parse_zigbee_report_json(&payload)
+    let parsed = maybe_allow_threads!(py, payload.len(), parse_zigbee_report_json(&payload))
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
     let Some(env) = parsed else {
         return Ok(None);
@@ -314,7 +311,7 @@ impl PyNativeZigbeeTelemetryGate {
         deadband: f64,
         force_interval_ms: u64,
     ) -> bool {
-        self.inner.lock().unwrap().should_emit_numeric(
+        lock_inner(&self.inner).should_emit_numeric(
             did,
             siid,
             piid,
@@ -326,11 +323,11 @@ impl PyNativeZigbeeTelemetryGate {
     }
 
     fn invalidate_device(&self, did: &str) {
-        self.inner.lock().unwrap().invalidate_device(did);
+        lock_inner(&self.inner).invalidate_device(did);
     }
 
     fn clear(&self) {
-        self.inner.lock().unwrap().clear();
+        lock_inner(&self.inner).clear();
     }
 }
 

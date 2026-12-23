@@ -160,6 +160,7 @@ class RouterDiagnosticsMixin:
     def _note_confirmed(self, key: PropKey, value: Any, source: TransportKind | None) -> None:
         now = self._clock()
         confirmed = self._confirmed
+        confirmed.pop(key, None)
         confirmed[key] = (value, now, source)
         self._confirmed_by_did.setdefault(key.did, set()).add(key)
         if len(confirmed) > 65536:
@@ -174,8 +175,9 @@ class RouterDiagnosticsMixin:
                         if not s:
                             del self._confirmed_by_did[k.did]
             if len(confirmed) > 65536:
+                from itertools import islice
                 drop_n = len(confirmed) // 2
-                for k, _ in sorted(confirmed.items(), key=lambda kv: kv[1][1])[:drop_n]:
+                for k in tuple(islice(confirmed, drop_n)):
                     del confirmed[k]
                     s = self._confirmed_by_did.get(k.did)
                     if s is not None:
@@ -213,7 +215,7 @@ class RouterDiagnosticsMixin:
         else:
             rec = None
         if rec is None:
-            if key not in self._recent_events:
+            if self._recent_events.pop(key, None) is None:
                 self._recent_events_known += 1
             self._recent_events[key] = (now, {ev.source})
             self._recent_events_by_did.setdefault(ev.did, set()).add(key)
@@ -228,8 +230,9 @@ class RouterDiagnosticsMixin:
                         if not s_ev:
                             del self._recent_events_by_did[k2[0]]
                 if len(self._recent_events) > 4096:
+                    from itertools import islice
                     drop_n = len(self._recent_events) // 2
-                    for k2, _ in sorted(self._recent_events.items(), key=lambda kv: kv[1][0])[:drop_n]:
+                    for k2 in tuple(islice(self._recent_events, drop_n)):
                         del self._recent_events[k2]
                         self._recent_events_known -= 1
                         s_ev = self._recent_events_by_did.get(k2[0])

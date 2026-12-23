@@ -402,7 +402,10 @@ class _BaseLanPlatformTransportSplitMixin1:
                 per_prop = await self._write_props(dev, group)
             except asyncio.CancelledError:
                 for pv in group:
-                    dev.pending.pop((pv.key.siid, pv.key.piid), None)
+                    p = (pv.key.siid, pv.key.piid)
+                    dev.pending.pop(p, None)
+                    if dev.shown(p) != pv.value:
+                        self._publish_prop(did, p, dev.shown(p))
                 raise
             except Exception as exc:
                 self._record_error(exc)

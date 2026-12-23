@@ -86,7 +86,15 @@ class _EspHomeProxyPoolSplitMixin5:
             raise
         if pending:
             async def _drain_stragglers(rem: set[asyncio.Task[str | None]]) -> None:
-                await asyncio.gather(*rem, return_exceptions=True)
+                try:
+                    await asyncio.gather(*rem, return_exceptions=True)
+                except asyncio.CancelledError:
+                    for t in rem:
+                        if not t.done():
+                            t.cancel()
+                    with contextlib.suppress(BaseException):
+                        await asyncio.gather(*rem, return_exceptions=True)
+                    raise
 
             self._spawn_bg(_drain_stragglers(pending), name="adv-tx-straggler")
         if adv_nodes:

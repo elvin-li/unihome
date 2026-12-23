@@ -412,7 +412,7 @@ def ws_spatial_history(hass: HomeAssistant, connection: Any, msg: dict[str, Any]
         mid = sanitize_map_slug(msg.get("map_id") or "default")
         if msg.get("clear"):
             user = getattr(connection, "user", None)
-            if user is not None and not getattr(user, "is_admin", True):
+            if user is None or not bool(getattr(user, "is_admin", False)):
                 connection.send_error(msg["id"], "unauthorized", "Admin privileges required to clear history")
                 return
             mgr.facade.history.clear(mid)

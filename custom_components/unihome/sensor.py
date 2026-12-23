@@ -371,7 +371,7 @@ class UniHomeSpecMissing(UniHomeEntity, SensorEntity):
     """Diagnostic: why this device has no spec, with what a bug report needs."""
 
     __slots__ = ()
-    _unrecorded_attributes = frozenset({"model", "urn", "reason", "hint"})
+    _unrecorded_attributes = UniHomeEntity._unrecorded_attributes | frozenset({"model", "urn", "reason", "hint"})
 
     def __init__(self, rt, info, desc, use_device_name=False) -> None:
         super().__init__(rt, info, desc, False)

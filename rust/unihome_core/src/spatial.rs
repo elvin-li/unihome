@@ -11,7 +11,7 @@ use std::sync::Mutex;
 use spatial_core::{
     build_ld2450_area_filter_cmd, decode_ld2450_raw_frame, parse_ld2450_xy_outcome,
     solve_radar_pose_calibration, solve_ruler_scale, FloorplanMeta, MapConfig, ParseXyOutcome,
-    PlacedDevicePin, RadarNode, RadarPose, RawRadarPoint, RoomPolygon, SpatialEngine, ZonePolygon,
+    PlacedDevicePin, RadarNode, RawRadarPoint, RoomPolygon, SpatialEngine, ZonePolygon,
 };
 
 use crate::py_util::{dict_set, py_any_to_serde_val, serde_val_to_py, BytesLike};
@@ -335,7 +335,15 @@ impl SpatialEnginePy {
         let raw_rects: Vec<[i16; 4]> = src_rects
             .iter()
             .take(3)
-            .map(|r| [r.x1_mm as i16, r.y1_mm as i16, r.x2_mm as i16, r.y2_mm as i16])
+            .map(|r| {
+                let clamp_i16 = |v: i32| v.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+                [
+                    clamp_i16(r.x1_mm),
+                    clamp_i16(r.y1_mm),
+                    clamp_i16(r.x2_mm),
+                    clamp_i16(r.y2_mm),
+                ]
+            })
             .collect();
         let cmd_bytes = build_ld2450_area_filter_cmd(mode, &raw_rects);
         let hex_cmd: String = cmd_bytes.iter().map(|b| format!("{b:02x}")).collect();
@@ -373,7 +381,7 @@ impl SpatialEnginePy {
             radar_name
                 .and_then(|n| eng.store.radars.get(n))
                 .map(|r| r.layout.clone())
-                .unwrap_or_else(RadarPose::default)
+                .unwrap_or_default()
         };
         let Some(res) = solve_radar_pose_calibration(&pairs, &current, lock_origin) else {
             return Ok(py.None());

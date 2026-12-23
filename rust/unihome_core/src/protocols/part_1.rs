@@ -192,8 +192,12 @@ pub fn hkdf_sha256<'py>(
     info: BytesLike,
     out_len: usize,
 ) -> PyResult<Bound<'py, PyBytes>> {
-    let out = mesh_core::crypto::hkdf_sha256(&salt, &ikm, &info, out_len)
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let out = maybe_allow_threads!(
+        py,
+        out_len.max(ikm.len()),
+        mesh_core::crypto::hkdf_sha256(&salt, &ikm, &info, out_len)
+    )
+    .map_err(|e| PyValueError::new_err(e.to_string()))?;
     Ok(PyBytes::new_bound(py, &out))
 }
 

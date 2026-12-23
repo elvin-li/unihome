@@ -60,9 +60,12 @@ class UniHomeHumidifier(UniHomeEntity, HumidifierEntity):
             self._attr_max_humidity = float(max(pct for _, pct in self._hum_enum))
         else:
             hr = self.desc_opts.get("humidity_range")
-            if hr:
-                self._attr_min_humidity = float(round(float(hr[0]) * self._ratio))
-                self._attr_max_humidity = float(round(float(hr[1]) * self._ratio))
+            if isinstance(hr, (list, tuple)) and len(hr) >= 2:
+                lo = safe_float(hr[0])
+                hi = safe_float(hr[1])
+                if lo is not None and hi is not None:
+                    self._attr_min_humidity = float(round(lo * self._ratio))
+                    self._attr_max_humidity = float(round(hi * self._ratio))
         modes = self.vlist_descriptions("mode")
         if modes and self.desc_opts.get("without_mode_off"):
             modes = [m for m in modes if str(m).strip().lower() != "off"]

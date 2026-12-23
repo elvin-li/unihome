@@ -47,13 +47,10 @@ export const ECO_CSS = `
 .eco-page .kv-rows .kv select{flex:0 1 auto;min-inline-size:0;width:auto;max-inline-size:min(100%,196px);min-height:32px;padding:4px 10px;font-size:13px;overflow:hidden;text-overflow:ellipsis}
 .eco-page .meta-line{gap:4px 10px;font-variant-numeric:tabular-nums}
 .eco-page .gd{grid-template-columns:repeat(auto-fill,minmax(min(268px,100%),1fr))}
-.eco-page .proto-grid{grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr));align-items:stretch;gap:14px}
-.eco-page .proto-grid:has(details[open]){align-items:start}
+.eco-page .proto-grid{grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr));align-items:start;gap:14px}
 .eco-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr));gap:10px}
-.eco-cam-grid{grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr));align-items:stretch;gap:14px}
-.eco-cam-grid:has(details[open],video){align-items:start}
-.eco-node-grid{grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));align-items:stretch;gap:14px}
-.eco-node-grid:has(details[open]){align-items:start}
+.eco-cam-grid{grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr));align-items:start;gap:14px}
+.eco-node-grid{grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));align-items:start;gap:14px}
 .eco-proto-card,.eco-cam-card,.eco-node-card{display:flex;flex-direction:column;height:100%}
 .eco-proto-card{gap:10px}
 .eco-cam-card{gap:6px}

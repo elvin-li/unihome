@@ -55,7 +55,8 @@ class _HubSplitMixin2:
             return
         siid = key.siid
         did = key.did
-        self._write_fail_count.pop(did, None)
+        if self._write_fail_count:
+            self._write_fail_count.pop(did, None)
         if siid == _VIRTUAL_SENSOR_SIID:
             if self._store(pv):
                 self._bridge_virtual_prop(pv, key.piid)
@@ -130,7 +131,7 @@ class _HubSplitMixin2:
         if ts >= self._last_device_ts.get(key, 0.0):
             self._last_device_ts[key] = ts
         if self._unconfirmed_writes:
-            self._unconfirmed_writes.pop(key, None)
+            self._discard_unconfirmed(key)
     def _virtual_target(self, spec: DeviceSpec, vpiid: int) -> tuple[int, int, Any] | None:
         sid = id(spec)
         entry = self._virtual_index.get(sid)
@@ -273,13 +274,23 @@ class _HubSplitMixin2:
             prev_dev_ts = self._last_device_ts.get(key, 0.0)
             if ts >= prev_dev_ts:
                 self._last_device_ts[key] = ts
-        if is_push:
-            self._unconfirmed_writes.pop(key, None)
-        elif kind == "read":
-            uw = self._unconfirmed_writes.get(key)
-            if uw is not None and (read_t0 is None or read_t0 >= uw[0]):
-                self._unconfirmed_writes.pop(key, None)
+        if self._unconfirmed_writes:
+            if is_push:
+                self._discard_unconfirmed(key)
+            elif kind == "read":
+                uw = self._unconfirmed_writes.get(key)
+                if uw is not None and (read_t0 is None or read_t0 >= uw[0]):
+                    self._discard_unconfirmed(key)
         return True
+
+    def _discard_unconfirmed(self, key: PropKey) -> None:
+        if self._unconfirmed_writes.pop(key, None) is not None:
+            s = self._unconfirmed_by_did.get(key.did)
+            if s is not None:
+                s.discard(key)
+                if not s:
+                    self._unconfirmed_by_did.pop(key.did, None)
+            self._unconfirmed_indexed_len = len(self._unconfirmed_writes)
     # ---------------------------------------------------------------- state
 
     def _get_pv(self, key: PropKey) -> PropValue | None:
@@ -507,6 +518,8 @@ class _HubSplitMixin2:
                 echoed = r.code == 0 and r.value is not None and r.origin != CLIENT_FILLED_ORIGIN
                 val = r.value if echoed else sent[rk].value
                 self._unconfirmed_writes[rk] = (now, val)
+                self._unconfirmed_by_did.setdefault(rk.did, set()).add(rk)
+                self._unconfirmed_indexed_len = len(self._unconfirmed_writes)
                 last_dev_ts = self._last_device_ts.get(rk, 0.0)
                 if echoed or last_dev_ts < t0:
                     self._store(
@@ -616,16 +629,38 @@ class _HubSplitMixin2:
         if not self._unconfirmed_writes:
             return []
         cur_now = time.monotonic() if now is None else float(now)
+        uw_len = len(self._unconfirmed_writes)
+        if uw_len != self._unconfirmed_indexed_len:
+            idx_map: dict[str, set[PropKey]] = {}
+            for uk in self._unconfirmed_writes:
+                idx_map.setdefault(uk.did, set()).add(uk)
+            self._unconfirmed_by_did = idx_map
+            self._unconfirmed_indexed_len = uw_len
+        if uw_len > 512 and not (0.0 <= (cur_now - self._last_unconfirmed_sweep_ts) < 30.0):
+            self._last_unconfirmed_sweep_ts = cur_now
+            stale_all = [k for k, (wts, _) in self._unconfirmed_writes.items() if (cur_now - wts) > max_age_s]
+            for sk in stale_all:
+                self._discard_unconfirmed(sk)
+        keys_for_did = self._unconfirmed_by_did.get(did)
+        if not keys_for_did:
+            return []
         out: list[PropKey] = []
         expired: list[PropKey] = []
-        for k, (wts, _val) in self._unconfirmed_writes.items():
-            if k.did != did:
+        for k in tuple(keys_for_did):
+            entry = self._unconfirmed_writes.get(k)
+            if entry is None:
+                keys_for_did.discard(k)
                 continue
-            age = cur_now - wts
+            age = cur_now - entry[0]
             if age > max_age_s:
                 expired.append(k)
             elif age >= grace_s:
                 out.append(k)
-        for k in expired:
-            self._unconfirmed_writes.pop(k, None)
+        if expired:
+            for k in expired:
+                self._unconfirmed_writes.pop(k, None)
+                keys_for_did.discard(k)
+            self._unconfirmed_indexed_len = len(self._unconfirmed_writes)
+        if not keys_for_did:
+            self._unconfirmed_by_did.pop(did, None)
         return out

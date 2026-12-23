@@ -181,15 +181,19 @@ class GreeTransport(BaseLanPlatformTransport):
         if self._clients:
             loop = asyncio.get_running_loop()
             tasks = [loop.create_task(self._connect_and_apply(client)) for client in self._clients]
-            done, pending_tasks = await asyncio.wait(tasks, timeout=0.8)
+            try:
+                done, pending_tasks = await asyncio.wait(tasks, timeout=0.8)
+            except asyncio.CancelledError:
+                for task in tasks:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                raise
             for task in done:
                 try:
                     connected_pairs.append(task.result())
                 except Exception as exc:
                     self._record_error(exc, disconnect=False)
-        await super().start()
-        for client, devs in connected_pairs:
-            self._apply_initial_statuses(client, devs)
         for task in pending_tasks:
             self._bg_tasks.add(task)
 
@@ -205,6 +209,9 @@ class GreeTransport(BaseLanPlatformTransport):
                 self._apply_initial_statuses(client, devs)
 
             task.add_done_callback(_on_bg_done)
+        await super().start()
+        for client, devs in connected_pairs:
+            self._apply_initial_statuses(client, devs)
 
     async def stop(self) -> None:
         await super().stop()

@@ -416,6 +416,9 @@ class Hub(_HubSplitMixin1, _HubSplitMixin2, _HubSplitMixin3):
         self._last_write_seq: dict[PropKey, int] = {}
         self._last_device_ts: dict[PropKey, float] = {}
         self._unconfirmed_writes: dict[PropKey, tuple[float, Any]] = {}
+        self._unconfirmed_by_did: dict[str, set[PropKey]] = {}
+        self._unconfirmed_indexed_len: int = 0
+        self._last_unconfirmed_sweep_ts: float = -999.0
         self._write_fail_count: dict[str, int] = {}
         self._recovery_dirty: dict[str, float] = {}
         self._spec_tasks: dict[str, asyncio.Future] = {}

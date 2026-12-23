@@ -94,14 +94,13 @@ impl PyOmniStateEngine {
             return Ok(flags);
         };
 
-        // Early O(1) check: if bounded & untracked & meta already cached as non-matching or filtered, avoid reading attributes!
-        if !self.inner.is_entity_tracked(&eid) && self.inner.get_entity_meta(&eid).is_none() {
+        // Early O(1) single-lock check: if bounded & untracked & meta uncached, request meta; if filtered, skip!
+        let meta = self.inner.get_entity_meta(&eid);
+        if !self.inner.is_entity_tracked(&eid) && meta.is_none() {
             return Ok(INGEST_NEED_META);
         }
-        if let Some(meta) = self.inner.get_entity_meta(&eid) {
-            if meta.filtered_out {
-                return Ok(INGEST_NOOP);
-            }
+        if meta.as_ref().is_some_and(|m| m.filtered_out) {
+            return Ok(INGEST_NOOP);
         }
 
         // 3. Extract `new_state.state` & sanitize `new_state.attributes` directly into Rust `Map`

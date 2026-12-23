@@ -215,8 +215,37 @@ class RouterHealthStatsMixin:
         return res
 
     def _bump(self, t: Transport, did: str, counter: str, n: int = 1, op: str | None = None) -> None:
-        for s in self._all_stats(t, did, op):
-            setattr(s, counter, getattr(s, counter) + n)
+        stats = self._all_stats(t, did, op)
+        if counter == "skipped_open":
+            for s in stats:
+                s.skipped_open += n
+        elif counter == "hedged":
+            for s in stats:
+                s.hedged += n
+        elif counter == "hedge_wins":
+            for s in stats:
+                s.hedge_wins += n
+        elif counter == "cancelled":
+            for s in stats:
+                s.cancelled += n
+        elif counter == "explored":
+            for s in stats:
+                s.explored += n
+        elif counter == "ok":
+            for s in stats:
+                s.ok += n
+        elif counter == "error":
+            for s in stats:
+                s.error += n
+        elif counter == "timeout":
+            for s in stats:
+                s.timeout += n
+        elif counter == "unsupported":
+            for s in stats:
+                s.unsupported += n
+        else:
+            for s in stats:
+                setattr(s, counter, getattr(s, counter) + n)
 
     @staticmethod
     def _ps_pct(ps: PathStats, which: str) -> float | None:

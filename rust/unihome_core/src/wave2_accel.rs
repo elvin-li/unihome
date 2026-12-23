@@ -6,7 +6,7 @@
 //! - Panasonic ECHONET Lite, TaiSEIA 101 & Daikin LAN wire codecs (`protocols_core::lan_frames`)
 //! - Single-buffer wire JSON encoder/decoder (`serde_json`)
 
-use crate::py_util::{serde_map_to_py_dict, serde_val_to_py, BytesLike};
+use crate::py_util::{maybe_allow_threads, serde_map_to_py_dict, serde_val_to_py, BytesLike};
 use mesh_core::filter_engine::{category_code, CompiledDeviceFilter};
 use mesh_core::mibeacon_obj::{decode_mibeacon_object as rust_decode_mibeacon, DecodedReadingVal, EventArgVal};
 use protocols_core::breaker::CircuitBreakerCore;
@@ -14,7 +14,7 @@ use protocols_core::lan_frames;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{
-    PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PySequence, PyString, PyTuple,
+    PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple,
 };
 use serde_json::Value;
 use std::borrow::Cow;
@@ -418,12 +418,9 @@ pub fn echonet_encode_frame<'py>(
     esv: i64,
     props: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyBytes>> {
-    let seq = props.downcast::<PySequence>()?;
-    let len = seq.len()?;
-    let mut owned_props: Vec<(u8, BytesLike)> = Vec::with_capacity(len);
-    for i in 0..len {
-        let item = seq.get_item(i)?;
-        let (epc, edt): (i64, BytesLike) = item.extract()?;
+    let mut owned_props: Vec<(u8, BytesLike)> = Vec::with_capacity(props.len().unwrap_or(0));
+    for item in props.iter()? {
+        let (epc, edt): (i64, BytesLike) = item?.extract()?;
         owned_props.push(((epc & 0xFF) as u8, edt));
     }
     let borrowed: Vec<(u8, &[u8])> = owned_props
@@ -727,11 +724,13 @@ pub fn json_loads_any(py: Python<'_>, raw: &Bound<'_, PyAny>) -> PyResult<PyObje
         let s = pystr
             .to_str()
             .map_err(|e| PyValueError::new_err(e.to_string()))?;
-        serde_json::from_str(s).map_err(|e| PyValueError::new_err(e.to_string()))?
+        maybe_allow_threads!(py, s.len(), serde_json::from_str(s))
+            .map_err(|e| PyValueError::new_err(e.to_string()))?
     } else {
         let bytes = raw.extract::<BytesLike>()?;
         let text = std::str::from_utf8(&bytes).map_err(|e| PyValueError::new_err(e.to_string()))?;
-        serde_json::from_str(text).map_err(|e| PyValueError::new_err(e.to_string()))?
+        maybe_allow_threads!(py, text.len(), serde_json::from_str(text))
+            .map_err(|e| PyValueError::new_err(e.to_string()))?
     };
     serde_val_to_py(py, &val)
 }
@@ -747,7 +746,8 @@ pub fn json_loads_object_opt<'py>(
         let Ok(s) = pystr.to_str() else {
             return Ok(None);
         };
-        serde_json::from_str(s).map_err(|e| PyValueError::new_err(e.to_string()))?
+        maybe_allow_threads!(py, s.len(), serde_json::from_str(s))
+            .map_err(|e| PyValueError::new_err(e.to_string()))?
     } else if let Ok(bytes) = raw.extract::<BytesLike>() {
         let text: Cow<'_, str> = if lossy {
             String::from_utf8_lossy(&bytes)
@@ -757,7 +757,8 @@ pub fn json_loads_object_opt<'py>(
                 Err(e) => return Err(PyValueError::new_err(e.to_string())),
             }
         };
-        serde_json::from_str(&text).map_err(|e| PyValueError::new_err(e.to_string()))?
+        maybe_allow_threads!(py, text.len(), serde_json::from_str(&text))
+            .map_err(|e| PyValueError::new_err(e.to_string()))?
     } else {
         return Ok(None);
     };

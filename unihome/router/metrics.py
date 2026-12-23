@@ -92,6 +92,10 @@ class _NativeOutcomesView:
         nps = self._ps._native_ps
         if nps is None:
             return
+        clear_out = getattr(nps, "clear_outcomes", None)
+        if clear_out is not None:
+            clear_out()
+            return
         lats = nps.lat_samples()
         fasts = nps.fast_samples()
         ewma = nps.ewma_ms

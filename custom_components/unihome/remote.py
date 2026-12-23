@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import logging
+import math
 import time
 from collections.abc import Iterable
 from typing import Any
@@ -72,10 +73,13 @@ class IrCodeStore:
         delay_save: bool = False,
     ) -> bool:
         await self.async_load()
-        raw_freq = int(freq)
+        try:
+            raw_freq = 0 if isinstance(freq, bool) else int(freq)
+        except (TypeError, ValueError, OverflowError):
+            raw_freq = DEFAULT_IR_FREQ
         entry = {
             "code": str(code)[:_MAX_CODE_LEN],
-            "freq": raw_freq if raw_freq > 0 else DEFAULT_IR_FREQ,
+            "freq": raw_freq if 1000 <= raw_freq <= 1_000_000 else DEFAULT_IR_FREQ,
         }
         async with self._lock:
             existing_dev = (self._data.get(did) or {}).get(device) or {}
@@ -273,8 +277,25 @@ class UniHomeRemote(UniHomeEntity, RemoteEntity):
         if not cmds:
             raise HomeAssistantError("at least one IR command is required")
         device = str(kwargs.get("device") or _DEFAULT_DEVICE).strip() or _DEFAULT_DEVICE
-        num_repeats = max(1, int(kwargs.get("num_repeats") or 1))
-        delay_secs = max(0.0, float(kwargs.get("delay_secs") or 0.0))
+        raw_rep = kwargs.get("num_repeats")
+        if isinstance(raw_rep, bool):
+            raise HomeAssistantError("invalid IR num_repeats")
+        try:
+            num_repeats = 1 if raw_rep is None else max(1, int(raw_rep))
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise HomeAssistantError("invalid IR num_repeats") from exc
+        if num_repeats > 256:
+            raise HomeAssistantError("num_repeats exceeds maximum (256)")
+        raw_delay = kwargs.get("delay_secs")
+        if isinstance(raw_delay, bool):
+            raise HomeAssistantError("invalid IR delay_secs")
+        try:
+            delay_val = 0.0 if raw_delay is None else float(raw_delay)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise HomeAssistantError("invalid IR delay_secs") from exc
+        if not math.isfinite(delay_val) or delay_val < 0.0 or delay_val > 30.0:
+            raise HomeAssistantError("delay_secs must be a finite number between 0 and 30")
+        delay_secs = delay_val
 
         resolved: list[tuple[str, int]] = []
         for cmd in cmds:
@@ -288,7 +309,11 @@ class UniHomeRemote(UniHomeEntity, RemoteEntity):
                 rec = self._store.get(self.did, device, s)
                 if rec is None:
                     raise HomeAssistantError(f"unknown IR command {s!r} for device {device!r}")
-                resolved.append((str(rec["code"]), int(rec.get("freq") or DEFAULT_IR_FREQ)))
+                try:
+                    rec_freq = int(rec.get("freq") or DEFAULT_IR_FREQ)
+                except (TypeError, ValueError, OverflowError):
+                    rec_freq = DEFAULT_IR_FREQ
+                resolved.append((str(rec["code"]), rec_freq if 1000 <= rec_freq <= 1_000_000 else DEFAULT_IR_FREQ))
 
         for rep in range(num_repeats):
             for idx, (code, freq) in enumerate(resolved):
@@ -303,7 +328,16 @@ class UniHomeRemote(UniHomeEntity, RemoteEntity):
         cmds = [raw_cmd] if isinstance(raw_cmd, str) else list(raw_cmd or ())
         if not cmds or not str(cmds[0]).strip():
             raise HomeAssistantError("command name is required to learn an IR code")
-        timeout = max(0.1, float(kwargs.get("timeout") or 20.0))
+        raw_timeout = kwargs.get("timeout")
+        if isinstance(raw_timeout, bool):
+            raise HomeAssistantError("invalid IR learn timeout")
+        try:
+            timeout_val = 20.0 if raw_timeout is None else float(raw_timeout)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise HomeAssistantError("invalid IR learn timeout") from exc
+        if not math.isfinite(timeout_val) or timeout_val > 120.0:
+            raise HomeAssistantError("timeout must be a finite number <= 120s")
+        timeout = max(0.1, timeout_val)
 
         dirty = False
         try:

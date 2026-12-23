@@ -28,6 +28,14 @@ function escHtml(v) {
   return String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 
+function safeFloorplanUrl(u) {
+  const s = String(u || "").trim();
+  if (!s) return "";
+  if (s.startsWith("/") && !s.startsWith("//")) return s;
+  if (/^https?:\/\//i.test(s) || /^data:image\/[a-z0-9.+-]+;base64,/i.test(s) || /^data:image\/svg\+xml[,;]/i.test(s)) return s;
+  return "";
+}
+
 export class UniHomeSpatialCard extends HTMLElement {
   static getConfigElement() {
     return document.createElement("unihome-spatial-card-editor");
@@ -62,6 +70,7 @@ export class UniHomeSpatialCard extends HTMLElement {
     this._ro = null;
     this._rafId = 0;
     this._trails = new Map();
+    this._gpuDots = new Map();
     this._pinSig = "";
     this._lastDrawTs = 0;
     this._built = false;
@@ -360,7 +369,14 @@ export class UniHomeSpatialCard extends HTMLElement {
     if (rootEl) rootEl.classList.toggle("light", this._config.dark_mode === false);
     if (titleEl) titleEl.textContent = this._config.title || meta.title || meta.floor_name || this._config.map_group;
     if (modeBtn) modeBtn.textContent = this._config.renderer === "gpu" ? "GPU" : "KIN";
-    if (gpuEl) gpuEl.hidden = this._config.renderer !== "gpu";
+    if (gpuEl) {
+      const isGpu = this._config.renderer === "gpu";
+      gpuEl.hidden = !isGpu;
+      if (!isGpu && this._gpuDots.size) {
+        gpuEl.replaceChildren();
+        this._gpuDots.clear();
+      }
+    }
 
     const wM = Number(meta.physical_width_m || meta.width_m || 12);
     const hM = Number(meta.physical_height_m || meta.height_m || 9);
@@ -374,7 +390,7 @@ export class UniHomeSpatialCard extends HTMLElement {
         stageEl.style.aspectRatio = `${ar.toFixed(4)} / 1`;
       }
     }
-    const imgUrl = String(meta.bg_image || meta.image_url || "");
+    const imgUrl = safeFloorplanUrl(meta.bg_image || meta.image_url || "");
     if (bgEl) {
       if (imgUrl) {
         if (bgEl.getAttribute("src") !== imgUrl) bgEl.setAttribute("src", imgUrl);
@@ -564,17 +580,32 @@ export class UniHomeSpatialCard extends HTMLElement {
     }
 
     if (this._config.renderer === "gpu" && gpuEl) {
-      gpuEl.innerHTML = tracks
-        .map((t) => {
-          const id = String(t.id ?? t.track_id ?? "1").replace(/^target_/, "");
-          const px = ((Number(t.x ?? t.map_x ?? 0) / 100) * w).toFixed(1);
-          const py = ((Number(t.y ?? t.map_y ?? 0) / 100) * h).toFixed(1);
-          const fstate = t.fall_state || t.posture || "normal";
-          const isFall = fstate === "fallen" || fstate === "suspected";
-          const cls = isFall ? "fall" : t.stationary_hold ? "hold" : "";
-          return `<div class="sc-dot ${cls}" style="transform:translate3d(${px}px,${py}px,0)">${escHtml(id)}</div>`;
-        })
-        .join("");
+      const liveIds = new Set();
+      tracks.forEach((t, idx) => {
+        const rawId = String(t.id ?? t.track_id ?? idx + 1).replace(/^target_/, "");
+        const key = `${rawId}#${idx}`;
+        liveIds.add(key);
+        let dot = this._gpuDots.get(key);
+        if (!dot) {
+          dot = document.createElement("div");
+          this._gpuDots.set(key, dot);
+          gpuEl.appendChild(dot);
+        }
+        const px = ((Number(t.x ?? t.map_x ?? 0) / 100) * w).toFixed(1);
+        const py = ((Number(t.y ?? t.map_y ?? 0) / 100) * h).toFixed(1);
+        const fstate = t.fall_state || t.posture || "normal";
+        const isFall = fstate === "fallen" || fstate === "suspected";
+        const nextCls = isFall ? "sc-dot fall" : t.stationary_hold ? "sc-dot hold" : "sc-dot";
+        if (dot.className !== nextCls) dot.className = nextCls;
+        if (dot.textContent !== rawId) dot.textContent = rawId;
+        dot.style.transform = `translate3d(${px}px,${py}px,0)`;
+      });
+      for (const [k, dot] of this._gpuDots.entries()) {
+        if (!liveIds.has(k)) {
+          dot.remove();
+          this._gpuDots.delete(k);
+        }
+      }
       return false;
     }
 

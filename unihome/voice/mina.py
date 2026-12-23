@@ -166,11 +166,18 @@ class PassTokenExchange:
         acc = await self._source()
         return acc is not None and bool(acc.pass_token) and bool(acc.user_id)
 
-    async def token(self, *, refresh: bool = False) -> MinaToken:
+    async def token(self, *, refresh: bool = False, failed_token: MinaToken | None = None) -> MinaToken:
         async with self._lock:
-            if self._token is not None and not refresh:
-                return self._token
+            if self._token is not None:
+                if not refresh:
+                    return self._token
+                if failed_token is not None and self._token is not failed_token:
+                    return self._token
             self._token = None
+            if refresh:
+                inv = getattr(self._source, "invalidate", None)
+                if callable(inv):
+                    inv()
             acc = await self._source()
             if acc is None or not acc.pass_token or not acc.user_id:
                 raise MinaAuthError("the cloud login holds no session XiaoAI can use")
@@ -195,13 +202,16 @@ class PassTokenExchange:
                     raise MinaAuthError("account server reply too large")
                 body = _strip_prefix(raw.decode("utf-8", "replace"))
             loc, nonce, ssec = body.get("location"), body.get("nonce"), body.get("ssecurity")
-            if body.get("code") != 0 or not isinstance(loc, str) or not loc \
+            bcode = body.get("code")
+            if isinstance(bcode, bool) or bcode != 0 or not isinstance(loc, str) or not loc \
                     or nonce is None or not isinstance(ssec, str) or not ssec:
                 raise MinaAuthError("account session expired; log in to the cloud again")
             sep = "&" if "?" in loc else "?"
             url = f"{loc}{sep}clientSign={quote(client_sign(nonce, ssec), safe='')}"
             async with self._http.get(url, headers=_HEADERS, timeout=timeout,
                                       allow_redirects=False) as r:
+                if r.status not in (200, 302, 303):
+                    raise MinaAuthError(f"account server STS HTTP {r.status}")
                 st = r.cookies.get("serviceToken")
                 if st is None or not st.value:
                     raise MinaAuthError("account server returned no XiaoAI session")
@@ -237,8 +247,13 @@ class MinaClient:
         import aiohttp
 
         timeout = aiohttp.ClientTimeout(total=REQUEST_TIMEOUT_S)
+        prev_tok: MinaToken | None = None
         for attempt in (0, 1):
-            tok = await self.tokens.token(refresh=attempt == 1)
+            if attempt == 1 and isinstance(self.tokens, PassTokenExchange):
+                tok = await self.tokens.token(refresh=True, failed_token=prev_tok)
+            else:
+                tok = await self.tokens.token(refresh=attempt == 1)
+            prev_tok = tok
             jar = {"userId": tok.user_id, "serviceToken": tok.service_token, **(cookies or {})}
             try:
                 async with self._http.request(
@@ -265,9 +280,9 @@ class MinaClient:
             if not isinstance(body, dict):
                 raise MinaError("XiaoAI cloud sent unexpected reply")
             code = body.get("code")
-            if code != 0:
+            if isinstance(code, bool) or code != 0:
                 msg = str(body.get("message") or "")[:80]
-                if "auth" in msg.lower() or code == 401:
+                if "auth" in msg.lower() or (not isinstance(code, bool) and str(code) == "401"):
                     if attempt == 0:
                         continue
                     raise MinaAuthError("XiaoAI cloud rejected the session")

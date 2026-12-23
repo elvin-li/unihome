@@ -210,11 +210,17 @@ class HueTransport(BaseLanPlatformTransport):
                 loop.create_task(self._sync_one_bridge(idx, cfg, client))
                 for idx, (cfg, client) in enumerate(self._bridges)
             ]
-            budget = min(0.8, max((float(cfg.timeout) for cfg, _ in self._bridges), default=0.8))
-            _done, pending = await asyncio.wait(tasks, timeout=budget)
-            for task in pending:
+            for task in tasks:
                 self._bg_tasks.add(task)
                 task.add_done_callback(self._bg_tasks.discard)
+            budget = min(0.8, max((float(cfg.timeout) for cfg, _ in self._bridges), default=0.8))
+            try:
+                await asyncio.wait(tasks, timeout=budget)
+            except asyncio.CancelledError:
+                for task in tasks:
+                    if not task.done():
+                        task.cancel()
+                raise
             self._last_sync_at = self._clock()
 
     async def stop(self) -> None:

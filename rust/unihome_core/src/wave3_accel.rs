@@ -64,6 +64,13 @@ impl PyNativePathStats {
         self.inner.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
 
+    pub fn clear_outcomes(&self) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear_outcomes();
+    }
+
     pub fn samples(&self) -> usize {
         self.inner
             .lock()

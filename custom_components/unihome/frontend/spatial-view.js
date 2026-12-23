@@ -30,11 +30,25 @@ export class UniHomeSpatialStudio extends HTMLElement {
     this._streamGen = 0;
     this._ro = null;
     this._built = false;
+    this._docVisible = typeof document === "undefined" ? true : !document.hidden;
+    this._onVis = () => {
+      this._docVisible = typeof document === "undefined" ? true : !document.hidden;
+      if (this._docVisible && this.isConnected && this._built && this._panel) {
+        this._startLiveStream();
+        this._drawCanvas();
+      } else {
+        this._stopLiveStream();
+      }
+    };
   }
 
   connectedCallback() {
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", this._onVis);
+      this._docVisible = !document.hidden;
+    }
     this._ensureResizeObserver();
-    if (this._built && this._panel) {
+    if (this._built && this._panel && this._docVisible) {
       this._startLiveStream();
       this._drawCanvas();
     }
@@ -59,19 +73,14 @@ export class UniHomeSpatialStudio extends HTMLElement {
     }
     this._ensureBuilt();
     this._ensureResizeObserver();
-    this._startLiveStream();
+    if (this._docVisible) this._startLiveStream();
     this._syncSidebar();
-    this._drawCanvas();
+    if (this._docVisible) this._drawCanvas();
   }
 
-  disconnectedCallback() {
+  _stopLiveStream() {
     this._streamGen += 1;
     this._subscribing = false;
-    this._draggingRadar = false;
-    if (this._ro) {
-      this._ro.disconnect();
-      this._ro = null;
-    }
     if (this._unsub) {
       try {
         this._unsub();
@@ -80,6 +89,18 @@ export class UniHomeSpatialStudio extends HTMLElement {
       }
       this._unsub = null;
     }
+  }
+
+  disconnectedCallback() {
+    if (typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", this._onVis);
+    }
+    this._draggingRadar = false;
+    if (this._ro) {
+      this._ro.disconnect();
+      this._ro = null;
+    }
+    this._stopLiveStream();
   }
 
   _ensureResizeObserver() {
@@ -93,7 +114,7 @@ export class UniHomeSpatialStudio extends HTMLElement {
 
   async _startLiveStream() {
     const conn = this._panel?._hass?.connection;
-    if (this._unsub || this._subscribing || !conn?.subscribeMessage) return;
+    if (!this._docVisible || this._unsub || this._subscribing || !conn?.subscribeMessage) return;
     this._subscribing = true;
     const gen = ++this._streamGen;
     try {
@@ -107,7 +128,7 @@ export class UniHomeSpatialStudio extends HTMLElement {
         },
         { type: "unihome/spatial_stream" }
       );
-      if (gen !== this._streamGen || !this.isConnected) {
+      if (gen !== this._streamGen || !this.isConnected || !this._docVisible) {
         try {
           unsub?.();
         } catch {

@@ -201,7 +201,9 @@ class UniHomeGatewayConnectivity(UniHomeEntity, BinarySensorEntity):
     """Diagnostic binary sensor exposing the live ``gateway_root`` local MQTT connection state."""
 
     __slots__ = ()
-    _unrecorded_attributes = frozenset({"host", "port", "state", "devices", "reconnects"})
+    _unrecorded_attributes = UniHomeEntity._unrecorded_attributes | frozenset(
+        {"host", "port", "state", "devices", "reconnects"}
+    )
 
     def __init__(self, rt, info, desc, use_device_name=False) -> None:
         super().__init__(rt, info, desc, False)

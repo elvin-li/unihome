@@ -308,8 +308,9 @@ impl PyPropDiffCache {
         piid: i32,
         val: &Bound<'_, PyAny>,
     ) -> PyResult<bool> {
+        let hash_opt = py_scalar_fnv1a64(val)?;
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(h) = py_scalar_fnv1a64(val)? else {
+        let Some(h) = hash_opt else {
             guard.invalidate_key(did, siid, piid);
             return Ok(true);
         };
@@ -425,18 +426,24 @@ fn py_scalar_fnv1a64(val: &Bound<'_, PyAny>) -> PyResult<Option<u64>> {
             return Ok(Some(h));
         }
         let s = val.str()?;
+        let lossy = s.to_string_lossy();
         let mut h = fnv1a_update(INIT, &[0x04]);
-        h = fnv1a_update(h, s.to_str()?.as_bytes());
+        h = fnv1a_update(h, lossy.as_bytes());
         return Ok(Some(h));
     }
     if val.is_instance_of::<PyFloat>() {
-        let fv = val.extract::<f64>()?;
+        let mut fv = val.extract::<f64>()?;
+        if fv == 0.0 {
+            fv = 0.0;
+        } else if fv.is_nan() {
+            fv = f64::NAN;
+        }
         let mut h = fnv1a_update(INIT, &[0x05]);
         h = fnv1a_update(h, &fv.to_bits().to_le_bytes());
         return Ok(Some(h));
     }
     if val.is_instance_of::<PyString>() {
-        let s = val.downcast::<PyString>()?.to_str()?;
+        let s = val.downcast::<PyString>()?.to_string_lossy();
         let mut h = fnv1a_update(INIT, &[0x06]);
         h = fnv1a_update(h, &s.len().to_le_bytes());
         h = fnv1a_update(h, s.as_bytes());
@@ -456,13 +463,20 @@ fn py_to_link_val(obj: &Bound<'_, PyAny>, depth: usize) -> PyResult<LinkVal> {
         return Ok(LinkVal::Bool(obj.extract::<bool>()?));
     }
     if obj.is_instance_of::<PyInt>() {
-        let iv = obj
-            .extract::<i64>()
-            .map_err(|_| PyValueError::new_err("int out of 64-bit range"))?;
-        return Ok(LinkVal::Int(iv));
+        if let Ok(iv) = obj.extract::<i64>() {
+            return Ok(LinkVal::Int(iv));
+        }
+        if let Ok(uv) = obj.extract::<u64>() {
+            return Ok(LinkVal::Int(uv as i64));
+        }
+        return Err(PyValueError::new_err("int out of 64-bit range"));
     }
     if obj.is_instance_of::<PyFloat>() {
-        return Ok(LinkVal::Float(obj.extract::<f64>()?));
+        let fv = obj.extract::<f64>()?;
+        if !fv.is_finite() {
+            return Err(PyValueError::new_err("non-finite float"));
+        }
+        return Ok(LinkVal::Float(fv));
     }
     if obj.is_instance_of::<PyString>() {
         let s = obj.downcast::<PyString>()?.to_str()?;

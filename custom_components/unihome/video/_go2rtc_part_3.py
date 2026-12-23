@@ -37,6 +37,7 @@ class Go2RtcSupervisor:
         self._started_at: float | None = None
         self._stop_unsub: Callable[[], None] | None = None
         self._registered_streams: dict[str, tuple[str, ...]] = {}
+        self._inflight_snaps: dict[tuple[str, tuple[str, ...]], asyncio.Task[bytes | None]] = {}
         self._snapshot_seq: int = 0
         self._blocked_webrtc_ips: frozenset[str] = frozenset()
         self._preferred_webrtc_ips: tuple[str, ...] = ()
@@ -121,15 +122,18 @@ class Go2RtcSupervisor:
 
     def _schedule_idle_timer(self) -> None:
         self._cancel_idle_timer()
-        if self._active_streams > 0 or not self.running or self.hass is None:
+        if self._active_streams > 0 or not self.running:
             return
-        loop = asyncio.get_running_loop()
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
 
         def _fire() -> None:
             self._idle_handle = None
             if self._active_streams <= 0 and self.running:
-                spawn = getattr(self.hass, "async_create_task", None) or asyncio.create_task
-                spawn(self._idle_cleanup())
+                spawn = getattr(self.hass, "async_create_task", None) if self.hass is not None else None
+                (spawn or asyncio.create_task)(self._idle_cleanup())
 
         self._idle_handle = loop.call_later(self.idle_ttl_s, _fire)
 
@@ -314,14 +318,22 @@ class Go2RtcSupervisor:
             return await self._read_frame_jpeg(self._session, "http://localhost", stream_id)
         return None
 
-    async def async_get_snapshot(self, stream_id: str, sources: list[str]) -> bytes | None:
+    async def _capture_snapshot_once(self, stream_id: str, src_tuple: tuple[str, ...]) -> bytes | None:
+        if self._registered_streams.get(stream_id) == src_tuple:
+            live = await self.async_get_live_snapshot(stream_id)
+            if live is not None:
+                return live
         self.acquire_stream_ref()
         snap_stream_id: str | None = None
         try:
             session, base_url = await self.ensure_started()
+            if self._registered_streams.get(stream_id) == src_tuple:
+                live = await self.async_get_live_snapshot(stream_id)
+                if live is not None:
+                    return live
             self._snapshot_seq += 1
             snap_stream_id = f"{stream_id}__snap_{self._snapshot_seq}"
-            await self.async_set_stream(snap_stream_id, sources)
+            await self.async_set_stream(snap_stream_id, list(src_tuple))
             return await self._read_frame_jpeg(session, base_url, snap_stream_id)
         finally:
             try:
@@ -335,6 +347,21 @@ class Go2RtcSupervisor:
             finally:
                 self.release_stream_ref()
 
+    async def async_get_snapshot(self, stream_id: str, sources: list[str]) -> bytes | None:
+        src_tuple = tuple(sources)
+        key = (stream_id, src_tuple)
+        task = self._inflight_snaps.get(key)
+        if task is None or task.done():
+            task = asyncio.create_task(self._capture_snapshot_once(stream_id, src_tuple))
+            self._inflight_snaps[key] = task
+            task.add_done_callback(
+                lambda t, k=key: (
+                    self._inflight_snaps.pop(k, None) if self._inflight_snaps.get(k) is t else None,
+                    None if t.cancelled() else t.exception(),
+                )
+            )
+        return await asyncio.shield(task)
+
     async def _cleanup_process(
         self,
         *,
@@ -343,6 +370,10 @@ class Go2RtcSupervisor:
         unlink_cfg: bool = True,
     ) -> None:
         self._cancel_idle_timer()
+        for snap_task in list(self._inflight_snaps.values()):
+            if not snap_task.done():
+                snap_task.cancel()
+        self._inflight_snaps.clear()
         sess, self._session = self._session, None
         if sess is not None and not sess.closed:
             with contextlib.suppress(Exception):

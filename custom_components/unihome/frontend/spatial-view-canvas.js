@@ -42,6 +42,14 @@ export function _esc(v) {
   return String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 
+function safeFloorplanUrl(u) {
+  const s = String(u || "").trim();
+  if (!s) return "";
+  if (s.startsWith("/") && !s.startsWith("//")) return s;
+  if (/^https?:\/\//i.test(s) || /^data:image\/[a-z0-9.+-]+;base64,/i.test(s) || /^data:image\/svg\+xml[,;]/i.test(s)) return s;
+  return "";
+}
+
 function drawPillLabel(ctx, text, cx, cy, borderCol) {
   if (!text) return;
   ctx.save();
@@ -349,7 +357,7 @@ export function syncStudioSidebar(st) {
     if (dimIn && active !== dimIn) {
       dimIn.value = `${Number(meta.physical_width_m || meta.width_m || 12).toFixed(1)} x ${Number(meta.physical_height_m || meta.height_m || 9).toFixed(1)}`;
     }
-    const bgStr = String(meta.bg_image || meta.image_url || "");
+    const bgStr = safeFloorplanUrl(meta.bg_image || meta.image_url || "");
     const urlIn = sr.getElementById("st-url");
     if (urlIn && active !== urlIn) urlIn.value = bgStr.startsWith("data:") ? "" : bgStr;
 

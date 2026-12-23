@@ -16,6 +16,7 @@ is opted in); :func:`get_manager` creates the manager on first use from the pane
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from collections.abc import Mapping
@@ -205,6 +206,12 @@ def account_session_source(rt: Any):
             has_cache = True
         return result
 
+    def _invalidate() -> None:
+        nonlocal has_cache, cached_val
+        has_cache = False
+        cached_val = None
+
+    source.invalidate = _invalidate  # type: ignore[attr-defined]
     return source
 
 
@@ -276,6 +283,7 @@ class XiaoAiManager(ManagedBridge):
         "_tts_dedup_window_s",
         "_last_tts",
         "bridge",
+        "_load_lock",
         "_loaded",
         "_closed",
     )
@@ -312,6 +320,7 @@ class XiaoAiManager(ManagedBridge):
         self._tts_dedup_window_s = TTS_DEDUP_WINDOW_S
         self._last_tts: dict[str, tuple[int, int, float]] = {}
         self.bridge = XiaoAiBridge(self.client, ask=self._ask, speak=self._speak, **bridge_kw)
+        self._load_lock = asyncio.Lock()
         self._loaded = False
         self._closed = False
 
@@ -325,14 +334,17 @@ class XiaoAiManager(ManagedBridge):
     async def async_load(self) -> None:
         if self._loaded:
             return
-        self._loaded = True
-        try:
-            raw = await self._store.async_load()
-        except Exception:
-            raw = None
-        from unihome.voice.xiaoai_bridge import parse_settings
+        async with self._load_lock:
+            if self._loaded:
+                return
+            try:
+                raw = await self._store.async_load()
+            except Exception:
+                raw = None
+            from unihome.voice.xiaoai_bridge import parse_settings
 
-        self.bridge.configure(parse_settings(raw, strict=False))
+            self.bridge.configure(parse_settings(raw, strict=False))
+            self._loaded = True
 
     async def async_stop(self) -> None:
         if self._closed:
@@ -356,10 +368,10 @@ class XiaoAiManager(ManagedBridge):
         from unihome.voice.xiaoai_bridge import parse_settings
 
         await self.async_load()
-        for k in changes:
-            if k not in _ALLOWED_SETTINGS:
-                err_cls = globals().get("XiaoAiSettingsError") or _make_settings_error_cls()
-                raise err_cls(f"unknown setting {min(x for x in changes if x not in _ALLOWED_SETTINGS)}")
+        unknown = [k for k in changes if k not in _ALLOWED_SETTINGS]
+        if unknown:
+            err_cls = globals().get("XiaoAiSettingsError") or _make_settings_error_cls()
+            raise err_cls(f"unknown setting {min(unknown)}")
         s = parse_settings({**self.settings.to_store(), **dict(changes)}, strict=True)
         await self._save(s)
         return s

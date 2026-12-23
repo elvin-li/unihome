@@ -209,7 +209,7 @@ pub fn py_any_to_serde_val(obj: &Bound<'_, PyAny>, depth: usize) -> PyResult<Val
     }
     if let Ok(mapping) = obj.downcast::<PyMapping>() {
         let items = mapping.items()?;
-        let mut out = Map::with_capacity(items.len()?);
+        let mut out = Map::with_capacity(items.len().unwrap_or(0));
         for item in items.iter()? {
             let (k, v): (Bound<'_, PyAny>, Bound<'_, PyAny>) = item?.extract()?;
             let ks = if k.is_instance_of::<PyString>() {

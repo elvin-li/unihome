@@ -41,30 +41,48 @@ class _HubSplitMixin1:
         """Prune cached state, push timestamps, write timestamps, and specs for *did*."""
         if not did:
             return
-        self._did_values.pop(did, None)
-        self._write_fail_count.pop(did, None)
-        self._recovery_dirty.pop(did, None)
-        self.spec_errors.pop(did, None)
-        self._dev_specs.pop(did, None)
-        vt = self._lan_verify_tasks.pop(did, None)
-        if vt is not None and not vt.done():
-            vt.cancel()
-        self._lan_verify_last_ts.pop(did, None)
-        t = self._spec_tasks.pop(did, None)
-        if t is not None and not t.done():
-            t.cancel()
-        for store_map in (
-            self._write_ts,
-            self._last_write_seq,
-            self._last_device_ts,
-            self._unconfirmed_writes,
-        ):
-            for k in [k for k in store_map if k.did == did]:
-                store_map.pop(k, None)
-        self._bridging = {k for k in self._bridging if k.did != did}
-        if not keep_device and self._devices.pop(did, None) is not None:
-            self._devices_view = None
-            self._children_idx = None
+        self.forget_devices((did,), keep_device=keep_device)
+
+    def forget_devices(self, dids: Iterable[str], *, keep_device: bool = False) -> None:
+        """Batch-prune cached state, timestamps, unconfirmed writes, and specs in one pass."""
+        did_set = {d for d in dids if d}
+        if not did_set:
+            return
+        for did in did_set:
+            self._did_values.pop(did, None)
+            self._write_fail_count.pop(did, None)
+            self._recovery_dirty.pop(did, None)
+            self.spec_errors.pop(did, None)
+            self._dev_specs.pop(did, None)
+            vt = self._lan_verify_tasks.pop(did, None)
+            if vt is not None and not vt.done():
+                vt.cancel()
+            self._lan_verify_last_ts.pop(did, None)
+            t = self._spec_tasks.pop(did, None)
+            if t is not None and not t.done():
+                t.cancel()
+            uw_keys = self._unconfirmed_by_did.pop(did, None)
+            if uw_keys:
+                for k in uw_keys:
+                    self._unconfirmed_writes.pop(k, None)
+        if self._unconfirmed_writes:
+            for k in [k for k in self._unconfirmed_writes if k.did in did_set]:
+                self._unconfirmed_writes.pop(k, None)
+        self._unconfirmed_indexed_len = len(self._unconfirmed_writes)
+        for store_map in (self._write_ts, self._last_write_seq, self._last_device_ts):
+            if store_map:
+                for k in [k for k in store_map if k.did in did_set]:
+                    store_map.pop(k, None)
+        if self._bridging:
+            self._bridging = {k for k in self._bridging if k.did not in did_set}
+        if not keep_device:
+            removed_any = False
+            for did in did_set:
+                if self._devices.pop(did, None) is not None:
+                    removed_any = True
+            if removed_any:
+                self._devices_view = None
+                self._children_idx = None
     async def __aenter__(self) -> Hub:
         self.start()
         return self
