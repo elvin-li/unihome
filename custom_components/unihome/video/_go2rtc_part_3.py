@@ -37,7 +37,7 @@ class Go2RtcSupervisor:
         self._started_at: float | None = None
         self._stop_unsub: Callable[[], None] | None = None
         self._registered_streams: dict[str, tuple[str, ...]] = {}
-        self._inflight_snaps: dict[tuple[str, tuple[str, ...]], asyncio.Task[bytes | None]] = {}
+        self._inflight_snaps: dict[tuple[str, tuple[str, ...]], list[Any]] = {}
         self._snapshot_seq: int = 0
         self._blocked_webrtc_ips: frozenset[str] = frozenset()
         self._preferred_webrtc_ips: tuple[str, ...] = ()
@@ -350,17 +350,31 @@ class Go2RtcSupervisor:
     async def async_get_snapshot(self, stream_id: str, sources: list[str]) -> bytes | None:
         src_tuple = tuple(sources)
         key = (stream_id, src_tuple)
-        task = self._inflight_snaps.get(key)
-        if task is None or task.done():
+        entry = self._inflight_snaps.get(key)
+        if entry is None or entry[0].done():
             task = asyncio.create_task(self._capture_snapshot_once(stream_id, src_tuple))
-            self._inflight_snaps[key] = task
+            entry = [task, 0]
+            self._inflight_snaps[key] = entry
             task.add_done_callback(
-                lambda t, k=key: (
-                    self._inflight_snaps.pop(k, None) if self._inflight_snaps.get(k) is t else None,
+                lambda t, k=key, e=entry: (
+                    self._inflight_snaps.pop(k, None) if self._inflight_snaps.get(k) is e else None,
                     None if t.cancelled() else t.exception(),
                 )
             )
-        return await asyncio.shield(task)
+        task = entry[0]
+        entry[1] += 1
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            if entry[1] <= 1 and not task.done():
+                if self._inflight_snaps.get(key) is entry:
+                    self._inflight_snaps.pop(key, None)
+                task.cancel()
+                with contextlib.suppress(BaseException):
+                    await asyncio.shield(task)
+            raise
+        finally:
+            entry[1] = max(0, entry[1] - 1)
 
     async def _cleanup_process(
         self,
@@ -370,7 +384,8 @@ class Go2RtcSupervisor:
         unlink_cfg: bool = True,
     ) -> None:
         self._cancel_idle_timer()
-        for snap_task in list(self._inflight_snaps.values()):
+        for entry in list(self._inflight_snaps.values()):
+            snap_task = entry[0]
             if not snap_task.done():
                 snap_task.cancel()
         self._inflight_snaps.clear()

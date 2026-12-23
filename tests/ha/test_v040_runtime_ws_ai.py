@@ -13,6 +13,7 @@ import pytest
 from custom_components.unihome import _apply_live_options, const as C
 from custom_components.unihome.binary_sensor import UniHomeBinarySensor, UniHomeGatewayConnectivity
 from custom_components.unihome.core import filters as flt
+from custom_components.unihome.entity import UniHomeEntity
 from custom_components.unihome.event import UniHomeEvent
 from custom_components.unihome.runtime import UniHomeRuntime
 from custom_components.unihome.sensor import _LINK_STAT_COALESCE_S, UniHomeLinkStat
@@ -227,8 +228,9 @@ def test_binary_sensor_uses_desc_options_motion_timeout_and_gateway_unrecorded(
     bs = UniHomeBinarySensor(FakeRt(), DeviceInfo(did="m1", model="lumi.sensor_motion.v2"), d, False)
     assert bs._motion_timeout == 90
 
-    assert UniHomeGatewayConnectivity._unrecorded_attributes == frozenset(
-        {"host", "port", "state", "devices", "reconnects"}
+    assert UniHomeGatewayConnectivity._unrecorded_attributes == (
+        UniHomeEntity._unrecorded_attributes
+        | frozenset({"host", "port", "state", "devices", "reconnects"})
     )
 
 

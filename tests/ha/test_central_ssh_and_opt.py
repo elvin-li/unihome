@@ -122,6 +122,7 @@ async def test_ws_central_ssh_probe_save_clear_and_diagnostics_redaction(hass, l
     res_ssh = res_sv["central_ssh"]
     assert res_ssh["enabled"] is True and res_ssh["has_password"] is True and "password" not in res_ssh
     assert entry.options["central_ssh"]["password"] == secret_pw
+    await hass.async_block_till_done()
 
     # 5) Re-save with MASK preserves stored password
     conn_kp, mid_kp, res_kp = await ws(
@@ -133,7 +134,9 @@ async def test_ws_central_ssh_probe_save_clear_and_diagnostics_redaction(hass, l
     )
     assert mid_kp in conn_kp.results and res_kp["central_ssh"]["has_password"] is True
     assert entry.options["central_ssh"]["password"] == secret_pw
+    await hass.async_block_till_done()
     assert entry.options["central_ssh"]["mode"] == "ssh_tunnel"
+    await hass.async_block_till_done()
 
     # 6) Diagnostics redacts password and masks IP
     diag = await diagnostics.async_get_config_entry_diagnostics(hass, entry)
@@ -152,6 +155,7 @@ async def test_ws_central_ssh_probe_save_clear_and_diagnostics_redaction(hass, l
     assert res_cl["central_ssh"]["enabled"] is False
     assert res_cl["central_ssh"]["has_password"] is False
     assert entry.options["central_ssh"]["password"] == ""
+    await hass.async_block_till_done()
 
 
 def test_stack_adapter_forwards_central_ssh_options():

@@ -554,7 +554,10 @@ async def test_panel_hot_upgrade_registers_new_version_static_path(hass: Any, mo
 
     assert [cfg.url_path for cfg in hass.http.static] == [f"/unihome_static/{ver1}"]
     assert hass.data["_panels"]["unihome"]["module_url"] == f"/unihome_static/{ver1}/unihome-panel.js"
-    assert hass.data["_extra_js"] == {f"/unihome_static/{ver1}/unihome-panel.js"}
+    assert hass.data["_extra_js"] == {
+        f"/unihome_static/{ver1}/unihome-panel.js",
+        f"/unihome_static/{ver1}/unihome-spatial-card.js",
+    }
 
     panel_mod.async_unregister_panel(hass)
     assert panel_mod._VERSION is None
@@ -569,4 +572,7 @@ async def test_panel_hot_upgrade_registers_new_version_static_path(hass: Any, mo
         "/unihome_static/0.2.10-deadbeef",
     ]
     assert hass.data["_panels"]["unihome"]["module_url"] == "/unihome_static/0.2.10-deadbeef/unihome-panel.js"
-    assert hass.data["_extra_js"] == {"/unihome_static/0.2.10-deadbeef/unihome-panel.js"}
+    assert hass.data["_extra_js"] == {
+        "/unihome_static/0.2.10-deadbeef/unihome-panel.js",
+        "/unihome_static/0.2.10-deadbeef/unihome-spatial-card.js",
+    }

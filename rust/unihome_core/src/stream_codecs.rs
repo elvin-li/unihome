@@ -463,20 +463,13 @@ fn py_to_link_val(obj: &Bound<'_, PyAny>, depth: usize) -> PyResult<LinkVal> {
         return Ok(LinkVal::Bool(obj.extract::<bool>()?));
     }
     if obj.is_instance_of::<PyInt>() {
-        if let Ok(iv) = obj.extract::<i64>() {
-            return Ok(LinkVal::Int(iv));
-        }
-        if let Ok(uv) = obj.extract::<u64>() {
-            return Ok(LinkVal::Int(uv as i64));
-        }
-        return Err(PyValueError::new_err("int out of 64-bit range"));
+        let iv = obj
+            .extract::<i64>()
+            .map_err(|_| PyValueError::new_err("int out of 64-bit range"))?;
+        return Ok(LinkVal::Int(iv));
     }
     if obj.is_instance_of::<PyFloat>() {
-        let fv = obj.extract::<f64>()?;
-        if !fv.is_finite() {
-            return Err(PyValueError::new_err("non-finite float"));
-        }
-        return Ok(LinkVal::Float(fv));
+        return Ok(LinkVal::Float(obj.extract::<f64>()?));
     }
     if obj.is_instance_of::<PyString>() {
         let s = obj.downcast::<PyString>()?.to_str()?;

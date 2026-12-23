@@ -5,6 +5,7 @@ import asyncio
 import base64
 import json
 import os
+import re
 import struct
 from pathlib import Path
 from typing import Any
@@ -33,7 +34,10 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def test_native_core_v2_rev_exports_and_no_tokio() -> None:
     native = get_native_core()
-    assert str(native.SMARTHOME_CORE_REV).startswith("d56c32bbeffa")
+    cargo_toml = (ROOT / "rust" / "unihome_core" / "Cargo.toml").read_text(encoding="utf-8")
+    m = re.search(r'smarthome-core\.git",\s*rev\s*=\s*"([0-9a-f]{12,40})"', cargo_toml)
+    assert m is not None, "could not find smarthome-core rev in Cargo.toml"
+    assert str(native.SMARTHOME_CORE_REV).startswith(m.group(1)[:12])
     for sym in (
         "EsphomeStreamCodec",
         "TelemetryGate",

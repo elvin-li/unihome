@@ -155,7 +155,7 @@ async def test_go2rtc_snapshot_cancel_releases_ref_and_isolates_concurrent_strea
     assert sup.active_count == 1
 
     # Concurrent second snapshot for the same logical stream_id gets its own isolated ID
-    t2 = asyncio.create_task(sup.async_get_snapshot("still_cam1", ["rtsp://192.0.2.30/1"]))
+    t2 = asyncio.create_task(sup.async_get_snapshot("still_cam1", ["rtsp://192.0.2.30/2"]))
     res2 = await t2
     assert res2 is not None
     assert len(set_ids) == 2
