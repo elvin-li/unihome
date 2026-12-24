@@ -1,7 +1,6 @@
 """Regression tests for v0.1.24 (Issue #61 DeviceInfo dataclass, SGCC sensors, ESPHome dedup, panel errors)."""
 from __future__ import annotations
 
-import asyncio
 import dataclasses
 import datetime as dt
 import inspect

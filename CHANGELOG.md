@@ -7,6 +7,23 @@ that matches the tag as the GitHub release notes.
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-24
+
+### Performance & Architecture
+- **Shared Rust Core Hot-Path & Zero-Allocation Optimizations (`smarthome-core@a981335`)**:
+  - Eliminated heap allocations and double-hashing across `smartcore-omni`, `mesh-proto`, `mesh-core`, and `protocols-core`: single-hash `BleMeshEngine::check_frame_with_hash` / `commit_frame_hash` dedup, zero-copy `decode_mqtt_publish_payload` / `unpack_mips_payload` slice decoders, stack-allocated varint framing in `unihome_link::encode_frame`, in-place `OmniSwitchboard` / `OmniStateEngine` updates with `u8` suppression bitmasks and split borrows, borrowed `Arc<str>` keys in `LinkPropDiff`, `FxHashMap` in `EventGateCore`, stack MAC formatting in `bthome` / `runtime_core`, and `SigLightExtra` single-pass BLE Mesh SIG transition metadata on `MutationValue::SigLight`.
+  - Measured ARMv8 micro-benchmark gains vs. baseline: `frontend.view-utils.safeImgSrc` **6.23M → 8.82M ops/s** (`+41.6%`), `unihome_core.link_wrap_auth_frame` **370k → 628k ops/s** (`+69.7%`), `unihome_core.link_unwrap_auth_frame` **400k → 624k ops/s** (`+55.9%`), `Hub._on_prop` **1.87M → 1.99M ops/s**, and `bthome_parse_service_data` **1.65M ops/s** (`606.8 ns/op`).
+- **Frontend Module Hygiene & Render Performance (`custom_components/unihome/frontend/`)**:
+  - Pruned **1,275** unused leftover named imports across 24 split ES modules and eliminated **all 11/11** circular import cycles (`ecosystems-view*` and `device-view-hero.js ↔ device-view.js` → **0 cycles** across all 63 frontend JS modules).
+  - Made `root-view.js` `renderSettings()` lazily render only the active pane (keeping all wrapper elements intact), consolidated duplicate passes in `renderImport()` / `renderKeys()`, skipped unconditional `buildUnifiedCameras(data)` on non-camera tabs, and added sidebar section caching + `syncStudioToolBar()` + connected canvas ref caching in `spatial-view-canvas.js` (also handling non-6-digit hex/CSS zone colors safely).
+
+### Fixed & Security
+- **Event-Loop Non-Blocking Imports & `core_missing` Safety (`custom_components/unihome/__init__.py`)**:
+  - Eliminated blocking `_split_loader` imports inside HA `async def` hot paths while gating eager `.services` / `.ws` imports behind `_core_ok = ensure_core_importable()` so installing source-only without `_lib/` still loads `config_flow` cleanly and aborts with `core_missing`.
+- **Full-Stack Swarm Security, PyO3 & Parser Hardening (`Waves 1–9`)**:
+  - Hardened 81+ backend, PyO3 (`unihome_core` GIL releases, strict `i64`/`PyBool` invariants, clone reduction), HA `2026.9+` (`vol.In([True])` in `rmm_schemas.py`, `BinarySensorDeviceClass.SAFETY`), frontend, and packaging findings; guarded malformed IPv6 `Origin` headers with `403` in `unihome/daemon/http_api.py`; updated `asyncio.iscoroutinefunction` to `inspect.iscoroutinefunction` for Python 3.14 compatibility.
+  - Added 84,000+ deterministic `xorshift64` PRNG & differential equivalence fuzz iterations (plus hypothesis-free `tests/tfuzz/conftest.py` fallback and 15 new local fuzz tests in `tests/tfuzz/test_wave6_deterministic_fuzz.py`), fixing 6 real bugs in `smarthome-core`: short `0x55AA` Tuya frame, 10th-byte ESPHome `u64` varint overflow, H.264 SPS scaling list `rem_euclid(256)`, `1e308` NaN geometry area bypass, `switchboard::canonicalize_value` `2^63` IEEE-754 float saturation, and UTF-8 preservation + CTL/semicolon sanitization in Xiaomi QR cookie headers.
+
 ## [1.2.0] - 2026-12-23
 
 ### Added

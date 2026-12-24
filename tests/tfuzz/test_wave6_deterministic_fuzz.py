@@ -268,13 +268,13 @@ def test_fuzz_link_auth_wrap_unwrap() -> None:
 
         wrong_key = bytearray(k)
         wrong_key[i % 32] ^= 0x01
-        for call in (
-            lambda: unwrap_auth(k, direction, mac_seq, payload),
-            lambda: unwrap_auth(k, other_dir, last_seq, payload),
-            lambda: unwrap_auth(bytes(wrong_key), direction, last_seq, payload),
+        for args in (
+            (k, direction, mac_seq, payload),
+            (k, other_dir, last_seq, payload),
+            (bytes(wrong_key), direction, last_seq, payload),
         ):
             with pytest.raises(ValueError):
-                call()
+                unwrap_auth(*args)
         mutated = _mutate_bytes(rng, payload) if i % 2 == 0 else _rand_bytes(rng, 96)
         if mutated != payload:
             with pytest.raises(ValueError):
