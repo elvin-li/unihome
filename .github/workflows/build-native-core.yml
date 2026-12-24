@@ -130,25 +130,25 @@ jobs:
           if [ "${{ matrix.tag }}" = "darwin_arm64" ] && [ "$(uname -m)" != "arm64" ]; then
             file "$SO_PATH" | tee /dev/stderr | grep -q "Mach-O 64-bit dynamically linked shared library arm64"
             otool -L "$SO_PATH"
-          else
-            python3 -c '
-            import importlib.machinery, importlib.util, os
-            so = os.environ["SO_PATH"]
-            loader = importlib.machinery.ExtensionFileLoader("unihome_core", so)
-            spec = importlib.util.spec_from_file_location("unihome_core", so, loader=loader)
-            m = importlib.util.module_from_spec(spec)
-            loader.exec_module(m)
-            assert m.BACKEND == "rust-native-abi3", m.BACKEND
-            assert m.CatalogEngine().stats()["total_entries"] > 10000
-            assert m.BleMeshEngine(256).stats()["capacity"] >= 256
-            assert set(m.CORE_BUILD_INFO["smartcore_modules"]) == {"omni", "hap", "matter", "gemini"}
-            sb = m.OmniSwitchboard(1500)
-            assert sb.is_runtime_running() is False
-            assert m.matter_generate_pairing_py(20202021, 3840)["manual_code"]
-            sb.shutdown()
-            print(os.environ["TAG_NAME"], "smoke ok:", m.SMARTHOME_CORE_VERSION, m.CORE_BUILD_INFO)
-            '
+            exit 0
           fi
+          python3 - <<'PY'
+          import importlib.machinery, importlib.util, os
+          so = os.environ["SO_PATH"]
+          loader = importlib.machinery.ExtensionFileLoader("unihome_core", so)
+          spec = importlib.util.spec_from_file_location("unihome_core", so, loader=loader)
+          m = importlib.util.module_from_spec(spec)
+          loader.exec_module(m)
+          assert m.BACKEND == "rust-native-abi3", m.BACKEND
+          assert m.CatalogEngine().stats()["total_entries"] > 10000
+          assert m.BleMeshEngine(256).stats()["capacity"] >= 256
+          assert set(m.CORE_BUILD_INFO["smartcore_modules"]) == {"omni", "hap", "matter", "gemini"}
+          sb = m.OmniSwitchboard(1500)
+          assert sb.is_runtime_running() is False
+          assert m.matter_generate_pairing_py(20202021, 3840)["manual_code"]
+          sb.shutdown()
+          print(os.environ["TAG_NAME"], "smoke ok:", m.SMARTHOME_CORE_VERSION, m.CORE_BUILD_INFO)
+          PY
 
       - name: Smoke test linux_x86_64_musl .abi3.so in Alpine 3.20
         if: matrix.tag == 'linux_x86_64_musl'

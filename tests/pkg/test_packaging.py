@@ -525,4 +525,74 @@ def test_ci_workflows_permissions_git_env_fork_pr_and_addon_publish():
     assert "translations" in tests_yml
 
 
+def _extract_workflow_run_blocks(yml_text: str) -> list[tuple[int, str]]:
+    """Stdlib-only YAML `run:` scalar & literal-block (`run: |`) extractor."""
+    blocks: list[tuple[int, str]] = []
+    lines = yml_text.splitlines()
+    i = 0
+    while i < len(lines):
+        m = re.match(r"^([ ]*)(?:-[ ]+)?run:[ ]*(.*)$", lines[i])
+        if not m:
+            i += 1
+            continue
+        key_col = lines[i].index("run:")
+        tail = m.group(2).strip()
+        start_line = i + 1
+        i += 1
+        if tail in ("|", "|-", "|+"):
+            raw_block: list[str] = []
+            block_indent: int | None = None
+            while i < len(lines):
+                ln = lines[i]
+                if not ln.strip():
+                    raw_block.append("")
+                    i += 1
+                    continue
+                cur_indent = len(ln) - len(ln.lstrip(" "))
+                if cur_indent <= key_col:
+                    break
+                if block_indent is None:
+                    block_indent = cur_indent
+                raw_block.append(ln[block_indent:] if len(ln) >= block_indent else "")
+                i += 1
+            blocks.append((start_line, "\n".join(raw_block).rstrip("\n") + "\n"))
+        elif tail:
+            blocks.append((start_line, tail + "\n"))
+    return blocks
+
+
+def test_ci_workflows_shell_and_inline_python_syntax():
+    """Compile every workflow `run:` shell script and inline Python (`-c` / heredoc) block."""
+    import subprocess
+
+    wf_dir = ROOT / ".github" / "workflows"
+    c_pat = re.compile(r"(?:^|[ \t;])python3?[ \t]+-c[ \t]+'([^']+)'", re.M | re.S)
+    heredoc_pat = re.compile(
+        r"(?:^|\n)[ \t]*python3?[ \t]+-[ \t]*<<['\"]?([A-Za-z0-9_]+)['\"]?[ \t]*\n(.*?)\n([ \t]*)\1(?=\n|$)",
+        re.S,
+    )
+    checked_runs = 0
+    checked_py = 0
+    for yml_path in sorted(wf_dir.glob("*.yml")):
+        for line_no, run_script in _extract_workflow_run_blocks(yml_path.read_text(encoding="utf-8")):
+            sanitized = re.sub(r"\$\{\{.*?\}\}", "gh_expr", run_script)
+            chk = subprocess.run(
+                ["bash", "-n"],
+                input=sanitized,
+                capture_output=True,
+                text=True,
+            )
+            assert chk.returncode == 0, f"{yml_path.name}:{line_no} bash -n failed: {chk.stderr}"
+            checked_runs += 1
+            for m in c_pat.finditer(sanitized):
+                compile(m.group(1), f"{yml_path.name}:{line_no}:-c", "exec")
+                checked_py += 1
+            for m in heredoc_pat.finditer(sanitized):
+                assert m.group(3) == "", (
+                    f"{yml_path.name}:{line_no} heredoc terminator {m.group(1)!r} has leading whitespace"
+                )
+                compile(m.group(2), f"{yml_path.name}:{line_no}:heredoc", "exec")
+                checked_py += 1
+    assert checked_runs >= 15
+    assert checked_py >= 7
 
