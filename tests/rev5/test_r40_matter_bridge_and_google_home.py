@@ -722,7 +722,8 @@ def test_device_view_slider_and_light_eid_regressions() -> None:
 
     root = Path(__file__).resolve().parents[2]
     src = (root / "custom_components" / "unihome" / "frontend" / "device-view.js").read_text(encoding="utf-8")
-    assert 'data-mode="light_rgb" data-eid="${esc(eid)}"' in src
-    assert 'data-mode="light_fx" data-eid="${esc(eid)}"' in src
+    hero_src = (root / "custom_components" / "unihome" / "frontend" / "device-view-hero.js").read_text(encoding="utf-8")
+    assert 'data-mode="light_rgb" data-eid="${esc(eid)}"' in hero_src
+    assert 'data-mode="light_fx" data-eid="${esc(eid)}"' in hero_src
     assert "background-clip:padding-box" in src
     assert "calc(16px + (100% - 32px) * var(--p,.5))" in src

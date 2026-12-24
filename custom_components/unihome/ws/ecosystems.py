@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any
 import voluptuous as vol
 from homeassistant.core import HomeAssistant
 
-from unihome.platforms.haier import probe_haier_lan
+from unihome.platforms import haier as _haier_platform
 from unihome.platforms.haier.cloud import HaierCloudError
 from unihome.platforms.matter_bridge import MatterBridgeClientError
 from unihome.platforms.sgcc.client import ApiError
@@ -370,7 +370,7 @@ async def ws_haier_probe(hass: HomeAssistant, connection: Any, msg: dict, rt: An
     await _answer(
         connection,
         msg,
-        lambda: probe_haier_lan(
+        lambda: _haier_platform.probe_haier_lan(
             host=host,
             port=port,
             mac=str(msg.get("mac") or "").strip(),
