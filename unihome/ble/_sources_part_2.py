@@ -216,10 +216,11 @@ class BleakSource:
             self.running = True
 
     async def stop(self) -> None:
-        scanner, self._scanner = self._scanner, None
-        self.running = False
-        if scanner is not None:
-            try:
-                await finish_cleanup(scanner.stop())     # detached: a cancelled wait would leak it
-            finally:
-                _clear_seen_devices(scanner)
+        async with self._start_lock:
+            scanner, self._scanner = self._scanner, None
+            self.running = False
+            if scanner is not None:
+                try:
+                    await finish_cleanup(scanner.stop())     # detached: a cancelled wait would leak it
+                finally:
+                    _clear_seen_devices(scanner)

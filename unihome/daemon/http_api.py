@@ -17,6 +17,8 @@ import hmac
 import ipaddress
 import logging
 import time
+import urllib.parse
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict
 from typing import Any
@@ -31,6 +33,13 @@ from .metrics import Metrics
 
 _LOG = logging.getLogger(__name__)
 MAX_BATCH = 64
+MAX_BODY_BYTES = 64 * 1024
+MAX_IN_FLIGHT = 32
+RATE_LIMIT_RPS = 40.0
+RATE_LIMIT_BURST = 80.0
+AUTH_FAIL_LIMIT = 10
+AUTH_FAIL_WINDOW_S = 60.0
+_MAX_TRACKED_CLIENTS = 256
 REQUEST_TIMEOUT = 20.0
 
 
@@ -86,8 +95,49 @@ def is_loopback(host: str | None) -> bool:
         return False
 
 
+def _is_loopback_host_header(host_header: str) -> bool:
+    """Return True when an HTTP Host header names a loopback host (with optional port)."""
+    s = host_header.strip()
+    if not s:
+        return False
+    if s.startswith("["):
+        end = s.find("]")
+        if end < 0:
+            return False
+        rest = s[end + 1:]
+        if rest and (not rest.startswith(":") or not rest[1:].isdigit()):
+            return False
+        host = s[1:end]
+    elif s.count(":") == 1:
+        host, port = s.split(":", 1)
+        if not port.isdigit():
+            return False
+    else:
+        host = s
+    return is_loopback(host)
+
+
+def _is_allowed_origin(origin: str) -> bool:
+    """Return True only when an Origin header refers to an http(s) loopback origin."""
+    parsed = urllib.parse.urlsplit(origin.strip())
+    return parsed.scheme in ("http", "https") and is_loopback(parsed.hostname)
+
+
 class HttpApi:
-    __slots__ = ("__dict__", "_app", "_auth_header", "_health", "_runner", "cfg", "hub", "metrics", "port")
+    __slots__ = (
+        "__dict__",
+        "_app",
+        "_auth_fails",
+        "_auth_header",
+        "_health",
+        "_in_flight_sem",
+        "_rate_buckets",
+        "_runner",
+        "cfg",
+        "hub",
+        "metrics",
+        "port",
+    )
 
     def __init__(self, cfg: HttpConfig, hub: HubLike, metrics: Metrics,
                  health: Callable[[], dict[str, Any]] | None = None) -> None:
@@ -96,7 +146,11 @@ class HttpApi:
         self._runner: Any = None
         self.port: int = cfg.port
         self._app: Any = None
-        self._auth_header: bytes | None = f"Bearer {cfg.token}".encode() if cfg.token else None
+        raw_token = cfg.token if isinstance(cfg.token, str) else ""
+        self._auth_header: bytes | None = f"Bearer {raw_token}".encode() if raw_token.strip() else None
+        self._in_flight_sem = asyncio.Semaphore(MAX_IN_FLIGHT)
+        self._rate_buckets: OrderedDict[str, tuple[float, float]] = OrderedDict()
+        self._auth_fails: OrderedDict[str, tuple[float, int]] = OrderedDict()
 
     @property
     def app(self) -> web.Application:
@@ -108,7 +162,7 @@ class HttpApi:
             ) -> web.StreamResponse:
                 return await self._middleware(request, handler)
 
-            app = web.Application(middlewares=[_mw], client_max_size=64 * 1024)
+            app = web.Application(middlewares=[_mw], client_max_size=MAX_BODY_BYTES)
             r = app.router
             r.add_get("/healthz", self.healthz)
             r.add_get("/metrics", self.prom)
@@ -122,7 +176,7 @@ class HttpApi:
 
     # ---- lifecycle ----
     async def start(self) -> None:
-        if not self.cfg.token and not is_loopback(self.cfg.host):
+        if self._auth_header is None and not is_loopback(self.cfg.host):
             raise ConfigError(
                 f"http.host {self.cfg.host!r} is not loopback and http.token is empty; "
                 "set http.token or bind to 127.0.0.1")
@@ -145,14 +199,69 @@ class HttpApi:
             self._runner = None
 
     # ---- auth + errors ----
+    def _consume_rate_limit(self, client: str, now: float) -> bool:
+        entry = self._rate_buckets.get(client)
+        if entry is None:
+            tokens = RATE_LIMIT_BURST
+            if len(self._rate_buckets) >= _MAX_TRACKED_CLIENTS:
+                self._rate_buckets.popitem(last=False)
+        else:
+            last_ts, last_tokens = entry
+            tokens = min(RATE_LIMIT_BURST, last_tokens + max(0.0, now - last_ts) * RATE_LIMIT_RPS)
+            self._rate_buckets.move_to_end(client)
+        if tokens < 1.0:
+            self._rate_buckets[client] = (now, tokens)
+            return False
+        self._rate_buckets[client] = (now, tokens - 1.0)
+        return True
+
+    def _auth_fail_blocked(self, client: str, now: float) -> bool:
+        entry = self._auth_fails.get(client)
+        if entry is None:
+            return False
+        win_start, count = entry
+        if now - win_start >= AUTH_FAIL_WINDOW_S:
+            self._auth_fails.pop(client, None)
+            return False
+        return count >= AUTH_FAIL_LIMIT
+
+    def _record_auth_fail(self, client: str, now: float) -> None:
+        entry = self._auth_fails.get(client)
+        if entry is None or now - entry[0] >= AUTH_FAIL_WINDOW_S:
+            if len(self._auth_fails) >= _MAX_TRACKED_CLIENTS and client not in self._auth_fails:
+                self._auth_fails.popitem(last=False)
+            self._auth_fails[client] = (now, 1)
+        else:
+            self._auth_fails[client] = (entry[0], entry[1] + 1)
+            self._auth_fails.move_to_end(client)
+
     async def _middleware(self, request: web.Request,
                           handler: Callable[[web.Request], Awaitable[web.StreamResponse]]) -> web.StreamResponse:
         t0 = time.monotonic()
+        acquired = False
         try:
-            if self._auth_header is not None and request.path != "/healthz":
+            client = request.remote or "unknown"
+            if request.path != "/healthz" and not self._consume_rate_limit(client, t0):
+                raise ApiError(429, "rate limit exceeded")
+            if self._auth_header is None:
+                host_hdr = request.headers.get("Host")
+                if host_hdr is not None and not _is_loopback_host_header(host_hdr):
+                    raise ApiError(403, "forbidden host")
+                origin_hdr = request.headers.get("Origin")
+                if origin_hdr is not None and not _is_allowed_origin(origin_hdr):
+                    raise ApiError(403, "forbidden origin")
+            elif request.path != "/healthz":
+                if self._auth_fail_blocked(client, t0):
+                    raise ApiError(429, "too many unauthorized attempts")
                 supplied = request.headers.get("Authorization", "")
                 if not hmac.compare_digest(supplied.encode(), self._auth_header):
+                    self._record_auth_fail(client, t0)
                     raise ApiError(401, "unauthorized")
+                self._auth_fails.pop(client, None)
+            if self._in_flight_sem.locked():
+                raise ApiError(429, "too many concurrent requests")
+            await self._in_flight_sem.acquire()
+            acquired = True
             resp = await asyncio.wait_for(handler(request), REQUEST_TIMEOUT)
             status = resp.status
         except ApiError as e:
@@ -164,12 +273,20 @@ class HttpApi:
         except Exception:
             _LOG.exception("API error on %s", request.path)
             resp, status = web.json_response({"error": "internal error"}, status=500), 500
+        finally:
+            if acquired:
+                self._in_flight_sem.release()
         route = request.match_info.route.resource.canonical if request.match_info.route.resource else "unmatched"
         self.metrics.inc("unihome_http_requests_total", {"path": route, "status": str(status)})
         self.metrics.observe("unihome_http_request_seconds", time.monotonic() - t0)
         return resp
 
     async def _body(self, request: web.Request) -> dict[str, Any]:
+        if self._auth_header is None:
+            if request.content_length is not None and request.content_length > MAX_BODY_BYTES:
+                raise ApiError(413, "request entity too large")
+            if request.content_type != "application/json":
+                raise ApiError(415, "Content-Type must be application/json")
         try:
             data = await request.json()
         except ValueError:
@@ -224,8 +341,8 @@ class HttpApi:
     async def action(self, request: web.Request) -> web.Response:
         body = await self._body(request)
         params = body.get("params", [])
-        if not isinstance(params, list):
-            raise ApiError(400, "params must be a list")
+        if not isinstance(params, list) or len(params) > MAX_BATCH:
+            raise ApiError(400, f"params must be a list of at most {MAX_BATCH} items")
         call = ActionCall(_did(body.get("did")), _int(body.get("siid"), "siid"),
                           _int(body.get("aiid"), "aiid"), tuple(params))
         t0 = time.monotonic()

@@ -438,63 +438,142 @@ if arg[1] == "--tcp" then
   local tok_path = assert(arg[3])
   local sp = assert(arg[4])
   local banner = arg[5]
+  local allowed_ip = (arg[6] or ""):gsub("^::[fF][fF][fF][fF]:", ""):gsub("%%.*$", "")
   local tf = assert(io.open(tok_path, "rb"))
   local expected_tok = (tf:read("*a") or ""):gsub("[\r\n%s]+$", "")
   tf:close()
   assert(#expected_tok > 0)
 
+  local MAX_PENDING_AUTH = 8
+  local AUTH_TIMEOUT_MS = 4000
+  local function peer_ip(fd, sa)
+    local info = sa
+    if type(info) ~= "table" and p.getpeername then
+      local ok, res = pcall(p.getpeername, fd)
+      if ok and type(res) == "table" then info = res end
+    end
+    if type(info) == "table" and type(info.addr) == "string" then
+      return (info.addr:gsub("^::[fF][fF][fF][fF]:", ""))
+    end
+    return nil
+  end
+
   local srv = assert(p.socket(p.AF_INET, p.SOCK_STREAM, 0))
   pcall(p.setsockopt, srv, p.SOL_SOCKET, p.SO_REUSEADDR, 1)
   assert(p.bind(srv, {family = p.AF_INET, addr = "0.0.0.0", port = port}))
-  assert(p.listen(srv, 4))
+  assert(p.listen(srv, 8))
+  p.fcntl(srv, p.F_SETFL, p.O_NONBLOCK)
+
+  local pending = {}
+  local pending_n = 0
+  local function drop_pending(fd)
+    if pending[fd] then
+      pending[fd] = nil
+      pending_n = pending_n - 1
+      pcall(p.close, fd)
+    end
+  end
+
   while true do
-    local peer = p.accept(srv)
-    if peer then
-      p.fcntl(peer, p.F_SETFL, p.O_NONBLOCK)
-      local deadline_s = os.time() + 4
-      local abuf = ""
-      local rest = ""
-      local authed = false
-      local pfds = {[peer] = {events = {IN = true}}}
-      while os.time() <= deadline_s do
-        local pn = p.poll(pfds, 500)
-        if pn and pn > 0 then
-          local pr = pfds[peer].revents
-          if pr and (pr.ERR or pr.HUP or pr.NVAL) then break end
-          if pr and pr.IN then
-            local d, _e, eno = p.read(peer, 512)
+    local ts = now_ms()
+    local fds = {[srv] = {events = {IN = true}}}
+    local wait_ms = 1000
+    local expired = {}
+    for fd, pst in pairs(pending) do
+      local rem = pst.deadline - ts
+      if rem <= 0 then
+        expired[#expired + 1] = fd
+      else
+        fds[fd] = {events = {IN = true}}
+        if rem < wait_ms then wait_ms = rem end
+      end
+    end
+    for i = 1, #expired do
+      drop_pending(expired[i])
+    end
+    if wait_ms < 1 then wait_ms = 1 end
+
+    local n = p.poll(fds, wait_ms)
+    if n and n > 0 then
+      local sr = fds[srv] and fds[srv].revents
+      if sr and sr.IN then
+        while true do
+          local peer, sa = p.accept(srv)
+          if not peer then break end
+          local ok_peer = true
+          if #allowed_ip > 0 then
+            local pip = peer_ip(peer, sa)
+            if not pip or pip ~= allowed_ip then
+              ok_peer = false
+            end
+          end
+          if not ok_peer or pending_n >= MAX_PENDING_AUTH then
+            pcall(p.close, peer)
+          else
+            p.fcntl(peer, p.F_SETFL, p.O_NONBLOCK)
+            pending[peer] = {buf = "", deadline = now_ms() + AUTH_TIMEOUT_MS}
+            pending_n = pending_n + 1
+          end
+        end
+      end
+
+      local authed_peer = nil
+      local authed_rest = ""
+      local to_drop = {}
+      local to_reject = {}
+      for fd, pst in pairs(pending) do
+        local pr = fds[fd] and fds[fd].revents
+        if pr then
+          if pr.ERR or pr.HUP or pr.NVAL then
+            to_drop[#to_drop + 1] = fd
+          elseif pr.IN then
+            local d, _e, eno = p.read(fd, 512)
             if not d or #d == 0 then
-              if d == "" or (d == nil and eno ~= p.EAGAIN and eno ~= p.EINTR) then break end
+              if d == "" or (d == nil and eno ~= p.EAGAIN and eno ~= p.EINTR) then
+                to_drop[#to_drop + 1] = fd
+              end
             else
-              abuf = abuf .. d
-              if #abuf > 512 then break end
-              local nl = abuf:find("\n", 1, true)
-              if nl then
-                local line = abuf:sub(1, nl - 1):gsub("\r$", "")
-                rest = abuf:sub(nl + 1)
-                if line:sub(1, 5) == "AUTH " and eq_const(line:sub(6), expected_tok) then
-                  authed = true
+              pst.buf = pst.buf .. d
+              if #pst.buf > 512 then
+                to_reject[#to_reject + 1] = fd
+              else
+                local nl = pst.buf:find("\n", 1, true)
+                if nl then
+                  local line = pst.buf:sub(1, nl - 1):gsub("\r$", "")
+                  local rest = pst.buf:sub(nl + 1)
+                  if line:sub(1, 5) == "AUTH " and eq_const(line:sub(6), expected_tok) and authed_peer == nil then
+                    authed_peer = fd
+                    authed_rest = rest
+                  else
+                    to_reject[#to_reject + 1] = fd
+                  end
                 end
-                break
               end
             end
           end
         end
       end
-      if not authed then
-        pcall(p.write, peer, "ERR AUTH\n")
-        pcall(p.close, peer)
-      else
+      for i = 1, #to_drop do
+        drop_pending(to_drop[i])
+      end
+      for i = 1, #to_reject do
+        local fd = to_reject[i]
+        pcall(p.write, fd, "ERR AUTH\n")
+        drop_pending(fd)
+      end
+      if authed_peer ~= nil then
+        pending[authed_peer] = nil
+        pending_n = pending_n - 1
         local cli = p.socket(p.AF_UNIX, p.SOCK_STREAM, 0)
         if not cli or not p.connect(cli, {family = p.AF_UNIX, path = sp}) then
           if cli then pcall(p.close, cli) end
-          pcall(p.write, peer, "TAP_NOT_READY\n")
-          pcall(p.close, peer)
+          pcall(p.write, authed_peer, "TAP_NOT_READY\n")
+          pcall(p.close, authed_peer)
         else
           set_mac_filter("")
-          pcall(p.write, peer, banner and ("TAP_READY " .. banner .. "\n") or "TAP_READY_STREAM\n")
-          serve_stream(peer, peer, cli, rest)
-          pcall(p.close, peer)
+          pcall(p.write, authed_peer, banner and ("TAP_READY " .. banner .. "\n") or "TAP_READY_STREAM\n")
+          serve_stream(authed_peer, authed_peer, cli, authed_rest)
+          pcall(p.close, authed_peer)
         end
       end
     end

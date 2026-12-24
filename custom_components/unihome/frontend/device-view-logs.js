@@ -369,16 +369,22 @@ export function _collectDeviceLogEntities(dev, ctlEnts, sensEnts) {
   return { eids, byEid };
 }
 
+const _MAX_DATE_MS = 8.64e15;
+
 function _parseLogTsMs(v) {
   if (typeof v === "number") {
     if (!Number.isFinite(v)) return null;
-    return v < 1e12 ? v * 1000 : v;
+    const ms = v < 1e12 ? v * 1000 : v;
+    return Math.abs(ms) <= _MAX_DATE_MS ? ms : null;
   }
   if (typeof v === "string" && v.trim()) {
     const n = Number(v);
-    if (Number.isFinite(n)) return n < 1e12 ? n * 1000 : n;
+    if (Number.isFinite(n)) {
+      const ms = n < 1e12 ? n * 1000 : n;
+      return Math.abs(ms) <= _MAX_DATE_MS ? ms : null;
+    }
     const ms = Date.parse(v);
-    return Number.isFinite(ms) ? ms : null;
+    return Number.isFinite(ms) && Math.abs(ms) <= _MAX_DATE_MS ? ms : null;
   }
   return null;
 }
@@ -416,7 +422,7 @@ function _normLogbookRows(rawRows) {
     if (seen.has(k)) continue;
     seen.add(k);
     out.push(item);
-    if (out.length >= 60) break;
+    if (out.length >= 40) break;
   }
   return out;
 }
@@ -438,7 +444,7 @@ function _normHistoryLogRows(rawObj) {
     }
   }
   list.sort((a, b) => b.ts - a.ts);
-  return list.slice(0, 60);
+  return list.slice(0, 40);
 }
 
 export function _ensureDevLog(panel, did, eids, range) {
@@ -566,14 +572,17 @@ function _fmtLogEntry(item, byEid, dev, panel, s, isZh) {
   }
 
   const dt = new Date(item.ts);
+  const validDt = Number.isFinite(dt.getTime());
   const now = new Date();
   const pad = (n) => String(n).padStart(2, "0");
-  const sameDay = dt.getFullYear() === now.getFullYear() && dt.getMonth() === now.getMonth() && dt.getDate() === now.getDate();
-  const timeTxt = sameDay
-    ? `${pad(dt.getHours())}:${pad(dt.getMinutes())}:${pad(dt.getSeconds())}`
-    : `${pad(dt.getMonth() + 1)}-${pad(dt.getDate())} ${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
-  const iso = dt.toISOString();
-  const fullTs = fmtLocalFullTime(iso);
+  const sameDay = validDt && dt.getFullYear() === now.getFullYear() && dt.getMonth() === now.getMonth() && dt.getDate() === now.getDate();
+  const timeTxt = !validDt
+    ? "–"
+    : (sameDay
+      ? `${pad(dt.getHours())}:${pad(dt.getMinutes())}:${pad(dt.getSeconds())}`
+      : `${pad(dt.getMonth() + 1)}-${pad(dt.getDate())} ${pad(dt.getHours())}:${pad(dt.getMinutes())}`);
+  const iso = validDt ? dt.toISOString() : "";
+  const fullTs = iso ? fmtLocalFullTime(iso) : "";
   return { label, stateText: stateText || "–", tone, source, timeTxt, iso, fullTs };
 }
 

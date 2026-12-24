@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from collections.abc import Mapping
 from typing import Any
@@ -247,18 +248,38 @@ async def ws_migration_delete(hass: HomeAssistant, connection: Any, msg: dict, _
     await _answer(connection, msg, _work, ((MigrationError, "invalid_args"),))
 
 
+_MAX_BACKUP_IMPORT_BYTES = 16 * 1024 * 1024
+
+
 @make_ws_cmd("unihome/migration_import", {vol.Required("data"): vol.Any(str, dict)}, pass_rt=True)
 async def ws_migration_import(hass: HomeAssistant, connection: Any, msg: dict, _rt: Any) -> None:
     """Verify SHA-256 and store an uploaded migration backup JSON payload."""
     from ..migration import MigrationError, import_backup
 
     raw = msg["data"]
-    if isinstance(raw, str) and not raw.lstrip().startswith("{"):
-        connection.send_error(msg["id"], "invalid_backup", "data must be a JSON object")
-        return
+    if isinstance(raw, str):
+        if not raw.lstrip().startswith("{"):
+            connection.send_error(msg["id"], "invalid_backup", "data must be a JSON object")
+            return
+        if len(raw) > _MAX_BACKUP_IMPORT_BYTES or len(raw.encode("utf-8")) > _MAX_BACKUP_IMPORT_BYTES:
+            connection.send_error(msg["id"], "invalid_backup", "backup payload exceeds 16MB size limit")
+            return
+
+    def _bounded_import() -> dict[str, Any]:
+        if isinstance(raw, dict):
+            try:
+                encoded_len = len(json.dumps(raw, ensure_ascii=False).encode("utf-8"))
+            except (TypeError, ValueError, RecursionError) as exc:
+                raise MigrationError(f"Invalid backup payload: {exc}") from exc
+            if encoded_len > _MAX_BACKUP_IMPORT_BYTES:
+                raise MigrationError("backup payload exceeds 16MB size limit")
+        return import_backup(hass, raw)
+
     await _answer(
-        connection, msg, lambda: _run_blocking(hass, import_backup, hass, raw),
-        ((MigrationError, "invalid_backup"),),
+        connection,
+        msg,
+        lambda: _run_blocking(hass, _bounded_import),
+        ((MigrationError, "invalid_backup"), (RecursionError, "invalid_backup"), (ValueError, "invalid_backup")),
     )
 
 

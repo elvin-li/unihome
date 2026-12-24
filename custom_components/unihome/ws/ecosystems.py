@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any
 import voluptuous as vol
 from homeassistant.core import HomeAssistant
 
-from .._util import accepts_kw, ha_config_dir, maybe_await, update_entry_options
+from .._util import accepts_kw, ha_config_dir, maybe_await, run_blocking, update_entry_options
 from ..core.redact import scrub
 from ..core.stack_adapter import central_ssh_known_hosts
 from ..ecosystems.payload import find_mesh_pool_and_transport as _find_mesh_pool_and_transport

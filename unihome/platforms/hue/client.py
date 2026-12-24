@@ -7,6 +7,7 @@ from collections.abc import Callable, Mapping
 import contextlib
 from dataclasses import dataclass, field
 import inspect
+import re
 import ssl
 from typing import Any
 from urllib.parse import quote
@@ -25,6 +26,22 @@ from unihome.platforms._lan_common import (
 from . import protocol as P
 
 MAX_SSE_BUF = 65536
+MAX_SSE_EVENT_BYTES = MAX_SSE_BUF
+_V1_KEY_PATH_RE = re.compile(r"(/api/)[^/\s?#]+(?=/)")
+
+
+def _redact_hue_secret(text: str, key: str = "") -> str:
+    """Redact CLIP v1 ``/api/<key>/...`` segments and literal key occurrences."""
+    if not text:
+        return text
+    out = _V1_KEY_PATH_RE.sub(r"\1<redacted>", text)
+    if key:
+        key_q = quote(key, safe="")
+        if key_q and key_q in out:
+            out = out.replace(key_q, "<redacted>")
+        if key in out:
+            out = out.replace(key, "<redacted>")
+    return out
 
 
 @dataclass(slots=True)
@@ -180,7 +197,8 @@ class HueBridgeClient:
             if allow_404 and resp.status in (404, 405, 501):
                 return resp.status, None
             if resp.status >= 400:
-                raise P.HueProtocolError(f"Hue HTTP {resp.status} for {method} {path}")
+                safe_path = _redact_hue_secret(path, self.config.key)
+                raise P.HueProtocolError(f"Hue HTTP {resp.status} for {method} {safe_path}")
             if not raw:
                 return resp.status, None
             try:
@@ -324,12 +342,16 @@ class HueBridgeClient:
             self._sse_supported = True
 
             data_lines: list[str] = []
+            data_bytes = 0
 
             async def _flush() -> None:
+                nonlocal data_bytes
                 if not data_lines:
+                    data_bytes = 0
                     return
                 raw_json = "\n".join(data_lines).strip()
                 data_lines.clear()
+                data_bytes = 0
                 if not raw_json:
                     return
                 try:
@@ -343,6 +365,7 @@ class HueBridgeClient:
             buf = bytearray()
 
             async def _process_line(raw_line: bytes | memoryview) -> None:
+                nonlocal data_bytes
                 if not raw_line or raw_line == b"\r":
                     await _flush()
                     return
@@ -355,6 +378,11 @@ class HueBridgeClient:
                     val = line[5:]
                     if val.startswith(" "):
                         val = val[1:]
+                    data_bytes += len(val.encode("utf-8")) + (1 if data_lines else 0)
+                    if data_bytes > MAX_SSE_EVENT_BYTES:
+                        data_lines.clear()
+                        data_bytes = 0
+                        raise P.HueProtocolError("Hue EventStream event exceeded limit")
                     data_lines.append(val)
 
             async for chunk in resp.content.iter_any():
@@ -586,11 +614,12 @@ async def probe_hue_lan(
             clean_host, int(port), use_ssl, timeout, session, _probe
         )
     except Exception as exc:
+        err_msg = _redact_hue_secret(str(exc) or type(exc).__name__, key)
         return {
             "reachable": False,
             "host": clean_host,
             "port": int(port),
-            "error": str(exc) or type(exc).__name__,
+            "error": err_msg,
         }
 
     return {

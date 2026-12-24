@@ -34,6 +34,15 @@ from .entities import (
     UniHomeSpatialZoneOccupancySensor,
 )
 from ..core.redact import scrub
+from .rmm_schemas import (
+    RMM_LAYOUT_KEYS,
+    RMM_MAP_CONFIG_KEYS,
+    RMM_SERVICE_SCHEMAS,
+    RMM_ZONE_TYPES,
+    finite_float,
+    validate_rmm_import_payload,
+    validate_rmm_zones,
+)
 from .vacuum_map import discover_vacuum_sources, sanitize_map_slug
 
 _LOG = logging.getLogger(__name__)
@@ -691,11 +700,8 @@ class SpatialRadarManager:
             async def _rmm_add_radar(call: Any) -> None:
                 mgr = get_spatial_manager(self.hass)
                 if mgr and (rn := str(call.data.get("radar_name") or "").strip()):
-                    await mgr.async_upsert_radar_with_binding(
-                        rn,
-                        {"map_group": str(call.data.get("map_group") or "default")},
-                        dict(call.data.get("binding") or {}),
-                    )
+                    mg = sanitize_map_slug(str(call.data.get("map_group") or "default"))
+                    await mgr.async_upsert_radar_with_binding(rn, {"map_group": mg}, dict(call.data.get("binding") or {}))
 
             async def _rmm_remove_radar(call: Any) -> None:
                 mgr = get_spatial_manager(self.hass)
@@ -716,46 +722,51 @@ class SpatialRadarManager:
                 mgr = get_spatial_manager(self.hass)
                 if not mgr or not (rn := str(call.data.get("radar_name") or "").strip()):
                     return
-                layout = {
-                    k: call.data[k]
-                    for k in ("origin_x", "origin_y", "rotation", "scale_x", "scale_y", "mirror_x", "mount_height_m", "pitch_deg")
-                    if k in call.data
-                }
+                layout = {k: call.data[k] for k in RMM_LAYOUT_KEYS if k in call.data}
                 if "scale" in call.data and "scale_x" not in layout:
-                    layout["scale_x"] = float(call.data["scale"])
-                    layout["scale_y"] = float(call.data["scale"])
+                    sc = finite_float(call.data["scale"], field="scale", lo=0.01, hi=1000.0)
+                    layout["scale_x"] = sc
+                    layout["scale_y"] = sc
                 node: dict[str, Any] = {"layout": layout}
                 if "map_group" in call.data:
-                    node["map_group"] = str(call.data["map_group"])
+                    node["map_group"] = sanitize_map_slug(str(call.data["map_group"]))
                 if isinstance(call.data.get("zones"), dict):
-                    node.update(call.data["zones"])
+                    for zkey, zval in call.data["zones"].items():
+                        if zkey in RMM_ZONE_TYPES:
+                            node[zkey] = validate_rmm_zones(zval)
                 await mgr.async_upsert_radar_with_binding(rn, node)
 
             async def _rmm_zone(call: Any) -> None:
                 mgr = get_spatial_manager(self.hass)
                 if mgr:
-                    mid = str(call.data.get("map_group") or "default")
+                    mid = sanitize_map_slug(str(call.data.get("map_group") or "default"))
                     ztype = str(call.data.get("zone_type") or "include_zones")
+                    if ztype not in RMM_ZONE_TYPES:
+                        raise ValueError(f"Unsupported zone_type: {ztype}")
                     rn = str(call.data.get("radar_name") or "").strip() or None
-                    mgr.facade.engine.update_zones(mid, ztype, list(call.data.get("zones") or []), rn)
+                    mgr.facade.engine.update_zones(mid, ztype, validate_rmm_zones(call.data.get("zones") or []), rn)
                     mgr._sync_ha_entities()
                     await mgr.async_save()
 
             async def _rmm_map_cfg(call: Any) -> None:
                 mgr = get_spatial_manager(self.hass)
                 if mgr:
-                    mid = str(call.data.get("map_group") or "default")
-                    mgr.facade.engine.upsert_map(mid, None, {k: v for k, v in call.data.items() if k != "map_group"})
+                    mid = sanitize_map_slug(str(call.data.get("map_group") or "default"))
+                    cfg = {k: v for k, v in call.data.items() if k in RMM_MAP_CONFIG_KEYS}
+                    mgr.facade.engine.upsert_map(mid, None, cfg)
                     await mgr.async_save()
 
             async def _rmm_import(call: Any) -> None:
                 mgr = get_spatial_manager(self.hass)
                 if mgr and (raw := call.data.get("config_json")):
-                    mgr.facade.engine.import_rmm_json(raw if isinstance(raw, str) else json.dumps(raw), call.data.get("map_group"))
+                    txt, tmap = validate_rmm_import_payload(raw, call.data.get("map_group"))
+                    mgr.facade.engine.import_rmm_json(txt, tmap)
                     mgr._sync_ha_entities()
                     await mgr.async_save()
 
-            async def _rmm_reset(_call: Any) -> None:
+            async def _rmm_reset(call: Any) -> None:
+                if call.data.get("confirm") is not True:
+                    raise ValueError("confirm=True is required to reset tracking history")
                 mgr = get_spatial_manager(self.hass)
                 if mgr:
                     mgr.facade.engine.reset_history()
@@ -771,5 +782,5 @@ class SpatialRadarManager:
                 ("import_config", _rmm_import),
                 ("reset_tracking_history", _rmm_reset),
             ):
-                svcs.async_register(_RMM_DOMAIN, sname, handler)
+                svcs.async_register(_RMM_DOMAIN, sname, handler, schema=RMM_SERVICE_SCHEMAS[sname])
             self._rmm_services_registered = True

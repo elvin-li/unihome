@@ -127,26 +127,26 @@ async def async_discover_tuya(
         )
 
     transports: list[Any] = []
-    for port in ports:
-        proto_factory = lambda: _UdpDiscoveryProtocol(_on_beacon)  # noqa: E731
-        try:
-            if create_datagram_endpoint is not None:
-                tr, _proto = await create_datagram_endpoint(
-                    proto_factory,
-                    local_addr=(bind_host, int(port)),
-                )
-            else:
-                sock = _make_udp_listen_socket(bind_host, int(port))
-                try:
-                    tr, _proto = await loop.create_datagram_endpoint(proto_factory, sock=sock)
-                except BaseException:
-                    sock.close()
-                    raise
-            transports.append(tr)
-        except OSError as exc:
-            _LOG.debug("tuya UDP discovery bind %s:%s skipped: %s", bind_host, port, exc)
-
     try:
+        for port in ports:
+            proto_factory = lambda: _UdpDiscoveryProtocol(_on_beacon)  # noqa: E731
+            try:
+                if create_datagram_endpoint is not None:
+                    tr, _proto = await create_datagram_endpoint(
+                        proto_factory,
+                        local_addr=(bind_host, int(port)),
+                    )
+                else:
+                    sock = _make_udp_listen_socket(bind_host, int(port))
+                    try:
+                        tr, _proto = await loop.create_datagram_endpoint(proto_factory, sock=sock)
+                    except BaseException:
+                        sock.close()
+                        raise
+                transports.append(tr)
+            except OSError as exc:
+                _LOG.debug("tuya UDP discovery bind %s:%s skipped: %s", bind_host, port, exc)
+
         if transports and timeout > 0:
             await asyncio.sleep(float(timeout))
     finally:

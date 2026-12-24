@@ -11,7 +11,7 @@ import io
 import json
 import wave
 from collections.abc import Mapping
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 from typing import Any, TypeVar
 from urllib.parse import quote, urlsplit, urlunsplit
 
@@ -119,7 +119,7 @@ class _SpeechConfigMixin:
 class SttConfig(_SpeechConfigMixin):
     enabled: bool = False
     base_url: str = ""
-    api_key: str = ""
+    api_key: str = field(default="", repr=False)
     model: str = ""
     language: str = ""
     prompt: str = ""
@@ -129,7 +129,7 @@ class SttConfig(_SpeechConfigMixin):
 class TtsConfig(_SpeechConfigMixin):
     enabled: bool = False
     base_url: str = ""
-    api_key: str = ""
+    api_key: str = field(default="", repr=False)
     model: str = ""
     voice: str = ""
     response_format: str = "mp3"
@@ -143,13 +143,13 @@ class TaskConfig(_SpeechConfigMixin):
 
     enabled: bool = False
     base_url: str = ""
-    api_key: str = ""
+    api_key: str = field(default="", repr=False)
     protocol: str = "auto"
     model: str = ""
     temperature: float = 0.2
     max_tokens: int = 1024
     image_base_url: str = ""
-    image_api_key: str = ""
+    image_api_key: str = field(default="", repr=False)
     image_model: str = ""
 
 
@@ -452,6 +452,8 @@ class TtsClient:
 
     async def _synthesize_realtime(self, text: str, voice: str) -> tuple[str, bytes]:
         """Synthesize speech via OpenAI Realtime WebSocket API, returning ``("wav", bytes)``."""
+        import aiohttp
+
         ws_connect = getattr(self._session, "ws_connect", None)
         if not callable(ws_connect):
             raise AiConfigError("TTS session does not support WebSocket for Realtime models")
@@ -459,10 +461,11 @@ class TtsClient:
         headers: dict[str, str] = {}
         if self._key:
             headers["Authorization"] = f"Bearer {self._key}"
+        ws_timeout = aiohttp.ClientWSTimeout(ws_receive=self.timeout, ws_close=min(self.timeout, 5.0))
         pcm_chunks = bytearray()
         try:
             async with asyncio.timeout(self.timeout):
-                async with ws_connect(ws_url, headers=headers, timeout=self.timeout) as ws:
+                async with ws_connect(ws_url, headers=headers, timeout=ws_timeout) as ws:
                     await ws.send_json({
                         "type": "session.update",
                         "session": {
@@ -507,10 +510,11 @@ class TtsClient:
                                 b64 = ev.get("delta")
                                 if not isinstance(b64, str) or not b64:
                                     continue
-                                if len(b64) > (MAX_TTS_BYTES * 2):
+                                remaining = MAX_TTS_BYTES - len(pcm_chunks)
+                                if remaining <= 0 or len(b64) > (remaining * 4) // 3 + 16:
                                     raise AiReplyError("TTS audio payload invalid or too big")
                                 try:
-                                    chunk = base64.b64decode(b64, validate=False)
+                                    chunk = base64.b64decode(b64, validate=True)
                                 except Exception as exc:
                                     raise AiReplyError("TTS realtime audio decode failed") from exc
                                 if len(pcm_chunks) + len(chunk) > MAX_TTS_BYTES:
@@ -532,10 +536,10 @@ class TtsClient:
             raise AiReplyError("TTS realtime request timed out") from exc
         except Exception as exc:
             raise AiReplyError(f"TTS realtime request failed: {type(exc).__name__}") from exc
-        if not pcm_chunks:
+        if not pcm_chunks or len(pcm_chunks) % 2 != 0:
             raise AiReplyError("TTS audio payload invalid or too big")
         wav_bytes, _fname, _ctype = pcm_to_wav(
-            bytes(pcm_chunks), sample_rate=24000, channels=1, sample_width=2
+            pcm_chunks, sample_rate=24000, channels=1, sample_width=2
         )
         return "wav", wav_bytes
 

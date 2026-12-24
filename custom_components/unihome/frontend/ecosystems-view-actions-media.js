@@ -103,7 +103,7 @@ export async function handleEcoMediaAction({ fn, el, ds, panel, WS, s, d, eco, l
       if (!keep("cameras")) {
         stopAllHaWebRtc("eco:", panel);
         if (panel._xmQrTimer) { clearInterval(panel._xmQrTimer); panel._xmQrTimer = 0; }
-        delete d.xm_login_id; delete d.xm_qr_img;
+        delete d.xm_login_id; delete d.xm_qr_img; delete d.xm_login_url; delete d.xm_expires_in;
         delete d.eco_rtc_eid; delete d.eco_rtc_st; delete d.eco_rtc_err;
         delete d.vid_arc_playing; delete d.vid_arc_poster; delete d.vid_arc_play_title; delete d.vid_arc_del_confirm;
       }
@@ -342,14 +342,21 @@ export async function handleEcoMediaAction({ fn, el, ds, panel, WS, s, d, eco, l
     const maxDeadline = Date.now() + 600_000;
     let deadline = Math.min(maxDeadline, Date.now() + Math.max(30, Number(d.xm_expires_in) || 240) * 1000);
     let errCount = 0;
+    const leftCamTab = () => !!(s.ecoTab && s.ecoTab !== "cameras");
+    const dropXmQrState = () => {
+      delete d.xm_qr_img; delete d.xm_login_id; delete d.xm_login_url; delete d.xm_expires_in;
+    };
     panel._xmQrTimer = setInterval(async () => {
-      if (panel._dc || panel.isConnected === false || !d.xm_login_id || panel._xmQrPolling) {
-        if (!d.xm_login_id || panel._dc || panel.isConnected === false) stopXmQrPoll();
+      if (panel._dc || panel.isConnected === false || leftCamTab() || !d.xm_login_id || panel._xmQrPolling) {
+        if (!d.xm_login_id || panel._dc || panel.isConnected === false || leftCamTab()) {
+          stopXmQrPoll();
+          if (leftCamTab()) dropXmQrState();
+        }
         return;
       }
       if (Date.now() > deadline) {
         stopXmQrPoll();
-        delete d.xm_qr_img; delete d.xm_login_id; delete d.xm_login_url; delete d.xm_expires_in;
+        dropXmQrState();
         d.xm_qr_err = panel._zh ? "二维码已过期，请重新生成" : "QR code expired";
         panel._render(1);
         return;
@@ -357,8 +364,9 @@ export async function handleEcoMediaAction({ fn, el, ds, panel, WS, s, d, eco, l
       panel._xmQrPolling = true;
       try {
         const pr = await ecoWs("video", "xm_qr_poll", { config: { login_id: d.xm_login_id } });
-        if (panel._dc || panel.isConnected === false || !d.xm_login_id) {
+        if (panel._dc || panel.isConnected === false || leftCamTab() || !d.xm_login_id) {
           stopXmQrPoll();
+          if (leftCamTab()) dropXmQrState();
           return;
         }
         errCount = 0;
@@ -376,13 +384,14 @@ export async function handleEcoMediaAction({ fn, el, ds, panel, WS, s, d, eco, l
           panel._render(1);
         } else if (pr && (pr.status === "expired" || pr.status === "error" || pr.ok === false)) {
           stopXmQrPoll();
-          delete d.xm_qr_img; delete d.xm_login_id; delete d.xm_login_url; delete d.xm_expires_in;
+          dropXmQrState();
           d.xm_qr_err = pr.error || (panel._zh ? "二维码已过期，请重新生成" : "QR code expired");
           panel._render(1);
         }
       } catch (err) {
-        if (panel._dc || panel.isConnected === false || !d.xm_login_id) {
+        if (panel._dc || panel.isConnected === false || leftCamTab() || !d.xm_login_id) {
           stopXmQrPoll();
+          if (leftCamTab()) dropXmQrState();
           return;
         }
         errCount += 1;
@@ -588,6 +597,10 @@ export async function handleEcoMediaAction({ fn, el, ds, panel, WS, s, d, eco, l
         const sc = Number((r && r.saved) || 0);
         panel._toast(panel._zh ? (sc > 0 ? `已归档 ${sc} 条新录像` : "同步完成，暂无新录像") : (sc > 0 ? `Archived ${sc} new clip(s)` : "Up to date"));
       } else if (fn === "vid_xm_qr" && r) {
+        if (panel._dc || panel.isConnected === false || (s.ecoTab && s.ecoTab !== "cameras")) {
+          clearXmQr();
+          return;
+        }
         delete d.xm_qr_err;
         d.xm_qr_img = r.qr || ""; d.xm_login_id = r.login_id || ""; d.xm_login_url = r.login_url || ""; d.xm_expires_in = r.expires_in || 240;
         if (d.xm_login_id) startXmQrPoll();

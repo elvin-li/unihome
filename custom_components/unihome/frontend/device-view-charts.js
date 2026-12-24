@@ -66,20 +66,23 @@ function _downsampleHtSeries(pts, maxPts = 72) {
   return out;
 }
 
+const _MAX_DATE_MS = 8.64e15;
+
 function _normHistoryRows(rawRows) {
+  if (!Array.isArray(rawRows)) return [];
   const out = [];
-  for (const r of rawRows || []) {
+  for (const r of rawRows) {
     if (!r || typeof r !== "object") continue;
     const rawS = r.s !== undefined ? r.s : r.state;
     if (!hasValState(rawS)) continue;
     const num = Number(rawS);
     if (!Number.isFinite(num)) continue;
     let ts = null;
-    if (typeof r.lu === "number") ts = r.lu * 1000;
-    else if (typeof r.lc === "number") ts = r.lc * 1000;
+    if (typeof r.lu === "number" && Number.isFinite(r.lu) && Math.abs(r.lu * 1000) <= _MAX_DATE_MS) ts = r.lu * 1000;
+    else if (typeof r.lc === "number" && Number.isFinite(r.lc) && Math.abs(r.lc * 1000) <= _MAX_DATE_MS) ts = r.lc * 1000;
     else if (r.last_updated || r.last_changed) {
       const parsed = Date.parse(r.last_updated || r.last_changed);
-      if (Number.isFinite(parsed)) ts = parsed;
+      if (Number.isFinite(parsed) && Math.abs(parsed) <= _MAX_DATE_MS) ts = parsed;
     }
     if (ts != null) out.push({ ts, val: num });
   }
@@ -88,11 +91,12 @@ function _normHistoryRows(rawRows) {
 }
 
 function _normStatsRows(rawRows) {
+  if (!Array.isArray(rawRows)) return [];
   const out = [];
-  for (const r of rawRows || []) {
+  for (const r of rawRows) {
     if (!r || typeof r !== "object") continue;
     const ts = typeof r.start === "number" ? r.start : Date.parse(r.start || "");
-    if (!Number.isFinite(ts)) continue;
+    if (!Number.isFinite(ts) || Math.abs(ts) > _MAX_DATE_MS) continue;
     const val = r.mean != null ? Number(r.mean) : (r.state != null ? Number(r.state) : NaN);
     if (!Number.isFinite(val)) continue;
     const mn = r.min != null && Number.isFinite(Number(r.min)) ? Number(r.min) : val;
@@ -383,12 +387,16 @@ export function _renderHtChartCard(dev, tempEnt, humEnt, panel, draft, s, esc, i
         }
       } else if (isPollutant) {
         outLo = Math.max(0, outLo);
+        if (outHi - outLo < 2) outHi = outLo + 4;
       }
+      if (!Number.isFinite(outLo) || !Number.isFinite(outHi)) return { lo: comfortMin, hi: comfortMax };
+      if (outHi <= outLo) outHi = outLo + 4;
       return { lo: outLo, hi: outHi };
     };
+    const humOnlyBoth = isBoth && !tPts.length && hPts.length > 0;
     const b1 = boundsFor(activePts, metric === "hum" ? 40 : (isPollutant ? 0 : tComfLo), metric === "hum" ? 60 : (isPollutant ? 100 : tComfHi), metric === "hum");
     const b2 = boundsFor(hPts, 40, 60, true);
-    const yOf = (v, b) => padT + plotH - ((v - b.lo) / Math.max(0.01, b.hi - b.lo)) * plotH;
+    const yOf = (v, b) => Math.max(padT, Math.min(padT + plotH, padT + plotH - ((v - b.lo) / Math.max(0.01, b.hi - b.lo)) * plotH));
 
     const isHumMain = metric === "hum";
     const mainColor = isPollutant ? activeAq.color : (isHumMain ? "#0ea5e9" : "#f97316");
@@ -403,7 +411,7 @@ export function _renderHtChartCard(dev, tempEnt, humEnt, panel, draft, s, esc, i
     })();
 
     const axisHeaders = isBoth
-      ? `<text x="${padL}" y="11" text-anchor="start" font-size="10" font-weight="600" class="ht-ax-t">${esc(`${isZh ? "温度" : "Temp"}(${tempUnit})`)}</text><text x="${W - padR}" y="11" text-anchor="end" font-size="10" font-weight="600" class="ht-ax-h">${esc(`${isZh ? "湿度" : "Hum"}(${humUnit})`)}</text>`
+      ? `${humOnlyBoth ? "" : `<text x="${padL}" y="11" text-anchor="start" font-size="10" font-weight="600" class="ht-ax-t">${esc(`${isZh ? "温度" : "Temp"}(${tempUnit})`)}</text>`}<text x="${W - padR}" y="11" text-anchor="end" font-size="10" font-weight="600" class="ht-ax-h">${esc(`${isZh ? "湿度" : "Hum"}(${humUnit})`)}</text>`
       : "";
 
     const gridLines = [0, 0.5, 1].map((f) => {
@@ -416,7 +424,8 @@ export function _renderHtChartCard(dev, tempEnt, humEnt, panel, draft, s, esc, i
         const v2 = b2.hi - f * (b2.hi - b2.lo);
         rLbl = `<text x="${W - padR + 5}" y="${(y + 3.5).toFixed(1)}" text-anchor="start" font-size="9.5" class="ht-ax-h" fill-opacity="0.9">${Math.round(v2)}${esc(humUnit)}</text>`;
       }
-      return `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="currentColor" stroke-opacity="0.1" stroke-dasharray="3 3"/><text x="${padL - 5}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" font-size="9.5" ${lAttr}>${lTxt}</text>${rLbl}`;
+      const lEl = humOnlyBoth ? "" : `<text x="${padL - 5}" y="${(y + 3.5).toFixed(1)}" text-anchor="end" font-size="9.5" ${lAttr}>${lTxt}</text>`;
+      return `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="currentColor" stroke-opacity="0.1" stroke-dasharray="3 3"/>${lEl}${rLbl}`;
     }).join("");
 
     const c1 = activePts.map((p) => ({ x: xOf(p.ts), y: yOf(p.val, b1), p }));
@@ -451,21 +460,27 @@ export function _renderHtChartCard(dev, tempEnt, humEnt, panel, draft, s, esc, i
       return `<text x="${tx.toFixed(1)}" y="${H - 5}" text-anchor="${anchor}" font-size="10" fill="currentColor" fill-opacity="0.55">${esc(_fmtHtTick(ts, range))}</text>`;
     }).join("");
 
-    const scrubPts = c1.map((c) => {
-      let near2 = null;
-      if (c2.length) {
-        let bestD = Infinity;
-        for (const cand of c2) {
-          const d = Math.abs(cand.p.ts - c.p.ts);
-          if (d < bestD) { bestD = d; near2 = cand; }
+    const scrubPts = humOnlyBoth
+      ? c2.map((c) => {
+        const tStr = _fmtHtTick(c.p.ts, range);
+        const lbl = `${tStr} · ${fmtHum(c.p.val)}${humUnit}${c.p.min != null && c.p.max != null && range !== "24h" ? ` (${fmtHum(c.p.min)}–${fmtHum(c.p.max)})` : ""}`;
+        return { x: Number(c.x.toFixed(1)), y1: null, y2: Number(c.y.toFixed(1)), label: lbl };
+      })
+      : c1.map((c) => {
+        let near2 = null;
+        if (c2.length) {
+          let bestD = Infinity;
+          for (const cand of c2) {
+            const d = Math.abs(cand.p.ts - c.p.ts);
+            if (d < bestD) { bestD = d; near2 = cand; }
+          }
         }
-      }
-      const tStr = _fmtHtTick(c.p.ts, range);
-      const lbl = isBoth && near2
-        ? `${tStr} · ${c.p.val.toFixed(1)}${tempUnit} / ${fmtHum(near2.p.val)}${humUnit}`
-        : `${tStr} · ${fmtActive(c.p.val)}${activeUnit}${c.p.min != null && c.p.max != null && range !== "24h" ? ` (${fmtActive(c.p.min)}–${fmtActive(c.p.max)})` : ""}`;
-      return { x: Number(c.x.toFixed(1)), y1: Number(c.y.toFixed(1)), y2: near2 ? Number(near2.y.toFixed(1)) : null, label: lbl };
-    });
+        const tStr = _fmtHtTick(c.p.ts, range);
+        const lbl = isBoth && near2
+          ? `${tStr} · ${c.p.val.toFixed(1)}${tempUnit} / ${fmtHum(near2.p.val)}${humUnit}`
+          : `${tStr} · ${fmtActive(c.p.val)}${activeUnit}${c.p.min != null && c.p.max != null && range !== "24h" ? ` (${fmtActive(c.p.min)}–${fmtActive(c.p.max)})` : ""}`;
+        return { x: Number(c.x.toFixed(1)), y1: Number(c.y.toFixed(1)), y2: near2 ? Number(near2.y.toFixed(1)) : null, label: lbl };
+      });
 
     const ttlId = `uh-ht-ttl-${String(dev.did || "").replace(/[^a-zA-Z0-9_-]/g, "_")}`;
     const singleNote = singleTs ? `<p class="ht-note">${esc(isZh ? "当前仅 1 条记录，待下次数值变化后自动连成曲线" : "Only 1 data point so far; a line will appear after the next reading.")}</p>` : "";

@@ -6,7 +6,17 @@ import { ctlBlock, db, entDomain, entHint, entIcon, entState, fmtEventParts, haI
 import { _CLIP_CACHE, _CLIP_INFLIGHT, _LOG_CACHE, _LOG_INFLIGHT, _STATELESS_CTL_PLATFORMS, _clearDevLogCache, _clipCacheKey, _collectDeviceLogEntities, _ensureDevClips, _ensureDevLog, _fmtControlStatusMeta, _renderControlStatusSection, _renderDeviceClipsCard, _renderDeviceLogCard, _resolveArchiveCam, _setDevClipsCache } from "./device-view-logs.js";
 import { _SUPPORTED_HA_ENT_DOMAINS, _collectExistingHaEntityCandidates, _collectHomeRoomCatalog, _orderedPrefsRooms, _renderDlgLayoutBtn, _roomHomeCandidates, classifyDeviceEntities, collectLightGroupCandidates, renderAirQualityStage, renderDeviceLightGroupSection, renderDevicePrefsDialog, renderDispBlock, renderLightGroupFormBody, renderLightGroupMembersControl } from "./device-view-prefs.js";
 
+function _clearPendingChgTimers(panel) {
+  if (!(panel?._chgTimers instanceof Map)) return;
+  for (const entry of panel._chgTimers.values()) {
+    if (entry?.timer) clearTimeout(entry.timer);
+    if (typeof entry?.resolve === "function") entry.resolve();
+  }
+  panel._chgTimers.clear();
+}
+
 export function closeDlg(panel) {
+  _clearPendingChgTimers(panel);
   stopAllHaWebRtc("dlg:", panel);
   panel._s.devDid = "";
   const devDraft = panel._s?.lazyDraft?.device;
@@ -258,52 +268,68 @@ export async function handlePrefsAndLgAction({ fn, el, ds, panel, WS, isZh, s, d
         panel._toast(isZh ? "请填写灯组名称并至少选择 2 个灯具" : "Enter a name and select at least 2 lights");
         return;
       }
-      const prevRev = panel?._devRev | 0;
-      const res = await panel._ws("unihome/light_group_save", {
-        ...(gid ? { group_id: gid } : {}),
-        name,
-        room: String(draft.lg_room || "").trim() || null,
-        entities,
-        all_mode: !!draft.lg_all_mode,
-        sync_on_off: !!draft.lg_sync_on_off,
-        hide_members: !!draft.lg_hide_members,
-      });
-      await _applyLightGroupSync(panel, res, res?.device || null, prevRev);
-      draft.lg_editing = "";
-      if (gid && panel._s?.devDid === `group.uh_${gid}` && res?.group) {
-        const curG = (panel?._devs || panel?._s?.devices || []).find((x) => x.did === panel._s.devDid);
-        if (curG) {
-          curG.name = res.group.name;
-          curG.room = res.group.room || null;
-          curG.light_group_entities = res.group.entities;
-          curG.group_members = res.group.member_dids;
-          curG.light_group_all_mode = !!res.group.all_mode;
-          curG.light_group_sync_on_off = !!res.group.sync_on_off;
-          curG.light_group_hide_members = !!res.group.hide_members;
-          panel._invalidateDevs?.();
+      const busy = (panel._busy ||= new Set());
+      const bKey = `lg:save:${gid || "new"}`;
+      if (busy.has(bKey)) return;
+      busy.add(bKey);
+      try {
+        const prevRev = panel?._devRev | 0;
+        const res = await panel._ws("unihome/light_group_save", {
+          ...(gid ? { group_id: gid } : {}),
+          name,
+          room: String(draft.lg_room || "").trim() || null,
+          entities,
+          all_mode: !!draft.lg_all_mode,
+          sync_on_off: !!draft.lg_sync_on_off,
+          hide_members: !!draft.lg_hide_members,
+        });
+        await _applyLightGroupSync(panel, res, res?.device || null, prevRev);
+        draft.lg_editing = "";
+        if (gid && panel._s?.devDid === `group.uh_${gid}` && res?.group) {
+          const curG = (panel?._devs || panel?._s?.devices || []).find((x) => x.did === panel._s.devDid);
+          if (curG) {
+            curG.name = res.group.name;
+            curG.room = res.group.room || null;
+            curG.light_group_entities = res.group.entities;
+            curG.group_members = res.group.member_dids;
+            curG.light_group_all_mode = !!res.group.all_mode;
+            curG.light_group_sync_on_off = !!res.group.sync_on_off;
+            curG.light_group_hide_members = !!res.group.hide_members;
+            panel._invalidateDevs?.();
+          }
         }
+        panel._toast(isZh ? "灯组已保存并生效" : "Light group saved");
+        return renderDlg();
+      } finally {
+        busy.delete(bKey);
       }
-      panel._toast(isZh ? "灯组已保存并生效" : "Light group saved");
-      return renderDlg();
     }
     case "lg_delete": {
       const gid = String(ds.gid || draft.lg_id || "").trim().replace(/^group\.uh_/, "");
       if (!gid) return;
-      const prevRev = panel?._devRev | 0;
-      const delRes = await panel._ws("unihome/light_group_delete", { group_id: gid });
-      await _applyLightGroupSync(
-        panel,
-        delRes,
-        { did: `group.uh_${gid}`, removed: true },
-        prevRev
-      );
-      if (panel._s?.devDid === `group.uh_${gid}`) {
-        panel._s.devDid = "";
+      const busy = (panel._busy ||= new Set());
+      const bKey = `lg:del:${gid}`;
+      if (busy.has(bKey)) return;
+      busy.add(bKey);
+      try {
+        const prevRev = panel?._devRev | 0;
+        const delRes = await panel._ws("unihome/light_group_delete", { group_id: gid });
+        await _applyLightGroupSync(
+          panel,
+          delRes,
+          { did: `group.uh_${gid}`, removed: true },
+          prevRev
+        );
+        if (panel._s?.devDid === `group.uh_${gid}`) {
+          panel._s.devDid = "";
+        }
+        draft.lg_editing = "";
+        draft.lg_id = "";
+        panel._toast(isZh ? "已解散灯组" : "Light group deleted");
+        return renderDlg();
+      } finally {
+        busy.delete(bKey);
       }
-      draft.lg_editing = "";
-      draft.lg_id = "";
-      panel._toast(isZh ? "已解散灯组" : "Light group deleted");
-      return renderDlg();
     }
     case "ha_ent_filter_dom":
       draft.ha_ent_dom = String(ds.dom || "all");
@@ -311,32 +337,48 @@ export async function handlePrefsAndLgAction({ fn, el, ds, panel, WS, isZh, s, d
     case "ha_ent_add": {
       const eid = String(ds.eid || "").trim().toLowerCase();
       if (!eid) return;
-      const prevRev = panel?._devRev | 0;
-      const roomOv = String(draft.ha_ent_room || "").trim();
-      const res = await panel._ws("unihome/ha_entity_card_save", {
-        entity_id: eid,
-        ...(roomOv ? { room: roomOv } : {}),
-      });
-      await _applyLightGroupSync(panel, res, res?.device || null, prevRev);
-      panel._toast(isZh ? "已添加到 UniHome 主页" : "Entity card added");
-      return renderDlg();
+      const busy = (panel._busy ||= new Set());
+      const bKey = `ha_ent:add:${eid}`;
+      if (busy.has(bKey)) return;
+      busy.add(bKey);
+      try {
+        const prevRev = panel?._devRev | 0;
+        const roomOv = String(draft.ha_ent_room || "").trim();
+        const res = await panel._ws("unihome/ha_entity_card_save", {
+          entity_id: eid,
+          ...(roomOv ? { room: roomOv } : {}),
+        });
+        await _applyLightGroupSync(panel, res, res?.device || null, prevRev);
+        panel._toast(isZh ? "已添加到 UniHome 主页" : "Entity card added");
+        return renderDlg();
+      } finally {
+        busy.delete(bKey);
+      }
     }
     case "ha_ent_delete": {
       const eid = String(ds.eid || "").trim().toLowerCase().replace(/^ha_ent:/, "");
       if (!eid) return;
-      const prevRev = panel?._devRev | 0;
-      const delRes = await panel._ws("unihome/ha_entity_card_delete", { entity_id: eid });
-      await _applyLightGroupSync(
-        panel,
-        delRes,
-        { did: `ha_ent:${eid}`, removed: true },
-        prevRev
-      );
-      if (panel._s?.devDid === `ha_ent:${eid}`) {
-        closeDlg(panel);
+      const busy = (panel._busy ||= new Set());
+      const bKey = `ha_ent:del:${eid}`;
+      if (busy.has(bKey)) return;
+      busy.add(bKey);
+      try {
+        const prevRev = panel?._devRev | 0;
+        const delRes = await panel._ws("unihome/ha_entity_card_delete", { entity_id: eid });
+        await _applyLightGroupSync(
+          panel,
+          delRes,
+          { did: `ha_ent:${eid}`, removed: true },
+          prevRev
+        );
+        if (panel._s?.devDid === `ha_ent:${eid}`) {
+          closeDlg(panel);
+        }
+        panel._toast(isZh ? "已从 UniHome 移除（原 HA 实体保留）" : "Removed from UniHome (HA entity untouched)");
+        return panel._s?.devCfg ? renderDlg() : panel._render();
+      } finally {
+        busy.delete(bKey);
       }
-      panel._toast(isZh ? "已从 UniHome 移除（原 HA 实体保留）" : "Removed from UniHome (HA entity untouched)");
-      return panel._s?.devCfg ? renderDlg() : panel._render();
     }
   }
 }
@@ -362,28 +404,173 @@ const _CHG_SVC = {
   num_val: ["number", "set_value", (el) => ({ value: Number(el.value) })],
 };
 
+function _snapshotControl(el, ds, panel) {
+  const isCheck = !!(el && (el.type === "checkbox" || el.type === "radio"));
+  if (isCheck) {
+    const prevChecked = typeof el.defaultChecked === "boolean" ? el.defaultChecked : !el.checked;
+    return { isCheck: true, prevChecked, hasPrev: true };
+  }
+  let prevVal;
+  if (el?.options && typeof el.options.length === "number") {
+    for (let i = 0; i < el.options.length; i++) {
+      if (el.options[i]?.defaultSelected) { prevVal = el.options[i].value; break; }
+    }
+  }
+  if (prevVal === undefined && el?.defaultValue !== undefined && el.defaultValue !== "") {
+    prevVal = el.defaultValue;
+  }
+  if (prevVal === undefined) {
+    const hs = ds?.eid && panel?._hass?.states?.[ds.eid];
+    const a = hs?.attributes || {};
+    if (hs && ds?.mode) {
+      switch (ds.mode) {
+        case "light_br": prevVal = hs.state === "on" ? (a.brightness != null && Number.isFinite(Number(a.brightness)) ? Math.round((Number(a.brightness) / 255) * 100) : 100) : 0; break;
+        case "light_kt": if (a.color_temp_kelvin != null) prevVal = a.color_temp_kelvin; break;
+        case "light_rgb": if (Array.isArray(a.rgb_color)) prevVal = rgbToHex(a.rgb_color); break;
+        case "light_fx": if (a.effect != null) prevVal = a.effect; break;
+        case "clim_temp": case "wh_temp": if (a.temperature != null) prevVal = a.temperature; break;
+        case "clim_hum": case "hum_pct": if (a.humidity != null) prevVal = a.humidity; break;
+        case "cover_pos": if (a.current_position != null) prevVal = a.current_position; break;
+        case "cover_tilt": if (a.current_tilt_position != null) prevVal = a.current_tilt_position; break;
+        case "fan_pct": if (a.percentage != null) prevVal = a.percentage; break;
+        case "fan_preset": if (a.preset_mode != null) prevVal = a.preset_mode; break;
+        case "hum_mode": if (a.mode != null) prevVal = a.mode; break;
+        case "vac_speed": if (a.fan_speed != null) prevVal = a.fan_speed; break;
+        case "mp_vol": if (a.volume_level != null && a.volume_level !== "" && Number.isFinite(Number(a.volume_level))) prevVal = Math.round(Number(a.volume_level) * 100); break;
+        case "clim_mode_sel": case "wh_mode_sel": case "sel_opt": case "num_val": case "time_val":
+          if (hs.state !== "unknown" && hs.state !== "unavailable") prevVal = hs.state;
+          break;
+      }
+    }
+    if (prevVal === undefined && ds?.mode === "lock_cam") {
+      const dev = (panel?._s?.devices || []).find((x) => x.did === ds.did);
+      prevVal = dev?.lock_camera_eid || "";
+    }
+    if (prevVal === undefined && ds?.mode === "miot_prop") {
+      const dev = (panel?._s?.devices || []).find((x) => x.did === ds.did);
+      const ent = dev && (dev.entities || []).find((e) => e.siid === Number(ds.siid) && e.piid === Number(ds.piid));
+      if (ent && ent.cur_val != null) prevVal = ent.cur_val;
+    }
+  }
+  return { isCheck: false, prevVal, hasPrev: prevVal !== undefined };
+}
+
+function _restoreControl(el, snap, panel) {
+  if (el && snap?.hasPrev) {
+    if (snap.isCheck) el.checked = !!snap.prevChecked;
+    else {
+      el.value = String(snap.prevVal);
+      if (el.type === "range" || el.dataset?.preview === "1") onPreviewInput(el);
+    }
+  }
+  if (!panel?._dc && panel?.isConnected !== false) {
+    if (panel?._renderDlg) panel._renderDlg();
+    else panel?._render?.(1);
+  }
+}
+
+function _scheduleRangeChange(panel, key, el, snap, run) {
+  const timers = (panel._chgTimers ||= new Map());
+  const prev = timers.get(key);
+  const effSnap = prev?.snap || snap;
+  if (prev) {
+    clearTimeout(prev.timer);
+    prev.resolve?.();
+  }
+  return new Promise((resolve, reject) => {
+    const entry = {
+      snap: effSnap,
+      resolve,
+      timer: setTimeout(async () => {
+        if (timers.get(key) === entry) timers.delete(key);
+        try {
+          resolve(await run());
+        } catch (err) {
+          _restoreControl(el, effSnap, panel);
+          reject(err);
+        }
+      }, 120),
+    };
+    timers.set(key, entry);
+  });
+}
+
 export async function handleChange({ el, ds, panel }) {
   const s = loc(panel._effLang && panel._effLang());
   const chgSpec = _CHG_SVC[ds.mode];
-  if (chgSpec) return panel._hass.callService(chgSpec[0], chgSpec[1], { entity_id: ds.eid, ...chgSpec[2](el) });
+  if (chgSpec) {
+    const snap = _snapshotControl(el, ds, panel);
+    const payload = { entity_id: ds.eid, ...chgSpec[2](el) };
+    const run = () => panel._hass.callService(chgSpec[0], chgSpec[1], payload);
+    if (el?.type === "range") {
+      return _scheduleRangeChange(panel, `${chgSpec[0]}:${ds.eid || ""}:${ds.mode}`, el, snap, run);
+    }
+    try {
+      return await run();
+    } catch (err) {
+      _restoreControl(el, snap, panel);
+      throw err;
+    }
+  }
   switch (ds.mode) {
-    case "light_br": return Number(el.value) === 0 ? panel._hass.callService("light", "turn_off", { entity_id: ds.eid }) : panel._hass.callService("light", "turn_on", { entity_id: ds.eid, brightness_pct: Number(el.value) });
+    case "light_br": {
+      const snap = _snapshotControl(el, ds, panel);
+      const br = Number(el.value);
+      const run = () => br === 0
+        ? panel._hass.callService("light", "turn_off", { entity_id: ds.eid })
+        : panel._hass.callService("light", "turn_on", { entity_id: ds.eid, brightness_pct: br });
+      if (el?.type === "range") {
+        return _scheduleRangeChange(panel, `light:${ds.eid || ""}:light_br`, el, snap, run);
+      }
+      try {
+        return await run();
+      } catch (err) {
+        _restoreControl(el, snap, panel);
+        throw err;
+      }
+    }
     case "time_val": {
       const v = String(el.value || "").trim();
-      return v ? panel._hass.callService("time", "set_value", { entity_id: ds.eid, time: v.length === 5 ? `${v}:00` : v }) : undefined;
+      if (!v) return undefined;
+      const snap = _snapshotControl(el, ds, panel);
+      try {
+        return await panel._hass.callService("time", "set_value", { entity_id: ds.eid, time: v.length === 5 ? `${v}:00` : v });
+      } catch (err) {
+        _restoreControl(el, snap, panel);
+        throw err;
+      }
     }
     case "lock_cam": {
-      await panel._ws("unihome/ecosystem_action", { protocol: "video", action: "pair_lock", config: { lock_did: ds.did, camera_entity_id: el.value || "" } });
+      const snap = _snapshotControl(el, ds, panel);
+      const nextCam = el.value || "";
+      try {
+        await panel._ws("unihome/ecosystem_action", { protocol: "video", action: "pair_lock", config: { lock_did: ds.did, camera_entity_id: nextCam } });
+      } catch (err) {
+        _restoreControl(el, snap, panel);
+        throw err;
+      }
       const dev = (panel._s.devices || []).find((x) => x.did === ds.did);
-      if (dev) dev.lock_camera_eid = el.value || "";
+      if (dev) dev.lock_camera_eid = nextCam;
       panel._toast(s.saved);
       return panel._render();
     }
     case "miot_prop": {
+      const snap = _snapshotControl(el, ds, panel);
       const val = ds.vtype === "number" ? Number(el.value) : (ds.vtype === "boolean" ? el.value === "true" : el.value);
-      await panel._hass.callService("unihome", "set_property", { did: ds.did, siid: Number(ds.siid), piid: Number(ds.piid), value: val });
-      setMiotCurVal(panel, ds.did, ds.siid, ds.piid, val);
-      return panel._toast(s.saved);
+      const run = async () => {
+        await panel._hass.callService("unihome", "set_property", { did: ds.did, siid: Number(ds.siid), piid: Number(ds.piid), value: val });
+        setMiotCurVal(panel, ds.did, ds.siid, ds.piid, val);
+        return panel._toast(s.saved);
+      };
+      if (el?.type === "range") {
+        return _scheduleRangeChange(panel, `unihome:${ds.did || ""}:${ds.siid || ""}:${ds.piid || ""}:miot_prop`, el, snap, run);
+      }
+      try {
+        return await run();
+      } catch (err) {
+        _restoreControl(el, snap, panel);
+        throw err;
+      }
     }
     case "prefs_home":
       panel._setDevPrefs?.({ dh: el.value || "" });

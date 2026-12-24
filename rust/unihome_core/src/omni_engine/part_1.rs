@@ -199,8 +199,8 @@ impl PyOmniStateEngine {
                 attributes: clean_attrs,
                 ranges: Value::Object(Map::new()),
                 fast_path: dict_get_opt!(py, d, "fast_path").unwrap_or(false),
-                updated_at_ms: dict_get_opt!(py, d, "updated_at_ms").unwrap_or_else(current_epoch_ms),
-                revision: dict_get_opt!(py, d, "revision").unwrap_or(0),
+                updated_at_ms: dict_get_int_opt!(py, d, "updated_at_ms").unwrap_or_else(current_epoch_ms),
+                revision: dict_get_int_opt!(py, d, "revision").unwrap_or(0),
             };
             let meta = match metas.get_item(&eid)? {
                 Some(m_obj) => {

@@ -35,7 +35,7 @@ class _SmartCoreMatterManagerSplitMixin1:
                 # Auto-upgrade uncommissioned legacy well-known test passcode 20202021
                 if int(self._config.get("passcode") or 0) in _WEAK_MATTER_PASSCODES:
                     fpath = Path(str(self._config["storage_path"]))
-                    if not fpath.is_file():
+                    if not await run_blocking(self.hass, fpath.is_file):
                         new_d, new_p = _generate_random_matter_credentials()
                         self._config["discriminator"] = new_d
                         self._config["passcode"] = new_p
@@ -550,8 +550,15 @@ class _SmartCoreMatterManagerSplitMixin1:
     ) -> dict[str, Any]:
         await self._async_load_store()
         raw_pin = passcode if passcode is not None else self._config.get("passcode")
-        pin = int(20202021 if raw_pin is None else raw_pin)
         raw_disc = discriminator if discriminator is not None else self._config.get("discriminator")
+        if raw_pin is None:
+            gen_disc, pin = _generate_random_matter_credentials()
+            self._config["passcode"] = pin
+            if raw_disc is None:
+                raw_disc = gen_disc
+                self._config["discriminator"] = gen_disc
+        else:
+            pin = int(raw_pin)
         disc = int(3840 if raw_disc is None else raw_disc)
         if self._server is not None:
             bundle = dict(self._server.open_commissioning_window(int(timeout_secs), pin, disc))

@@ -56,7 +56,16 @@ def create_transport(kind, bus, options=None, providers=None):
         o["mqtt_ports"] = (port, *rest)     # configured/detected port first
     if o.pop("link", True) is False:
         o["link_enabled"] = False
-    t = LinkedXiaomiHubTransport(bus, XhubConfig.from_dict(o), LinkConfig.from_dict(o))
+    lcfg = LinkConfig.from_dict(o, auto_discover=False)
+    t = LinkedXiaomiHubTransport(bus, XhubConfig.from_dict(o), lcfg)
+    host_hint = str(lcfg.host or o.get("host") or "").strip()
+    t._link_auto_discover = bool(
+        o.get("link_auto_discover", True) is not False
+        and lcfg.enabled
+        and not lcfg.key
+        and (not host_hint or is_loopback_host(host_hint))
+    )
+    t._link_config_path = o.get("link_config_path")
     tokens = getattr(providers, "tokens", None) if providers is not None else None
     devices_fn = getattr(tokens, "devices", None) if tokens is not None else None
     if callable(devices_fn):

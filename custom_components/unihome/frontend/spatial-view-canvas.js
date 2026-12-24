@@ -45,9 +45,15 @@ export function _esc(v) {
 function safeFloorplanUrl(u) {
   const s = String(u || "").trim();
   if (!s) return "";
-  if (s.startsWith("/") && !s.startsWith("//")) return s;
+  if (s.startsWith("/") && !/^\/[\/\\]/.test(s)) return s;
   if (/^https?:\/\//i.test(s) || /^data:image\/[a-z0-9.+-]+;base64,/i.test(s) || /^data:image\/svg\+xml[,;]/i.test(s)) return s;
   return "";
+}
+
+function finNum(v, fb = null) {
+  if (v === null || v === undefined || v === "") return fb;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : fb;
 }
 
 function drawPillLabel(ctx, text, cx, cy, borderCol) {
@@ -83,8 +89,9 @@ export function drawStudioCanvas(st) {
   const cv = st.shadowRoot.getElementById("st-cv");
   if (!stageEl || !cv) return;
   const rect = stageEl.getBoundingClientRect();
-  const w = Math.max(1, Math.round(rect.width || 720));
-  const h = Math.max(1, Math.round(rect.height || 540));
+  if (!rect || rect.width <= 0 || rect.height <= 0) return;
+  const w = Math.max(1, Math.round(rect.width));
+  const h = Math.max(1, Math.round(rect.height));
   const dpr = typeof window !== "undefined" ? Math.min(window.devicePixelRatio || 1, 2) : 1;
   if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) {
     cv.width = Math.round(w * dpr);
@@ -102,14 +109,21 @@ export function drawStudioCanvas(st) {
   for (const [zt, , , defCol] of ZONE_TYPES) {
     const list = zt.startsWith("hw_") ? radars[st._selectedRadar]?.[zt] || [] : zones[zt] || [];
     for (const z of list) {
-      const pts = z.points || [];
+      if (!z || !Array.isArray(z.points)) continue;
+      const pts = [];
+      for (const p of z.points) {
+        if (!Array.isArray(p)) continue;
+        const px = finNum(p[0]);
+        const py = finNum(p[1]);
+        if (px !== null && py !== null) pts.push([px, py]);
+      }
       if (pts.length < 3) continue;
       const col = z.color || defCol;
       ctx.save();
       ctx.beginPath();
       pts.forEach((p, idx) => {
-        const px = (Number(p[0]) / 100) * w;
-        const py = (Number(p[1]) / 100) * h;
+        const px = (p[0] / 100) * w;
+        const py = (p[1] / 100) * h;
         if (idx === 0) ctx.moveTo(px, py);
         else ctx.lineTo(px, py);
       });
@@ -120,15 +134,19 @@ export function drawStudioCanvas(st) {
       ctx.lineWidth = 2;
       ctx.stroke();
       ctx.restore();
-      const cx = (pts.reduce((a, p) => a + Number(p[0]), 0) / pts.length / 100) * w;
-      const cy = (pts.reduce((a, p) => a + Number(p[1]), 0) / pts.length / 100) * h;
+      const cx = (pts.reduce((a, p) => a + p[0], 0) / pts.length / 100) * w;
+      const cy = (pts.reduce((a, p) => a + p[1], 0) / pts.length / 100) * h;
       drawPillLabel(ctx, String(z.name || z.id || ""), cx, cy, col);
     }
   }
 
   for (const p of zones.device_pins || []) {
-    const px = (Number(p.x) / 100) * w;
-    const py = (Number(p.y) / 100) * h;
+    if (!p) continue;
+    const rawX = finNum(p.x);
+    const rawY = finNum(p.y);
+    if (rawX === null || rawY === null) continue;
+    const px = (rawX / 100) * w;
+    const py = (rawY / 100) * h;
     ctx.save();
     ctx.beginPath();
     ctx.arc(px, py, 6, 0, Math.PI * 2);
@@ -139,10 +157,12 @@ export function drawStudioCanvas(st) {
   }
 
   for (const [rn, r] of Object.entries(radars)) {
-    if ((r.map_group || "default") !== st._mapId) continue;
-    const ox = (Number(r.layout?.origin_x ?? 50) / 100) * w;
-    const oy = (Number(r.layout?.origin_y ?? 50) / 100) * h;
-    const rot = ((Number(r.layout?.rotation || 0) - 90) * Math.PI) / 180;
+    if (!r || (r.map_group || "default") !== st._mapId) continue;
+    const oxPct = finNum(r.layout?.origin_x, 50);
+    const oyPct = finNum(r.layout?.origin_y, 50);
+    const ox = (oxPct / 100) * w;
+    const oy = (oyPct / 100) * h;
+    const rot = ((finNum(r.layout?.rotation, 0) - 90) * Math.PI) / 180;
     ctx.save();
     ctx.beginPath();
     ctx.moveTo(ox, oy);
@@ -163,8 +183,12 @@ export function drawStudioCanvas(st) {
       ? st._historyFrames[st._replayIdx].tracks || []
       : m.tracks || m.targets || [];
   for (const t of activeTracks) {
-    const px = (Number(t.x ?? t.map_x ?? 0) / 100) * w;
-    const py = (Number(t.y ?? t.map_y ?? 0) / 100) * h;
+    if (!t) continue;
+    const tx = finNum(t.x ?? t.map_x);
+    const ty = finNum(t.y ?? t.map_y);
+    if (tx === null || ty === null) continue;
+    const px = (tx / 100) * w;
+    const py = (ty / 100) * h;
     const fstate = t.fall || t.fall_state || t.posture || "normal";
     const isFall = fstate === "fallen" || fstate === "suspected";
     ctx.save();
@@ -358,18 +382,24 @@ export function syncStudioSidebar(st) {
       dimIn.value = `${Number(meta.physical_width_m || meta.width_m || 12).toFixed(1)} x ${Number(meta.physical_height_m || meta.height_m || 9).toFixed(1)}`;
     }
     const bgStr = safeFloorplanUrl(meta.bg_image || meta.image_url || "");
+    if (st._imgArSrc !== bgStr) {
+      st._imgAr = "";
+      st._imgArSrc = bgStr;
+    }
     const urlIn = sr.getElementById("st-url");
-    if (urlIn && active !== urlIn) urlIn.value = bgStr.startsWith("data:") ? "" : bgStr;
+    if (urlIn && active !== urlIn) urlIn.value = /^data:/i.test(bgStr) ? "" : bgStr;
 
     const stageEl = sr.getElementById("st-stage");
     const imgEl = sr.getElementById("st-img");
     const ar = Number(meta.aspect_ratio || (meta.width_m && meta.height_m ? meta.width_m / meta.height_m : 1.3333));
-    if (stageEl && Number.isFinite(ar) && ar > 0.2) stageEl.style.aspectRatio = `${ar.toFixed(4)} / 1`;
+    const nextAr = st._imgAr && st._imgArSrc === bgStr ? st._imgAr : Number.isFinite(ar) && ar > 0.2 ? `${ar.toFixed(4)} / 1` : "";
+    if (stageEl && nextAr && stageEl.style.aspectRatio !== nextAr) stageEl.style.aspectRatio = nextAr;
     if (imgEl) {
       if (bgStr) {
         if (imgEl.getAttribute("src") !== bgStr) imgEl.setAttribute("src", bgStr);
         imgEl.hidden = false;
       } else {
+        imgEl.removeAttribute?.("src");
         imgEl.hidden = true;
       }
     }
@@ -385,7 +415,7 @@ export function syncStudioSidebar(st) {
     setSelectKeepVal(
       sr.getElementById("st-vac-sel"),
       vacs.length
-        ? vacs.map((v) => `<option value="${_esc(v.id)}">${_esc(v.name)} (${v.map_entity_id ? _esc(v.map_entity_id) : "无地图相机"}${v.has_calibration ? " · SLAM激光标定" : ""}${v.room_count ? ` · ${v.room_count}房间` : ""})</option>`).join("")
+        ? vacs.map((v) => `<option value="${_esc(v.id)}">${_esc(v.name)} (${v.map_entity_id ? _esc(v.map_entity_id) : "无地图相机"}${v.has_calibration ? " · SLAM激光标定" : ""}${v.room_count ? ` · ${_esc(v.room_count)}房间` : ""})</option>`).join("")
         : `<option value="">未自动发现扫地机 (可在下方直接填 camera.* 地图实体)</option>`
     );
 

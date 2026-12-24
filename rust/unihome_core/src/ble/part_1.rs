@@ -11,24 +11,23 @@ impl BleMeshEngine {
             state: Mutex::new(BleEngineState {
                 inner: InnerBleEngine::new(capacity),
                 mibeacon_keys: FxHashMap::default(),
-                tracked_set: FxHashSet::default(),
+                tracked_set: Arc::new(FxHashSet::default()),
                 tracked_enabled: false,
             }),
         }
     }
 
     pub fn set_tracked_macs(&self, macs: &Bound<'_, PyAny>) -> PyResult<()> {
-        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        st.tracked_set.clear();
-        if let Ok(len) = macs.len() {
-            st.tracked_set.reserve(len);
-        }
+        let cap = macs.len().unwrap_or(0).min(MAX_TRACKED_MACS);
+        let mut new_set = FxHashSet::with_capacity_and_hasher(cap, Default::default());
         for item in macs.iter()? {
-            let m = item?.extract::<u64>()?;
+            let m = extract_mac_u64(&item?)?;
             if m != 0 {
-                st.tracked_set.insert(m);
+                new_set.insert(m);
             }
         }
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.tracked_set = Arc::new(new_set);
         st.tracked_enabled = true;
         Ok(())
     }
@@ -37,21 +36,23 @@ impl BleMeshEngine {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.tracked_enabled = true;
         if mac != 0 {
-            st.tracked_set.insert(mac);
+            Arc::make_mut(&mut st.tracked_set).insert(mac);
         }
     }
 
     pub fn remove_tracked_mac(&self, mac: u64) -> bool {
-        self.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .tracked_set
-            .remove(&mac)
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !st.tracked_set.contains(&mac) {
+            return false;
+        }
+        Arc::make_mut(&mut st.tracked_set).remove(&mac)
     }
 
     pub fn clear_tracked_macs(&self) {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        st.tracked_set.clear();
+        if !st.tracked_set.is_empty() {
+            st.tracked_set = Arc::new(FxHashSet::default());
+        }
         st.tracked_enabled = false;
     }
 
@@ -76,7 +77,7 @@ impl BleMeshEngine {
             if !st.tracked_enabled || st.tracked_set.is_empty() {
                 None
             } else {
-                Some(TrackedFilter::Set(st.tracked_set.clone()))
+                Some(TrackedFilter::SharedSet(Arc::clone(&st.tracked_set)))
             }
         };
         decode_esphome_advs_into_list(py, &payload, relevant_only, tracked.as_ref(), &out)?;
@@ -131,7 +132,7 @@ impl BleMeshEngine {
         } else {
             return false;
         };
-        let dedup_cap = dedup_window.max(2);
+        let dedup_cap = dedup_window.clamp(2, MAX_DEDUP_WINDOW);
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(existing) = st.mibeacon_keys.get(&mac) {
             if existing.raw_key == key16
@@ -370,14 +371,14 @@ impl BleMeshEngine {
         ciphertext: BytesLike,
         tag: BytesLike,
     ) -> PyResult<Option<Bound<'py, PyBytes>>> {
+        if key.len() != 16 || nonce.len() != 12 || tag.len() != 4 {
+            return Ok(None);
+        }
+        let key16: &[u8; 16] = key.as_slice().try_into().unwrap();
         let out = maybe_allow_threads!(
             py,
             ciphertext.len(),
-            self.state
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .inner
-                .decrypt_mibeacon_v4(&key, &nonce, &aad, &ciphertext, &tag)
+            aes128_ccm_decrypt(key16, &nonce, &aad, &ciphertext, &tag).ok()
         );
         Ok(out.map(|b| PyBytes::new_bound(py, &b)))
     }
@@ -410,7 +411,9 @@ impl BleMeshEngine {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.inner.reset();
         st.mibeacon_keys.clear();
-        st.tracked_set.clear();
+        if !st.tracked_set.is_empty() {
+            st.tracked_set = Arc::new(FxHashSet::default());
+        }
         st.tracked_enabled = false;
     }
 }
@@ -518,31 +521,23 @@ impl TrackedFilter {
         match self {
             Self::Small(v) => v.contains(&addr),
             Self::Set(s) => s.contains(&addr),
+            Self::SharedSet(s) => s.contains(&addr),
         }
     }
 }
 
 pub(super) fn extract_tracked_filter(obj: &Bound<'_, PyAny>) -> PyResult<Option<TrackedFilter>> {
-    let hint = obj.len().unwrap_or(0);
+    let hint = obj.len().unwrap_or(0).min(MAX_TRACKED_MACS);
     if hint > 16 {
         let mut set = FxHashSet::with_capacity_and_hasher(hint, Default::default());
         for item in obj.iter()? {
-            set.insert(item?.extract::<u64>()?);
+            set.insert(extract_mac_u64(&item?)?);
         }
         return Ok(if set.is_empty() { None } else { Some(TrackedFilter::Set(set)) });
     }
-    if let Ok(v) = obj.extract::<Vec<u64>>() {
-        return Ok(if v.is_empty() {
-            None
-        } else if v.len() > 16 {
-            Some(TrackedFilter::Set(v.into_iter().collect()))
-        } else {
-            Some(TrackedFilter::Small(v))
-        });
-    }
     let mut vec = Vec::with_capacity(hint);
     for item in obj.iter()? {
-        vec.push(item?.extract::<u64>()?);
+        vec.push(extract_mac_u64(&item?)?);
     }
     Ok(if vec.is_empty() {
         None

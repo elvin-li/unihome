@@ -130,8 +130,13 @@ class _MiioLanTransportSplitMixin2:
                             or cand.dead_until > 0.0
                         )
                     ):
-                        self._rehome_dev(cand, addr)
-                        dev = cand
+                        if cand.last_seen == 0.0:
+                            self._rehome_dev(cand, addr)
+                            dev = cand
+                        else:
+                            # Already-known device: never re-home on an unauthenticated HELLO alone.
+                            self._send_rehome_probe(cand, addr, reply, now)
+                            return
                 if dev is not None:
                     dev.last_seen = now
                     dev.seen_ev.set()
@@ -162,6 +167,9 @@ class _MiioLanTransportSplitMixin2:
             return
         devs = self._by_addr.get(addr)
         if not devs:
+            probe = self._rehome_probes.get(addr)
+            if probe is not None:
+                self._verify_rehome_probe_reply(data, addr, probe)
             return
         if len(devs) == 1:
             dev = devs[0]
@@ -232,6 +240,60 @@ class _MiioLanTransportSplitMixin2:
         fut = self._pending.get((addr, mid))
         if fut is not None and not fut.done():
             fut.set_result(msg)
+    def _send_rehome_probe(self, cand: _Dev, addr: tuple[str, int], reply: Any, now: float) -> None:
+        if self._udp is None or normalize_ip(addr[0]) is None:
+            return
+        existing = self._rehome_probes.get(addr)
+        if existing is not None and existing[2] > now:
+            return
+        if len(self._rehome_probes) >= 64:
+            expired = [k for k, v in self._rehome_probes.items() if v[2] <= now]
+            for k in expired:
+                del self._rehome_probes[k]
+            if len(self._rehome_probes) >= 64:
+                self._rehome_probes.pop(next(iter(self._rehome_probes)), None)
+        probe_mid = random.randint(1, 0x7FFF_FFFF)
+        self._rehome_probes[addr] = (cand.info.did, probe_mid, now + 5.0)
+        try:
+            payload = f'{{"id":{probe_mid},"method":"miIO.info","params":[]}}'.encode()
+            pkt = cand.codec.pack(reply.did, reply.stamp + 1, payload)
+            self._send(pkt, addr)
+        except (TransportError, OSError):
+            self._rehome_probes.pop(addr, None)
+    def _verify_rehome_probe_reply(
+        self,
+        data: bytes,
+        addr: tuple[str, int],
+        probe: tuple[str, int, float],
+    ) -> None:
+        did, probe_mid, deadline = probe
+        now = time.monotonic()
+        if now > deadline:
+            self._rehome_probes.pop(addr, None)
+            return
+        cand = self._devs.get(did)
+        if cand is None:
+            self._rehome_probes.pop(addr, None)
+            return
+        try:
+            hdr_did, dev_stamp, plain = cand.codec.unpack(data)
+            msg = decode_json(plain)
+        except FrameError:
+            return
+        if cand.did_int is not None and hdr_did != cand.did_int:
+            return
+        if type(msg.get("id")) is not int or msg.get("id") != probe_mid:
+            return
+        self._rehome_probes.pop(addr, None)
+        self._rehome_dev(cand, addr)
+        cand.hdr_did = hdr_did
+        cand.dev_stamp = dev_stamp
+        cand.stamp_base = now
+        cand.last_hello = now
+        cand.last_seen = now
+        cand.seen_ev.set()
+        if cand.info.did not in self._excluded:
+            self._mark(cand, True, now=now)
     def _send(self, pkt: bytes, addr: tuple[str, int]) -> None:
         if self._udp is None:
             raise TransportError("transport not started")

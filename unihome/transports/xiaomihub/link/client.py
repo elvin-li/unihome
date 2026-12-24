@@ -636,10 +636,17 @@ class LinkClient:
                 nhub.close_link(ncid, graceful_bye=True)
             await finish_cleanup(self._abort(None))
             return
-        if self._writer is not None and not self._closing and not self.closed.is_set() and not self._write_lock.locked():
-            with contextlib.suppress(OSError, RuntimeError):
-                self._writer.write(self._pack_wire_frame(C.BYE, 0))
-        await finish_cleanup(self._abort(None))
+        try:
+            if self._writer is not None and not self._closing and not self.closed.is_set():
+                with contextlib.suppress(TimeoutError, OSError, RuntimeError, C.CodecError):
+                    async with asyncio.timeout(0.2):
+                        async with self._write_lock:
+                            w = self._writer
+                            if w is not None and not self._closing and not self.closed.is_set():
+                                w.write(self._pack_wire_frame(C.BYE, 0))
+                                await w.drain()
+        finally:
+            await finish_cleanup(self._abort(None))
 
     async def _abort(self, reason: BaseException | None) -> None:
         if self._closing or self.closed.is_set():

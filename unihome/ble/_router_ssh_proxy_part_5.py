@@ -194,10 +194,18 @@ def _build_stream_sh(tracked_macs: Sequence[str] = ()) -> str:
         f'exec lua /tmp/unihome_bt_stream.lua "$SOCK" "reused=1 pid=$TP miio_bt=${{MP:-0}}"{mac_arg}\n'
     )
 def _build_ensure_direct_sh(lan_port: int, token: str) -> str:
-    """Build shell command (fed via ``sh -s`` stdin so token never hits argv) to launch LAN TCP bridge."""
+    """Build shell command (fed via ``sh -s`` stdin so token never hits argv) to launch LAN TCP bridge.
+
+    Note: ``lan_direct`` streams HCI traffic in cleartext on the LAN (use ``ssh_tunnel`` for
+    encrypted transport). Peers are restricted to the SSH session's source IP (``$SSH_CLIENT``);
+    if ``$SSH_CLIENT`` is empty the bridge refuses to start (exit 97)."""
     port_i = validate_port(lan_port)
     return (
         "umask 077\n"
+        'ALLOW_IP="${SSH_CLIENT%% *}"\n'
+        'ALLOW_IP="${ALLOW_IP#::ffff:}"\n'
+        'ALLOW_IP="${ALLOW_IP%%%*}"\n'
+        '[ -n "$ALLOW_IP" ] || { echo NO_SSH_CLIENT; exit 97; }\n'
         f"TAP_VER={shlex.quote(TAP_VERSION)}\n"
         f"SVER={shlex.quote(STREAM_VERSION)}\n"
         f"PORT={port_i}\n"
@@ -233,7 +241,7 @@ def _build_ensure_direct_sh(lan_port: int, token: str) -> str:
         'printf "%s\\n" "$TOK" > "$TOKF"\n'
         'chmod 600 "$TOKF" 2>/dev/null || true\n'
         'MP=$(pidof miio_bt 2>/dev/null | awk \'{print $1}\')\n'
-        '( trap \'\' HUP PIPE; exec lua "$SLUA" --tcp "$PORT" "$TOKF" "$SOCK" "reused=1 pid=$TP miio_bt=${MP:-0}" </dev/null >"$DLOG" 2>&1 ) &\n'
+        '( trap \'\' HUP PIPE; exec lua "$SLUA" --tcp "$PORT" "$TOKF" "$SOCK" "reused=1 pid=$TP miio_bt=${MP:-0}" "$ALLOW_IP" </dev/null >"$DLOG" 2>&1 ) &\n'
         'echo "$!" > "$DPIDF"\n'
         "usleep 300000 2>/dev/null || sleep 1\n"
         'DP=$(cat "$DPIDF" 2>/dev/null)\n'
@@ -522,6 +530,7 @@ async def _run_ssh_oneshot(
     ssh_cfg = v.to_ssh_config()
     eff_timeout = timeout if timeout is not None else v.connect_timeout + 6.0
     askpass_holder: list[str] = []
+    askpass_cancel = threading.Event()
     env: dict[str, str] | None = None
     exec_fn = runner
 
@@ -532,7 +541,13 @@ async def _run_ssh_oneshot(
 
     try:
         if v.password or v.known_hosts:
-            env = await asyncio.to_thread(_prepare_ssh_env, v.password, v.known_hosts, askpass_holder)
+            env = await asyncio.to_thread(
+                _prepare_ssh_env,
+                v.password,
+                v.known_hosts,
+                askpass_holder,
+                cancel_event=askpass_cancel,
+            )
         argv = _base_ssh_argv(ssh_cfg, legacy_rsa=legacy_rsa) + [f"{v.user}@{v.host}", remote_cmd]
         rc, out, err = await _call(argv)
         legacy = legacy_rsa
@@ -542,6 +557,7 @@ async def _run_ssh_oneshot(
             rc, out, err = await _call(argv2)
         return rc, out, err, legacy
     finally:
+        askpass_cancel.set()
         if askpass_holder:
             await asyncio.to_thread(_remove_askpass, askpass_holder[0])
 def parse_router_ble_probe(host: str, stdout: str, *, legacy_rsa: bool = False) -> RouterBleProbe:

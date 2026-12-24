@@ -250,6 +250,7 @@ export async function handleEcoDevicesAction({ fn, el, ds, panel, WS, s, d, eco,
       } else if (fn === "mb_detect") {
         d.mb_detect = await ecoWs("matter_bridge", "detect");
       } else if (fn === "mb_save") {
+        const rawDisc = parseInt(d.mb_discriminator !== undefined ? d.mb_discriminator : (cfg.discriminator ?? 3840), 10);
         const patch = {
           backend: d.mb_backend !== undefined ? d.mb_backend : (cfg.backend || "auto"),
           base_url: String(d.mb_base_url !== undefined ? d.mb_base_url : (cfg.base_url || "http://127.0.0.1:8482")).trim(),
@@ -257,7 +258,7 @@ export async function handleEcoDevicesAction({ fn, el, ds, panel, WS, s, d, eco,
           bridge_port: parseInt(d.mb_bridge_port !== undefined ? d.mb_bridge_port : (cfg.bridge_port || 5540), 10) || 5540,
           country_code: String(d.mb_country_code !== undefined ? d.mb_country_code : (cfg.country_code || "CN")).trim().toUpperCase(),
           passcode: parseInt(d.mb_passcode !== undefined ? d.mb_passcode : (cfg.passcode || 20202021), 10) || 20202021,
-          discriminator: parseInt(d.mb_discriminator !== undefined ? d.mb_discriminator : (cfg.discriminator ?? 3840), 10),
+          discriminator: Number.isFinite(rawDisc) ? Math.max(0, Math.min(4095, rawDisc)) : 3840,
           project_id: String(d.mb_project_id !== undefined ? d.mb_project_id : (cfg.project_id || "")).trim(),
           filter: mbCurrentFilter(cfg, d),
         };

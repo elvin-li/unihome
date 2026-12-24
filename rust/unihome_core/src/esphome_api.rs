@@ -1,4 +1,4 @@
-use crate::py_util::{dict_get_opt, dict_set, BytesLike};
+use crate::py_util::{dict_get_int_opt, dict_get_opt, dict_set, BytesLike};
 use protocols_core::esphome_proto::{
     decode_auth_resp as rust_decode_auth, decode_device_info_resp_compat as rust_decode_devinfo,
     decode_entity_state as rust_decode_state, decode_hello_resp as rust_decode_hello,
@@ -595,17 +595,17 @@ pub fn esphome_encode_light_cmd<'py>(
         key,
         state: dict_get_opt!(py, params, "state"),
         brightness: dict_get_opt!(py, params, "brightness"),
-        color_mode: dict_get_opt!(py, params, "color_mode"),
+        color_mode: dict_get_int_opt!(py, params, "color_mode"),
         color_brightness: dict_get_opt!(py, params, "color_brightness"),
         rgb,
         white: dict_get_opt!(py, params, "white"),
         color_temperature: dict_get_opt!(py, params, "color_temperature"),
         cold_white: dict_get_opt!(py, params, "cold_white"),
         warm_white: dict_get_opt!(py, params, "warm_white"),
-        transition_length: dict_get_opt!(py, params, "transition_length"),
-        flash_length: dict_get_opt!(py, params, "flash_length"),
+        transition_length: dict_get_int_opt!(py, params, "transition_length"),
+        flash_length: dict_get_int_opt!(py, params, "flash_length"),
         effect: dict_get_opt!(py, params, "effect"),
-        device_id: dict_get_opt!(py, params, "device_id"),
+        device_id: dict_get_int_opt!(py, params, "device_id"),
     };
     Ok(PyBytes::new_bound(py, &rust_encode_light(&cmd)))
 }
@@ -618,17 +618,17 @@ pub fn esphome_encode_climate_cmd<'py>(
 ) -> PyResult<Bound<'py, PyBytes>> {
     let cmd = ClimateCmd {
         key,
-        mode: dict_get_opt!(py, params, "mode"),
+        mode: dict_get_int_opt!(py, params, "mode"),
         target_temperature: dict_get_opt!(py, params, "target_temperature"),
         target_temperature_low: dict_get_opt!(py, params, "target_temperature_low"),
         target_temperature_high: dict_get_opt!(py, params, "target_temperature_high"),
-        fan_mode: dict_get_opt!(py, params, "fan_mode"),
-        swing_mode: dict_get_opt!(py, params, "swing_mode"),
+        fan_mode: dict_get_int_opt!(py, params, "fan_mode"),
+        swing_mode: dict_get_int_opt!(py, params, "swing_mode"),
         custom_fan_mode: dict_get_opt!(py, params, "custom_fan_mode"),
-        preset: dict_get_opt!(py, params, "preset"),
+        preset: dict_get_int_opt!(py, params, "preset"),
         custom_preset: dict_get_opt!(py, params, "custom_preset"),
         target_humidity: dict_get_opt!(py, params, "target_humidity"),
-        device_id: dict_get_opt!(py, params, "device_id"),
+        device_id: dict_get_int_opt!(py, params, "device_id"),
     };
     Ok(PyBytes::new_bound(py, &rust_encode_climate(&cmd)))
 }
@@ -641,13 +641,13 @@ pub fn esphome_encode_cover_cmd<'py>(
 ) -> PyResult<Bound<'py, PyBytes>> {
     let cmd = CoverCmd {
         key,
-        legacy_command: dict_get_opt!(py, params, "legacy_command"),
+        legacy_command: dict_get_int_opt!(py, params, "legacy_command"),
         position: dict_get_opt!(py, params, "position"),
         tilt: dict_get_opt!(py, params, "tilt"),
         stop: dict_get_opt!(py, params, "stop").unwrap_or(false),
         stop_tilt: dict_get_opt!(py, params, "stop_tilt").unwrap_or(false),
         toggle: dict_get_opt!(py, params, "toggle").unwrap_or(false),
-        device_id: dict_get_opt!(py, params, "device_id"),
+        device_id: dict_get_int_opt!(py, params, "device_id"),
     };
     Ok(PyBytes::new_bound(py, &rust_encode_cover(&cmd)))
 }
@@ -661,12 +661,12 @@ pub fn esphome_encode_fan_cmd<'py>(
     let cmd = FanCmd {
         key,
         state: dict_get_opt!(py, params, "state"),
-        speed: dict_get_opt!(py, params, "speed"),
+        speed: dict_get_int_opt!(py, params, "speed"),
         oscillating: dict_get_opt!(py, params, "oscillating"),
-        direction: dict_get_opt!(py, params, "direction"),
-        speed_level: dict_get_opt!(py, params, "speed_level"),
+        direction: dict_get_int_opt!(py, params, "direction"),
+        speed_level: dict_get_int_opt!(py, params, "speed_level"),
         preset_mode: dict_get_opt!(py, params, "preset_mode"),
-        device_id: dict_get_opt!(py, params, "device_id"),
+        device_id: dict_get_int_opt!(py, params, "device_id"),
     };
     Ok(PyBytes::new_bound(py, &rust_encode_fan(&cmd)))
 }
@@ -697,13 +697,13 @@ pub fn esphome_encode_water_heater_cmd<'py>(
 ) -> PyResult<Bound<'py, PyBytes>> {
     let cmd = WaterHeaterCmd {
         key,
-        mode: dict_get_opt!(py, params, "mode"),
+        mode: dict_get_int_opt!(py, params, "mode"),
         target_temperature: dict_get_opt!(py, params, "target_temperature"),
         target_temperature_low: dict_get_opt!(py, params, "target_temperature_low"),
         target_temperature_high: dict_get_opt!(py, params, "target_temperature_high"),
         on: dict_get_opt!(py, params, "on"),
         away: dict_get_opt!(py, params, "away"),
-        device_id: dict_get_opt!(py, params, "device_id"),
+        device_id: dict_get_int_opt!(py, params, "device_id"),
     };
     Ok(PyBytes::new_bound(py, &rust_encode_water_heater(&cmd)))
 }

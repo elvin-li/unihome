@@ -27,6 +27,7 @@ import socket
 import stat
 import sys
 import tempfile
+import threading
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field, fields
 from typing import Any
@@ -261,12 +262,19 @@ def _askpass_dir() -> str | None:
     return "/dev/shm"
 
 
-def _make_askpass(password: str, holder: list[str] | None = None) -> tuple[str, dict[str, str]]:
+def _make_askpass(
+    password: str,
+    holder: list[str] | None = None,
+    *,
+    cancel_event: threading.Event | None = None,
+) -> tuple[str, dict[str, str]]:
     """Create an ephemeral SSH_ASKPASS script that reads the password from a 0600 file.
 
     The password is never in ``ssh``'s environment (readable through ``/proc/<pid>/environ``
     by the same uid for the whole tunnel lifetime). It sits in ``<script>.pw`` (mode 0600), which
     ``_remove_askpass`` deletes as soon as authentication is over."""
+    if cancel_event is not None and cancel_event.is_set():
+        raise RuntimeError("ssh askpass cancelled")
     shm = _askpass_dir()
     try:
         fd, path = tempfile.mkstemp(prefix="uh-askpass-", dir=shm)
@@ -278,6 +286,9 @@ def _make_askpass(password: str, holder: list[str] | None = None) -> tuple[str, 
         holder.append(path)
     pw_path = path + ".pw"
     try:
+        if cancel_event is not None and cancel_event.is_set():
+            os.close(fd)
+            raise RuntimeError("ssh askpass cancelled")
         try:
             pw_fd = os.open(pw_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             try:
@@ -288,6 +299,8 @@ def _make_askpass(password: str, holder: list[str] | None = None) -> tuple[str, 
             os.write(fd, f"#!/bin/sh\nexec cat -- {shlex.quote(pw_path)}\n".encode())
         finally:
             os.close(fd)
+        if cancel_event is not None and cancel_event.is_set():
+            raise RuntimeError("ssh askpass cancelled")
     except BaseException:
         _remove_askpass(path)
         raise
@@ -308,11 +321,30 @@ def _ensure_known_hosts_dir(known_hosts: str) -> None:
                 os.makedirs(parent, mode=0o700, exist_ok=True)
 
 
-def _prepare_ssh_env(password: str, known_hosts: str, holder: list[str] | None = None) -> dict[str, str] | None:
+def _prepare_ssh_env(
+    password: str,
+    known_hosts: str,
+    holder: list[str] | None = None,
+    *,
+    cancel_event: threading.Event | None = None,
+) -> dict[str, str] | None:
     """Prepare ``known_hosts`` parent dir and optional ``SSH_ASKPASS`` in a single worker thread hop."""
     _ensure_known_hosts_dir(known_hosts)
     if password:
-        return _make_askpass(password, holder)[1]
+        if cancel_event is None:
+            return _make_askpass(password, holder)[1]
+        if cancel_event.is_set():
+            return None
+        try:
+            path, env = _make_askpass(password, holder, cancel_event=cancel_event)
+        except TypeError as exc:
+            if "cancel_event" not in str(exc):
+                raise
+            path, env = _make_askpass(password, holder)
+        if cancel_event.is_set():
+            _remove_askpass(path)
+            return None
+        return env
     return None
 
 
@@ -415,11 +447,18 @@ async def probe_central_ssh(
     )
     argv = _base_ssh_argv(cfg) + [f"{cfg.user}@{cfg.host}", _PROBE_CMD]
     askpass_holder: list[str] = []
+    askpass_cancel = threading.Event()
     env: dict[str, str] | None = None
     legacy = False
     try:
         if cfg.password or cfg.known_hosts:
-            env = await asyncio.to_thread(_prepare_ssh_env, cfg.password, cfg.known_hosts, askpass_holder)
+            env = await asyncio.to_thread(
+                _prepare_ssh_env,
+                cfg.password,
+                cfg.known_hosts,
+                askpass_holder,
+                cancel_event=askpass_cancel,
+            )
         rc, out, err = await runner(argv, env, cfg.connect_timeout + 4.0)
         if rc != 0 and needs_legacy_rsa(err):
             # Old dropbear hub: retry once with ssh-rsa re-enabled.
@@ -435,6 +474,7 @@ async def probe_central_ssh(
             reachable=False, host=cfg.host, error=f"SSH error: {type(exc).__name__}",
         )
     finally:
+        askpass_cancel.set()
         if askpass_holder:
             await asyncio.to_thread(_remove_askpass, askpass_holder[0])
     if rc != 0:
@@ -570,10 +610,17 @@ class CentralSshBridge:
 
         local_port = _pick_free_loopback_port() if mode != "lan_direct" else 0
         askpass_holder: list[str] = []
+        askpass_cancel = threading.Event()
         env: dict[str, str] | None = None
         try:
             if cfg.password or cfg.known_hosts:
-                env = await asyncio.to_thread(_prepare_ssh_env, cfg.password, cfg.known_hosts, askpass_holder)
+                env = await asyncio.to_thread(
+                    _prepare_ssh_env,
+                    cfg.password,
+                    cfg.known_hosts,
+                    askpass_holder,
+                    cancel_event=askpass_cancel,
+                )
                 if askpass_holder:
                     self._askpass = askpass_holder[0]
             legacy = self._legacy_rsa
@@ -595,6 +642,7 @@ class CentralSshBridge:
             await self.stop()
             raise
         finally:
+            askpass_cancel.set()
             ap = self._askpass or (askpass_holder[0] if askpass_holder else None)
             self._askpass = None
             if ap:

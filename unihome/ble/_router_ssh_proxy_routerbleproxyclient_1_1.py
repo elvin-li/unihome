@@ -82,9 +82,6 @@ class _RouterBleProxyClientSplitMixin1:
     async def stop(self, *, restore_router: bool = False) -> None:
         self._stop_ev.set()
         task, self._task = self._task, None
-        ap, self._askpass = self._askpass, None
-        if ap:
-            _remove_askpass(ap)
         try:
             w, self._direct_writer = self._direct_writer, None
             if w is not None:
@@ -97,6 +94,10 @@ class _RouterBleProxyClientSplitMixin1:
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await finish_cleanup(task, grace=2.5)
+            await self._kill_proc()
+            ap, self._askpass = self._askpass, None
+            if ap:
+                await finish_cleanup(asyncio.to_thread(_remove_askpass, ap))
             self.connected = False
             self.active_mode = ""
             if restore_router:

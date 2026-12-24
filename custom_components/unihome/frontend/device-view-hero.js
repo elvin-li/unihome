@@ -85,7 +85,7 @@ export function renderRtcStageBox(camEid, name, draft, panel, s, esc, icon, { is
     <span class="mi-cam-badge"${badgeTxt ? "" : " hidden"}>${esc(badgeTxt)}</span>
     ${isRtc
       ? `<video class="mi-cam-video" id="uh-dlg-rtc-video" data-rtc-eid="${esc(camEid)}" width="1280" height="720" ${camSrc ? `poster="${esc(camSrc)}" ` : ""}autoplay playsinline ${muted ? "muted" : ""} controls preload="none"></video>`
-      : `${camSrc ? `<img class="mi-cam-img" src="${esc(camSrc)}" alt="" onerror="this.style.display='none'" data-a="lazy" data-mod="device" data-fn="rtc_start" data-eid="${esc(camEid)}">` : ""}<div class="mi-cam-overlay"${camSrc ? ' style="background:linear-gradient(180deg,rgba(15,23,42,.1),rgba(15,23,42,.62))"' : ""}><button type="button" class="btn pri" data-a="lazy" data-mod="device" data-fn="rtc_start" data-eid="${esc(camEid)}">${icon("play", 16)}${esc(s.cam_webrtc_play)}</button>${isZh ? `<small style="opacity:.88">${esc(s.cam_webrtc_idle)}</small>` : ""}</div>`}
+      : `${camSrc ? `<img class="mi-cam-img" src="${esc(camSrc)}" alt="" data-a="lazy" data-mod="device" data-fn="rtc_start" data-eid="${esc(camEid)}">` : ""}<div class="mi-cam-overlay"${camSrc ? ' style="background:linear-gradient(180deg,rgba(15,23,42,.1),rgba(15,23,42,.62))"' : ""}><button type="button" class="btn pri" data-a="lazy" data-mod="device" data-fn="rtc_start" data-eid="${esc(camEid)}">${icon("play", 16)}${esc(s.cam_webrtc_play)}</button>${isZh ? `<small style="opacity:.88">${esc(s.cam_webrtc_idle)}</small>` : ""}</div>`}
   </div>
   <div class="dev-presets">
     ${isRtc
@@ -253,8 +253,10 @@ export function renderHero(dev, prim, st, sensEnts, panel, s, esc, icon, lang, c
     const whStLow = String(rawWhSt || "").trim().toLowerCase();
     const whOrb = !on ? "var(--dlg-acc)"
       : (/heat|加热/.test(whStLow) ? "#f97316" : (/keep|insulation|warm|保温/.test(whStLow) ? "#f59e0b" : "var(--dlg-acc)"));
-    const minT = a.min_temp ?? 30, maxT = a.max_temp ?? 75, step = a.target_temp_step ?? 1;
-    const hasTarget = a.temperature != null && !isNaN(Number(a.temperature));
+    const minT = safeNum(a.min_temp, 30), maxT = safeNum(a.max_temp, 75);
+    const rawStep = safeNum(a.target_temp_step, 1);
+    const step = rawStep > 0 ? rawStep : 1;
+    const hasTarget = a.temperature != null && a.temperature !== "" && Number.isFinite(Number(a.temperature));
     const tv = hasTarget ? Number(a.temperature) : minT;
     const tvTxt = fmtStep(tv, step);
     const stepDown = fmtFloat(Math.max(minT, tv - step));
@@ -404,7 +406,9 @@ export function renderHero(dev, prim, st, sensEnts, panel, s, esc, icon, lang, c
   if (prim.platform === "media_player") {
     const playing = st.state === "playing";
     const sf = a.supported_features;
-    const vol = a.volume_level != null ? Math.round(a.volume_level * 100) : null;
+    const vol = a.volume_level !== "" && a.volume_level != null && Number.isFinite(Number(a.volume_level))
+      ? Math.round(Number(a.volume_level) * 100)
+      : null;
     const canPrev = sf == null || Boolean(sf & 16);
     const canNext = sf == null || Boolean(sf & 32);
     const canMute = sf == null || Boolean(sf & 8);

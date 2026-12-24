@@ -288,9 +288,11 @@ class _MqttSessionSplitMixin1:
         if hub is None:
             raise NotImplementedError("io_hub unavailable")
 
+        self.writer = None
+        self.reader = None
         self._native_conn_fut = loop.create_future()
         self._native_pre_open_queue.clear()
-        self._native_rx_q.clear()
+        self._drain_and_close_native_rx_q()
         self._native_open_done = False
         self._native_early_closed_reason = None
         connack_received = False
@@ -308,6 +310,9 @@ class _MqttSessionSplitMixin1:
                 if fut is not None and not fut.done():
                     fut.set_result((ptype, flags, raw_remaining))
                 else:
+                    if len(self._native_pre_open_queue) >= _MAX_NATIVE_PRE_OPEN_QUEUE:
+                        self._native_early_closed_reason = "pre-open queue overflow"
+                        return
                     self._native_pre_open_queue.append(
                         (ptype, flags, topic, packet_id, payload, raw_remaining)
                     )
@@ -411,6 +416,12 @@ class _MqttSessionSplitMixin1:
                     await self.send(_DISCONNECT_PKT)
         self._closed = True
         await self._teardown()
+    def _drain_and_close_native_rx_q(self) -> None:
+        q = self._native_rx_q
+        while q:
+            item = q.popleft()
+            if len(item) == 2 and item[0] == "await" and inspect.iscoroutine(item[1]):
+                item[1].close()
     async def _teardown(self) -> None:
         self._closed = True
         if self._ack_space is not None:
@@ -419,7 +430,7 @@ class _MqttSessionSplitMixin1:
         if cfut is not None and not cfut.done():
             cfut.cancel()
         self._native_pre_open_queue.clear()
-        self._native_rx_q.clear()
+        self._drain_and_close_native_rx_q()
         self._native_open_done = False
         self._native_early_closed_reason = None
         self._native_keepalive_active = False
@@ -454,7 +465,7 @@ class _MqttSessionSplitMixin1:
             self._ack_space.set()
         self._ack_queue.clear()
         self._native_pre_open_queue.clear()
-        self._native_rx_q.clear()
+        self._drain_and_close_native_rx_q()
         self.close_reason = exc
         self._fail_pending(exc)
         me = asyncio.current_task()
@@ -467,7 +478,7 @@ class _MqttSessionSplitMixin1:
         if nhub is not None and ncid is not None:
             with contextlib.suppress(Exception):
                 nhub.close_mqtt(ncid)
-        w = self.writer
+        w, self.writer, self.reader = self.writer, None, None
         if w is not None:
             with contextlib.suppress(Exception):  # pragma: no cover - transport already gone
                 w.close()

@@ -214,8 +214,12 @@ pub fn encrypt_provision_data<'py>(
         .as_slice()
         .try_into()
         .map_err(|_| PyValueError::new_err("static_oob must be 16 bytes"))?;
-    let out = mesh_core::mesh_provision::encrypt_provision_data(oob, &plaintext)
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let out = maybe_allow_threads!(
+        py,
+        plaintext.len(),
+        mesh_core::mesh_provision::encrypt_provision_data(oob, &plaintext)
+    )
+    .map_err(|e| PyValueError::new_err(e.to_string()))?;
     Ok(PyBytes::new_bound(py, &out))
 }
 
@@ -226,9 +230,13 @@ pub fn decrypt_provision_data<'py>(
     ciphertext: BytesLike,
 ) -> Option<Bound<'py, PyBytes>> {
     let oob: &[u8; 16] = static_oob.as_slice().try_into().ok()?;
-    mesh_core::mesh_provision::decrypt_provision_data(oob, &ciphertext)
-        .ok()
-        .map(|pt| PyBytes::new_bound(py, &pt))
+    maybe_allow_threads!(
+        py,
+        ciphertext.len(),
+        mesh_core::mesh_provision::decrypt_provision_data(oob, &ciphertext)
+    )
+    .ok()
+    .map(|pt| PyBytes::new_bound(py, &pt))
 }
 
 #[pyfunction]

@@ -400,7 +400,7 @@ export function renderBridgeCard(data, d, busy, s, esc, icon, tab, isZh = true) 
 
   const advFields = [
     [s.mb_url, "mb_base_url", baseUrl, { ph: "http://127.0.0.1:8482" }],
-    [`${s.mb_token}${cfg.has_auth_token ? ` <span class="pill ok">${esc(s.mb_token_saved)}</span>` : ""}`, "mb_auth_token", d.mb_auth_token || "", { type: "password", attrs: 'autocomplete="new-password"', rawLbl: true }],
+    [`${esc(s.mb_token)}${cfg.has_auth_token ? ` <span class="pill ok">${esc(s.mb_token_saved)}</span>` : ""}`, "mb_auth_token", d.mb_auth_token || "", { type: "password", attrs: 'autocomplete="new-password"', rawLbl: true }],
     [s.mb_name, "mb_bridge_name", bridgeName, { attrs: 'autocomplete="off"' }],
     [s.mb_port, "mb_bridge_port", bridgePort, { type: "number", attrs: 'min="1024" max="65535" inputmode="numeric"' }],
     [s.mb_country, "mb_country_code", countryCode, { attrs: `maxlength="2" ${NO_AUTO}` }],
@@ -474,7 +474,7 @@ export function renderRouterWanCard(data, d, busy, s, esc, icon, isZh) {
 
   return `<article class="card mt">
   <h2>${icon("router-wireless", 20)}<span>${isZh ? "路由器 UPnP / IGD WAN 状态与实体纳管" : "Router UPnP / IGD WAN Monitor & Adoption"}</span><span class="sp"></span>
-    ${rw.running ? dotPill(connected ? "ok" : "warn", connected ? (isZh ? "WAN 已连通" : "WAN Connected") : (isZh ? "轮询中" : "Polling"), esc) : `<span class="pill">${isZh ? "按需启用" : "On-Demand"}</span>`}
+    ${rw.running ? dotPill(esc(connected ? (isZh ? "WAN 已连通" : "WAN Connected") : (isZh ? "轮询中" : "Polling")), connected ? "ok" : "warn") : `<span class="pill">${isZh ? "按需启用" : "On-Demand"}</span>`}
   </h2>
   <p class="muted" style="margin:0 0 10px;font-size:13px">${isZh ? "基于 Rust 原生 UPnP/IGD SSDP 与 SOAP 引擎采集公网 IP、物理链路与上下行字节计数，并一键将 HA 原生 upnp WAN 实体归并至路由器设备卡片。" : "Rust-native UPnP/IGD SSDP & SOAP WAN telemetry (external IP, link status, RX/TX counters) with one-click HA upnp entity adoption."}</p>
   ${st && (extIp || st.connection_status || st.physical_link_status) ? `<div class="meta-line mb8">

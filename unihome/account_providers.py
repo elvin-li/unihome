@@ -256,26 +256,38 @@ def _select_peer_ca(chain_ders: list[bytes]) -> bytes:
 async def fetch_peer_ca(host: str, port: int, bundle: Any, timeout: float = 5.0) -> bytes:
     """PEM of the hub's root CA (when sent) or leaf cert for TOFU pinning."""
     ctx = await asyncio.to_thread(_client_ctx_for_fetch, bundle)
-    async with asyncio.timeout(timeout):
-        _r, w = await asyncio.open_connection(host, port, ssl=ctx)
+    der: bytes | None = None
+    w: asyncio.StreamWriter | None = None
+    close_timeout = min(max(float(timeout), 0.0), 2.0)
     try:
-        sslobj = w.get_extra_info("ssl_object")
-        chain_fn = getattr(sslobj, "get_unverified_chain", None)    # Python 3.13+
-        chain = chain_fn() if callable(chain_fn) else None
-        if chain:
-            enc_der = getattr(ssl, "ENCODING_DER", 2)
-            chain_ders = [
-                c if isinstance(c, bytes) else c.public_bytes(enc_der)
-                for c in chain
-            ]
-            return await asyncio.to_thread(_select_peer_ca, chain_ders)
-        der = sslobj.getpeercert(binary_form=True)
+        async with asyncio.timeout(timeout):
+            _r, w = await asyncio.open_connection(host, port, ssl=ctx)
+            sslobj = w.get_extra_info("ssl_object")
+            if sslobj is None:
+                raise ssl.SSLError("hub sent no certificate")
+            chain_fn = getattr(sslobj, "get_unverified_chain", None)    # Python 3.13+
+            chain = chain_fn() if callable(chain_fn) else None
+            if chain:
+                enc_der = getattr(ssl, "ENCODING_DER", 2)
+                chain_ders = [
+                    c if isinstance(c, bytes) else c.public_bytes(enc_der)
+                    for c in chain
+                ]
+                return await asyncio.to_thread(_select_peer_ca, chain_ders)
+            der = sslobj.getpeercert(binary_form=True)
     finally:
-        w.close()
-        try:
-            await w.wait_closed()
-        except Exception:
-            pass
+        if w is not None:
+            w.close()
+            try:
+                async with asyncio.timeout(close_timeout):
+                    await w.wait_closed()
+            except TimeoutError:
+                transport = getattr(w, "transport", None)
+                abort = getattr(transport, "abort", None)
+                if callable(abort):
+                    abort()
+            except Exception:
+                pass
     if not der:
         raise ssl.SSLError("hub sent no certificate")
     return ssl.DER_cert_to_PEM_cert(der).encode("ascii")
@@ -363,6 +375,9 @@ class PinningCertProvider:
         self._fetch = fetch or fetch_peer_ca
         self._timeout = timeout
         self._lock = asyncio.Lock()
+        self._persist_lock = asyncio.Lock()
+        self._persist_gen = 0
+        self._persisted_gen = 0
         self._known_ca: bytes | None = None
         self._root_miss_until: float = 0.0
         self._bg_tasks: set[asyncio.Task[Any]] = set()
@@ -537,13 +552,23 @@ class PinningCertProvider:
             existing_host = self.pins.get(host)
             if existing_host is None or (isinstance(existing_host, Mapping) and existing_host.get("hub_key") == key):
                 self.pins[host] = dict(rec)
+        self._persist_gen += 1
         return rec
 
     async def _persist_pins(self) -> None:
-        if self._persist is not None:
+        if self._persist is None:
+            return
+        while pending := [t for t in self._bg_tasks if not t.done()]:
+            await asyncio.gather(*pending, return_exceptions=True)
+        async with self._persist_lock:
+            gen = self._persist_gen
+            if gen <= self._persisted_gen:
+                return
             res = self._persist("central_pins", dict(self.pins))
             if res is not None and inspect.isawaitable(res):
                 await res
+            if gen > self._persisted_gen:
+                self._persisted_gen = gen
 
     async def _fetch_hub_pem(self, hub: Mapping[str, Any], bundle: Any) -> tuple[bytes, int]:
         host = str(hub["host"])
@@ -669,22 +694,54 @@ class PinningCertProvider:
         elif self.pins:
             self.pins.clear()
             removed = True
-        if removed and self._persist is not None:
-            res = self._persist("central_pins", dict(self.pins))
-            if res is not None and inspect.isawaitable(res):
-                async def _run_persist(aw: Any) -> None:
-                    await aw
+        if removed:
+            self._persist_gen += 1
+            if self._persist is not None:
+                target_gen = self._persist_gen
+                if self._persist_lock.locked() or any(not t.done() for t in self._bg_tasks):
+                    prev_tasks = [t for t in self._bg_tasks if not t.done()]
+                    try:
+                        loop = asyncio.get_running_loop()
+                    except RuntimeError:
+                        return removed
 
-                try:
-                    loop = asyncio.get_running_loop()
-                except RuntimeError:
-                    close = getattr(res, "close", None)
-                    if callable(close):
-                        close()
-                else:
-                    task = loop.create_task(_run_persist(res))
+                    async def _run_deferred(wait_for: list[asyncio.Task[Any]], min_gen: int) -> None:
+                        if wait_for:
+                            await asyncio.gather(*wait_for, return_exceptions=True)
+                        async with self._persist_lock:
+                            if self._persist is None or self._persisted_gen >= min_gen:
+                                return
+                            write_gen = self._persist_gen
+                            res2 = self._persist("central_pins", dict(self.pins))
+                            if res2 is not None and inspect.isawaitable(res2):
+                                await res2
+                            if write_gen > self._persisted_gen:
+                                self._persisted_gen = write_gen
+
+                    task = loop.create_task(_run_deferred(prev_tasks, target_gen))
                     self._bg_tasks.add(task)
                     task.add_done_callback(self._on_persist_done)
+                else:
+                    res = self._persist("central_pins", dict(self.pins))
+                    if res is not None and inspect.isawaitable(res):
+                        async def _run_persist(aw: Any, write_gen: int) -> None:
+                            async with self._persist_lock:
+                                await aw
+                                if write_gen > self._persisted_gen:
+                                    self._persisted_gen = write_gen
+
+                        try:
+                            loop = asyncio.get_running_loop()
+                        except RuntimeError:
+                            close = getattr(res, "close", None)
+                            if callable(close):
+                                close()
+                        else:
+                            task = loop.create_task(_run_persist(res, target_gen))
+                            self._bg_tasks.add(task)
+                            task.add_done_callback(self._on_persist_done)
+                    elif target_gen > self._persisted_gen:
+                        self._persisted_gen = target_gen
         return removed
 
     def _on_persist_done(self, task: asyncio.Task[Any]) -> None:

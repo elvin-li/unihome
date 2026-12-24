@@ -41,7 +41,7 @@ export const TOPO_CSS = `
 
 function _latTone(ms, connected = true) {
   if (!connected) return "err";
-  if (ms == null || Number.isNaN(Number(ms))) return "muted";
+  if (ms == null || ms === "" || !Number.isFinite(Number(ms))) return "muted";
   const v = Number(ms);
   return v <= 25 ? "ok" : (v <= 100 ? "warn" : "err");
 }

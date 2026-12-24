@@ -19,6 +19,7 @@ from unihome.core.types import DeviceInfo
 
 if TYPE_CHECKING:
     import aiohttp
+from unihome.net.engine import read_bounded_response
 from unihome.net.jsonwire import dumps_compact, loads
 from unihome.transports.cloud import rc4
 from http.cookies import CookieError, SimpleCookie
@@ -56,6 +57,8 @@ _ALLOWED_XIAOMI_HOST_SUFFIXES: tuple[str, ...] = (
 )
 _INVALID_TOKEN_VALUES = frozenset({"", "expired", "deleted", "null", "none"})
 _TERMINAL_QR_EXPIRED_CODES = frozenset({70016, 87001, 10002, 20003, 21327})
+_MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+_MAX_QR_REDIRECTS = 5
 
 
 def _is_valid_token_val(val: str) -> bool:
@@ -81,6 +84,15 @@ def _is_allowed_xiaomi_url(url: str, endpoints: CloudEndpoints) -> bool:
         if bhost and (parsed.scheme, host, parsed.port) == (bp.scheme, bhost, bp.port):
             return True
     return parsed.scheme == "https" and _host_matches_suffix(host, _ALLOWED_XIAOMI_HOST_SUFFIXES)
+
+
+def _validated_notification_url(raw: Any, endpoints: CloudEndpoints) -> str:
+    notif = str(raw or "").strip()
+    if notif.startswith("/"):
+        notif = urljoin(endpoints.account_base, notif)
+    if not _is_allowed_xiaomi_url(notif, endpoints):
+        raise AuthError("2FA notification URL rejected")
+    return notif
 
 
 def _extract_sts_cookies(
@@ -228,10 +240,7 @@ class LegacyAuth(_SessionOwner):
                     raise AuthError(f"account login HTTP {r.status}", status=r.status)
                 step2 = _strip(await r.text())
             if step2.get("notificationUrl"):
-                url = step2["notificationUrl"]
-                if url.startswith("/"):
-                    url = base + url
-                raise TwoFactorRequired(url)
+                raise TwoFactorRequired(_validated_notification_url(step2["notificationUrl"], self.endpoints))
             await self._finish(step2, hdr)
         except (TimeoutError, aiohttp.ClientError) as e:
             raise CloudError(f"account login unreachable: {type(e).__name__}") from e
@@ -373,16 +382,29 @@ class LegacyAuth(_SessionOwner):
             raise AuthError("QR login poll URL rejected")
         hdr = {"User-Agent": self.user_agent}
         transient_disconnects = 0
+        redirects = 0
         while True:
             left = deadline - time.monotonic()
             if left <= 0:
                 raise AuthError("QR login expired")
             try:
                 async with self.session().get(
-                    lp, headers=hdr,
+                    lp,
+                    headers=hdr,
+                    allow_redirects=False,
                     timeout=aiohttp.ClientTimeout(total=min(poll_timeout, left)),
                 ) as r:
                     transient_disconnects = 0
+                    if 300 <= r.status < 400:
+                        loc = r.headers.get("Location")
+                        redirects += 1
+                        if not loc or redirects > _MAX_QR_REDIRECTS:
+                            raise AuthError(f"QR login redirect rejected (HTTP {r.status})", status=r.status)
+                        next_url = urljoin(lp, loc)
+                        if not _is_allowed_xiaomi_url(next_url, self.endpoints):
+                            raise AuthError("QR login redirect targeted disallowed host")
+                        lp = next_url
+                        continue
                     if r.status in (408, 429, 500, 502, 503, 504):
                         await asyncio.sleep(min(1.0, max(0.0, left)))
                         continue
@@ -406,9 +428,7 @@ class LegacyAuth(_SessionOwner):
                 raise CloudError(f"QR login poll failed: {type(e).__name__}") from e
             notif = str(body.get("notificationUrl") or "").strip()
             if notif:
-                if notif.startswith("/"):
-                    notif = urljoin(self.endpoints.account_base, notif)
-                raise TwoFactorRequired(notif)
+                raise TwoFactorRequired(_validated_notification_url(notif, self.endpoints))
             code = body.get("code")
             desc = str(body.get("desc") or body.get("description") or "").strip()
             low_desc = desc.lower()
@@ -511,15 +531,17 @@ class LegacyApi(CloudApi):
         sess = self.auth.session()
         if http_method == "GET":
             req_hdrs = {k: v for k, v in hdrs.items() if k.lower() != "content-type"} if "Content-Type" in hdrs else hdrs
-            req_ctx = sess.get(url, params=params, headers=req_hdrs, cookies=cookies, allow_redirects=True)
+            req_ctx = sess.get(url, params=params, headers=req_hdrs, cookies=cookies, allow_redirects=False)
         else:
-            req_ctx = sess.post(url, data=params, headers=hdrs, cookies=cookies)
+            req_ctx = sess.post(url, data=params, headers=hdrs, cookies=cookies, allow_redirects=False)
         async with req_ctx as r:
             if r.status in (401, 403, 426):
                 return r.status, None
             if r.status != 200:
                 raise CloudError(f"{path}: HTTP {r.status}", status=r.status)
-            raw = await r.read()
+            raw = await read_bounded_response(r, _MAX_RESPONSE_BYTES)
+            if raw is None or len(raw) > _MAX_RESPONSE_BYTES:
+                raise CloudError(f"{path}: reply exceeded {_MAX_RESPONSE_BYTES} bytes")
         if raw_bytes:
             return 200, raw
         try:

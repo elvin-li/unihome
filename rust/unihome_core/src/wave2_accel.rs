@@ -6,7 +6,7 @@
 //! - Panasonic ECHONET Lite, TaiSEIA 101 & Daikin LAN wire codecs (`protocols_core::lan_frames`)
 //! - Single-buffer wire JSON encoder/decoder (`serde_json`)
 
-use crate::py_util::{maybe_allow_threads, serde_map_to_py_dict, serde_val_to_py, BytesLike};
+use crate::py_util::{extract_u8_strict, maybe_allow_threads, serde_map_to_py_dict, serde_val_to_py, BytesLike};
 use mesh_core::filter_engine::{category_code, CompiledDeviceFilter};
 use mesh_core::mibeacon_obj::{decode_mibeacon_object as rust_decode_mibeacon, DecodedReadingVal, EventArgVal};
 use protocols_core::breaker::CircuitBreakerCore;
@@ -412,28 +412,19 @@ pub fn backoff_stable_after(max_s: f64) -> f64 {
 #[pyfunction]
 pub fn echonet_encode_frame<'py>(
     py: Python<'py>,
-    tid: i64,
-    seoj: (i64, i64, i64),
-    deoj: (i64, i64, i64),
-    esv: i64,
+    #[pyo3(from_py_with = "crate::py_util::extract_u16_strict")] tid: u16,
+    #[pyo3(from_py_with = "crate::py_util::extract_u8_tuple3_strict")] seoj: (u8, u8, u8),
+    #[pyo3(from_py_with = "crate::py_util::extract_u8_tuple3_strict")] deoj: (u8, u8, u8),
+    #[pyo3(from_py_with = "crate::py_util::extract_u8_strict")] esv: u8,
     props: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyBytes>> {
-    let mut owned_props: Vec<(u8, BytesLike)> = Vec::with_capacity(props.len().unwrap_or(0));
+    let mut owned_props: Vec<(u8, BytesLike)> = Vec::with_capacity(props.len().unwrap_or(0).min(65_536));
     for item in props.iter()? {
-        let (epc, edt): (i64, BytesLike) = item?.extract()?;
-        owned_props.push(((epc & 0xFF) as u8, edt));
+        let (epc, edt): (Bound<'py, PyAny>, BytesLike) = item?.extract()?;
+        owned_props.push((extract_u8_strict(&epc)?, edt));
     }
-    let borrowed: Vec<(u8, &[u8])> = owned_props
-        .iter()
-        .map(|(epc, b)| (*epc, b.as_slice()))
-        .collect();
-    let raw = lan_frames::echonet_encode_frame(
-        (tid & 0xFFFF) as u16,
-        [(seoj.0 & 0xFF) as u8, (seoj.1 & 0xFF) as u8, (seoj.2 & 0xFF) as u8],
-        [(deoj.0 & 0xFF) as u8, (deoj.1 & 0xFF) as u8, (deoj.2 & 0xFF) as u8],
-        (esv & 0xFF) as u8,
-        &borrowed,
-    );
+    let borrowed: Vec<(u8, &[u8])> = owned_props.iter().map(|(epc, b)| (*epc, b.as_slice())).collect();
+    let raw = lan_frames::echonet_encode_frame(tid, [seoj.0, seoj.1, seoj.2], [deoj.0, deoj.1, deoj.2], esv, &borrowed);
     Ok(PyBytes::new_bound(py, &raw))
 }
 
@@ -476,17 +467,12 @@ pub fn echonet_parse_instance_list(edt: BytesLike) -> Vec<(u8, u8, u8)> {
 #[pyo3(signature = (type_id, service_id, value, write = false))]
 pub fn taiseia_make_pdu<'py>(
     py: Python<'py>,
-    type_id: i64,
-    service_id: i64,
-    value: i64,
+    #[pyo3(from_py_with = "crate::py_util::extract_u8_strict")] type_id: u8,
+    #[pyo3(from_py_with = "crate::py_util::extract_u8_strict")] service_id: u8,
+    #[pyo3(from_py_with = "crate::py_util::extract_u16_strict")] value: u16,
     write: bool,
 ) -> Bound<'py, PyBytes> {
-    let raw = lan_frames::taiseia_make_pdu(
-        (type_id & 0xFF) as u8,
-        (service_id & 0xFF) as u8,
-        (value & 0xFFFF) as u16,
-        write,
-    );
+    let raw = lan_frames::taiseia_make_pdu(type_id, service_id, value, write);
     PyBytes::new_bound(py, &raw)
 }
 

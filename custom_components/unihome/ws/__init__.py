@@ -1,7 +1,10 @@
 # ruff: noqa: E402, F401, F811, F821, F822
 """HA WebSocket commands behind the UniHome panel. Shapes follow ``docs/ui.md``.
 
-Every command is admin only (the panel itself is ``require_admin``). Admin submodules are
+Every command is admin only (the panel itself is ``require_admin``) except the two
+read-only spatial Lovelace card endpoints ``unihome/spatial_stream`` and
+``unihome/spatial_history`` (where ``clear=True`` still enforces admin privileges
+inside the handler). Admin submodules are
 imported lazily on the first invocation of a command in that module while keeping every
 command name and ``vol.Schema`` registered upfront at ``async_register_commands(hass)``.
 """
@@ -183,8 +186,11 @@ def _import_submod(submod: str) -> Any:
     return mod
 
 
+_NON_ADMIN_WS_CMDS = frozenset({"unihome/spatial_stream", "unihome/spatial_history"})
+
+
 def _lazy_ws_stub(submod: str, attr_name: str, cmd_type: str, fields: dict[Any, Any] | None) -> Any:
-    @make_ws_cmd(cmd_type, fields, is_async=True, require_admin=(cmd_type != "unihome/spatial_stream"))
+    @make_ws_cmd(cmd_type, fields, is_async=True, require_admin=(cmd_type not in _NON_ADMIN_WS_CMDS))
     async def _stub(hass: HomeAssistant, connection: Any, msg: dict) -> Any:
         mod = _SUBMOD_CACHE.get(submod)
         if mod is None:

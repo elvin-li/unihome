@@ -7,6 +7,11 @@ if not globals().get('__load_split_active__'):
         _pm = _il.import_module(__package__) if 'hub' == '__init__' else _il.import_module('.hub', __package__)
         globals().update({k: v for k, v in _pm.__dict__.items() if not k.startswith('__')})
 
+_MAX_TRACKED_PROP_KEYS = 16384
+_UNCONFIRMED_DEFAULT_MAX_AGE_S = 300.0
+_UNCONFIRMED_SWEEP_INTERVAL_S = 30.0
+
+
 class _HubSplitMixin2:
     __slots__ = ()
 
@@ -58,7 +63,19 @@ class _HubSplitMixin2:
         if self._write_fail_count:
             self._write_fail_count.pop(did, None)
         if siid == _VIRTUAL_SENSOR_SIID:
+            dmap = self._did_values.get(did)
+            prev = dmap.get((siid, key.piid)) if dmap is not None else None
             if self._store(pv):
+                if prev is not None and prev.code == 0:
+                    dmap_after = self._did_values.get(did)
+                    stored = dmap_after.get((siid, key.piid)) if dmap_after is not None else pv
+                    if (
+                        stored is not None
+                        and type(prev.value) is type(stored.value)
+                        and prev.value == stored.value
+                        and stored.ts <= prev.ts
+                    ):
+                        return
                 self._bridge_virtual_prop(pv, key.piid)
             return
         if _is_ble_virtual_pv(pv):
@@ -130,6 +147,8 @@ class _HubSplitMixin2:
             dmap[sp_key] = pv
         if ts >= self._last_device_ts.get(key, 0.0):
             self._last_device_ts[key] = ts
+            if len(self._last_device_ts) > _MAX_TRACKED_PROP_KEYS:
+                self._prune_prop_tracking()
         if self._unconfirmed_writes:
             self._discard_unconfirmed(key)
     def _virtual_target(self, spec: DeviceSpec, vpiid: int) -> tuple[int, int, Any] | None:
@@ -274,6 +293,8 @@ class _HubSplitMixin2:
             prev_dev_ts = self._last_device_ts.get(key, 0.0)
             if ts >= prev_dev_ts:
                 self._last_device_ts[key] = ts
+                if len(self._last_device_ts) > _MAX_TRACKED_PROP_KEYS:
+                    self._prune_prop_tracking()
         if self._unconfirmed_writes:
             if is_push:
                 self._discard_unconfirmed(key)
@@ -282,6 +303,27 @@ class _HubSplitMixin2:
                 if uw is not None and (read_t0 is None or read_t0 >= uw[0]):
                     self._discard_unconfirmed(key)
         return True
+
+    def _prune_prop_tracking(self, max_keys: int = _MAX_TRACKED_PROP_KEYS) -> None:
+        devices = self._devices
+        keep_target = max(1, (max_keys * 3) // 4)
+        for store_map in (self._last_device_ts, self._last_write_seq):
+            if len(store_map) <= max_keys:
+                continue
+            orphans = [k for k in store_map if k.did not in devices]
+            for k in orphans:
+                store_map.pop(k, None)
+            if len(store_map) > max_keys:
+                drop_n = len(store_map) - keep_target
+                oldest = sorted(store_map.items(), key=lambda item: item[1])[:drop_n]
+                for k, _ in oldest:
+                    store_map.pop(k, None)
+
+    def _sweep_unconfirmed(self, now: float, max_age_s: float = _UNCONFIRMED_DEFAULT_MAX_AGE_S) -> None:
+        self._last_unconfirmed_sweep_ts = now
+        stale_all = [k for k, (wts, _) in self._unconfirmed_writes.items() if (now - wts) > max_age_s]
+        for sk in stale_all:
+            self._discard_unconfirmed(sk)
 
     def _discard_unconfirmed(self, key: PropKey) -> None:
         if self._unconfirmed_writes.pop(key, None) is not None:
@@ -533,6 +575,10 @@ class _HubSplitMixin2:
                         ),
                         kind="write",
                     )
+        if self._unconfirmed_writes and not (0.0 <= (now - self._last_unconfirmed_sweep_ts) < _UNCONFIRMED_SWEEP_INTERVAL_S):
+            self._sweep_unconfirmed(now, _UNCONFIRMED_DEFAULT_MAX_AGE_S)
+        if len(self._last_write_seq) > _MAX_TRACKED_PROP_KEYS or len(self._last_device_ts) > _MAX_TRACKED_PROP_KEYS:
+            self._prune_prop_tracking()
         return res
     # ------------------------------------------------- push catch-up state
 
@@ -637,11 +683,8 @@ class _HubSplitMixin2:
                 idx_map.setdefault(uk.did, set()).add(uk)
             self._unconfirmed_by_did = idx_map
             self._unconfirmed_indexed_len = uw_len
-        if uw_len > 512 and not (0.0 <= (cur_now - self._last_unconfirmed_sweep_ts) < 30.0):
-            self._last_unconfirmed_sweep_ts = cur_now
-            stale_all = [k for k, (wts, _) in self._unconfirmed_writes.items() if (cur_now - wts) > max_age_s]
-            for sk in stale_all:
-                self._discard_unconfirmed(sk)
+        if not (0.0 <= (cur_now - self._last_unconfirmed_sweep_ts) < _UNCONFIRMED_SWEEP_INTERVAL_S):
+            self._sweep_unconfirmed(cur_now, max_age_s)
         keys_for_did = self._unconfirmed_by_did.get(did)
         if not keys_for_did:
             return []

@@ -261,6 +261,26 @@ def _decode_chunked(raw: bytes, *, max_body_bytes: int = _MAX_HTTP_BODY_BYTES) -
     return bytes(out)
 
 
+async def _read_bounded_body(
+    reader: asyncio.StreamReader,
+    rest: bytes,
+    *,
+    max_body_bytes: int = _MAX_HTTP_BODY_BYTES,
+) -> bytes:
+    if len(rest) > max_body_bytes:
+        raise DaikinProtocolError("HTTP response body exceeds maximum size")
+    buf = bytearray(rest)
+    while True:
+        remaining = max_body_bytes + 1 - len(buf)
+        chunk = await reader.read(min(65536, remaining))
+        if not chunk:
+            break
+        buf.extend(chunk)
+        if len(buf) > max_body_bytes:
+            raise DaikinProtocolError("HTTP response body exceeds maximum size")
+    return bytes(buf)
+
+
 async def read_http_response(
     reader: asyncio.StreamReader,
     *,
@@ -271,7 +291,7 @@ async def read_http_response(
     sep_idx = -1
     sep_len = 4
     while len(buf) < max_header_bytes:
-        chunk = await reader.read(4096)
+        chunk = await reader.read(min(4096, max_header_bytes - len(buf)))
         if not chunk:
             break
         buf.extend(chunk)
@@ -309,8 +329,8 @@ async def read_http_response(
 
     te = headers.get("transfer-encoding", "").lower()
     if "chunked" in te:
-        tail = await reader.read()
-        body = _decode_chunked(rest + tail)
+        raw_body = await _read_bounded_body(reader, rest, max_body_bytes=_MAX_HTTP_BODY_BYTES)
+        body = _decode_chunked(raw_body, max_body_bytes=_MAX_HTTP_BODY_BYTES)
     elif "content-length" in headers:
         try:
             length = int(headers["content-length"])
@@ -334,6 +354,5 @@ async def read_http_response(
                 ) from exc
             body = rest + more
     else:
-        tail = await reader.read()
-        body = rest + tail
+        body = await _read_bounded_body(reader, rest, max_body_bytes=_MAX_HTTP_BODY_BYTES)
     return status, headers, body

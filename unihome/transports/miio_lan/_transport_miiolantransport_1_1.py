@@ -136,6 +136,7 @@ class _MiioLanTransportSplitMixin1:
                 fut.set_exception(TransportError("transport stopped"))
         self._pending.clear()
         self._hello_wait.clear()
+        self._rehome_probes.clear()
         self._ip_missing.clear()
         self._seen_uplink.clear()
         self._last_uplink_prune = 0.0

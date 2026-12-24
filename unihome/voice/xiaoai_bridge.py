@@ -369,12 +369,15 @@ class XiaoAiBridge:
                     if auth_err is None:
                         auth_err = res
                     continue
-                if isinstance(res, MinaError):
+                if isinstance(res, Exception):
                     err_name = type(res).__name__
                     sp.fails += 1
                     sp.errors[err_name] = sp.errors.get(err_name, 0) + 1
-                    sp.next_at = self._clock() + min(MAX_BACKOFF_S, self._round_s() * 2 ** sp.fails)
+                    backoff = min(MAX_BACKOFF_S, self._round_s() * (2 ** min(sp.fails, 16)))
+                    sp.next_at = self._clock() + backoff
                     self.last_error = err_name
+                    if not isinstance(res, MinaError):
+                        _LOG.debug("xiaoai speaker poll error (%s): %s", sp.did, err_name)
                     continue
                 if isinstance(res, BaseException):
                     raise res

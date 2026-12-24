@@ -300,19 +300,13 @@ pub fn midea_uart_checksum(data: BytesLike) -> u8 {
 #[pyo3(signature = (device_type, frame_type, body, protocol_version=0, append_crc8=true))]
 pub fn midea_build_uart_frame<'py>(
     py: Python<'py>,
-    device_type: i64,
-    frame_type: i64,
+    #[pyo3(from_py_with = "crate::py_util::extract_u8_strict")] device_type: u8,
+    #[pyo3(from_py_with = "crate::py_util::extract_u8_strict")] frame_type: u8,
     body: BytesLike,
-    protocol_version: i64,
+    #[pyo3(from_py_with = "crate::py_util::extract_u8_strict")] protocol_version: u8,
     append_crc8: bool,
 ) -> Bound<'py, PyBytes> {
-    let raw = rust_midea_build_uart(
-        (device_type & 0xFF) as u8,
-        (frame_type & 0xFF) as u8,
-        &body,
-        (protocol_version & 0xFF) as u8,
-        append_crc8,
-    );
+    let raw = rust_midea_build_uart(device_type, frame_type, &body, protocol_version, append_crc8);
     PyBytes::new_bound(py, &raw)
 }
 
@@ -321,9 +315,11 @@ pub fn midea_build_uart_frame<'py>(
 pub fn midea_validate_uart_frame<'py>(
     py: Python<'py>,
     frame: BytesLike,
-    expected_device_type: Option<i64>,
+    expected_device_type: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<(u8, u8, Bound<'py, PyBytes>)> {
-    let exp = expected_device_type.map(|v| (v & 0xFF) as u8);
+    let exp = expected_device_type
+        .map(crate::py_util::extract_u8_strict)
+        .transpose()?;
     let (dt, ft, body) =
         rust_midea_validate_uart(&frame, exp).map_err(|e| PyValueError::new_err(e.to_string()))?;
     Ok((dt, ft, PyBytes::new_bound(py, &body)))

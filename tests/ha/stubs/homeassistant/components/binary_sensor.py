@@ -14,6 +14,7 @@ class BinarySensorDeviceClass(StrEnum):
     MOISTURE = "moisture"
     SMOKE = "smoke"
     GAS = "gas"
+    SAFETY = "safety"
     BATTERY_CHARGING = "battery_charging"
 
 

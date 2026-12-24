@@ -154,6 +154,7 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
       if (!targetDid) return;
       const busy = (panel._busy ||= new Set());
       const bKey = `clip:${targetDid}:sync`;
+      if (busy.has(bKey)) return;
       busy.add(bKey);
       renderDlg();
       try {
@@ -181,9 +182,10 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
       const cFn = String(ds.filename || "").trim();
       const fDid = String(ds.filterDid || cDid).trim();
       if (!cDid || !cFn) return;
-      delete draft.dev_clip_del_confirm;
       const busy = (panel._busy ||= new Set());
       const bKey = `clip:${fDid}:del`;
+      if (busy.has(bKey)) return;
+      delete draft.dev_clip_del_confirm;
       busy.add(bKey);
       renderDlg();
       try {
@@ -213,7 +215,7 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
       return panel._hass.callService("light", "turn_on", args);
     }
     case "cam_refresh": {
-      if (!ds.eid) return;
+      if (!ds.eid || draft.cam_busy) return;
       draft.cam_busy = true;
       draft.cam_err = false;
       panel._render();
@@ -230,8 +232,10 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
           draft.cam_err = false;
           draft.cam_ts = Date.now();
         }
-      } catch (_err) {
-        draft.cam_ts = Date.now();
+      } catch (err) {
+        draft.cam_err = true;
+        panel._toast?.(err?.message || (isZh ? "刷新抓拍失败" : "Failed to refresh snapshot"));
+        throw err;
       } finally {
         draft.cam_busy = false;
         panel._render();
@@ -272,120 +276,154 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
       panel._toast(s.enabled_ok);
       return panel._render();
     case "save_general": {
-      const dev = (panel._s.devices || []).find((x) => x.did === ds.did);
-      const newName = String(draft.edit_name !== undefined ? draft.edit_name : (dev ? dev.name : "")).trim();
-      let newRoom = String(draft.edit_room !== undefined ? draft.edit_room : (dev ? dev.room || "" : "")).trim();
-      const allKnownHomes = _collectHomeRoomCatalog(panel).homes;
-      let parsedHome = "";
-      if (newRoom) {
-        for (const kh of allKnownHomes) {
-          for (const sep of [" - ", " · "]) {
-            const pfx = `${kh}${sep}`;
-            if (newRoom.startsWith(pfx)) {
-              parsedHome = kh;
-              newRoom = newRoom.slice(pfx.length).trim();
-              break;
-            }
-          }
-          if (parsedHome) break;
-        }
-      }
-      const hasHomeEdit = draft.edit_home !== undefined;
-      const editHome = hasHomeEdit ? String(draft.edit_home || "").trim() : undefined;
-      const prevHome = String((dev && dev.home) || "").trim();
-      if (dev && (dev.ha_entity_card || dev.protocol === "ha_entity")) {
-        const eid = String(dev.ha_entity_id || String(ds.did || "").replace(/^ha_ent:/, "")).trim().toLowerCase();
-        const nextHome = parsedHome || (hasHomeEdit ? editHome : prevHome);
-        const prevRev = panel?._devRev | 0;
-        const res = await panel._ws("unihome/ha_entity_card_save", {
-          entity_id: eid,
-          name: newName,
-          room: newRoom,
-          home: String(nextHome || "").trim(),
-        });
-        await _applyLightGroupSync(panel, res, res?.device || null, prevRev);
-        delete draft.edit_name;
-        delete draft.edit_room;
-        delete draft.edit_home;
-        panel._toast(s.gen_saved);
-        return panel._render();
-      }
-      const didLow = String(ds.did || "").toLowerCase();
-      const devs = await panel._ws("config/device_registry/list");
-      const haDev = (Array.isArray(devs) ? devs : []).find((x) => (dev && dev.ha_device_id && x.id === dev.ha_device_id) || (Array.isArray(x.identifiers) && x.identifiers.some((id) => id[0] === "unihome" && (id[1] === ds.did || String(id[1] || "").toLowerCase() === didLow))));
-      if (haDev) {
-        let areaId = null;
+      const busy = (panel._busy ||= new Set());
+      const bKey = `save_general:${ds.did || ""}`;
+      if (busy.has(bKey)) return;
+      busy.add(bKey);
+      try {
+        const dev = (panel._s.devices || []).find((x) => x.did === ds.did);
+        const newName = String(draft.edit_name !== undefined ? draft.edit_name : (dev ? dev.name : "")).trim();
+        let newRoom = String(draft.edit_room !== undefined ? draft.edit_room : (dev ? dev.room || "" : "")).trim();
+        const allKnownHomes = _collectHomeRoomCatalog(panel).homes;
+        let parsedHome = "";
         if (newRoom) {
-          const areas = await panel._ws("config/area_registry/list");
-          let area = (Array.isArray(areas) ? areas : []).find((a) => String(a.name || "").trim() === newRoom);
-          if (!area) area = await panel._ws("config/area_registry/create", { name: newRoom });
-          areaId = area && area.area_id ? area.area_id : null;
+          for (const kh of allKnownHomes) {
+            for (const sep of [" - ", " · "]) {
+              const pfx = `${kh}${sep}`;
+              if (newRoom.startsWith(pfx)) {
+                parsedHome = kh;
+                newRoom = newRoom.slice(pfx.length).trim();
+                break;
+              }
+            }
+            if (parsedHome) break;
+          }
         }
-        await panel._ws("config/device_registry/update", { device_id: haDev.id, name_by_user: newName || null, area_id: areaId });
-      }
-      const explicitHome = parsedHome || (hasHomeEdit ? editHome : undefined);
-      let nextHome = explicitHome !== undefined ? explicitHome : prevHome;
-      const { matched: roomMatched, allHomes } = _roomHomeCandidates(panel, newRoom);
-      if (!nextHome && newRoom) {
-        if (roomMatched.length === 1) nextHome = roomMatched[0];
-        else if (roomMatched.length === 0 && allHomes.length === 1) nextHome = allHomes[0];
-        else if (roomMatched.length > 1 && panel?._s?.home && panel._s.home !== "-" && roomMatched.includes(panel._s.home)) {
-          nextHome = panel._s.home;
+        const hasHomeEdit = draft.edit_home !== undefined;
+        const editHome = hasHomeEdit ? String(draft.edit_home || "").trim() : undefined;
+        const prevHome = String((dev && dev.home) || "").trim();
+        if (dev && (dev.ha_entity_card || dev.protocol === "ha_entity")) {
+          const eid = String(dev.ha_entity_id || String(ds.did || "").replace(/^ha_ent:/, "")).trim().toLowerCase();
+          const nextHome = parsedHome || (hasHomeEdit ? editHome : prevHome);
+          const prevRev = panel?._devRev | 0;
+          const res = await panel._ws("unihome/ha_entity_card_save", {
+            entity_id: eid,
+            name: newName,
+            room: newRoom,
+            home: String(nextHome || "").trim(),
+          });
+          await _applyLightGroupSync(panel, res, res?.device || null, prevRev);
+          delete draft.edit_name;
+          delete draft.edit_room;
+          delete draft.edit_home;
+          panel._toast(s.gen_saved);
+          return panel._render();
         }
-      }
-      if ((explicitHome !== undefined && explicitHome !== prevHome) || (nextHome && nextHome !== prevHome)) {
-        const hRes = await panel._ws("unihome/device_home_set", { did: ds.did, home: nextHome, room: newRoom || null });
-        if (hRes && Object.prototype.hasOwnProperty.call(hRes, "home")) nextHome = String(hRes.home || "").trim();
-      }
-      if (dev) {
-        if (newName) dev.name = newName;
-        dev.room = newRoom || null;
-        if (nextHome) dev.home = nextHome;
-        else delete dev.home;
-        delete draft.edit_name;
-        delete draft.edit_room;
-        delete draft.edit_home;
-        panel._leafC?.delete(dev);
-        panel._invalidateDevs?.();
-        const rooms = new Set();
-        for (const x of panel._devs || panel._s.devices || []) if (x.room) rooms.add(x.room);
-        panel._s.rooms = [...rooms].sort();
-        if (panel._s && panel._s.home === "-" && dev.home && !(panel._devs || panel._s.devices || []).some((x) => !x.home)) {
-          panel._s.home = dev.home;
+        const applyLocalRooms = () => {
+          panel._leafC?.delete(dev);
+          panel._invalidateDevs?.();
+          const rooms = new Set();
+          for (const x of panel._devs || panel._s.devices || []) if (x.room) rooms.add(x.room);
+          panel._s.rooms = [...rooms].sort();
+        };
+        const didLow = String(ds.did || "").toLowerCase();
+        const devs = await panel._ws("config/device_registry/list");
+        const haDev = (Array.isArray(devs) ? devs : []).find((x) => (dev && dev.ha_device_id && x.id === dev.ha_device_id) || (Array.isArray(x.identifiers) && x.identifiers.some((id) => id[0] === "unihome" && (id[1] === ds.did || String(id[1] || "").toLowerCase() === didLow))));
+        if (haDev) {
+          let areaId = null;
+          if (newRoom) {
+            const areas = await panel._ws("config/area_registry/list");
+            let area = (Array.isArray(areas) ? areas : []).find((a) => String(a.name || "").trim() === newRoom);
+            if (!area) area = await panel._ws("config/area_registry/create", { name: newRoom });
+            areaId = area && area.area_id ? area.area_id : null;
+          }
+          await panel._ws("config/device_registry/update", { device_id: haDev.id, name_by_user: newName || null, area_id: areaId });
+          if (dev) {
+            if (newName) dev.name = newName;
+            dev.room = newRoom || null;
+            delete draft.edit_name;
+            delete draft.edit_room;
+            applyLocalRooms();
+          }
         }
+        const explicitHome = parsedHome || (hasHomeEdit ? editHome : undefined);
+        let nextHome = explicitHome !== undefined ? explicitHome : prevHome;
+        const { matched: roomMatched, allHomes } = _roomHomeCandidates(panel, newRoom);
+        if (!nextHome && newRoom) {
+          if (roomMatched.length === 1) nextHome = roomMatched[0];
+          else if (roomMatched.length === 0 && allHomes.length === 1) nextHome = allHomes[0];
+          else if (roomMatched.length > 1 && panel?._s?.home && panel._s.home !== "-" && roomMatched.includes(panel._s.home)) {
+            nextHome = panel._s.home;
+          }
+        }
+        if ((explicitHome !== undefined && explicitHome !== prevHome) || (nextHome && nextHome !== prevHome)) {
+          const hRes = await panel._ws("unihome/device_home_set", { did: ds.did, home: nextHome, room: newRoom || null });
+          if (hRes && Object.prototype.hasOwnProperty.call(hRes, "home")) nextHome = String(hRes.home || "").trim();
+        }
+        if (dev) {
+          if (newName) dev.name = newName;
+          dev.room = newRoom || null;
+          if (nextHome) dev.home = nextHome;
+          else delete dev.home;
+          delete draft.edit_name;
+          delete draft.edit_room;
+          delete draft.edit_home;
+          applyLocalRooms();
+          if (panel._s && panel._s.home === "-" && dev.home && !(panel._devs || panel._s.devices || []).some((x) => !x.home)) {
+            panel._s.home = dev.home;
+          }
+        }
+        panel._toast(!nextHome && newRoom && allHomes.length > 1 && roomMatched.length > 1 ? s.home_ambig_hint : s.gen_saved);
+        return panel._render();
+      } finally {
+        busy.delete(bKey);
       }
-      panel._toast(!nextHome && newRoom && allHomes.length > 1 && roomMatched.length > 1 ? s.home_ambig_hint : s.gen_saved);
-      return panel._render();
     }
     case "miot_toggle": {
-      const next = ds.cur !== "1";
-      await panel._hass.callService("unihome", "set_property", { did: ds.did, siid: Number(ds.siid), piid: Number(ds.piid), value: next });
-      setMiotCurVal(panel, ds.did, ds.siid, ds.piid, next);
-      panel._toast(s.saved);
-      return panel._render();
+      const busy = (panel._busy ||= new Set());
+      const bKey = `miot:${ds.did || ""}:${ds.siid || ""}:${ds.piid || ""}`;
+      if (busy.has(bKey)) return;
+      busy.add(bKey);
+      try {
+        const next = ds.cur !== "1";
+        await panel._hass.callService("unihome", "set_property", { did: ds.did, siid: Number(ds.siid), piid: Number(ds.piid), value: next });
+        setMiotCurVal(panel, ds.did, ds.siid, ds.piid, next);
+        panel._toast(s.saved);
+        return panel._render();
+      } finally {
+        busy.delete(bKey);
+      }
     }
     case "g2h_ir_toggle": {
       const sid = String(ds.sid || "").trim();
-      const next = ds.cur !== "1";
-      const res = await panel._ws("unihome/ecosystem_action", {
-        protocol: "video",
-        action: "g2h_ir_led",
-        config: { id: sid, enabled: next },
-      });
-      const irOn = res && typeof res.ir_on === "boolean" ? res.ir_on : next;
-      const irState = irOn ? "on" : "off";
-      for (const list of [panel._devs, panel._s?.devices]) {
-        if (!Array.isArray(list)) continue;
-        const dev = list.find((d) => d && d.did === ds.did);
-        const ent = dev?.entities?.find((e) => e && e.key === "ir_led");
-        if (ent) { ent.cur_val = irState; ent.state = irState; }
+      const busy = (panel._busy ||= new Set());
+      const bKey = `g2h_ir:${ds.did || ""}:${sid}`;
+      if (busy.has(bKey)) return;
+      busy.add(bKey);
+      try {
+        const next = ds.cur !== "1";
+        const res = await panel._ws("unihome/ecosystem_action", {
+          protocol: "video",
+          action: "g2h_ir_led",
+          config: { id: sid, enabled: next },
+        });
+        const irOn = res && typeof res.ir_on === "boolean" ? res.ir_on : next;
+        const irState = irOn ? "on" : "off";
+        for (const list of [panel._devs, panel._s?.devices]) {
+          if (!Array.isArray(list)) continue;
+          const dev = list.find((d) => d && d.did === ds.did);
+          const ent = dev?.entities?.find((e) => e && e.key === "ir_led");
+          if (ent) { ent.cur_val = irState; ent.state = irState; }
+        }
+        if (res && res.video && panel._s) {
+          if (!panel._s.eco) panel._s.eco = {};
+          panel._s.eco.video = res.video;
+        }
+        panel._toast(`${s.cam_ir} · ${irOn ? s.power_on : s.power_off}`);
+        return renderDlg();
+      } finally {
+        busy.delete(bKey);
       }
-      if (res && res.video && panel._s) {
-        if (!panel._s.eco) panel._s.eco = {};
-        panel._s.eco.video = res.video;
-      }
-      panel._toast(`${s.cam_ir} · ${irOn ? s.power_on : s.power_off}`);
-      return renderDlg();
     }
     case "miot_action":
       await panel._hass.callService("unihome", "call_action", { did: ds.did, siid: Number(ds.siid), aiid: Number(ds.aiid), params: [] });

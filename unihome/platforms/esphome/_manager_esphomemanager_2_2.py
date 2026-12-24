@@ -63,10 +63,20 @@ class _EspHomeManagerSplitMixin2:
             try:
                 await asyncio.wait_for(client.connect(login=True), timeout=CONNECT_TIMEOUT_S)
                 await self._populate_runtime(node_id, rt, client)
-            except Exception as err:
-                rt.last_error = str(err)
-                with contextlib.suppress(Exception):
-                    await client.disconnect()
+            except BaseException as err:
+                if isinstance(err, Exception):
+                    rt.last_error = str(err)
+                if rt.client is client:
+                    self._clear_unsubs(rt)
+                    rt.client = None
+                    rt.connected = False
+                    rt.connected_event.clear()
+
+                async def _cleanup() -> None:
+                    with contextlib.suppress(Exception):
+                        await client.disconnect()
+
+                await finish_cleanup(_cleanup())
                 raise
 
             self._emit_node(node_id, True)

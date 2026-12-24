@@ -40,6 +40,9 @@ LAN_PORT = 9898
 MULTICAST_GROUP = "224.0.0.50"
 WHOIS_PORT = 4321
 _IV = bytes.fromhex("17996d093d28ddb3ba695a2e6f58562e")
+MAX_DEVICES = 512
+MAX_LAN_ATTRS = 64
+MAX_CACHE_ENTRIES = 8192
 
 Addr = tuple[str, int]
 LanHandler = Callable[[dict[str, Any], Addr], None]
@@ -159,13 +162,20 @@ class _SharedUdpPort:
 
     async def acquire(self, listener: UdpLanSocket) -> asyncio.DatagramTransport:
         async with self._lock:
-            if self._transport is None or self._transport.is_closing():
-                self._transport = await _open_udp_transport(
-                    self, self.bind_host, self.port, join_multicast=self.join_multicast
-                )
-            if listener not in self._listeners:
-                self._listeners.append(listener)
-            return self._transport
+            try:
+                if self._transport is None or self._transport.is_closing():
+                    self._transport = await _open_udp_transport(
+                        self, self.bind_host, self.port, join_multicast=self.join_multicast
+                    )
+                if listener not in self._listeners:
+                    self._listeners.append(listener)
+                return self._transport
+            except BaseException:
+                if listener in self._listeners:
+                    self._listeners.remove(listener)
+                if not self._listeners and self._pool.get(self._key) is self:
+                    self._pool.pop(self._key, None)
+                raise
 
     async def release(self, listener: UdpLanSocket) -> None:
         async with self._lock:
@@ -227,7 +237,17 @@ class UdpLanSocket:
                 shared = _SharedUdpPort(pool, key, self.bind_host, self.port, self.join_multicast)
                 pool[key] = shared
             self._shared = shared
-            self._transport = await shared.acquire(self)
+            try:
+                self._transport = await shared.acquire(self)
+            except BaseException:
+                self._shared = None
+                if (
+                    not shared._listeners
+                    and not shared._lock.locked()
+                    and pool.get(key) is shared
+                ):
+                    pool.pop(key, None)
+                raise
             return
         self._transport = await _open_udp_transport(
             self, self.bind_host, self.port, join_multicast=self.join_multicast
@@ -420,7 +440,8 @@ class AqaraLanTransport(Transport):
                     pv = decoded_by_key.get(tup)
                     if pv is None:
                         pv = PropValue(key=v.key, value=v.value, code=0, source=self.kind)
-                        self.cache[tup] = pv
+                        if tup in self.cache or len(self.cache) < MAX_CACHE_ENTRIES:
+                            self.cache[tup] = pv
                     out[tup] = pv
 
         if len(by_did) == 1:
@@ -461,8 +482,8 @@ class AqaraLanTransport(Transport):
             sids = []
             for item in reply.get("dev_list") or []:
                 if isinstance(item, Mapping) and isinstance(item.get("sid"), str):
-                    sids.append(item["sid"])
-                    self._register(item["sid"], item.get("model"))
+                    if self._register(item["sid"], item.get("model")) is not None:
+                        sids.append(item["sid"])
         else:
             reply = await self._request({"cmd": "get_id_list"}, "get_id_list_ack", None)
             data = reply.get("data")
@@ -471,9 +492,10 @@ class AqaraLanTransport(Transport):
                     data = _jsonwire.loads(data)
                 except ValueError:
                     data = []
-            sids = [s for s in (data or []) if isinstance(s, str)]
-            for s in sids:
-                self._register(s, None)
+            sids = []
+            for s in data or []:
+                if isinstance(s, str) and self._register(s, None) is not None:
+                    sids.append(s)
         if isinstance(reply.get("sid"), str):
             self.hub_sid = reply["sid"]
         if isinstance(reply.get("token"), str):
@@ -509,11 +531,13 @@ class AqaraLanTransport(Transport):
         self._record_rtt((loop.time() - t0) * 1000, alpha=0.2, clock=loop.time)
         return reply
 
-    def _register(self, sid: str, short_model: Any) -> DeviceInfo:
+    def _register(self, sid: str, short_model: Any) -> DeviceInfo | None:
         did = lan_did(sid)
         dev = self.devices.get(did)
         full = self.converter.model_of({"model": short_model}, dev) if short_model else ""
         if dev is None:
+            if len(self.devices) >= MAX_DEVICES:
+                return None
             dev = DeviceInfo(did=did, model=full, parent_did=lan_did(self.hub_sid) if self.hub_sid else None,
                              protocol="zigbee", online=None, extra={"lan_sid": sid})
             self.devices[did] = dev
@@ -552,10 +576,15 @@ class AqaraLanTransport(Transport):
 
     def _ingest(self, sid: str, msg: dict[str, Any]) -> None:
         dev = self._register(sid, msg.get("model"))
+        if dev is None:
+            return
         attrs = lan_attrs(msg)
         attrs.pop("key", None)
         if attrs:
-            dev.extra.setdefault("lan_attrs", {}).update(attrs)
+            stored = dev.extra.setdefault("lan_attrs", {})
+            for k, v in attrs.items():
+                if k in stored or len(stored) < MAX_LAN_ATTRS:
+                    stored[k] = v
         props, events = self.converter.decode(msg, device=dev, attrs=attrs)
         if dev.online is not True:
             dev.online = True
@@ -563,6 +592,8 @@ class AqaraLanTransport(Transport):
         for pv in props:
             ckey = (pv.key.did, pv.key.siid, pv.key.piid)
             prev = self.cache.get(ckey)
+            if prev is None and len(self.cache) >= MAX_CACHE_ENTRIES:
+                continue
             self.cache[ckey] = pv
             if prev is None or prev.value != pv.value or type(prev.value) is not type(pv.value):
                 self.bus.publish(PROP, pv)

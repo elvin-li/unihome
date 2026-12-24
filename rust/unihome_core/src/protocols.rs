@@ -154,8 +154,12 @@ impl PyTuyaStreamCodec {
         cmd: u32,
         body: BytesLike,
     ) -> PyResult<Bound<'py, PyBytes>> {
-        let out = tuya::TuyaStreamCodec::build_55aa_crc(seqno, cmd, &body)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let out = maybe_allow_threads!(
+            py,
+            body.len(),
+            tuya::TuyaStreamCodec::build_55aa_crc(seqno, cmd, &body)
+        )
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
         Ok(PyBytes::new_bound(py, &out))
     }
 
@@ -167,8 +171,12 @@ impl PyTuyaStreamCodec {
         body: BytesLike,
         hmac_key: BytesLike,
     ) -> PyResult<Bound<'py, PyBytes>> {
-        let out = tuya::TuyaStreamCodec::build_55aa_hmac(seqno, cmd, &body, &hmac_key)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let out = maybe_allow_threads!(
+            py,
+            body.len(),
+            tuya::TuyaStreamCodec::build_55aa_hmac(seqno, cmd, &body, &hmac_key)
+        )
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
         Ok(PyBytes::new_bound(py, &out))
     }
 
@@ -189,8 +197,12 @@ impl PyTuyaStreamCodec {
             .as_slice()
             .try_into()
             .map_err(|_| PyValueError::new_err("session_key must be 16 bytes"))?;
-        let out = tuya::TuyaStreamCodec::build_6699_gcm(seqno, cmd, iv, &plain_body, key)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let out = maybe_allow_threads!(
+            py,
+            plain_body.len(),
+            tuya::TuyaStreamCodec::build_6699_gcm(seqno, cmd, iv, &plain_body, key)
+        )
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
         Ok(PyBytes::new_bound(py, &out))
     }
 }

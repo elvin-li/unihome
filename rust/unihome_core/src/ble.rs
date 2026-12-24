@@ -1,5 +1,5 @@
 #![allow(unused_imports)]
-use crate::py_util::{dict_set, maybe_allow_threads, BytesLike};
+use crate::py_util::{dict_set, extract_mac_u64, maybe_allow_threads, BytesLike, MAX_TRACKED_MACS};
 use mesh_core::crypto::{
     aes128_ccm_decrypt, aes128_ccm_encrypt, aes128_cmac, aes128_ecb_encrypt,
     aes128_ecb_encrypt_raw, ccm_keystream_xor, derive_beacon_key, derive_identity_key, mesh_k1,
@@ -38,8 +38,9 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList, PyTuple};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{HashMap, VecDeque};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
+const MAX_DEDUP_WINDOW: usize = 1024;
 const REBOOT_SILENCE_MS: u64 = 600_000;
 const U32_HALF: u32 = 0x7FFF_FFFF;
 
@@ -59,7 +60,7 @@ struct CachedBleKey {
 struct BleEngineState {
     inner: InnerBleEngine,
     mibeacon_keys: FxHashMap<u64, CachedBleKey>,
-    tracked_set: FxHashSet<u64>,
+    tracked_set: Arc<FxHashSet<u64>>,
     tracked_enabled: bool,
 }
 
@@ -71,6 +72,7 @@ pub struct BleMeshEngine {
 enum TrackedFilter {
     Small(Vec<u64>),
     Set(FxHashSet<u64>),
+    SharedSet(Arc<FxHashSet<u64>>),
 }
 
 #[pyclass(name = "HciTapDecoder")]
@@ -113,6 +115,7 @@ pub struct PyProxyLinkScorer {
 
 impl CachedBleKey {
     fn new(cipher: Aes128Enc, raw_key: [u8; 16], dedup_window: usize, is_legacy_12: bool) -> Self {
+        let cap = dedup_window.clamp(2, MAX_DEDUP_WINDOW);
         Self {
             cipher,
             raw_key,
@@ -122,8 +125,8 @@ impl CachedBleKey {
             last_seen_ms: 0,
             reboot_cnt: None,
             reboot_hits: 0,
-            auth_payloads: VecDeque::with_capacity(dedup_window.max(2)),
-            dedup_window: dedup_window.max(2),
+            auth_payloads: VecDeque::with_capacity(cap),
+            dedup_window: cap,
         }
     }
 
@@ -143,7 +146,7 @@ impl CachedBleKey {
         if payload.is_empty() {
             return;
         }
-        let cap = self.dedup_window.max(2);
+        let cap = self.dedup_window.clamp(2, MAX_DEDUP_WINDOW);
         while self.auth_payloads.len() >= cap {
             self.auth_payloads.pop_front();
         }

@@ -6,12 +6,14 @@ import asyncio
 import contextlib
 import hashlib
 import os
+import re
 import time
 import urllib.parse
 from pathlib import Path
 from typing import Any
 
 from unihome.core._io import atomic_write_bytes
+from unihome.net.engine import read_bounded_response
 from unihome.net.jsonwire import loads as _json_loads
 
 CATALOG_REPO = "elvin-li/miot-catalog"
@@ -26,6 +28,7 @@ PROFILES_URLS = (
 )
 _MAX_SHARD_BYTES = 512 * 1024
 _MAX_PROFILES_BYTES = 2 * 1024 * 1024
+_PROFILES_REL_PATH_RE = re.compile(r"^dist/v1/[A-Za-z0-9._/-]+\.json$")
 _DEFAULT_TTL_S = 86_400.0
 _REQUEST_HEADERS = {
     "User-Agent": "unihome/remote-catalog",
@@ -126,6 +129,12 @@ def _write_cached_bytes(cache_file: Path | None, raw: bytes) -> None:
         os.utime(cache_file, (now, now))
 
 
+def _is_safe_profiles_path(rel_path: str) -> bool:
+    if not _PROFILES_REL_PATH_RE.match(rel_path):
+        return False
+    return not any(seg in ("", ".", "..") for seg in rel_path.split("/"))
+
+
 async def _async_load_profiles(
     shard_doc: dict[str, Any],
     session: Any,
@@ -143,6 +152,8 @@ async def _async_load_profiles(
             rel_path = "dist/v1/profiles.json"
         else:
             return None
+    if not _is_safe_profiles_path(rel_path):
+        return None
     cache_file = (cache_dir / "miot_catalog_shards" / "profiles.json") if cache_dir else None
     cached = await asyncio.to_thread(_read_cached_json, cache_file, ttl_s)
     if cached is not None and isinstance(cached.get("profiles"), dict):
@@ -160,8 +171,8 @@ async def _async_load_profiles(
             ) as resp:
                 if resp.status != 200:
                     continue
-                raw = await resp.read()
-                if len(raw) > _MAX_PROFILES_BYTES:
+                raw = await read_bounded_response(resp, _MAX_PROFILES_BYTES)
+                if raw is None or len(raw) > _MAX_PROFILES_BYTES:
                     continue
             parsed = await asyncio.to_thread(_json_loads, raw)
             if isinstance(parsed, dict) and isinstance(parsed.get("profiles"), dict):
@@ -207,8 +218,8 @@ async def async_fetch_remote_model_entry(
             ) as resp:
                 if resp.status != 200:
                     continue
-                raw = await resp.read()
-                if len(raw) > _MAX_SHARD_BYTES:
+                raw = await read_bounded_response(resp, _MAX_SHARD_BYTES)
+                if raw is None or len(raw) > _MAX_SHARD_BYTES:
                     continue
             parsed = await asyncio.to_thread(_json_loads, raw)
             if isinstance(parsed, dict) and isinstance(parsed.get("models"), dict):

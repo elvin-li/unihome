@@ -11,6 +11,8 @@ from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
 import aiohttp
 
+from unihome.net.engine import read_bounded_response
+
 from .protocol import (
     MAX_PROFILE_UPLOAD_BYTES,
     HomeConnectAuthError,
@@ -118,7 +120,7 @@ async def _fetch_appliance_xml_features(
         async with session.get(url, headers=headers) as resp:
             if resp.status != 200:
                 return {}
-            zip_bytes = await resp.read()
+            zip_bytes = await read_bounded_response(resp, MAX_PROFILE_UPLOAD_BYTES)
     except Exception:
         return {}
     if not zip_bytes or len(zip_bytes) > MAX_PROFILE_UPLOAD_BYTES:
@@ -128,19 +130,27 @@ async def _fetch_appliance_xml_features(
         import zipfile
         from .protocol import parse_feature_and_description_xml
 
+        max_total = MAX_PROFILE_UPLOAD_BYTES * 4
         with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
-            total_uncomp = 0
+            actual_total = 0
             fxml = ""
             dxml = ""
             for info in zf.infolist():
-                total_uncomp += info.file_size
-                if total_uncomp > MAX_PROFILE_UPLOAD_BYTES * 4:
-                    return {}
                 name = info.filename
+                if not name.endswith(("_FeatureMapping.xml", "_DeviceDescription.xml")):
+                    continue
+                remaining = max_total - actual_total
+                if remaining < 0:
+                    return {}
+                with zf.open(info, "r") as member:
+                    raw = member.read(remaining + 1)
+                actual_total += len(raw)
+                if actual_total > max_total:
+                    return {}
                 if name.endswith("_FeatureMapping.xml"):
-                    fxml = zf.read(info).decode("utf-8", errors="replace")
+                    fxml = raw.decode("utf-8", errors="replace")
                 elif name.endswith("_DeviceDescription.xml"):
-                    dxml = zf.read(info).decode("utf-8", errors="replace")
+                    dxml = raw.decode("utf-8", errors="replace")
         if fxml and dxml:
             return parse_feature_and_description_xml(fxml, dxml).get("features", {})
     except Exception:

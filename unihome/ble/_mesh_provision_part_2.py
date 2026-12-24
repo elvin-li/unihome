@@ -64,9 +64,16 @@ class RouterMiioCloudRpc:
         argv = _base_ssh_argv(self._cfg, legacy_rsa=legacy_rsa)
         argv.extend([f"{self._cfg.user}@{self._cfg.host}", f"lua -e {_shell_quote(_LUA_RPC_BRIDGE)}"])
         askpass_holder: list[str] = []
-        env = await asyncio.to_thread(_prepare_ssh_env, self._cfg.password, self._cfg.known_hosts, askpass_holder)
-        self._askpass_path = askpass_holder[-1] if askpass_holder else None
+        askpass_cancel = threading.Event()
         try:
+            env = await asyncio.to_thread(
+                _prepare_ssh_env,
+                self._cfg.password,
+                self._cfg.known_hosts,
+                askpass_holder,
+                cancel_event=askpass_cancel,
+            )
+            self._askpass_path = askpass_holder[-1] if askpass_holder else None
             proc = await asyncio.create_subprocess_exec(
                 *argv,
                 stdin=asyncio.subprocess.PIPE,
@@ -75,10 +82,11 @@ class RouterMiioCloudRpc:
                 env=env,
             )
         except BaseException:
+            askpass_cancel.set()
             ap = self._askpass_path or (askpass_holder[-1] if askpass_holder else None)
             self._askpass_path = None
             if ap:
-                _remove_askpass(ap)
+                await finish_cleanup(asyncio.to_thread(_remove_askpass, ap))
             raise
         return proc
 

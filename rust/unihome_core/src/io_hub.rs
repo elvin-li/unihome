@@ -1,7 +1,7 @@
 mod events;
-use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
+use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyDict, PyList, PyTuple};
+use pyo3::types::{PyDict, PyList, PyTuple};
 use smartcore_omni::{
     IoEvent, LinkEndpointConfig, MqttPropDiffMode, MqttTlsMode, SmartCoreIoHub as InnerIoHub,
     SmartCoreRuntime,
@@ -10,7 +10,7 @@ use smartcore_omni::{
 
 use crate::ble::adv_is_empty;
 use crate::omni::OmniSwitchboard;
-use crate::py_util::{dict_set, BytesLike};
+use crate::py_util::{dict_set, extract_mac_u64, BytesLike, MAX_TRACKED_MACS};
 
 #[pyclass(name = "SmartCoreIoHub")]
 #[derive(Clone)]
@@ -81,13 +81,10 @@ impl PySmartCoreIoHub {
     }
 
     pub fn set_tracked_macs(&self, py: Python<'_>, macs: &Bound<'_, PyAny>) -> PyResult<()> {
-        let mut buf = Vec::with_capacity(macs.len().unwrap_or(0));
+        let cap = macs.len().unwrap_or(0).min(MAX_TRACKED_MACS);
+        let mut buf = Vec::with_capacity(cap);
         for item in macs.iter()? {
-            let obj = item?;
-            if obj.is_instance_of::<PyBool>() {
-                return Err(PyTypeError::new_err("tracked MAC cannot be bool"));
-            }
-            buf.push(obj.extract::<u64>()?);
+            buf.push(extract_mac_u64(&item?)?);
         }
         py.allow_threads(|| self.inner.set_tracked_macs(&buf));
         Ok(())
@@ -129,8 +126,7 @@ impl PySmartCoreIoHub {
         rssi: i32,
         raw_ad: BytesLike,
     ) -> bool {
-        let data = raw_ad.into_vec();
-        py.allow_threads(|| self.inner.ingest_external_ble(source_id, mac, rssi, &data))
+        py.allow_threads(|| self.inner.ingest_external_ble(source_id, mac, rssi, &raw_ad))
     }
 
     pub fn esphome_rtt_ms(&self, py: Python<'_>, conn_id: u64) -> Option<f64> {
@@ -276,12 +272,10 @@ impl PySmartCoreIoHub {
             "pinned_mtls" => {
                 let c = cert_pem
                     .ok_or_else(|| PyValueError::new_err("pinned_mtls requires cert_pem"))?
-                    .as_slice()
-                    .to_vec();
+                    .into_vec();
                 let k = key_pem
                     .ok_or_else(|| PyValueError::new_err("pinned_mtls requires key_pem"))?
-                    .as_slice()
-                    .to_vec();
+                    .into_vec();
                 let raw_pins = pins_sha256
                     .ok_or_else(|| PyValueError::new_err("pinned_mtls requires pins_sha256"))?;
                 let mut pins = Vec::new();

@@ -26,17 +26,24 @@ export class UniHomeSpatialStudio extends HTMLElement {
     this._historyFrames = [];
     this._replayIdx = -1;
     this._unsub = null;
+    this._conn = null;
     this._subscribing = false;
     this._streamGen = 0;
     this._ro = null;
+    this._drawRaf = 0;
+    this._dragPointerId = null;
+    this._dragStartLayout = null;
+    this._imgAr = "";
+    this._imgArSrc = "";
     this._built = false;
     this._docVisible = typeof document === "undefined" ? true : !document.hidden;
     this._onVis = () => {
       this._docVisible = typeof document === "undefined" ? true : !document.hidden;
       if (this._docVisible && this.isConnected && this._built && this._panel) {
         this._startLiveStream();
-        this._drawCanvas();
+        this._scheduleDraw();
       } else {
+        this._cancelDraw();
         this._stopLiveStream();
       }
     };
@@ -50,11 +57,13 @@ export class UniHomeSpatialStudio extends HTMLElement {
     this._ensureResizeObserver();
     if (this._built && this._panel && this._docVisible) {
       this._startLiveStream();
-      this._drawCanvas();
+      this._scheduleDraw();
     }
   }
 
   bindContext({ data, panel, lang, WS }) {
+    const nextConn = panel?._hass?.connection || null;
+    if (this._conn && this._conn !== nextConn) this._stopLiveStream();
     this._data = data;
     this._panel = panel;
     this._lang = lang || "zh";
@@ -73,33 +82,57 @@ export class UniHomeSpatialStudio extends HTMLElement {
     }
     this._ensureBuilt();
     this._ensureResizeObserver();
-    if (this._docVisible) this._startLiveStream();
+    if (this._docVisible && this.isConnected) this._startLiveStream();
     this._syncSidebar();
-    if (this._docVisible) this._drawCanvas();
+    if (this._docVisible) this._scheduleDraw();
+  }
+
+  _cancelDraw() {
+    if (this._drawRaf && typeof cancelAnimationFrame === "function") cancelAnimationFrame(this._drawRaf);
+    this._drawRaf = 0;
+  }
+
+  _scheduleDraw() {
+    if (!this._built || !this.isConnected || !this._docVisible || this._drawRaf) return;
+    if (typeof requestAnimationFrame !== "function") { this._drawCanvas(); return; }
+    this._drawRaf = requestAnimationFrame(() => {
+      this._drawRaf = 0;
+      if (this.isConnected && this._docVisible) this._drawCanvas();
+    });
+  }
+
+  _abortRadarDrag() {
+    if (!this._draggingRadar) return;
+    const r = this._selectedRadar ? this._data?.stream?.radars?.[this._selectedRadar] : null;
+    if (r?.layout && this._dragStartLayout) {
+      r.layout.origin_x = this._dragStartLayout.origin_x;
+      r.layout.origin_y = this._dragStartLayout.origin_y;
+    }
+    const pid = this._dragPointerId;
+    this._draggingRadar = false;
+    this._dragPointerId = null;
+    this._dragStartLayout = null;
+    if (pid != null) {
+      try { this.shadowRoot?.getElementById("st-cv")?.releasePointerCapture?.(pid); } catch { /* ignore */ }
+    }
   }
 
   _stopLiveStream() {
     this._streamGen += 1;
     this._subscribing = false;
-    if (this._unsub) {
-      try {
-        this._unsub();
-      } catch {
-        // ignore
-      }
-      this._unsub = null;
+    this._conn = null;
+    const u = this._unsub;
+    this._unsub = null;
+    if (typeof u === "function") {
+      try { Promise.resolve(u()).catch(() => {}); } catch { /* ignore */ }
     }
   }
 
   disconnectedCallback() {
-    if (typeof document !== "undefined") {
-      document.removeEventListener("visibilitychange", this._onVis);
-    }
-    this._draggingRadar = false;
-    if (this._ro) {
-      this._ro.disconnect();
-      this._ro = null;
-    }
+    if (typeof document !== "undefined") document.removeEventListener("visibilitychange", this._onVis);
+    this._abortRadarDrag();
+    this._cancelDraw();
+    if (this._ro) { this._ro.disconnect(); this._ro = null; }
     this._stopLiveStream();
   }
 
@@ -107,38 +140,40 @@ export class UniHomeSpatialStudio extends HTMLElement {
     if (!this._built || this._ro || typeof ResizeObserver === "undefined") return;
     const stg = this.shadowRoot?.getElementById("st-stage");
     if (stg) {
-      this._ro = new ResizeObserver(() => this._drawCanvas());
+      this._ro = new ResizeObserver(() => this._scheduleDraw());
       this._ro.observe(stg);
     }
   }
 
   async _startLiveStream() {
     const conn = this._panel?._hass?.connection;
-    if (!this._docVisible || this._unsub || this._subscribing || !conn?.subscribeMessage) return;
+    if (this._conn && this._conn !== conn) this._stopLiveStream();
+    if (!this.isConnected || !this._docVisible || !conn?.subscribeMessage) return;
+    if ((this._unsub || this._subscribing) && this._conn === conn) return;
+    this._conn = conn;
     this._subscribing = true;
     const gen = ++this._streamGen;
     try {
       const unsub = await conn.subscribeMessage(
         (ev) => {
+          if (gen !== this._streamGen || !this.isConnected || !this._docVisible || this._panel?._hass?.connection !== conn) return;
           const st = ev?.data || ev;
           if (st?.maps && this._data) {
             this._data = { ...this._data, stream: st };
-            if (this._replayIdx < 0) this._drawCanvas();
+            if (this._replayIdx < 0) this._scheduleDraw();
           }
         },
         { type: "unihome/spatial_stream" }
       );
-      if (gen !== this._streamGen || !this.isConnected || !this._docVisible) {
-        try {
-          unsub?.();
-        } catch {
-          // ignore
+      if (gen !== this._streamGen || !this.isConnected || !this._docVisible || this._panel?._hass?.connection !== conn) {
+        if (typeof unsub === "function") {
+          try { Promise.resolve(unsub()).catch(() => {}); } catch { /* ignore */ }
         }
         return;
       }
       this._unsub = unsub;
     } catch {
-      // fallback to manual status refresh
+      if (gen === this._streamGen) this._conn = null;
     } finally {
       if (gen === this._streamGen) this._subscribing = false;
     }
@@ -189,12 +224,12 @@ export class UniHomeSpatialStudio extends HTMLElement {
     const sr = this.shadowRoot;
     sr.querySelectorAll("[data-tool]").forEach((btn) => {
       btn.addEventListener("click", () => {
+        this._abortRadarDrag();
         this._tool = btn.dataset.tool;
         this._draftPts = [];
         this._rulerPts = [];
-        this._draggingRadar = false;
         this._syncSidebar();
-        this._drawCanvas();
+        this._scheduleDraw();
       });
     });
     sr.getElementById("st-touch")?.addEventListener("click", () => {
@@ -246,9 +281,12 @@ export class UniHomeSpatialStudio extends HTMLElement {
     sr.getElementById("st-img")?.addEventListener("load", (e) => {
       const im = e.target;
       if (im?.naturalWidth > 0 && im?.naturalHeight > 0) {
+        const arStr = `${(im.naturalWidth / im.naturalHeight).toFixed(4)} / 1`;
+        this._imgAr = arStr;
+        this._imgArSrc = im.getAttribute?.("src") || "";
         const stg = sr.getElementById("st-stage");
-        if (stg) stg.style.aspectRatio = `${(im.naturalWidth / im.naturalHeight).toFixed(4)} / 1`;
-        this._drawCanvas();
+        if (stg && stg.style.aspectRatio !== arStr) stg.style.aspectRatio = arStr;
+        this._scheduleDraw();
       }
     });
     this._ensureResizeObserver();
@@ -480,62 +518,87 @@ export class UniHomeSpatialStudio extends HTMLElement {
     const cv = sr.getElementById("st-cv");
     cv?.addEventListener("pointerdown", (e) => this._onCanvasPointer(e));
     cv?.addEventListener("pointermove", (e) => {
+      const dragging = this._tool === "radar_drag" && this._draggingRadar && this._selectedRadar;
+      const sketching = this._draftPts.length > 0 || this._rulerPts.length > 0;
+      if (!dragging && !sketching) return;
+      if (dragging && this._dragPointerId != null && e.pointerId !== this._dragPointerId) return;
       const pt = this._eventToPct(e);
+      if (!pt) return;
       this._cursor = pt;
-      if (this._tool === "radar_drag" && this._draggingRadar && e.buttons === 1 && this._selectedRadar) {
+      if (dragging && (e.pointerType !== "mouse" || (e.buttons & 1) === 1)) {
         const r = this._data?.stream?.radars?.[this._selectedRadar];
         if (r?.layout) {
           r.layout.origin_x = Number(pt[0].toFixed(2));
           r.layout.origin_y = Number(pt[1].toFixed(2));
-          this._drawCanvas();
+          this._scheduleDraw();
         }
-      } else if (this._draftPts.length || this._rulerPts.length) {
-        this._drawCanvas();
+      } else if (sketching) {
+        this._scheduleDraw();
       }
     });
-    const finishRadarDrag = async () => {
+    const finishRadarDrag = async (e) => {
       if (!this._draggingRadar) return;
+      if (this._dragPointerId != null && e?.pointerId !== this._dragPointerId) return;
+      const pid = this._dragPointerId;
+      const rn = this._selectedRadar;
       this._draggingRadar = false;
-      if (this._tool === "radar_drag" && this._selectedRadar) {
-        const r = this._data?.stream?.radars?.[this._selectedRadar];
-        if (r?.layout) {
+      this._dragPointerId = null;
+      this._dragStartLayout = null;
+      if (pid != null) {
+        try { cv?.releasePointerCapture?.(pid); } catch { /* ignore */ }
+      }
+      if (this._tool === "radar_drag" && rn) {
+        const r = this._data?.stream?.radars?.[rn];
+        if (r?.layout && Number.isFinite(r.layout.origin_x) && Number.isFinite(r.layout.origin_y)) {
           await this._callWs(this._ws.SPATIAL_RADAR_SAVE, {
-            radar_name: this._selectedRadar,
+            radar_name: rn,
             node: { layout: { origin_x: r.layout.origin_x, origin_y: r.layout.origin_y } },
           });
         }
       }
     };
     cv?.addEventListener("pointerup", finishRadarDrag);
-    cv?.addEventListener("pointercancel", () => {
-      this._draggingRadar = false;
+    cv?.addEventListener("pointercancel", (e) => {
+      if (this._dragPointerId != null && e?.pointerId !== this._dragPointerId) return;
+      this._abortRadarDrag();
+      this._scheduleDraw();
     });
   }
 
   _eventToPct(e) {
-    const cv = this.shadowRoot.getElementById("st-cv");
+    const cv = this.shadowRoot?.getElementById("st-cv");
+    if (!cv || !e || !Number.isFinite(e.clientX) || !Number.isFinite(e.clientY)) return null;
     const rect = cv.getBoundingClientRect();
-    const ox = ((e.clientX - rect.left) / Math.max(1, rect.width)) * 100;
-    const oy = ((e.clientY - rect.top - (this._touchOffset ? 44 : 0)) / Math.max(1, rect.height)) * 100;
+    if (!rect || rect.width <= 0 || rect.height <= 0 || !Number.isFinite(rect.left) || !Number.isFinite(rect.top)) return null;
+    const ox = ((e.clientX - rect.left) / rect.width) * 100;
+    const oy = ((e.clientY - rect.top - (this._touchOffset ? 44 : 0)) / rect.height) * 100;
+    if (!Number.isFinite(ox) || !Number.isFinite(oy)) return null;
     return [Math.max(0, Math.min(100, ox)), Math.max(0, Math.min(100, oy))];
   }
 
   async _onCanvasPointer(e) {
+    if (e?.pointerType === "mouse" && e.button !== 0) return;
     const pt = this._eventToPct(e);
+    if (!pt) return;
     if (this._tool === "radar_drag" && this._selectedRadar) {
       const r = this._data?.stream?.radars?.[this._selectedRadar];
       if (r?.layout) {
         this._draggingRadar = true;
+        this._dragPointerId = e.pointerId ?? null;
+        this._dragStartLayout = { origin_x: r.layout.origin_x, origin_y: r.layout.origin_y };
+        if (e.pointerId != null) {
+          try { this.shadowRoot?.getElementById("st-cv")?.setPointerCapture?.(e.pointerId); } catch { /* ignore */ }
+        }
         r.layout.origin_x = Number(pt[0].toFixed(2));
         r.layout.origin_y = Number(pt[1].toFixed(2));
-        this._drawCanvas();
+        this._scheduleDraw();
       }
       return;
     }
     if (this._tool === "poly") {
       this._draftPts.push([Number(pt[0].toFixed(2)), Number(pt[1].toFixed(2))]);
       this._syncSidebar();
-      this._drawCanvas();
+      this._scheduleDraw();
       return;
     }
     if (this._tool === "ruler") {
@@ -558,7 +621,7 @@ export class UniHomeSpatialStudio extends HTMLElement {
           });
         }
       }
-      this._drawCanvas();
+      this._scheduleDraw();
       return;
     }
     if (this._tool === "pin") {
@@ -589,10 +652,10 @@ export class UniHomeSpatialStudio extends HTMLElement {
       }
       const rx_mm = Number(live.x ?? live.x_mm ?? 0);
       const ry_mm = Number(live.y ?? live.y_mm ?? 0);
-      if (!Number.isFinite(rx_mm) || !Number.isFinite(ry_mm)) return;
+      if (!Number.isFinite(rx_mm) || !Number.isFinite(ry_mm) || !Number.isFinite(pt[0]) || !Number.isFinite(pt[1])) return;
       this._calibPairs.push([rx_mm, ry_mm, Number(pt[0].toFixed(2)), Number(pt[1].toFixed(2))]);
       this._syncSidebar();
-      this._drawCanvas();
+      this._scheduleDraw();
     }
   }
 

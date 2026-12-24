@@ -292,10 +292,9 @@ export function safeHrefUrl(raw) {
 export function safeImgSrc(raw) {
   const s = String(raw ?? "").trim();
   if (!s || _CTRL_CHAR_RE.test(s)) return "";
-  if (s.startsWith("/") && !s.startsWith("//")) return s;
+  if (s.startsWith("/") && !s.startsWith("//") && !s.startsWith("/\\")) return s;
   if (/^https?:\/\//i.test(s)) return s;
-  if (/^data:image\/(?:png|jpeg|jpg|gif|webp|bmp|svg\+xml)(?:;charset=[a-z0-9_-]+)?;base64,[a-z0-9+/=\s]+$/i.test(s)) return s;
-  if (/^data:image\/svg\+xml(?:;charset=[a-z0-9_-]+)?,[^<>#]*$/i.test(s)) return s;
+  if (/^data:image\/(?:png|jpeg|jpg|gif|webp|bmp)(?:;charset=[a-z0-9_-]+)?;base64,[a-z0-9+/=\s]+$/i.test(s)) return s;
   return "";
 }
 
@@ -554,8 +553,10 @@ export function dotPill(txt, cls = "") {
 export const draftOr = (d, k, fb = "") => (d[k] !== undefined ? d[k] : (fb ?? ""));
 
 export function bannerHtml(icon, kind, html, { style = "", cls = "", title = "", size = 16, ic = "" } = {}) {
-  const iconName = ic || ({ ok: "check", err: "alert-circle-outline", warn: "alert-outline" }[kind] || "information-outline");
-  return `<div class="banner${kind ? ` ${kind}` : ""}"${style ? ` style="${style}"` : ""}>${icon(iconName, size)}<div${cls ? ` class="${cls}"` : ""}${title ? ` title="${title}"` : ""}>${html}</div></div>`;
+  const k = kind === "ok" || kind === "err" || kind === "warn" ? kind : "";
+  const iconName = ic || ({ ok: "check", err: "alert-circle-outline", warn: "alert-outline" }[k] || "information-outline");
+  const safeTitle = title ? String(title).replace(/&(?!(?:amp|lt|gt|quot|#39|#x27);)|[<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])) : "";
+  return `<div class="banner${k ? ` ${k}` : ""}"${style ? ` style="${style}"` : ""}>${icon(iconName, size)}<div${cls ? ` class="${cls}"` : ""}${safeTitle ? ` title="${safeTitle}"` : ""}>${html}</div></div>`;
 }
 
 export function fieldHtml(label, ctrl, cls = "") {

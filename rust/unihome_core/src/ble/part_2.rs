@@ -533,19 +533,27 @@ impl PyMeshPduCodec {
                 .map_err(|_| PyValueError::new_err("dev_key must be 16 bytes"))?;
             let nonce = build_device_nonce(aszmic, seq, src, dst, iv_index);
             let tag_len = if aszmic != 0 { 8 } else { 4 };
-            let (mut ct, tag) = aes128_ccm_encrypt(dk, &nonce, &[], &access, tag_len)
-                .map_err(|e| PyValueError::new_err(e.to_string()))?;
+            let (mut ct, tag) = maybe_allow_threads!(
+                py,
+                access.len(),
+                aes128_ccm_encrypt(dk, &nonce, &[], &access, tag_len)
+            )
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
             ct.extend_from_slice(&tag);
             return Ok(PyBytes::new_bound(py, &ct));
         }
-        let ct = rust_encrypt_access_with_cipher(
-            &self.app_cipher,
-            iv_index,
-            seq,
-            src,
-            dst,
-            &access,
-            aszmic,
+        let ct = maybe_allow_threads!(
+            py,
+            access.len(),
+            rust_encrypt_access_with_cipher(
+                &self.app_cipher,
+                iv_index,
+                seq,
+                src,
+                dst,
+                &access,
+                aszmic,
+            )
         )
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
         Ok(PyBytes::new_bound(py, &ct))
@@ -575,24 +583,32 @@ impl PyMeshPduCodec {
             }
             let nonce = build_device_nonce(aszmic, seq, src, dst, iv_index);
             let split = enc_access.len() - tag_len;
-            return Ok(aes128_ccm_decrypt(
-                dk,
-                &nonce,
-                &[],
-                &enc_access[..split],
-                &enc_access[split..],
+            return Ok(maybe_allow_threads!(
+                py,
+                enc_access.len(),
+                aes128_ccm_decrypt(
+                    dk,
+                    &nonce,
+                    &[],
+                    &enc_access[..split],
+                    &enc_access[split..],
+                )
             )
             .ok()
             .map(|pt| PyBytes::new_bound(py, &pt)));
         }
-        Ok(rust_decrypt_access_with_cipher(
-            &self.app_cipher,
-            iv_index,
-            seq,
-            src,
-            dst,
-            &enc_access,
-            aszmic,
+        Ok(maybe_allow_threads!(
+            py,
+            enc_access.len(),
+            rust_decrypt_access_with_cipher(
+                &self.app_cipher,
+                iv_index,
+                seq,
+                src,
+                dst,
+                &enc_access,
+                aszmic,
+            )
         )
         .map(|pt| PyBytes::new_bound(py, &pt)))
     }

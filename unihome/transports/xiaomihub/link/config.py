@@ -1,8 +1,10 @@
 """Configuration for the xiaomihub link channel. Every field has a default."""
 from __future__ import annotations
 
+import asyncio
 import json
 import os
+import stat
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -11,6 +13,7 @@ from unihome.transports._common import is_loopback_host, is_strict_int, is_valid
 
 DEFAULT_SOCKET_PATHS = ("/var/run/xiaomihub/link.sock", "/tmp/xiaomihub/link.sock")
 DEFAULT_TCP_PORT = 18089
+_MAX_LINK_CONFIG_BYTES = 65_536
 LOCAL_LINK_CANDIDATES: tuple[str, ...] = (
     "~/Services/xiaomihub/data/local/unihome-link.json",
     "~/.local/share/xiaomihub/local/unihome-link.json",
@@ -26,6 +29,35 @@ def _valid_socket_path(p: Any) -> bool:
         and "\x00" not in p
         and len(p.encode("utf-8")) <= 103
     )
+
+
+def _read_json_file_bounded(path: Path, max_bytes: int = _MAX_LINK_CONFIG_BYTES) -> Any:
+    """Read a regular non-symlink JSON file up to ``max_bytes`` without blocking on FIFOs."""
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+    )
+    fd = os.open(path, flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > max_bytes:
+            return None
+        chunks: list[bytes] = []
+        total = 0
+        limit = max_bytes + 1
+        while total < limit:
+            chunk = os.read(fd, min(16_384, limit - total))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+            if total > max_bytes:
+                return None
+    finally:
+        os.close(fd)
+    return json.loads(b"".join(chunks).decode("utf-8"))
 
 
 def discover_local_link_config(config_path: str | os.PathLike[str] | None = None) -> dict[str, Any]:
@@ -51,9 +83,7 @@ def discover_local_link_config(config_path: str | os.PathLike[str] | None = None
             continue
         seen.add(key_s)
         try:
-            if not path.is_file():
-                continue
-            doc = json.loads(path.read_text(encoding="utf-8"))
+            doc = _read_json_file_bounded(path, _MAX_LINK_CONFIG_BYTES)
         except (OSError, ValueError, TypeError):
             continue
         if not isinstance(doc, dict) or doc.get("enabled", True) is False:
@@ -71,6 +101,13 @@ def discover_local_link_config(config_path: str | os.PathLike[str] | None = None
             out["tcp_port"] = int(raw_port)
         break
     return out
+
+
+async def async_discover_local_link_config(
+    config_path: str | os.PathLike[str] | None = None,
+) -> dict[str, Any]:
+    """Run :func:`discover_local_link_config` off the event loop."""
+    return await asyncio.to_thread(discover_local_link_config, config_path)
 
 
 @dataclass(slots=True)
@@ -130,6 +167,14 @@ class LinkConfig:
         else:
             new_socks = self.socket_paths
         return replace(self, key=new_key, tcp_port=new_port, socket_paths=new_socks)
+
+    async def async_with_local_discovery(
+        self, config_path: str | os.PathLike[str] | None = None
+    ) -> LinkConfig:
+        """Async variant of :meth:`with_local_discovery` that performs file I/O off the event loop."""
+        if not self.enabled or self.key or (self.host and not is_loopback_host(self.host)):
+            return self
+        return await asyncio.to_thread(self.with_local_discovery, config_path)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None, *, auto_discover: bool = True) -> LinkConfig:

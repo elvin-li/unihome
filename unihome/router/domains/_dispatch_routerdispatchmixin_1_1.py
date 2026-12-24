@@ -360,30 +360,42 @@ class _RouterDispatchMixinSplitMixin1:
         running: dict[asyncio.Task, tuple[Transport, bool, bool, bool, list[bool], float, str]] = {}
 
         def launch(t: Transport, is_hedge: bool, d_probe: bool, t_probe: bool, sname: str) -> None:
-            to, th = self._timeout_and_th(
-                t, did, kind_op, self._has_usable_next(did, remaining), sname
-            )
-            released = [False]
-            launch_t0 = self._clock()
-
-            async def _run_attempt() -> T:
-                return await self._attempt(
-                    t, did, fn, kind_op, to, _sname=sname, _th=th,
-                    _is_probe=d_probe, _t_probe=t_probe, _released=released,
+            entered = False
+            try:
+                to, th = self._timeout_and_th(
+                    t, did, kind_op, self._has_usable_next(did, remaining), sname
                 )
+                released = [False]
+                launch_t0 = self._clock()
 
-            task = asyncio.ensure_future(_run_attempt())
-            running[task] = (t, is_hedge, d_probe, t_probe, released, launch_t0, sname)
+                async def _run_attempt() -> T:
+                    return await self._attempt(
+                        t, did, fn, kind_op, to, _sname=sname, _th=th,
+                        _is_probe=d_probe, _t_probe=t_probe, _released=released,
+                    )
+
+                task = asyncio.ensure_future(_run_attempt())
+                running[task] = (t, is_hedge, d_probe, t_probe, released, launch_t0, sname)
+                entered = True
+            finally:
+                if not entered:
+                    self._release_path(t, did, d_probe, t_probe, sname)
 
         first = next_path()
         cur_has_tail = False
         if first is not None:
-            cur_has_tail = (
-                first_has_tail
-                if first[0] is cands[0]
-                else self._has_tail(first[0], did, _sname=first[3])
-            )
-            launch(first[0], False, first[1], first[2], first[3])
+            launched = False
+            try:
+                cur_has_tail = (
+                    first_has_tail
+                    if first[0] is cands[0]
+                    else self._has_tail(first[0], did, _sname=first[3])
+                )
+                launched = True
+                launch(first[0], False, first[1], first[2], first[3])
+            finally:
+                if not launched:
+                    self._release_path(first[0], did, first[1], first[2], first[3])
         winner_found = False
         try:
             while running:
@@ -406,8 +418,14 @@ class _RouterDispatchMixinSplitMixin1:
                         hp = pop_hedge()
                         if hp is not None:
                             h, d_p, t_p, h_sname = hp
-                            self._bump(h, did, "hedged", op=kind_op)
-                            launch(h, True, d_p, t_p, h_sname)
+                            launched = False
+                            try:
+                                self._bump(h, did, "hedged", op=kind_op)
+                                launched = True
+                                launch(h, True, d_p, t_p, h_sname)
+                            finally:
+                                if not launched:
+                                    self._release_path(h, did, d_p, t_p, h_sname)
                         continue
                 else:
                     done, _ = await asyncio.wait(running, return_when=asyncio.FIRST_COMPLETED)
@@ -440,8 +458,14 @@ class _RouterDispatchMixinSplitMixin1:
                 if not running and not stop_failover:
                     nxt = next_path()
                     if nxt is not None:
-                        cur_has_tail = self._has_tail(nxt[0], did, _sname=nxt[3])
-                        launch(nxt[0], False, nxt[1], nxt[2], nxt[3])
+                        launched = False
+                        try:
+                            cur_has_tail = self._has_tail(nxt[0], did, _sname=nxt[3])
+                            launched = True
+                            launch(nxt[0], False, nxt[1], nxt[2], nxt[3])
+                        finally:
+                            if not launched:
+                                self._release_path(nxt[0], did, nxt[1], nxt[2], nxt[3])
         finally:
             to_wait: list[asyncio.Task] = []
             for task, (t, _, d_p, t_p, released, _, l_sname) in running.items():

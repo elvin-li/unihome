@@ -68,8 +68,8 @@ class _MqttSessionSplitMixin2:
                 fresh = pid2 not in self._rx_qos2
             if fresh:
                 if len(self._rx_qos2) >= 4096:
-                    self._rx_qos2.pop()
-                self._rx_qos2.add(pid2)
+                    self._rx_qos2.pop(next(iter(self._rx_qos2)))
+                self._rx_qos2[pid2] = None
                 if self.on_message is not None:
                     await call_maybe_async(
                         self.on_message, msg, err_msg="mqtt message handler failed"
@@ -85,7 +85,7 @@ class _MqttSessionSplitMixin2:
     ) -> None:
         if kind == PUBREL and len(body) >= 2:
             pid = _U16.unpack_from(body, 0)[0]
-            self._rx_qos2.discard(pid)
+            self._rx_qos2.pop(pid, None)
             if self._native_state is not None and 1 <= pid <= 65535:
                 self._native_state.release_inbound_qos2(pid)
             await self._send_ack(build_ack(PUBCOMP, pid))
@@ -125,6 +125,14 @@ class _MqttSessionSplitMixin2:
             self.last_tx = asyncio.get_running_loop().time()
         except (OSError, RuntimeError) as exc:
             self._lost(_normalize_native_send_exc(exc))
+    def _enqueue_native_rx(self, item: Any) -> bool:
+        if len(self._native_rx_q) >= _MAX_NATIVE_RX_QUEUE:
+            if len(item) == 2 and item[0] == "await" and inspect.iscoroutine(item[1]):
+                item[1].close()
+            self._lost(MqttError("inbound native rx queue overflow"))
+            return False
+        self._native_rx_q.append(item)
+        return True
     def _on_native_ping_rtt(self, rtt_ms: float) -> None:
         if self._closed:
             return
@@ -139,9 +147,10 @@ class _MqttSessionSplitMixin2:
                 res = self._on_ping(rtt_ms)
                 if res is not None and inspect.isawaitable(res):
                     if self._native_rx_task is not None and not self._native_rx_task.done():
-                        self._native_rx_q.append(("await", res))
+                        self._enqueue_native_rx(("await", res))
                     elif self._native_rx_q:
-                        self._native_rx_q.append(("await", res))
+                        if not self._enqueue_native_rx(("await", res)):
+                            return
                         nxt = self._native_rx_q.popleft()
                         if len(nxt) == 2 and nxt[0] == "await":
                             self._start_native_awaitable(nxt[1], ack_msg=None)
@@ -241,8 +250,8 @@ class _MqttSessionSplitMixin2:
                     self._send_ack_sync_native(build_ack(PUBREC, pid2))
                     return None, None
                 if len(self._rx_qos2) >= 4096:
-                    self._rx_qos2.pop()
-                self._rx_qos2.add(pid2)
+                    self._rx_qos2.pop(next(iter(self._rx_qos2)))
+                self._rx_qos2[pid2] = None
             if self.on_message is not None:
                 try:
                     res = self.on_message(msg)
@@ -257,7 +266,7 @@ class _MqttSessionSplitMixin2:
 
         if kind == PUBREL and len(raw_remaining) >= 2:
             pid = _U16.unpack_from(raw_remaining, 0)[0]
-            self._rx_qos2.discard(pid)
+            self._rx_qos2.pop(pid, None)
             if self._native_state is not None and 1 <= pid <= 65535:
                 self._native_state.release_inbound_qos2(pid)
             self._send_ack_sync_native(build_ack(PUBCOMP, pid))
@@ -290,10 +299,11 @@ class _MqttSessionSplitMixin2:
             return
         item = (ptype, flags, topic, packet_id, payload, raw_remaining)
         if self._native_rx_task is not None and not self._native_rx_task.done():
-            self._native_rx_q.append(item)
+            self._enqueue_native_rx(item)
             return
         if self._native_rx_q:
-            self._native_rx_q.append(item)
+            if not self._enqueue_native_rx(item):
+                return
             nxt = self._native_rx_q.popleft()
             if len(nxt) == 2 and nxt[0] == "await":
                 self._start_native_awaitable(nxt[1], ack_msg=None)
@@ -383,8 +393,8 @@ class _MqttSessionSplitMixin2:
         pid2 = msg.packet_id or 0
         fresh = pid2 not in self._rx_qos2   # a resend before PUBREL is a duplicate
         if len(self._rx_qos2) >= 4096 and pid2 not in self._rx_qos2:
-            self._rx_qos2.pop()
-        self._rx_qos2.add(pid2)
+            self._rx_qos2.pop(next(iter(self._rx_qos2)))
+        self._rx_qos2[pid2] = None
         if self._native_state is not None and 1 <= pid2 <= 65535:
             self._native_state.accept_inbound_qos2(pid2)
         await self._send_ack(build_ack(PUBREC, pid2))

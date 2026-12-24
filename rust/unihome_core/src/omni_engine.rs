@@ -7,7 +7,7 @@
 #![allow(unused_imports)]
 
 use crate::omni::OmniSwitchboard;
-use crate::py_util::{dict_get_opt, dict_set, py_any_to_serde_val, serde_map_to_py_dict};
+use crate::py_util::{dict_get_int_opt, dict_get_opt, dict_set, py_any_to_serde_val, serde_map_to_py_dict};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{

@@ -1,5 +1,6 @@
 use crate::py_util::{
-    dict_get_opt, dict_set, py_any_to_serde_val, py_dict_to_serde_map, serde_map_to_py_dict,
+    dict_get_int_opt, dict_get_opt, dict_set, py_any_to_serde_val, py_dict_to_serde_map,
+    serde_map_to_py_dict,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -42,8 +43,8 @@ fn snapshot_from_py(obj: &Bound<'_, PyAny>) -> PyResult<DeviceStateSnapshot> {
         _ => Value::Null,
     };
     let fast_path: bool = dict_get_opt!(d.py(), d, "fast_path").unwrap_or(false);
-    let updated_at_ms: u64 = dict_get_opt!(d.py(), d, "updated_at_ms").unwrap_or(0);
-    let revision: u64 = dict_get_opt!(d.py(), d, "revision").unwrap_or(0);
+    let updated_at_ms: u64 = dict_get_int_opt!(d.py(), d, "updated_at_ms").unwrap_or(0);
+    let revision: u64 = dict_get_int_opt!(d.py(), d, "revision").unwrap_or(0);
     Ok(DeviceStateSnapshot {
         entity_id,
         did,

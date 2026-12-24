@@ -575,6 +575,52 @@ fn link_val_to_py(py: Python<'_>, val: &LinkVal) -> PyResult<PyObject> {
     })
 }
 
+fn link_val_exceeds_gil_threshold(val: &LinkVal, budget: &mut usize) -> bool {
+    match val {
+        LinkVal::Null | LinkVal::Bool(_) | LinkVal::Int(_) | LinkVal::Float(_) => {
+            *budget = budget.saturating_sub(8);
+        }
+        LinkVal::Str(s) => {
+            *budget = budget.saturating_sub(s.len().saturating_add(4));
+        }
+        LinkVal::Bytes(b) => {
+            *budget = budget.saturating_sub(b.len().saturating_add(4));
+        }
+        LinkVal::List(items) => {
+            *budget = budget.saturating_sub(4);
+            for item in items {
+                if link_val_exceeds_gil_threshold(item, budget) {
+                    return true;
+                }
+            }
+        }
+        LinkVal::Map(entries) => {
+            *budget = budget.saturating_sub(4);
+            for (k, v) in entries {
+                *budget = budget.saturating_sub(k.len().saturating_add(4));
+                if *budget == 0 || link_val_exceeds_gil_threshold(v, budget) {
+                    return true;
+                }
+            }
+        }
+    }
+    *budget == 0
+}
+
+pub(super) fn link_val_est_len(val: Option<&LinkVal>) -> usize {
+    match val {
+        Some(v) => {
+            let mut budget = GIL_RELEASE_MIN_BYTES;
+            if link_val_exceeds_gil_threshold(v, &mut budget) {
+                GIL_RELEASE_MIN_BYTES
+            } else {
+                GIL_RELEASE_MIN_BYTES - budget
+            }
+        }
+        None => 0,
+    }
+}
+
 #[pyfunction]
 #[pyo3(signature = (ftype, seq = 0, body = None, has_body = false))]
 pub fn link_encode_frame<'py>(
@@ -592,7 +638,8 @@ pub fn link_encode_frame<'py>(
     } else {
         body.map(|b| py_to_link_val(b, 0)).transpose()?
     };
-    let wire = rust_link_encode_frame(ftype, seq, val.as_ref())
+    let est_len = link_val_est_len(val.as_ref());
+    let wire = maybe_allow_threads!(py, est_len, rust_link_encode_frame(ftype, seq, val.as_ref()))
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
     Ok(PyBytes::new_bound(py, &wire))
 }

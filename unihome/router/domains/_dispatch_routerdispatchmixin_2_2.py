@@ -334,49 +334,54 @@ class _RouterDispatchMixinSplitMixin2:
                         if not ok_acq:
                             self._bump(nxt, did, "skipped_open", op="read")
                             continue
-                        has_key_fn = getattr(t, "has_pushed_key", None)
-                        push_only_fn = getattr(t, "is_push_only_read", None)
-                        per_key_unpushed = (
-                            bool(missing)
-                            and callable(has_key_fn)
-                            and callable(push_only_fn)
-                            and bool(push_only_fn(did))
-                            and any(not has_key_fn(did, k.siid, k.piid) for k in missing)
-                        )
-                        per_dev_unpushed = (
-                            callable(getattr(t, "has_push", None))
-                            and not self._is_push_for(t, did)
-                            and len(missing) == len(keys)
-                        )
-                        cloud_miss_probe = (
-                            is_cloud(nxt.kind)
-                            and not is_cloud(t.kind)
-                            and not per_dev_unpushed
-                            and not per_key_unpushed
-                        )
-                        if cloud_miss_probe and self._cloud_miss_held(did):
-                            self._release_path(nxt, did, d_probe, t_probe, sn_nxt)
-                            continue            # the local path answered; the cloud was asked lately
-                        nxt_idx = rest.index(nxt)
-                        has_more = self._has_usable_next(did, rest, nxt_idx + 1)
-                        to = self.attempt_timeout(nxt, did, "read", has_more)
+                        attempt_entered = False
                         try:
-                            sub_res = await self._attempt(
-                                nxt, did, lambda tr, ks=list(missing): tr.get_props(ks), "read", to,
-                                _sname=sn_nxt, _is_probe=d_probe, _t_probe=t_probe,
+                            has_key_fn = getattr(t, "has_pushed_key", None)
+                            push_only_fn = getattr(t, "is_push_only_read", None)
+                            per_key_unpushed = (
+                                bool(missing)
+                                and callable(has_key_fn)
+                                and callable(push_only_fn)
+                                and bool(push_only_fn(did))
+                                and any(not has_key_fn(did, k.siid, k.piid) for k in missing)
                             )
-                        except asyncio.CancelledError:
-                            raise
-                        except Exception as exc:
+                            per_dev_unpushed = (
+                                callable(getattr(t, "has_push", None))
+                                and not self._is_push_for(t, did)
+                                and len(missing) == len(keys)
+                            )
+                            cloud_miss_probe = (
+                                is_cloud(nxt.kind)
+                                and not is_cloud(t.kind)
+                                and not per_dev_unpushed
+                                and not per_key_unpushed
+                            )
+                            if cloud_miss_probe and self._cloud_miss_held(did):
+                                continue            # the local path answered; the cloud was asked lately
+                            nxt_idx = rest.index(nxt)
+                            has_more = self._has_usable_next(did, rest, nxt_idx + 1)
+                            to = self.attempt_timeout(nxt, did, "read", has_more)
+                            attempt_entered = True
+                            try:
+                                sub_res = await self._attempt(
+                                    nxt, did, lambda tr, ks=list(missing): tr.get_props(ks), "read", to,
+                                    _sname=sn_nxt, _is_probe=d_probe, _t_probe=t_probe,
+                                )
+                            except asyncio.CancelledError:
+                                raise
+                            except Exception as exc:
+                                if cloud_miss_probe and self.config.cloud_miss_gap_s > 0:
+                                    self._cloud_miss[did] = self._clock() + min(15.0, self.config.cloud_miss_gap_s)
+                                _LOG.debug("cache-miss fallthrough %s via %s failed: %s",
+                                           did, self.name_of(nxt), type(exc).__name__)
+                                continue
                             if cloud_miss_probe and self.config.cloud_miss_gap_s > 0:
-                                self._cloud_miss[did] = self._clock() + min(15.0, self.config.cloud_miss_gap_s)
-                            _LOG.debug("cache-miss fallthrough %s via %s failed: %s",
-                                       did, self.name_of(nxt), type(exc).__name__)
-                            continue
-                        if cloud_miss_probe and self.config.cloud_miss_gap_s > 0:
-                            self._cloud_miss[did] = self._clock() + self.config.cloud_miss_gap_s
-                        _merge_sub(sub_res, nxt.kind)
-                        missing = [k for k in missing if by_key[k].code != 0]
+                                self._cloud_miss[did] = self._clock() + self.config.cloud_miss_gap_s
+                            _merge_sub(sub_res, nxt.kind)
+                            missing = [k for k in missing if by_key[k].code != 0]
+                        finally:
+                            if not attempt_entered:
+                                self._release_path(nxt, did, d_probe, t_probe, sn_nxt)
 
                 if local_rest:
                     await _run_rest_candidates(local_rest)
@@ -391,26 +396,32 @@ class _RouterDispatchMixinSplitMixin2:
                     sn_t = self.stats_name(t)
                     ok_acq, d_probe, t_probe = self._acquire_path(t, did, sn_t)
                     if ok_acq:
-                        to = self.attempt_timeout(t, did, "read", has_cloud_fallback)
+                        attempt_entered = False
                         try:
-                            sub_res = await self._attempt(
-                                t,
-                                did,
-                                lambda tr, ks=list(missing): tr.get_props(ks, allow_active_mesh=True),
-                                "read",
-                                to,
-                                _sname=sn_t,
-                                _is_probe=d_probe,
-                                _t_probe=t_probe,
-                            )
-                        except asyncio.CancelledError:
-                            raise
-                        except Exception as exc:
-                            _LOG.debug("active mesh read fallback %s via %s failed: %s",
-                                       did, self.name_of(t), type(exc).__name__)
-                        else:
-                            _merge_sub(sub_res, t.kind)
-                            missing = [k for k in missing if by_key[k].code != 0]
+                            to = self.attempt_timeout(t, did, "read", has_cloud_fallback)
+                            attempt_entered = True
+                            try:
+                                sub_res = await self._attempt(
+                                    t,
+                                    did,
+                                    lambda tr, ks=list(missing): tr.get_props(ks, allow_active_mesh=True),
+                                    "read",
+                                    to,
+                                    _sname=sn_t,
+                                    _is_probe=d_probe,
+                                    _t_probe=t_probe,
+                                )
+                            except asyncio.CancelledError:
+                                raise
+                            except Exception as exc:
+                                _LOG.debug("active mesh read fallback %s via %s failed: %s",
+                                           did, self.name_of(t), type(exc).__name__)
+                            else:
+                                _merge_sub(sub_res, t.kind)
+                                missing = [k for k in missing if by_key[k].code != 0]
+                        finally:
+                            if not attempt_entered:
+                                self._release_path(t, did, d_probe, t_probe, sn_t)
                     else:
                         self._bump(t, did, "skipped_open", op="read")
 

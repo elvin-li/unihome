@@ -245,6 +245,18 @@ class _HubSplitMixin1:
                     info_extra[k] = v
                     changed = True
         return is_new, changed, info
+    def _prune_origin_tokens(self) -> None:
+        live = set(self._all_origins)
+        dead = self._known_origin_tokens - live
+        if not dead:
+            return
+        for rec in self._devices.values():
+            for k in rec.availability:
+                if isinstance(k, tuple) and k[1] in dead:
+                    dead.discard(k[1])
+                    if not dead:
+                        return
+        self._known_origin_tokens.difference_update(dead)
     def _origin_key(self, source: TransportKind | None, origin: Any) -> Any:
         if origin is None:
             return source
@@ -256,6 +268,8 @@ class _HubSplitMixin1:
                 self._origin_tokens[origin] = oid
             self._all_origins[oid] = origin
             self._known_origin_tokens.add(oid)
+            if len(self._known_origin_tokens) > len(self._all_origins) + 64:
+                self._prune_origin_tokens()
         except TypeError:
             oid = id(origin)
         if callable(getattr(origin, "is_device_confirmed_online", None)):
@@ -459,6 +473,8 @@ class _HubSplitMixin1:
             for sk in stale:
                 avail.pop(sk, None)
                 cleared = True
+            if stale and len(self._known_origin_tokens) > len(self._all_origins):
+                self._prune_origin_tokens()
         if not cleared and avail.get(key) is online and rec.info.online is online:
             return False
         avail[key] = online

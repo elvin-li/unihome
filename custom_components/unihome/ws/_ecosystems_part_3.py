@@ -204,6 +204,28 @@ _FORBIDDEN_EXTERNAL_YAML_ROOTS = (
     "/root",
 )
 _FORBIDDEN_HOME_SUBDIRS = (".ssh", ".gnupg", ".aws", ".kube")
+_RESOLVED_FORBIDDEN_ROOTS_CACHE: tuple[Path, ...] | None = None
+def _resolved_forbidden_yaml_roots() -> tuple[Path, ...]:
+    global _RESOLVED_FORBIDDEN_ROOTS_CACHE
+    if _RESOLVED_FORBIDDEN_ROOTS_CACHE is not None:
+        return _RESOLVED_FORBIDDEN_ROOTS_CACHE
+    roots: list[Path] = []
+    seen: set[Path] = set()
+    for raw_root in _FORBIDDEN_EXTERNAL_YAML_ROOTS:
+        lit = Path(raw_root)
+        if lit not in seen:
+            seen.add(lit)
+            roots.append(lit)
+        try:
+            if lit.exists():
+                res_root = lit.resolve()
+                if res_root not in seen:
+                    seen.add(res_root)
+                    roots.append(res_root)
+        except (OSError, RuntimeError):
+            continue
+    _RESOLVED_FORBIDDEN_ROOTS_CACHE = tuple(roots)
+    return _RESOLVED_FORBIDDEN_ROOTS_CACHE
 def _check_external_yaml_dir_safe(resolved: Path) -> None:
     if resolved == resolved.parent:
         raise ValueError("yaml_dir_outside_config_dir")
@@ -218,14 +240,9 @@ def _check_external_yaml_dir_safe(resolved: Path) -> None:
             forbidden_sub = (home_resolved / sub).resolve()
             if resolved == forbidden_sub or resolved.is_relative_to(forbidden_sub):
                 raise ValueError("yaml_dir_outside_config_dir")
-    for raw_root in _FORBIDDEN_EXTERNAL_YAML_ROOTS:
-        lit = Path(raw_root)
-        if resolved == lit or resolved.is_relative_to(lit):
+    for root in _resolved_forbidden_yaml_roots():
+        if resolved == root or resolved.is_relative_to(root):
             raise ValueError("yaml_dir_outside_config_dir")
-        if lit.exists():
-            res_root = lit.resolve()
-            if resolved == res_root or resolved.is_relative_to(res_root):
-                raise ValueError("yaml_dir_outside_config_dir")
 def _ha_allowlisted_external_dirs(hass: HomeAssistant) -> tuple[Path, ...]:
     raw = getattr(getattr(hass, "config", None), "allowlist_external_dirs", None)
     if not isinstance(raw, (set, frozenset, list, tuple)):

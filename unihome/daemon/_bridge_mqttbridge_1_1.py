@@ -39,7 +39,9 @@ class _MqttBridgeSplitMixin1:
         for u in self._unsubs:
             u()
         self._unsubs.clear()
-        tasks = [t for t in (self._sync_task, self._flusher, *self._bg, *self._cmd_workers.values()) if t]
+        tasks = [
+            t for t in (self._sync_task, self._ha_status_task, self._flusher, *self._bg, *self._cmd_workers.values()) if t
+        ]
         for t in tasks:
             if not t.done():
                 t.cancel()
@@ -47,6 +49,8 @@ class _MqttBridgeSplitMixin1:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await t
         self._sync_task = None
+        self._ha_status_task = None
+        self._reset_on_next_sync = False
         self._flusher = None
         self._bg.clear()
         self._cmd_workers.clear()
@@ -62,11 +66,14 @@ class _MqttBridgeSplitMixin1:
     def _assign_tdid(self, did: str) -> bool:
         if did in self._tdid:
             return True
+        if len(self._tdid_reverse) != len(self._tdid):
+            self._tdid_reverse = set(self._tdid.values())
         cand = safe_id(did)
-        if cand in self._tdid.values():
+        if cand in self._tdid_reverse:
             _LOG.error("device id collision after sanitising %r; device skipped", did)
             return False
         self._tdid[did] = cand
+        self._tdid_reverse.add(cand)
         return True
     # ---- sync devices -----------------------------------------------------
     def request_sync(self) -> None:
@@ -165,6 +172,11 @@ class _MqttBridgeSplitMixin1:
             except Exception:
                 _LOG.exception("list_devices failed")
                 return
+            if self._reset_on_next_sync:
+                self._reset_on_next_sync = False
+                self._last.clear()
+                self._disc.clear()
+                self._synced_sig.clear()
             overrides = self.cfg.devices
             current = {d.did: d for d in devices if not (overrides.get(d.did) and overrides[d.did].ignore)}
             for did in [d for d in self._devices if d not in current]:
@@ -330,7 +342,9 @@ class _MqttBridgeSplitMixin1:
         self._specs.pop(did, None)
         self._synced_sig.pop(did, None)
         self._avail_src.pop(did, None)
-        self._tdid.pop(did, None)
+        removed_tdid = self._tdid.pop(did, None)
+        if removed_tdid is not None:
+            self._tdid_reverse.discard(removed_tdid)
     # ---- discovery --------------------------------------------------------
     def _disc_topic(self, did: str, spec: EntitySpec | _RichEntity) -> str:
         return f"{self._prefix}/{spec.component}/{self.cfg.node_id}_{self._tdid[did]}/{spec.object_id}/config"
@@ -570,7 +584,7 @@ class _MqttBridgeSplitMixin1:
         if did not in self._tdid:
             return
         self._avail_src.setdefault(did, {})[source] = bool(online)
-        self._spawn(self._publish_avail(did))
+        self._queue_state(self._t(did, "availability"), "online" if self._is_online(did) else "offline")
     # ---- state ------------------------------------------------------------
     def _spawn(self, coro: Any) -> None:
         t = asyncio.get_running_loop().create_task(coro)

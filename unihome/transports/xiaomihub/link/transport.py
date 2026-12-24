@@ -73,6 +73,8 @@ class LinkedXiaomiHubTransport(_LinkedXiaomiHubTransportSplitMixin1, _LinkedXiao
         super().__init__(bus)
         self.cfg = config or XhubConfig()
         self.link_cfg = link or LinkConfig()
+        self._link_auto_discover = False
+        self._link_config_path: Any = None
         self._ibus = EventBus()          # private bus of the MQTT fallback
         self._ibus.subscribe(busmod.PROP, self._fb_prop)
         self._ibus.subscribe(busmod.EVENT, self._fb_event)

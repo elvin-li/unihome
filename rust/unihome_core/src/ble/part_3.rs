@@ -174,9 +174,10 @@ impl PyMeshRuntimeCore {
     }
 
     pub fn set_tracked_macs(&mut self, macs: &Bound<'_, PyAny>) -> PyResult<()> {
-        let mut buf = Vec::with_capacity(macs.len().unwrap_or(0));
+        let cap = macs.len().unwrap_or(0).min(MAX_TRACKED_MACS);
+        let mut buf = Vec::with_capacity(cap);
         for item in macs.iter()? {
-            buf.push(item?.extract::<u64>()?);
+            buf.push(extract_mac_u64(&item?)?);
         }
         self.inner.set_tracked_macs(&buf);
         Ok(())

@@ -365,6 +365,7 @@ class MiioLanTransport(_MiioLanTransportSplitMixin1, _MiioLanTransportSplitMixin
         self._ip_missing: dict[int, DeviceInfo] = {}
         self._pending: dict[tuple[tuple[str, int], int], asyncio.Future] = {}
         self._hello_wait: dict[tuple[tuple[str, int], str], asyncio.Future] = {}
+        self._rehome_probes: dict[tuple[str, int], tuple[str, int, float]] = {}
         self._udp: asyncio.DatagramTransport | None = None
         self._configured = list(devices)
         # LAN push subscriber id uses the persistent install id when given so devices recognise us across restarts.

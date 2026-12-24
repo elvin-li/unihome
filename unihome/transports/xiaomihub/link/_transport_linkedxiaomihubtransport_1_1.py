@@ -147,6 +147,9 @@ class _LinkedXiaomiHubTransportSplitMixin1:
         self.health.state = "searching"
         self._unsub = self.bus.subscribe(busmod.DEVICES, self._on_outer_devices)
         try:
+            if self._link_auto_discover and self.link_cfg.enabled:
+                self._link_auto_discover = False
+                self.link_cfg = await self.link_cfg.async_with_local_discovery(self._link_config_path)
             if self.link_cfg.enabled:
                 self._tasks.append(asyncio.create_task(self._link_loop(), name="xhub-link"))
                 with contextlib.suppress(TimeoutError):

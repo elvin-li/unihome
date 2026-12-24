@@ -70,9 +70,9 @@ export function renderSettings({ t, s, panel, lang, LANGS, eq, opt, icon, esc = 
     const help = tr(f.help);
     let input;
     if (f.type === "bool") {
-      input = `<input type="checkbox" role="switch" data-bind="set.${f.key}" ${v ? "checked" : ""}>`;
+      input = `<input type="checkbox" role="switch" data-bind="set.${esc(f.key)}" ${v ? "checked" : ""}>`;
     } else if (f.type === "select") {
-      input = `<select data-bind="set.${f.key}">${(f.options || [])
+      input = `<select data-bind="set.${esc(f.key)}">${(f.options || [])
         .map((o) => {
           const ov = typeof o === "object" ? o.value : o;
           const ol = typeof o === "object" ? tr(o.label, o.value) : o;
@@ -80,9 +80,11 @@ export function renderSettings({ t, s, panel, lang, LANGS, eq, opt, icon, esc = 
         })
         .join("")}</select>`;
     } else {
-      input = `<input type="${f.type === "int" || f.type === "float" ? "number" : f.secret ? "password" : "text"}" data-bind="set.${f.key}" value="${esc(v ?? "")}" ${f.min != null ? `min="${f.min}"` : ""} ${f.max != null ? `max="${f.max}"` : ""} ${f.type === "float" ? 'step="any"' : ""} ${f.placeholder ? `placeholder="${esc(f.placeholder)}"` : ""} autocomplete="off">`;
+      const minAttr = f.min != null && f.min !== "" && Number.isFinite(Number(f.min)) ? `min="${Number(f.min)}"` : "";
+      const maxAttr = f.max != null && f.max !== "" && Number.isFinite(Number(f.max)) ? `max="${Number(f.max)}"` : "";
+      input = `<input type="${f.type === "int" || f.type === "float" ? "number" : f.secret ? "password" : "text"}" data-bind="set.${esc(f.key)}" value="${esc(v ?? "")}" ${minAttr} ${maxAttr} ${f.type === "float" ? 'step="any"' : ""} ${f.placeholder ? `placeholder="${esc(f.placeholder)}"` : ""} autocomplete="off">`;
     }
-    return `<div class="set"><div><b>${esc(label)}${f.key in s.draft ? ' <span class="dirty">●</span>' : ""}</b>${help ? `<small>${esc(help)}</small>` : ""}</div><div>${input}</div><button class="ib" data-a="set_default" data-key="${f.key}" title="${t.reset_default}: ${esc(JSON.stringify(f.default))}" ${eq(v, f.default) ? 'style="visibility:hidden"' : ""}>${icon("refresh", 18)}</button></div>`;
+    return `<div class="set"><div><b>${esc(label)}${f.key in s.draft ? ' <span class="dirty">●</span>' : ""}</b>${help ? `<small>${esc(help)}</small>` : ""}</div><div>${input}</div><button class="ib" data-a="set_default" data-key="${esc(f.key)}" title="${t.reset_default}: ${esc(JSON.stringify(f.default))}" ${eq(v, f.default) ? 'style="visibility:hidden"' : ""}>${icon("refresh", 18)}</button></div>`;
   };
   const secTitle = (k) => tr(s.schema.find((x) => (x.section || "general") === k && x.section_label)?.section_label, k);
   const isZh = isZhLang(lang), isHant = lang === "zh-Hant";

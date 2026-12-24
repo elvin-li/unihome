@@ -178,7 +178,8 @@ def _parse_http(m: Mapping[str, Any]) -> HttpConfig:
         c.host = _str(m["host"], "http.host")
     if "port" in m:
         c.port = _int(m["port"], "http.port", 0, 65535)
-    c.token = _opt_str(m.get("token"), "http.token")
+    tok = _opt_str(m.get("token"), "http.token")
+    c.token = tok if (tok and tok.strip()) else None
     return c
 
 

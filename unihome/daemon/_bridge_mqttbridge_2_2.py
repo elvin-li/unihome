@@ -276,11 +276,21 @@ class _MqttBridgeSplitMixin2:
     def _on_ha_status(self, msg: Message) -> None:
         p = msg.payload
         if p == b"online" or p.strip().lower() == b"online":
+            if not self._started or (self._ha_status_task is not None and not self._ha_status_task.done()):
+                return
             _LOG.info("Home Assistant came online; republishing discovery")
-            self._last.clear()
-            self._disc.clear()
-            self._synced_sig.clear()
-            self._spawn(self.sync(force_refresh=True))
+
+            async def _republish() -> None:
+                try:
+                    await asyncio.sleep(0.2)
+                    if not self._started:
+                        return
+                    self._reset_on_next_sync = True
+                    await self.sync(force_refresh=True)
+                finally:
+                    self._ha_status_task = None
+
+            self._ha_status_task = asyncio.get_running_loop().create_task(_republish())
     def _on_command(self, msg: Message) -> None:
         """Queue a command for its device. Synchronous on purpose: the MQTT
         client calls handlers in arrival order, so enqueueing here keeps the

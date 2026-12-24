@@ -189,31 +189,44 @@ class _XiaomiVideoAuthSplitMixin2:
                 return plain
 
         img_url = str(ev.get("imgStoreUrl") or ev.get("picUrl") or "").strip()
-        if not img_url or not img_url.startswith("https://"):
+        if not img_url or not img_url.startswith("https://") or not _is_allowed_xiaomi_url(img_url, ep):
             self._cache_still_if_current(did, None, now, gen)
             return None
         from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
         try:
             sess = async_get_clientsession(self.hass)
+            cur_url = img_url
             async with asyncio.timeout(5.0):
-                async with sess.get(img_url, allow_redirects=True) as resp:
-                    if resp.status != 200 or not str(getattr(resp, "url", img_url)).startswith("https://"):
+                for _ in range(4):
+                    if not cur_url.startswith("https://") or not _is_allowed_xiaomi_url(cur_url, ep):
                         self._cache_still_if_current(did, None, now, gen)
                         return None
-                    ctype = str(resp.headers.get("Content-Type") or "").lower()
-                    if ctype and not ctype.startswith("image/"):
-                        self._cache_still_if_current(did, None, now, gen)
-                        return None
-                    data = await read_bounded_response(resp, _EVENT_STILL_MAX_BYTES)
-                    if (
-                        isinstance(data, (bytes, bytearray))
-                        and len(data) <= _EVENT_STILL_MAX_BYTES
-                        and data.startswith((b"\xff\xd8", b"\x89PNG"))
-                    ):
-                        raw = bytes(data)
-                        self._cache_still_if_current(did, raw, now, gen)
-                        return raw
+                    async with sess.get(cur_url, allow_redirects=False) as resp:
+                        if 300 <= resp.status < 400:
+                            loc = resp.headers.get("Location")
+                            if not loc:
+                                self._cache_still_if_current(did, None, now, gen)
+                                return None
+                            cur_url = urljoin(cur_url, loc)
+                            continue
+                        if resp.status != 200:
+                            self._cache_still_if_current(did, None, now, gen)
+                            return None
+                        ctype = str(resp.headers.get("Content-Type") or "").lower()
+                        if ctype and not ctype.startswith("image/"):
+                            self._cache_still_if_current(did, None, now, gen)
+                            return None
+                        data = await read_bounded_response(resp, _EVENT_STILL_MAX_BYTES)
+                        if (
+                            isinstance(data, (bytes, bytearray))
+                            and len(data) <= _EVENT_STILL_MAX_BYTES
+                            and data.startswith((b"\xff\xd8", b"\x89PNG"))
+                        ):
+                            raw = bytes(data)
+                            self._cache_still_if_current(did, raw, now, gen)
+                            return raw
+                        break
         except Exception as err:
             _LOG.debug("smartcamera event thumbnail download failed (%s)", type(err).__name__)
         self._cache_still_if_current(did, None, now, gen)

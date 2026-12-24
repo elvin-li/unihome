@@ -586,7 +586,7 @@ export async function handleEcoCuratorAction({ fn, el, ds, panel, WS, s, d, eco,
         delete d.cur_rename_aid;
         delete d.cur_rename_val;
         clearRmDraft("all");
-        panel._toast(locStr.saved || "Saved");
+        panel._toast(panel.t.saved || locStr.save || "Saved");
       } else if (fn === "cur_area_delete" && ds && ds.aid) {
         const res = await panel._ws((WS && WS.ROOM_MANAGE) || "unihome/room_manage", {
           action: "delete_area",

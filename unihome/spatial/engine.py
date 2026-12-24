@@ -11,6 +11,11 @@ from urllib.parse import quote
 from unihome.core.native import NativeKernelUnavailableError, get_native_core
 
 
+_MAX_FALLBACK_MAPS = 32
+_MAX_FALLBACK_RADARS = 64
+_MAX_FALLBACK_POINTS = 64
+
+
 def _fin(val: Any, default: float = 0.0) -> float:
     if val is None or isinstance(val, bool):
         return default
@@ -19,6 +24,15 @@ def _fin(val: Any, default: float = 0.0) -> float:
     except (TypeError, ValueError, OverflowError):
         return default
     return num if math.isfinite(num) else default
+
+
+def _require_finite_ts(now_ts: float) -> float:
+    if isinstance(now_ts, bool):
+        raise ValueError("now_ts must be finite")
+    val = float(now_ts)
+    if not math.isfinite(val):
+        raise ValueError("now_ts must be finite")
+    return val
 
 
 def _point_in_poly(px: float, py: float, pts: list[list[float]]) -> bool:
@@ -226,13 +240,14 @@ class _PySpatialFallback:
         return _fin(layout.get("origin_x"), 50.0) + rx * sx, _fin(layout.get("origin_y"), 50.0) + ry * sy
 
     def ingest_points(self, radar_name: str, points: list[tuple[int, float, float, float, float, bool]], now_ts: float) -> None:
+        ts = _require_finite_ts(now_ts)
         r = self._radars.get(radar_name)
         if not r or r.get("paused"):
             return
         r["online"] = True
-        r["last_seen_ts"] = _fin(now_ts)
+        r["last_seen_ts"] = ts
         pts = []
-        for slot, x_mm, y_mm, z_mm, spd, is_1d in points:
+        for slot, x_mm, y_mm, z_mm, spd, is_1d in points[:_MAX_FALLBACK_POINTS]:
             if not (math.isfinite(x_mm) and math.isfinite(y_mm) and math.isfinite(z_mm)):
                 continue
             mx, my = self._radar_to_map(r.get("layout", {}), x_mm, y_mm)
@@ -285,17 +300,29 @@ class _PySpatialFallback:
         return "ok"
 
     def ingest_udp_datagram(self, payload: bytes, now_ts: float) -> str:
+        ts = _require_finite_ts(now_ts)
         doc = json.loads(payload.decode("utf-8"))
-        rname = str(doc.get("radar") or doc.get("name") or "udp_radar")
+        if not isinstance(doc, dict):
+            raise ValueError("UDP datagram payload must be a JSON object")
+        rname = str(doc.get("radar") or doc.get("name") or "udp_radar").strip()[:64] or "udp_radar"
         if rname not in self._radars:
-            self.upsert_radar(rname, {"map_group": str(doc.get("map_group") or "default")})
-        raw_pts = doc.get("targets") or doc.get("points") or []
+            if len(self._radars) >= _MAX_FALLBACK_RADARS:
+                raise ValueError("radar limit exceeded")
+            map_group = str(doc.get("map_group") or "default").strip()[:64] or "default"
+            if map_group not in self._maps and len(self._maps) >= _MAX_FALLBACK_MAPS:
+                raise ValueError("map limit exceeded")
+            self.upsert_radar(rname, {"map_group": map_group})
+        raw_pts = doc.get("targets") if doc.get("targets") is not None else doc.get("points")
+        if raw_pts is None:
+            raw_pts = []
+        if not isinstance(raw_pts, list):
+            raise ValueError("UDP datagram targets/points must be a list")
         pts = [
             (idx + 1, _fin(p.get("x")), _fin(p.get("y")), _fin(p.get("z")), _fin(p.get("speed")), False)
-            for idx, p in enumerate(raw_pts)
+            for idx, p in enumerate(raw_pts[:_MAX_FALLBACK_POINTS])
             if isinstance(p, dict)
         ]
-        self.ingest_points(rname, pts, now_ts)
+        self.ingest_points(rname, pts, ts)
         return rname
 
     def ingest_ld2450_raw(self, radar_name: str, buf: bytes, now_ts: float) -> int:
@@ -397,13 +424,16 @@ class _PySpatialFallback:
         }
 
     def tick(self, now_ts: float) -> dict[str, Any]:
-        _ = now_ts
+        ts = _require_finite_ts(now_ts)
         zone_deltas: list[dict[str, Any]] = []
         fall_deltas: list[dict[str, Any]] = []
         any_active = False
         seen_zone_keys: set[tuple[str, str]] = set()
         for mid, m in self._maps.items():
             excl_polys = [z.get("points") or [] for z in (m.get("zones", {}).get("exclude_zones") or []) if isinstance(z, dict)]
+            stale_timeout = _fin((m.get("config") or {}).get("stale_timeout_secs", 2.5), 2.5)
+            if stale_timeout <= 0.0:
+                stale_timeout = 2.5
             tracks: list[dict[str, Any]] = []
             tid = 1
             map_radars = [r for r in self._radars.values() if r.get("map_group", "default") == mid and not r.get("paused")]
@@ -411,7 +441,14 @@ class _PySpatialFallback:
             for rname, r in self._radars.items():
                 if r.get("map_group", "default") != mid or r.get("paused") or not r.get("online", True):
                     continue
-                for pt in r.get("live_points", []):
+                live_pts = r.get("live_points", [])
+                if live_pts:
+                    ls = _fin(r.get("last_seen_ts", 0.0), float("nan"))
+                    if not math.isfinite(ls) or (ts - ls > stale_timeout):
+                        r["live_points"] = []
+                        r["targets"] = []
+                        continue
+                for pt in live_pts:
                     mx, my = _fin(pt.get("map_x")), _fin(pt.get("map_y"))
                     if any(_point_in_poly(mx, my, ep) for ep in excl_polys):
                         continue
@@ -552,11 +589,58 @@ class SpatialHistoryRecorder:
         maps = payload.get("maps")
         if not isinstance(maps, dict):
             return
+        if self._buffers and not (self._buffers.keys() <= maps.keys()):
+            for stale_mid in [k for k in self._buffers if k not in maps]:
+                self._buffers.pop(stale_mid, None)
+        if self._last_recorded and not (self._last_recorded.keys() <= maps.keys()):
+            for stale_mid in [k for k in self._last_recorded if k not in maps]:
+                self._last_recorded.pop(stale_mid, None)
         for mid, mdata in maps.items():
             if not isinstance(mdata, dict):
                 continue
             raw_tracks = mdata.get("tracks") or mdata.get("targets") or []
             cur_sig: dict[str, tuple[float, float, str, bool]] = {}
+            for t in raw_tracks:
+                if not isinstance(t, dict):
+                    continue
+                rx = t.get("x") if t.get("x") is not None else t.get("map_x")
+                ry = t.get("y") if t.get("y") is not None else t.get("map_y")
+                if rx is None or ry is None:
+                    continue
+                fx, fy = _fin(rx, float("nan")), _fin(ry, float("nan"))
+                if not (math.isfinite(fx) and math.isfinite(fy)):
+                    continue
+                tid = str(t.get("id") if t.get("id") is not None else t.get("track_id", "0"))
+                tx, ty = round(fx, 3), round(fy, 3)
+                hold = bool(t.get("stationary_hold", False))
+                fstate = str(t.get("posture") or t.get("fall_state") or "normal")
+                cur_sig[tid] = (tx, ty, fstate, hold)
+
+            last = self._last_recorded.get(mid)
+            eff_ts = ts
+            should_write = False
+            if last is None:
+                should_write = True
+            else:
+                last_ts, last_sig = last
+                if eff_ts < last_ts:
+                    eff_ts = last_ts
+                dt = eff_ts - last_ts
+                if cur_sig.keys() != last_sig.keys():
+                    should_write = True
+                elif dt >= self._min_interval_s:
+                    for tid, (tx, ty, fst, hld) in cur_sig.items():
+                        px, py, pfst, phld = last_sig[tid]
+                        if fst != pfst or hld != phld or math.hypot(tx - px, ty - py) >= self._move_deadband:
+                            should_write = True
+                            break
+                hb = self._occupied_hb_s if cur_sig else self._empty_hb_s
+                if not should_write and dt >= hb:
+                    should_write = True
+
+            if not should_write:
+                continue
+
             compact_tracks: list[dict[str, Any]] = []
             for t in raw_tracks:
                 if not isinstance(t, dict):
@@ -577,35 +661,9 @@ class SpatialHistoryRecorder:
                 hdg = round(_fin(t.get("heading_deg"), 0.0), 1)
                 hold = bool(t.get("stationary_hold", False))
                 fstate = str(t.get("posture") or t.get("fall_state") or "normal")
-                cur_sig[tid] = (tx, ty, fstate, hold)
                 compact_tracks.append(
                     {"id": tid, "x": tx, "y": ty, "z_m": tz, "speed_mps": spd, "heading_deg": hdg, "hold": hold, "fall": fstate}
                 )
-
-            last = self._last_recorded.get(mid)
-            eff_ts = ts
-            should_write = False
-            if last is None:
-                should_write = True
-            else:
-                last_ts, last_sig = last
-                if eff_ts < last_ts:
-                    eff_ts = last_ts
-                dt = eff_ts - last_ts
-                if set(cur_sig) != set(last_sig):
-                    should_write = True
-                elif dt >= self._min_interval_s:
-                    for tid, (tx, ty, fst, hld) in cur_sig.items():
-                        px, py, pfst, phld = last_sig[tid]
-                        if fst != pfst or hld != phld or math.hypot(tx - px, ty - py) >= self._move_deadband:
-                            should_write = True
-                            break
-                hb = self._occupied_hb_s if cur_sig else self._empty_hb_s
-                if not should_write and dt >= hb:
-                    should_write = True
-
-            if not should_write:
-                continue
 
             buf = self._buffers.get(mid)
             if buf is None:

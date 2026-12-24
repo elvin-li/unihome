@@ -127,6 +127,22 @@ export function setHaWebRtcMuted(key, muted, panel = null) {
   }
 }
 
+function _clearElStreams(el, exceptStream = null) {
+  if (!el) return;
+  try {
+    if (el._uhPrevStream && el._uhPrevStream !== exceptStream) {
+      _stopStreamTracks(el._uhPrevStream);
+      el._uhPrevStream = null;
+    }
+    const stream = el.srcObject;
+    if (stream && stream !== exceptStream) _stopStreamTracks(stream);
+    el.srcObject = null;
+    el.onloadeddata = null;
+    el.onplaying = null;
+  } catch { /* ignore element cleanup */ }
+  el._uhRtc = null;
+}
+
 export function stopHaWebRtc(keyOrEl, opts = {}, panel = null) {
   if (!keyOrEl) return;
   const rec = typeof keyOrEl === "string" ? _findRtc(keyOrEl, panel) : keyOrEl._uhRtc;
@@ -142,53 +158,61 @@ export function stopHaWebRtc(keyOrEl, opts = {}, panel = null) {
     clearTimeout(rec.connectTimer);
     rec.connectTimer = 0;
   }
-  if (typeof rec.unsub === "function") {
-    try { Promise.resolve(rec.unsub()).catch(() => {}); } catch { /* ignore teardown error */ }
-  }
-  if (rec.pc) {
-    try {
-      rec.pc.ontrack = null;
-      rec.pc.onicecandidate = null;
-      rec.pc.oniceconnectionstatechange = null;
-      rec.pc.onconnectionstatechange = null;
-      rec.pc.close();
-    } catch { /* ignore close error */ }
-  }
+  const unsub = rec.unsub;
+  const pc = rec.pc;
+  const getVideoEl = rec.getVideoEl;
+  const recStream = rec.stream;
+  const recVideoEl = rec.videoEl;
+  rec.unsub = null;
+  rec.pc = null;
   rec.markLive = null;
   rec.onState = null;
-  const curEl = typeof rec.getVideoEl === "function" ? rec.getVideoEl() : null;
+  rec.getVideoEl = null;
+  rec.panel = null;
+  if (typeof unsub === "function") {
+    try { Promise.resolve(unsub()).catch(() => {}); } catch { /* ignore teardown error */ }
+  }
+  if (pc) {
+    try {
+      pc.ontrack = null;
+      pc.onicecandidate = null;
+      pc.oniceconnectionstatechange = null;
+      pc.onconnectionstatechange = null;
+      pc.close();
+    } catch { /* ignore close error */ }
+  }
+  const curEl = typeof getVideoEl === "function" ? getVideoEl() : null;
   if (keepVideoSrc) {
-    const vid = curEl || rec.videoEl;
-    if (vid) {
-      if (rec.stream && typeof rec.stream.getTracks === "function" && rec.stream.getTracks().length > 0 && vid.srcObject === rec.stream) {
-        if (vid._uhPrevStream && vid._uhPrevStream !== rec.stream) _stopStreamTracks(vid._uhPrevStream);
-        vid._uhPrevStream = rec.stream;
+    const vid = curEl || recVideoEl;
+    const hasTracks = !!(recStream && typeof recStream.getTracks === "function" && recStream.getTracks().length > 0);
+    rec.stream = null;
+    rec.videoEl = null;
+    if (vid && vid.isConnected !== false) {
+      if (hasTracks && vid.srcObject === recStream) {
+        if (vid._uhPrevStream && vid._uhPrevStream !== recStream) _stopStreamTracks(vid._uhPrevStream);
+        vid._uhPrevStream = recStream;
       } else {
-        vid._uhPrevStream = vid._uhPrevStream || rec.stream;
-        if (rec.stream && rec.stream !== vid._uhPrevStream) _stopStreamTracks(rec.stream);
+        if (vid._uhPrevStream && vid._uhPrevStream !== recStream && vid._uhPrevStream !== vid.srcObject) {
+          _stopStreamTracks(vid._uhPrevStream);
+          vid._uhPrevStream = null;
+        }
+        if (hasTracks && !vid._uhPrevStream) vid._uhPrevStream = recStream;
+        if (recStream && recStream !== vid._uhPrevStream && recStream !== vid.srcObject) _stopStreamTracks(recStream);
       }
       vid.onloadeddata = null;
       vid.onplaying = null;
+      vid._uhRtc = null;
     } else {
-      _stopStreamTracks(rec.stream);
+      _stopStreamTracks(recStream);
+      if (vid) _clearElStreams(vid);
     }
     return;
   }
-  _stopStreamTracks(rec.stream);
-  for (const el of new Set([rec.videoEl, curEl])) {
-    if (!el) continue;
-    try {
-      if (el._uhPrevStream) {
-        _stopStreamTracks(el._uhPrevStream);
-        el._uhPrevStream = null;
-      }
-      const stream = el.srcObject;
-      if (stream && stream !== rec.stream) _stopStreamTracks(stream);
-      el.srcObject = null;
-      el.onloadeddata = null;
-      el.onplaying = null;
-    } catch { /* ignore element cleanup */ }
-    el._uhRtc = null;
+  rec.stream = null;
+  rec.videoEl = null;
+  _stopStreamTracks(recStream);
+  for (const el of new Set([recVideoEl, curEl])) {
+    _clearElStreams(el, recStream);
   }
 }
 
@@ -207,16 +231,20 @@ export async function startHaWebRtc(panel, entityId, videoElOrGetter, onState, k
   const scopedKey = _rtcKey(rawKey, panel);
   stopHaWebRtc(scopedKey);
   if (!videoElOrGetter || !entityId || !panel || !panel._hass?.connection?.subscribeMessage) {
+    const fallbackEl = typeof videoElOrGetter === "function" ? videoElOrGetter() : videoElOrGetter;
+    _clearElStreams(fallbackEl);
     onState?.("error", "WebRTC unsupported");
     return;
   }
   if (typeof RTCPeerConnection === "undefined") {
+    const fallbackEl = typeof videoElOrGetter === "function" ? videoElOrGetter() : videoElOrGetter;
+    _clearElStreams(fallbackEl);
     onState?.("error", "RTCPeerConnection unavailable");
     return;
   }
   panel._stopRtc = (prefix = "") => stopAllHaWebRtc(prefix, panel);
   const getVideoEl = typeof videoElOrGetter === "function" ? videoElOrGetter : () => videoElOrGetter;
-  const pre = { key: scopedKey, rawKey, scope, panel, closed: false };
+  const pre = { key: scopedKey, rawKey, scope, panel, getVideoEl, closed: false };
   _ACTIVE_RTC.set(scopedKey, pre);
   const stream = typeof MediaStream !== "undefined"
     ? new MediaStream()
@@ -245,13 +273,13 @@ export async function startHaWebRtc(panel, entityId, videoElOrGetter, onState, k
       _RTC_CFG_CACHE.set(entityId, { at: Date.now(), cfg: rtcCfg });
     } catch { /* proceed with default ICE configuration */ }
   }
-  if (pre.closed || _ACTIVE_RTC.get(scopedKey) !== pre) return;
+  if (pre.closed || _ACTIVE_RTC.get(scopedKey) !== pre) {
+    if (!_ACTIVE_RTC.has(scopedKey)) _clearElStreams(getVideoEl());
+    return;
+  }
   const curStartEl = getVideoEl();
   if (curStartEl && curStartEl.isConnected === false) {
-    if (curStartEl._uhPrevStream) {
-      _stopStreamTracks(curStartEl._uhPrevStream);
-      curStartEl._uhPrevStream = null;
-    }
+    _clearElStreams(curStartEl);
     if (_ACTIVE_RTC.get(scopedKey) === pre) _ACTIVE_RTC.delete(scopedKey);
     return;
   }
@@ -263,6 +291,13 @@ export async function startHaWebRtc(panel, entityId, videoElOrGetter, onState, k
   const timeoutMs = retryCount > 0 ? 20000 : 25000;
   let rec = null;
   const emit = (state, msg = "") => { if (rec ? !rec.closed : !pre.closed) onState?.(state, msg); };
+  const stopIfActive = () => {
+    if (rec) {
+      if (!rec.closed && _ACTIVE_RTC.get(scopedKey) === rec) stopHaWebRtc(scopedKey);
+    } else if (!pre.closed && _ACTIVE_RTC.get(scopedKey) === pre) {
+      stopHaWebRtc(scopedKey);
+    }
+  };
   try {
   const pc = new RTCPeerConnection(rtcCfg);
   rec = {
@@ -330,7 +365,7 @@ export async function startHaWebRtc(panel, entityId, videoElOrGetter, onState, k
   rec.connectTimer = setTimeout(() => {
     if (!rec.closed && !rec.isLive && !tryAutoRetry()) {
       emit("error", isZh ? "WebRTC 连接超时" : "WebRTC connection timed out");
-      stopHaWebRtc(scopedKey);
+      stopIfActive();
     }
   }, timeoutMs);
   _attachRtcVideo(rec);
@@ -368,29 +403,32 @@ export async function startHaWebRtc(panel, entityId, videoElOrGetter, onState, k
     if (!_attachRtcVideo(rec)) syncHaWebRtcVideo(scopedKey, rec.muted);
   };
   pc.onicecandidate = (ev) => {
+    if (rec.closed) return;
     if (!ev.candidate) return;
     if (rec.sessionId) sendCand(ev.candidate);
     else rec.pendingCand.push(ev.candidate);
   };
   pc.oniceconnectionstatechange = () => {
+    if (rec.closed) return;
     const st = pc.iceConnectionState;
     if (st === "connected" || st === "completed") markLive();
     else if (st === "failed" && !tryAutoRetry()) {
       emit("error", isZh ? "ICE 连接失败" : "ICE connection failed");
-      stopHaWebRtc(scopedKey);
+      stopIfActive();
     }
   };
   pc.onconnectionstatechange = () => {
+    if (rec.closed) return;
     const st = pc.connectionState;
     if (st === "connected") markLive();
     else if (st === "failed") {
       if (!tryAutoRetry()) {
         emit("error", st);
-        stopHaWebRtc(scopedKey);
+        stopIfActive();
       }
     } else if (st === "closed") {
       emit("error", st);
-      stopHaWebRtc(scopedKey);
+      stopIfActive();
     }
   };
 
@@ -424,11 +462,11 @@ export async function startHaWebRtc(panel, entityId, videoElOrGetter, onState, k
             }
           } else if (msg.type === "error") {
             emit("error", msg.message || msg.code || "WebRTC failed");
-            stopHaWebRtc(scopedKey);
+            stopIfActive();
           }
         }).catch((err) => {
           emit("error", (err && err.message) || "WebRTC signaling failed");
-          stopHaWebRtc(scopedKey);
+          stopIfActive();
         });
       },
       { type: "camera/webrtc/offer", entity_id: entityId, offer: offer.sdp },
@@ -437,7 +475,7 @@ export async function startHaWebRtc(panel, entityId, videoElOrGetter, onState, k
     rec.unsub = unsub;
   } catch (err) {
     emit("error", (err && err.message) || "WebRTC offer failed");
-    stopHaWebRtc(scopedKey);
+    stopIfActive();
   }
 }
 

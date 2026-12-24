@@ -35,12 +35,12 @@ export function renderProactiveDiagnosticsCard({ diag, busy, esc = _esc, icon, l
   const _ic = typeof icon === "function" ? icon : () => "";
   const isBusy = !!(busy && busy.has("proactive_diag"));
   const counts = diag?.counts || {};
-  const batCnt = counts.battery_alerts || 0;
-  const blindCnt = counts.blindspots || 0;
-  const consCnt = counts.consumable_alerts || 0;
-  const touCnt = counts.tou_recommendations || 0;
+  const batCnt = Number(counts.battery_alerts) || 0;
+  const blindCnt = Number(counts.blindspots) || 0;
+  const consCnt = Number(counts.consumable_alerts) || 0;
+  const touCnt = Number(counts.tou_recommendations) || 0;
   const hapCap = diag?.hap_capacity || {};
-  const accCnt = hapCap.accessory_count || 0;
+  const accCnt = Number(hapCap.accessory_count) || 0;
 
   const detailsRows = [];
   for (const b of (diag?.battery_alerts || []).slice(0, 3)) {
@@ -63,15 +63,15 @@ export function renderProactiveDiagnosticsCard({ diag, busy, esc = _esc, icon, l
   return `${cssHtml}<article class="card mb12">
   <h2>${_ic("radar", 20)}<span>${esc(isZh ? "Rust 原生主动健康巡检" : "Rust Native Proactive Diagnostics")}</span>
     ${diag ? `<span class="pill ${batCnt + blindCnt + consCnt === 0 ? "ok" : "warn"} num">${esc(isZh ? `${batCnt + blindCnt + consCnt} 项提醒` : `${batCnt + blindCnt + consCnt} alerts`)}</span>` : ""}
-    ${accCnt > 0 ? `<span class="pill ${hapCap.needs_sharding ? "warn" : "ok"} num">HomeKit ${accCnt}/149</span>` : ""}
+    ${accCnt > 0 ? `<span class="pill ${hapCap.needs_sharding ? "warn" : "ok"} num">HomeKit ${esc(accCnt)}/149</span>` : ""}
     <span class="sp"></span>
     <button type="button" class="btn sm" data-a="lazy" data-mod="ecosystems" data-fn="proactive_diag_run" ${isBusy ? "disabled" : ""}>${_ic("refresh", 14, isBusy ? "spin" : "")}${esc(diag ? (isZh ? "重新巡检" : "Re-scan") : (isZh ? "一键健康巡检" : "Run Check"))}</button>
   </h2>
   ${diag ? `<div class="eco-diag-bar">
-    <div class="eco-diag-tile ${batCnt ? "warn" : "ok"}"><div class="eco-diag-top">${_ic("battery-60", 15)}<span>${esc(isZh ? "纽扣电池 / 低温补偿" : "Coin-Cell Health")}</span></div><div class="eco-diag-val">${batCnt}</div><div class="eco-diag-sub">${esc(diag.ambient_temp_c != null ? (isZh ? `环境基准 ${diag.ambient_temp_c}°C` : `Ambient ${diag.ambient_temp_c}°C`) : (isZh ? "CR2032 压降评估" : "CR2032 sag guard"))}</div></div>
-    <div class="eco-diag-tile ${blindCnt ? "warn" : "ok"}"><div class="eco-diag-top">${_ic("bluetooth", 15)}<span>${esc(isZh ? "蓝牙覆盖盲区" : "BLE Blindspots")}</span></div><div class="eco-diag-val">${blindCnt}</div><div class="eco-diag-sub">${esc(isZh ? "单代理 ≤ -82 dBm" : "1-proxy ≤ -82 dBm")}</div></div>
-    <div class="eco-diag-tile ${consCnt ? "warn" : "ok"}"><div class="eco-diag-top">${_ic("water-pump", 15)}<span>${esc(isZh ? "滤芯与耗材寿命" : "Consumables")}</span></div><div class="eco-diag-val">${consCnt}</div><div class="eco-diag-sub">${esc(isZh ? "净水 / 扫地机 / 新风" : "Filters & brushes")}</div></div>
-    <div class="eco-diag-tile ok"><div class="eco-diag-top">${_ic("flash", 15)}<span>${esc(isZh ? "谷电错峰调度" : "TOU Valley Windows")}</span></div><div class="eco-diag-val">${touCnt}</div><div class="eco-diag-sub">${esc(isZh ? "00:00–08:00 低谷电价" : "Off-peak tariff")}</div></div>
+    <div class="eco-diag-tile ${batCnt ? "warn" : "ok"}"><div class="eco-diag-top">${_ic("battery-60", 15)}<span>${esc(isZh ? "纽扣电池 / 低温补偿" : "Coin-Cell Health")}</span></div><div class="eco-diag-val">${esc(batCnt)}</div><div class="eco-diag-sub">${esc(diag.ambient_temp_c != null ? (isZh ? `环境基准 ${diag.ambient_temp_c}°C` : `Ambient ${diag.ambient_temp_c}°C`) : (isZh ? "CR2032 压降评估" : "CR2032 sag guard"))}</div></div>
+    <div class="eco-diag-tile ${blindCnt ? "warn" : "ok"}"><div class="eco-diag-top">${_ic("bluetooth", 15)}<span>${esc(isZh ? "蓝牙覆盖盲区" : "BLE Blindspots")}</span></div><div class="eco-diag-val">${esc(blindCnt)}</div><div class="eco-diag-sub">${esc(isZh ? "单代理 ≤ -82 dBm" : "1-proxy ≤ -82 dBm")}</div></div>
+    <div class="eco-diag-tile ${consCnt ? "warn" : "ok"}"><div class="eco-diag-top">${_ic("water-pump", 15)}<span>${esc(isZh ? "滤芯与耗材寿命" : "Consumables")}</span></div><div class="eco-diag-val">${esc(consCnt)}</div><div class="eco-diag-sub">${esc(isZh ? "净水 / 扫地机 / 新风" : "Filters & brushes")}</div></div>
+    <div class="eco-diag-tile ok"><div class="eco-diag-top">${_ic("flash", 15)}<span>${esc(isZh ? "谷电错峰调度" : "TOU Valley Windows")}</span></div><div class="eco-diag-val">${esc(touCnt)}</div><div class="eco-diag-sub">${esc(isZh ? "00:00–08:00 低谷电价" : "Off-peak tariff")}</div></div>
   </div>${detailsRows.length ? `<div class="eco-diag-list">${detailsRows.join("")}</div>` : ""}` : `<p class="muted" style="margin:0;font-size:12.5px">${esc(isZh ? "基于 smarthome-core 原生算子检测纽扣电池冬季低温虚电、单代理信号盲区、家电耗材余量、峰谷电错峰预约窗口及 HomeKit 150 配件分片容量。" : "Evaluates winter coin-cell voltage sag, single-proxy BLE coverage blindspots, appliance consumable life, off-peak TOU windows, and HomeKit 150-accessory shard capacity.")}</p>`}
 </article>`;
 }

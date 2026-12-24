@@ -101,7 +101,7 @@ class UniHomeCamera(UniHomeEntity, Camera):
         "_supports_native_async_webrtc",
     )
 
-    _unrecorded_attributes = getattr(Camera, "_unrecorded_attributes", frozenset()) | frozenset(
+    _unrecorded_attributes = Camera._unrecorded_attributes | frozenset(
         {
             "night_shot",
             "recording_mode",
@@ -110,6 +110,9 @@ class UniHomeCamera(UniHomeEntity, Camera):
             "video_mode",
             "zero_wake_idle",
             "p2p_auth_ready",
+            "last_clip_time",
+            "last_clip_type",
+            "last_clip_media_source_id",
         }
     )
 
@@ -134,9 +137,7 @@ class UniHomeCamera(UniHomeEntity, Camera):
 
     def __init__(self, rt: Any, info: Any, desc: Any, use_device_name: bool = False) -> None:
         self._dev_info = info
-        cam_init = getattr(Camera, "__init__", None)
-        if callable(cam_init) and cam_init is not object.__init__:
-            Camera.__init__(self)
+        Camera.__init__(self)
         super().__init__(rt, info, desc, use_device_name)
         self._p2p_capable = not self.has("stream_url") and self._raw_stream_url() is None and _is_xiaomi_p2p_capable(self)
         # P2P cameras stream exclusively via UniHome WebRTC; skip PyAV HLS stream_worker.

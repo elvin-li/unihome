@@ -28,7 +28,7 @@ from unihome.ble.ad import (
     parse_ad_structures,
     parse_relevant_ad_structures,
 )
-from unihome.net.engine import spawn_bg_task
+from unihome.net.engine import finish_cleanup, spawn_bg_task
 _load_split_part('_manager_part_3', globals())
 _load_split_part('_manager_part_4', globals())
 

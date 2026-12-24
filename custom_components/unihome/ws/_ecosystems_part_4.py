@@ -103,16 +103,19 @@ async def ws_esphome_action(hass: HomeAssistant, connection: Any, msg: dict, rt:
         try:
             raw_req_dir = str(msg.get("yaml_dir") or "").strip()
             raw_prev_dir = str(esp_opt.get("yaml_dir") or "").strip()
-            if (
-                raw_req_dir
-                and raw_prev_dir
-                and Path(raw_req_dir).is_absolute()
-                and Path(raw_prev_dir).is_absolute()
-                and Path(raw_req_dir).resolve() == Path(raw_prev_dir).resolve()
-            ):
-                esp_opt["yaml_dir"] = _validate_saved_esphome_yaml_dir(hass, raw_prev_dir)
-            else:
-                esp_opt["yaml_dir"] = _validate_esphome_yaml_dir(hass, raw_req_dir)
+
+            def _resolve_save_dir() -> str:
+                if (
+                    raw_req_dir
+                    and raw_prev_dir
+                    and Path(raw_req_dir).is_absolute()
+                    and Path(raw_prev_dir).is_absolute()
+                    and Path(raw_req_dir).resolve() == Path(raw_prev_dir).resolve()
+                ):
+                    return _validate_saved_esphome_yaml_dir(hass, raw_prev_dir)
+                return _validate_esphome_yaml_dir(hass, raw_req_dir)
+
+            esp_opt["yaml_dir"] = await run_blocking(hass, _resolve_save_dir)
         except ValueError as err:
             connection.send_error(msg["id"], "invalid_args", _scrub_err_msg(err))
             return
@@ -199,7 +202,7 @@ async def ws_esphome_action(hass: HomeAssistant, connection: Any, msg: dict, rt:
         raw_msg_dir = str(msg.get("yaml_dir") or "").strip()
         filename = str(msg.get("filename") or "").strip()
         try:
-            yaml_dir = _resolve_esphome_yaml_action_dir(hass, esp_opt, raw_msg_dir)
+            yaml_dir = await run_blocking(hass, _resolve_esphome_yaml_action_dir, hass, esp_opt, raw_msg_dir)
             if action == "yaml_list":
                 files = await list_yaml_configs(yaml_dir)
                 connection.send_result(msg["id"], {"ok": True, "yaml_dir": yaml_dir, "files": files})
@@ -240,7 +243,7 @@ async def ws_esphome_action(hass: HomeAssistant, connection: Any, msg: dict, rt:
             raw_saved_dir = str(esp_opt.get("yaml_dir") or "").strip()
             if raw_saved_dir:
                 with contextlib.suppress(ValueError):
-                    sync_dir = _validate_saved_esphome_yaml_dir(hass, raw_saved_dir) or yaml_dir
+                    sync_dir = (await run_blocking(hass, _validate_saved_esphome_yaml_dir, hass, raw_saved_dir)) or yaml_dir
             next_opts = rt.options
             if action == "yaml_save" and isinstance(esp_opt, Mapping) and esp_opt.get("ignored_nodes"):
                 stem_key = Path(filename).stem.strip().lower()

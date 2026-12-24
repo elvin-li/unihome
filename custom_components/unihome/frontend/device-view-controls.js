@@ -23,8 +23,34 @@ export function onPreviewInput(el) {
 export function initDialog(dlg, panel) {
   if (!dlg || dlg._uhInit) return;
   dlg._uhInit = true;
+  let _activeWrap = null;
+  const _clearScrub = (wrap = _activeWrap) => {
+    if (!wrap) return;
+    const st = wrap._htScrub;
+    if (st) {
+      if (st.raf) { cancelAnimationFrame(st.raf); st.raf = 0; }
+      st.rect = null;
+      if (st.line) st.line.setAttribute("hidden", "");
+      if (st.dot1) st.dot1.setAttribute("hidden", "");
+      if (st.dot2) st.dot2.setAttribute("hidden", "");
+      if (st.tip) st.tip.hidden = true;
+    }
+    if (wrap === _activeWrap) _activeWrap = null;
+  };
+  dlg.addEventListener("error", (ev) => {
+    const t = ev.target;
+    if (t && t.tagName === "IMG" && t.classList?.contains("mi-cam-img")) t.style.display = "none";
+  }, true);
   dlg.addEventListener("close", () => {
     if (dlg.open || dlg.hasAttribute?.("open") || dlg._opening) return;
+    _clearScrub();
+    if (panel._chgTimers instanceof Map) {
+      for (const entry of panel._chgTimers.values()) {
+        if (entry?.timer) clearTimeout(entry.timer);
+        if (typeof entry?.resolve === "function") entry.resolve();
+      }
+      panel._chgTimers.clear();
+    }
     stopAllHaWebRtc("dlg:", panel);
     if (panel._s.devDid || panel._s.devCfg) { panel._s.devDid = ""; panel._s.devTab = ""; panel._s.devCfg = 0; }
     if (panel._s?.lazyDraft?.device?.lg_return) delete panel._s.lazyDraft.device.lg_return;
@@ -65,7 +91,11 @@ export function initDialog(dlg, panel) {
     const b = dlg.querySelector(".dlg-body");
     if (b) b.scrollTop = 0;
     if (panel._renderDlg) panel._renderDlg(); else panel._render(1);
-    requestAnimationFrame(() => { const n = dlg.querySelector(`#uh-tab-${next}`); if (n) n.focus(); });
+    requestAnimationFrame(() => {
+      if (!dlg.open || panel._dc) return;
+      const n = dlg.querySelector(`#uh-tab-${next}`);
+      if (n) n.focus();
+    });
   });
   const _getHtScrub = (wrap) => {
     const raw = wrap?.dataset?.pts || "";
@@ -97,6 +127,7 @@ export function initDialog(dlg, panel) {
     return st;
   };
   const _updateHtScrub = (wrap, clientX) => {
+    if (!wrap || wrap.isConnected === false) return;
     const st = _getHtScrub(wrap);
     if (!st) return;
     const rect = st.rect || (st.svg || wrap).getBoundingClientRect?.();
@@ -139,6 +170,7 @@ export function initDialog(dlg, panel) {
     if (!wrap) return;
     const st = _getHtScrub(wrap);
     if (!st) return;
+    _activeWrap = wrap;
     st.lastX = ev.clientX;
     if (st.raf) return;
     st.raf = requestAnimationFrame(() => {
@@ -149,6 +181,7 @@ export function initDialog(dlg, panel) {
   dlg.addEventListener("pointerdown", (ev) => {
     const wrap = ev.target && ev.target.closest && ev.target.closest(".ht-svg-wrap");
     if (wrap) {
+      _activeWrap = wrap;
       _refreshHtRect(wrap);
       _updateHtScrub(wrap, ev.clientX);
     }
@@ -156,14 +189,11 @@ export function initDialog(dlg, panel) {
   dlg.addEventListener("pointerleave", (ev) => {
     const wrap = ev.target && ev.target.closest && ev.target.closest(".ht-svg-wrap");
     if (!wrap) return;
-    const st = _getHtScrub(wrap);
-    if (!st) return;
-    if (st.raf) { cancelAnimationFrame(st.raf); st.raf = 0; }
-    st.rect = null;
-    if (st.line) st.line.setAttribute("hidden", "");
-    if (st.dot1) st.dot1.setAttribute("hidden", "");
-    if (st.dot2) st.dot2.setAttribute("hidden", "");
-    if (st.tip) st.tip.hidden = true;
+    _clearScrub(wrap);
+  }, true);
+  dlg.addEventListener("pointercancel", (ev) => {
+    const wrap = ev.target && ev.target.closest && ev.target.closest(".ht-svg-wrap");
+    _clearScrub(wrap || _activeWrap);
   }, true);
 }
 
@@ -411,7 +441,9 @@ export function renderControlRow(dev, e, st, s, esc, icon, isZh, panel = null) {
       const canClose = sf == null || Boolean(sf & 2);
       const canStop = sf == null || Boolean(sf & 8);
       const hasPos = a.current_position != null || (sf != null && Boolean(sf & 4));
-      const pos = a.current_position != null ? Number(a.current_position) : (st.state === "open" ? 100 : 0);
+      const pos = a.current_position != null && a.current_position !== "" && Number.isFinite(Number(a.current_position))
+        ? Number(a.current_position)
+        : (st.state === "open" ? 100 : 0);
       const btns = [];
       if (canOpen) btns.push(sb("cover", "open_cover", eid, esc(s.open), { dis: disHa }, esc));
       if (canStop) btns.push(sb("cover", "stop_cover", eid, esc(s.stop), { dis: disHa }, esc));

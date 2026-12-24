@@ -13,6 +13,7 @@ from urllib.parse import urlencode
 
 from unihome.core.types import DeviceInfo
 from unihome.net import jsonwire
+from unihome.net.engine import read_bounded_response
 from unihome.net.jsonwire import dumps_compact
 
 if TYPE_CHECKING:
@@ -29,6 +30,7 @@ DEFAULT_EXPIRES_S = 3600.0
 MIN_EXPIRES_S = 1.0
 MAX_EXPIRES_S = 315_360_000.0  # 10 years; prevents epoch+ttl overflow or subnormal rounding
 KEEPALIVE_S = 120.0  # idle HTTPS connection kept for the next poll
+_MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 _OAUTH_AUTH_ERROR_CODES = frozenset({
     401,
     403,
@@ -86,7 +88,10 @@ def _expires_in(v: Any) -> float:
 async def _json_body(r: Any, what: str) -> Any:
     try:
         if type(r).__module__.startswith("aiohttp"):
-            return jsonwire.loads(await r.read())
+            raw = await read_bounded_response(r, _MAX_RESPONSE_BYTES)
+            if raw is None or len(raw) > _MAX_RESPONSE_BYTES:
+                raise CloudError(f"{what}: reply exceeded {_MAX_RESPONSE_BYTES} bytes")
+            return jsonwire.loads(raw)
         return await r.json(content_type=None)
     except ValueError as e:   # JSONDecodeError, UnicodeDecodeError
         raise CloudError(f"{what}: reply is not JSON") from e

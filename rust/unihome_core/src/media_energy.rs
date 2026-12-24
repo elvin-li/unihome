@@ -362,7 +362,7 @@ pub fn sm4_ecb_encrypt_bytes<'py>(
     plain: BytesLike,
     key: &str,
 ) -> PyResult<Bound<'py, PyBytes>> {
-    let out = energy_core::sm4_ecb_encrypt_bytes(&plain, key)
+    let out = maybe_allow_threads!(py, plain.len(), energy_core::sm4_ecb_encrypt_bytes(&plain, key))
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
     Ok(PyBytes::new_bound(py, &out))
 }
@@ -373,8 +373,12 @@ pub fn sm4_ecb_decrypt_bytes<'py>(
     ciphertext: BytesLike,
     key: &str,
 ) -> PyResult<Bound<'py, PyBytes>> {
-    let out = energy_core::sm4_ecb_decrypt_bytes(&ciphertext, key)
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let out = maybe_allow_threads!(
+        py,
+        ciphertext.len(),
+        energy_core::sm4_ecb_decrypt_bytes(&ciphertext, key)
+    )
+    .map_err(|e| PyValueError::new_err(e.to_string()))?;
     Ok(PyBytes::new_bound(py, &out))
 }
 

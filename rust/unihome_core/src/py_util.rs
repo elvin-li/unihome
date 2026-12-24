@@ -79,6 +79,7 @@ impl<'py> FromPyObject<'py> for BytesLike {
 }
 
 pub const GIL_RELEASE_MIN_BYTES: usize = 4096;
+pub const MAX_TRACKED_MACS: usize = 65_536;
 
 macro_rules! maybe_allow_threads {
     ($py:expr, $len:expr, $body:expr) => {
@@ -102,9 +103,50 @@ macro_rules! dict_get_opt {
     };
 }
 
+macro_rules! dict_get_int_opt {
+    ($py:expr, $dict:expr, $key:literal) => {
+        $crate::py_util::opt_int_item($dict, ::pyo3::intern!($py, $key))?
+    };
+}
+
+pub(crate) use dict_get_int_opt;
 pub(crate) use dict_get_opt;
 pub(crate) use dict_set;
 pub(crate) use maybe_allow_threads;
+
+#[inline]
+pub fn extract_mac_u64(obj: &Bound<'_, PyAny>) -> PyResult<u64> {
+    if obj.is_instance_of::<PyBool>() {
+        return Err(PyTypeError::new_err("tracked MAC cannot be bool"));
+    }
+    obj.extract::<u64>()
+}
+
+#[inline]
+pub fn extract_int_strict<'py, T: FromPyObject<'py>>(v: &Bound<'py, PyAny>) -> PyResult<T> {
+    if v.is_instance_of::<PyBool>() {
+        return Err(PyTypeError::new_err("integer field cannot be bool"));
+    }
+    v.extract::<T>()
+}
+
+#[inline]
+pub fn extract_u8_strict(v: &Bound<'_, PyAny>) -> PyResult<u8> {
+    let iv: i64 = extract_int_strict(v)?;
+    u8::try_from(iv).map_err(|_| PyValueError::new_err(format!("integer out of u8 range (0..=255): {iv}")))
+}
+
+#[inline]
+pub fn extract_u16_strict(v: &Bound<'_, PyAny>) -> PyResult<u16> {
+    let iv: i64 = extract_int_strict(v)?;
+    u16::try_from(iv).map_err(|_| PyValueError::new_err(format!("integer out of u16 range (0..=65535): {iv}")))
+}
+
+#[inline]
+pub fn extract_u8_tuple3_strict(v: &Bound<'_, PyAny>) -> PyResult<(u8, u8, u8)> {
+    let (a, b, c): (Bound<'_, PyAny>, Bound<'_, PyAny>, Bound<'_, PyAny>) = v.extract()?;
+    Ok((extract_u8_strict(&a)?, extract_u8_strict(&b)?, extract_u8_strict(&c)?))
+}
 
 #[inline]
 pub fn opt_item<'py, T: FromPyObject<'py>>(
@@ -113,6 +155,17 @@ pub fn opt_item<'py, T: FromPyObject<'py>>(
 ) -> PyResult<Option<T>> {
     match d.get_item(key)? {
         Some(v) if !v.is_none() => Ok(Some(v.extract::<T>()?)),
+        _ => Ok(None),
+    }
+}
+
+#[inline]
+pub fn opt_int_item<'py, T: FromPyObject<'py>>(
+    d: &Bound<'py, PyDict>,
+    key: &Bound<'py, PyString>,
+) -> PyResult<Option<T>> {
+    match d.get_item(key)? {
+        Some(v) if !v.is_none() => Ok(Some(extract_int_strict(&v)?)),
         _ => Ok(None),
     }
 }

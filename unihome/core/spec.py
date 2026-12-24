@@ -30,7 +30,11 @@ from typing import TYPE_CHECKING, Any, Protocol
 from urllib.parse import quote as _url_quote
 
 from unihome.core._io import atomic_write_json
+from unihome.net.engine import read_bounded_response
 from unihome.net.jsonwire import loads as _json_loads
+
+_MAX_SPEC_BYTES = 8 * 1024 * 1024
+_MAX_INDEX_BYTES = 32 * 1024 * 1024
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -348,15 +352,17 @@ class HttpSpecFetcher:
         self._base = (base or self.BASE).rstrip("/")
         self._timeout = timeout
 
-    async def _read_json_resp(self, resp: Any) -> Any:
-        read_fn = getattr(resp, "read", None)
-        if callable(read_fn):
-            raw = await read_fn()
-            if isinstance(raw, (bytes, bytearray, memoryview)):
-                return await asyncio.to_thread(_json_loads, bytes(raw))
+    async def _read_json_resp(self, resp: Any, *, max_bytes: int = _MAX_SPEC_BYTES) -> Any:
+        raw = await read_bounded_response(resp, max_bytes)
+        if raw is not None:
+            if len(raw) > max_bytes:
+                raise SpecError(f"spec response exceeds {max_bytes} bytes")
+            return await asyncio.to_thread(_json_loads, raw)
         return await resp.json(content_type=None)
 
-    async def _get(self, path: str, params: dict[str, str]) -> Any:
+    async def _get(
+        self, path: str, params: dict[str, str], *, max_bytes: int = _MAX_SPEC_BYTES
+    ) -> Any:
         import aiohttp
 
         async with self._session.get(
@@ -365,7 +371,7 @@ class HttpSpecFetcher:
             timeout=aiohttp.ClientTimeout(total=self._timeout),
         ) as resp:
             resp.raise_for_status()
-            return await self._read_json_resp(resp)
+            return await self._read_json_resp(resp, max_bytes=max_bytes)
 
     async def fetch_instance(self, urn: str) -> dict[str, Any]:
         doc = await self._get("instance", {"type": urn})
@@ -374,7 +380,7 @@ class HttpSpecFetcher:
         return doc
 
     async def fetch_index(self) -> list[dict[str, Any]]:
-        doc = await self._get("instances", {"status": "released"})
+        doc = await self._get("instances", {"status": "released"}, max_bytes=_MAX_INDEX_BYTES)
         items = doc.get("instances") if isinstance(doc, dict) else None
         if items is not None and not isinstance(items, list):
             raise SpecError("spec index reply has no instance list")
@@ -390,11 +396,11 @@ class HttpSpecFetcher:
             timeout=aiohttp.ClientTimeout(total=self._timeout),
         ) as resp:
             resp.raise_for_status()
-            read_fn = getattr(resp, "read", None)
-            if callable(read_fn):
-                raw = await read_fn()
-                if isinstance(raw, (bytes, bytearray, memoryview)):
-                    return await asyncio.to_thread(_parse_index_models_bytes, bytes(raw))
+            raw = await read_bounded_response(resp, _MAX_INDEX_BYTES)
+            if raw is not None:
+                if len(raw) > _MAX_INDEX_BYTES:
+                    raise SpecError(f"spec index response exceeds {_MAX_INDEX_BYTES} bytes")
+                return await asyncio.to_thread(_parse_index_models_bytes, raw)
             doc = await resp.json(content_type=None)
         items = doc.get("instances") if isinstance(doc, dict) else None
         if items is not None and not isinstance(items, list):

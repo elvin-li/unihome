@@ -89,7 +89,7 @@ def _minify_html_static(chunk: str) -> str:
             part,
             flags=re.S | re.I,
         )
-        p = re.sub(r">\s+<", "><", p)
+        p = re.sub(r">[ \t]*\n\s*<", "><", p)
         p = re.sub(r">\s*\n[ \t]*$", ">", p)
         p = re.sub(r"^\s*\n[ \t]*<", "<", p)
         p = re.sub(r"\s*\n[ \t]*", " ", p)

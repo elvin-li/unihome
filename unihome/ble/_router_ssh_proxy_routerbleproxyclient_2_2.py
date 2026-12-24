@@ -24,6 +24,7 @@ class _RouterBleProxyClientSplitMixin2:
                 )
         ssh_cfg = cfg.to_ssh_config()
         askpass_holder: list[str] = []
+        askpass_cancel = threading.Event()
         env: dict[str, str] | None = None
         stream_cmd = _build_stream_sh()
         err_task: asyncio.Task[None] | None = None
@@ -34,9 +35,17 @@ class _RouterBleProxyClientSplitMixin2:
                 if self._stop_ev.is_set():
                     return
                 if (cfg.password or cfg.known_hosts) and not askpass_holder:
-                    env = await asyncio.to_thread(_prepare_ssh_env, cfg.password, cfg.known_hosts, askpass_holder)
+                    env = await asyncio.to_thread(
+                        _prepare_ssh_env,
+                        cfg.password,
+                        cfg.known_hosts,
+                        askpass_holder,
+                        cancel_event=askpass_cancel,
+                    )
                     if askpass_holder:
                         self._askpass = askpass_holder[0]
+                    if self._stop_ev.is_set():
+                        return
                 argv = _base_ssh_argv(ssh_cfg, legacy_rsa=self._legacy_rsa) + [
                     f"{cfg.user}@{cfg.host}",
                     stream_cmd,
@@ -144,13 +153,14 @@ class _RouterBleProxyClientSplitMixin2:
                 use_native=self._spawn_fn is None and sys.platform != "win32",
             )
         finally:
+            askpass_cancel.set()
             self.connected = False
             self.active_mode = ""
             self._last_pushed_macs = ()
             ap = self._askpass or (askpass_holder[0] if askpass_holder else None)
             self._askpass = None
             if ap:
-                _remove_askpass(ap)
+                await finish_cleanup(asyncio.to_thread(_remove_askpass, ap))
             proc, self._proc = self._proc, None
             await finish_cleanup(self._reap_proc_and_err(proc, err_task), grace=2.5)
     async def _run_loop(self) -> None:

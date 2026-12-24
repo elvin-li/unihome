@@ -101,7 +101,7 @@ export async function handleRootAction({ a, el, ds, panel, WS, eq, clone, csshAr
       s.cloud = { ...r, state: "pending", t0: Date.now() };
       s.oauthCode = "";
       const safeOpenUrl = safeHrefUrl(r.url);
-      if (method === "oauth" && safeOpenUrl) window.open(safeOpenUrl, "_blank", "noopener");
+      if (method === "oauth" && safeOpenUrl) window.open(safeOpenUrl, "_blank", "noopener,noreferrer");
       panel._render();
       panel._pc();
       return false;

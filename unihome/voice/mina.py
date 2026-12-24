@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import ipaddress
 import json
 import logging
 import secrets
@@ -33,7 +34,7 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 if TYPE_CHECKING:
     import aiohttp
@@ -136,6 +137,61 @@ def client_sign(nonce: Any, ssecurity: str) -> str:
     return base64.b64encode(raw).decode()
 
 
+def _is_allowed_sts_host(host: str, base_host: str | None) -> bool:
+    h = host.lower().rstrip(".")
+    if not h:
+        return False
+    host_ip_str = h.split("%", 1)[0]
+    try:
+        raw_ip = ipaddress.ip_address(host_ip_str)
+    except ValueError:
+        raw_ip = None
+    if raw_ip is not None:
+        eff_ip = getattr(raw_ip, "ipv4_mapped", None) or raw_ip
+        if eff_ip.is_unspecified or eff_ip.is_multicast or eff_ip.is_link_local:
+            return False
+    if base_host and h == base_host.lower().rstrip("."):
+        return True
+    return h == "account.xiaomi.com" or h.endswith(".mi.com") or h.endswith(".xiaomi.com")
+
+
+def _validate_sts_location(loc: str, account_base: str) -> str:
+    if any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in loc):
+        raise MinaAuthError("account server returned invalid STS location")
+    try:
+        loc_parts = urlsplit(loc)
+        _ = loc_parts.port
+        base_parts = urlsplit(account_base)
+    except ValueError as exc:
+        raise MinaAuthError("account server returned invalid STS location") from exc
+    if (
+        loc_parts.fragment
+        or loc_parts.username is not None
+        or loc_parts.password is not None
+        or "\\" in loc_parts.netloc
+    ):
+        raise MinaAuthError("account server returned invalid STS location")
+    base_scheme = base_parts.scheme.lower()
+    loc_scheme = loc_parts.scheme.lower()
+    if base_scheme == "https":
+        if loc_scheme != "https" or not loc_parts.hostname:
+            raise MinaAuthError("account server returned unsafe STS location")
+        if not _is_allowed_sts_host(loc_parts.hostname, base_parts.hostname):
+            raise MinaAuthError("account server returned disallowed STS host")
+    elif not base_scheme:
+        # Preserve relative injectable test fakes (e.g. account_base="/account", location="/sts?d=1")
+        # while rejecting scheme-relative ("//evil.example/...") or absolute URLs.
+        if loc_scheme or loc_parts.netloc or not loc.startswith("/"):
+            raise MinaAuthError("account server returned invalid STS location")
+    else:
+        # Non-https injectable fakes (e.g. http://127.0.0.1:<port>): allow matching host or Xiaomi domains.
+        if loc_scheme not in ("http", "https") or not loc_parts.hostname:
+            raise MinaAuthError("account server returned unsafe STS location")
+        if not _is_allowed_sts_host(loc_parts.hostname, base_parts.hostname):
+            raise MinaAuthError("account server returned disallowed STS host")
+    return loc
+
+
 class PassTokenExchange:
     """Mint a ``micoapi`` token from the existing account session (no password, no new login).
 
@@ -206,6 +262,7 @@ class PassTokenExchange:
             if isinstance(bcode, bool) or bcode != 0 or not isinstance(loc, str) or not loc \
                     or nonce is None or not isinstance(ssec, str) or not ssec:
                 raise MinaAuthError("account session expired; log in to the cloud again")
+            loc = _validate_sts_location(loc, self.account_base)
             sep = "&" if "?" in loc else "?"
             url = f"{loc}{sep}clientSign={quote(client_sign(nonce, ssec), safe='')}"
             async with self._http.get(url, headers=_HEADERS, timeout=timeout,

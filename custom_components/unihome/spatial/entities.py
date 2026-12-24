@@ -28,7 +28,10 @@ class UniHomeSpatialZoneOccupancySensor(BinarySensorEntity):
 
     _attr_should_poll = False
     _attr_has_entity_name = True
-    _attr_device_class = getattr(BinarySensorDeviceClass, "OCCUPANCY", "occupancy")
+    _attr_device_class = BinarySensorDeviceClass.OCCUPANCY
+    _unrecorded_attributes = BinarySensorEntity._unrecorded_attributes | frozenset(
+        {"map_group", "zone_id", "area_id", "target_count", "stationary_hold"}
+    )
 
     def __init__(self, entry_id: str, map_id: str, floor_name: str, zone_id: str, zone_name: str, area_id: str = "") -> None:
         self._map_id = map_id
@@ -81,8 +84,11 @@ class UniHomeSpatialZoneCountSensor(SensorEntity):
 
     _attr_should_poll = False
     _attr_has_entity_name = True
-    _attr_state_class = getattr(SensorStateClass, "MEASUREMENT", "measurement")
+    _attr_state_class = SensorStateClass.MEASUREMENT
     _attr_icon = "mdi:account-multiple"
+    _unrecorded_attributes = SensorEntity._unrecorded_attributes | frozenset(
+        {"map_group", "zone_id", "area_id"}
+    )
 
     def __init__(self, entry_id: str, map_id: str, floor_name: str, zone_id: str, zone_name: str, area_id: str = "") -> None:
         self._map_id = map_id
@@ -118,8 +124,11 @@ class UniHomeSpatialFallAlertSensor(BinarySensorEntity):
 
     _attr_should_poll = False
     _attr_has_entity_name = True
-    _attr_device_class = getattr(BinarySensorDeviceClass, "SAFETY", getattr(BinarySensorDeviceClass, "PROBLEM", "safety"))
+    _attr_device_class = BinarySensorDeviceClass.SAFETY
     _attr_icon = "mdi:account-alert"
+    _unrecorded_attributes = BinarySensorEntity._unrecorded_attributes | frozenset(
+        {"map_group", "fall_status", "fallen_targets"}
+    )
 
     def __init__(self, entry_id: str, map_id: str, floor_name: str) -> None:
         self._map_id = map_id

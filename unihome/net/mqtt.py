@@ -35,6 +35,8 @@ from .io_hub import get_io_hub, io_hub_enabled
 from unihome.core.native import get_native_core
 
 _NATIVE_MQTT_STATE_CLS = getattr(get_native_core(), "NativeMqttSessionState", None)
+_MAX_NATIVE_RX_QUEUE = 4096
+_MAX_NATIVE_PRE_OPEN_QUEUE = 1024
 from .engine import (
     cancel_tasks,
     chunked,
@@ -114,7 +116,7 @@ class MqttSession(_MqttSessionSplitMixin1, _MqttSessionSplitMixin2):
         self._pending: dict[tuple[int, int], asyncio.Future] = {}
         self._busy_pids: set[int] = set()
         self._ping_wait: asyncio.Future[float] | None = None
-        self._rx_qos2: set[int] = set()
+        self._rx_qos2: dict[int, None] = {}
         self._native_state: Any = (
             _NATIVE_MQTT_STATE_CLS(65535, 4096) if _NATIVE_MQTT_STATE_CLS is not None else None
         )

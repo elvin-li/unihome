@@ -679,10 +679,12 @@ class MqttBridge(_MqttBridgeSplitMixin1, _MqttBridgeSplitMixin2):
         "_disc",
         "_drop_warn_at",
         "_flusher",
+        "_ha_status_task",
         "_last",
         "_pending",
         "_prefix",
         "_prop_cache",
+        "_reset_on_next_sync",
         "_rich_keys",
         "_sem",
         "_specs",
@@ -693,6 +695,7 @@ class MqttBridge(_MqttBridgeSplitMixin1, _MqttBridgeSplitMixin2):
         "_sync_task",
         "_synced_sig",
         "_tdid",
+        "_tdid_reverse",
         "_unsubs",
         "bus",
         "cfg",
@@ -711,6 +714,7 @@ class MqttBridge(_MqttBridgeSplitMixin1, _MqttBridgeSplitMixin2):
         self._prefix = m.discovery_prefix
         self.status_topic = f"{self._base}/status"
         self._tdid: dict[str, str] = {}                       # did -> topic id
+        self._tdid_reverse: set[str] = set()                   # reverse lookup for O(1) collision checks
         self._specs: dict[str, list[EntitySpec | _RichEntity]] = {}  # did -> entities
         self._devices: dict[str, DeviceInfo] = {}
         self._cmd_routes: dict[str, _Route] = {}
@@ -725,6 +729,8 @@ class MqttBridge(_MqttBridgeSplitMixin1, _MqttBridgeSplitMixin2):
         self._disc: dict[str, bytes] = {}                      # discovery topic -> sha256 digest
         self._unsubs: list[Any] = []
         self._sync_task: asyncio.Task | None = None
+        self._ha_status_task: asyncio.Task | None = None
+        self._reset_on_next_sync = False
         self._sync_lock = asyncio.Lock()
         self._bg: set[asyncio.Task] = set()
         self._cmd_queues: dict[str, asyncio.Queue] = {}

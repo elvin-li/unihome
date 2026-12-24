@@ -160,8 +160,12 @@ pub fn link_wrap_auth_frame<'py>(
         .as_slice()
         .try_into()
         .map_err(|_| PyValueError::new_err("MAC key must be 32 bytes"))?;
-    let wrapped = protocols_core::unihome_link::wrap_auth_frame(k32, direction, seq, &inner)
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let wrapped = maybe_allow_threads!(
+        py,
+        inner.len(),
+        protocols_core::unihome_link::wrap_auth_frame(k32, direction, seq, &inner)
+    )
+    .map_err(|e| PyValueError::new_err(e.to_string()))?;
     Ok(PyBytes::new_bound(py, &wrapped))
 }
 
@@ -190,12 +194,16 @@ pub fn link_encode_auth_frame<'py>(
     } else {
         body.map(|b| py_to_link_val(b, 0)).transpose()?
     };
-    let wire = rust_link_encode_frame(ftype, seq, val.as_ref())
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
-    let inner = protocols_core::unihome_link::strip_frame_length(&wire)
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
-    let wrapped = protocols_core::unihome_link::wrap_auth_frame(k32, direction, mac_seq, inner)
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let est_len = link_val_est_len(val.as_ref());
+    let wrapped = maybe_allow_threads!(
+        py,
+        est_len,
+        rust_link_encode_frame(ftype, seq, val.as_ref()).and_then(|wire| {
+            let inner = protocols_core::unihome_link::strip_frame_length(&wire)?;
+            protocols_core::unihome_link::wrap_auth_frame(k32, direction, mac_seq, inner)
+        })
+    )
+    .map_err(|e| PyValueError::new_err(e.to_string()))?;
     Ok(PyBytes::new_bound(py, &wrapped))
 }
 
@@ -211,9 +219,12 @@ pub fn link_unwrap_auth_frame<'py>(
         .as_slice()
         .try_into()
         .map_err(|_| PyValueError::new_err("MAC key must be 32 bytes"))?;
-    let (seq, inner) =
+    let (seq, inner) = maybe_allow_threads!(
+        py,
+        payload.len(),
         protocols_core::unihome_link::unwrap_auth_frame(k32, expected_direction, last_seq, &payload)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    )
+    .map_err(|e| PyValueError::new_err(e.to_string()))?;
     Ok((seq, PyBytes::new_bound(py, inner)))
 }
 
@@ -222,8 +233,12 @@ pub fn link_decode_frame_inner(
     py: Python<'_>,
     inner: BytesLike,
 ) -> PyResult<(u8, u64, PyObject)> {
-    let (ftype, seq, body_opt) = protocols_core::unihome_link::decode_frame_inner(&inner)
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let (ftype, seq, body_opt) = maybe_allow_threads!(
+        py,
+        inner.len(),
+        protocols_core::unihome_link::decode_frame_inner(&inner)
+    )
+    .map_err(|e| PyValueError::new_err(e.to_string()))?;
     let py_body = match body_opt {
         Some(ref v) => link_val_to_py(py, v)?,
         None => py.None(),
