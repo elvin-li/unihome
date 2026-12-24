@@ -1572,6 +1572,50 @@ try {
     assert.match(htBothSvg[0], /stroke="#fff" stroke-width="1\.4"/);
     assert.doesNotMatch(htBothHtml, /undefined|NaN|\[object /);
 
+    // Regression: a device-name-bearing entity_id (temperature_and_humidity_monitor_*)
+    // must not make the 100% battery entity be selected as the temperature sensor.
+    {
+      const htT8Sens = [
+        { key: "battery", platform: "sensor", name: "电池电量", device_class: "battery", unit: "%", entity_id: "sensor.lab_temperature_and_humidity_monitor_digital_clock_dian_chi_dian_liang" },
+        { key: "temperature", platform: "sensor", name: "温湿度传感器温度", device_class: "temperature", unit: "°C", entity_id: "sensor.lab_temperature_and_humidity_monitor_digital_clock_wen_shi_du_chuan_gan_qi_wen_du" },
+        { key: "humidity", platform: "sensor", name: "温湿度传感器湿度", device_class: "humidity", unit: "%", entity_id: "sensor.lab_temperature_and_humidity_monitor_digital_clock_wen_shi_du_chuan_gan_qi_shi_du" },
+      ];
+      const htT8Dev = {
+        did: "ht_t8_1", name: "Mi Temperature and Humidity Monitor Digital Clock", model: "miaomiaoce.sensor_ht.t8", room: "实验室",
+        protocol: "ble", online: true, path: "cloud_http", entities: htT8Sens,
+      };
+      hass.states[htT8Sens[0].entity_id] = { state: "100", attributes: { unit_of_measurement: "%", device_class: "battery" }, last_updated: new Date().toISOString() };
+      hass.states[htT8Sens[1].entity_id] = { state: "30.1", attributes: { unit_of_measurement: "°C", device_class: "temperature" }, last_updated: new Date().toISOString() };
+      hass.states[htT8Sens[2].entity_id] = { state: "19", attributes: { unit_of_measurement: "%", device_class: "humidity" }, last_updated: new Date().toISOString() };
+      hass.connection.sendMessagePromise = async (m) => {
+        if (m.type === "history/history_during_period") {
+          return {
+            [htT8Sens[1].entity_id]: [
+              { s: "30.0", lu: nowSec - 3600 },
+              { s: "30.1", lu: nowSec },
+            ],
+            [htT8Sens[2].entity_id]: [
+              { s: "19", lu: nowSec - 3600 },
+              { s: "19", lu: nowSec },
+            ],
+          };
+        }
+        return origSend(m);
+      };
+      try {
+        Dev.renderDeviceDialog({ dev: htT8Dev, panel: el, esc: P.esc, icon: P.icon, sparkline: P.sparkline, localityOf: P.localityOf, deviceType: P.deviceType, deviceIcon: P.deviceIcon, KIND_ICONS: P.KIND_ICONS, lang: "zh", tab: "sensors", draft: { ht_metric: "both" }, busy: new Set() });
+        await new Promise((r) => setTimeout(r, 20));
+        const htT8Html = Dev.renderDeviceDialog({ dev: htT8Dev, panel: el, esc: P.esc, icon: P.icon, sparkline: P.sparkline, localityOf: P.localityOf, deviceType: P.deviceType, deviceIcon: P.deviceIcon, KIND_ICONS: P.KIND_ICONS, lang: "zh", tab: "sensors", draft: { ht_metric: "both" }, busy: new Set() });
+        assert.match(htT8Html, /30\.1<\/span><small>°C<\/small>/);
+        assert.match(htT8Html, /温度\(°C\)/);
+        assert.match(htT8Html, /100%/);
+        assert.doesNotMatch(htT8Html, /100\.0/);
+        assert.doesNotMatch(htT8Html, /过热/);
+      } finally {
+        hass.connection.sendMessagePromise = origSend;
+      }
+    }
+
     // G2H camera with disabled HA IR switch renders direct g2h_ir_toggle instead of broken switch.turn_on
     const g2hDev = {
       did: "video_g2h_120", name: "客厅摄像头", model: "G2H", room: "客厅",

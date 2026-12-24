@@ -600,7 +600,13 @@ export const _AQ_KIND_RE = [
 export const _aqKind = (e) => {
   if (!e || (e.platform !== "sensor" && e.platform !== "binary_sensor")) return "";
   if (e.entity_category === "diagnostic" || e.entity_category === "config") return "";
-  const txt = `${e.device_class || ""} ${e.key || ""} ${e.entity_id || ""} ${e.name || ""}`;
+  const dc = String(e.device_class || "").trim().toLowerCase();
+  if (dc === "temperature") return "temp";
+  if (dc === "humidity") return "hum";
+  if (dc === "battery" || dc === "battery_charging" || dc === "signal_strength") return "";
+  // Do not include entity_id here: it contains the device name, which can mention
+  // "temperature" on a battery row (e.g. temperature_and_humidity_monitor_*).
+  const txt = `${dc} ${e.key || ""} ${e.name || ""}`;
   if (/threshold|offset|interval|adaptive|model|型号|阈值|补偿|间隔|eco2/i.test(txt)) return "";
   for (const [k, rx] of _AQ_KIND_RE) if (rx.test(txt)) return k;
   return "";

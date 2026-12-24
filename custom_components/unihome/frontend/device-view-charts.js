@@ -17,10 +17,22 @@ export function _extractHtEntities(sensEnts) {
   let tempEnt = null, humEnt = null, batEnt = null;
   for (const e of sensEnts || []) {
     if (e.disabled) continue;
+    const dc = String(e.device_class || "").trim().toLowerCase();
+    if (dc === "temperature") {
+      if (!tempEnt) tempEnt = e;
+      continue;
+    }
+    if (dc === "humidity") {
+      if (!humEnt) humEnt = e;
+      continue;
+    }
+    if (dc === "battery") {
+      if (!batEnt) batEnt = e;
+      continue;
+    }
     const k = _aqKind(e);
-    if (!tempEnt && (e.device_class === "temperature" || k === "temp")) tempEnt = e;
-    else if (!humEnt && (e.device_class === "humidity" || k === "hum")) humEnt = e;
-    else if (!batEnt && e.device_class === "battery") batEnt = e;
+    if (!tempEnt && k === "temp") tempEnt = e;
+    else if (!humEnt && k === "hum") humEnt = e;
   }
   return { tempEnt, humEnt, batEnt };
 }
