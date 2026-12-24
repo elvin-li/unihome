@@ -81,18 +81,40 @@ class Go2RtcSupervisor:
         return self._sock_path if self.running else None
 
     async def _resolve_binaries(self) -> tuple[str | None, str | None]:
-        def _locate_go2rtc() -> str | None:
-            return _find_binary("go2rtc", ("/opt/homebrew/bin/go2rtc", "/usr/local/bin/go2rtc", "/usr/bin/go2rtc"))
-
-        def _locate_ffmpeg() -> str | None:
-            return _find_binary("ffmpeg", ("/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"))
-
-        if self._binary is None:
-            self._binary = self._binary_override if self._binary_override is not None else await run_blocking(self.hass, _locate_go2rtc)
-        if self._ffmpeg is None and not self._ffmpeg_checked:
-            self._ffmpeg = self._ffmpeg_override if self._ffmpeg_override is not None else await run_blocking(self.hass, _locate_ffmpeg)
+        need_bin = self._binary is None and self._binary_override is None
+        need_ff = self._ffmpeg is None and not self._ffmpeg_checked and self._ffmpeg_override is None
+        if not need_bin and self._binary is None:
+            self._binary = self._binary_override
+        if not need_ff and self._ffmpeg is None and not self._ffmpeg_checked:
+            self._ffmpeg = self._ffmpeg_override
             self._ffmpeg_checked = True
+        if need_bin or need_ff:
+            def _locate_both() -> tuple[str | None, str | None]:
+                b = (
+                    _find_binary("go2rtc", ("/opt/homebrew/bin/go2rtc", "/usr/local/bin/go2rtc", "/usr/bin/go2rtc"))
+                    if need_bin
+                    else None
+                )
+                f = (
+                    _find_binary("ffmpeg", ("/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"))
+                    if need_ff
+                    else None
+                )
+                return b, f
+
+            found_bin, found_ff = await run_blocking(self.hass, _locate_both)
+            if need_bin:
+                self._binary = found_bin
+            if need_ff:
+                self._ffmpeg = found_ff
+                self._ffmpeg_checked = True
         return self._binary, self._ffmpeg
+
+    async def async_warmup_binaries(self) -> None:
+        """Pre-resolve ``go2rtc`` and ``ffmpeg`` paths in the background without spawning processes."""
+        if self._binary_override is None or (not self._ffmpeg_checked and self._ffmpeg_override is None):
+            with contextlib.suppress(Exception):
+                await self._resolve_binaries()
 
     async def async_has_ffmpeg(self) -> bool:
         """Return whether ``ffmpeg`` is available without blocking the event loop."""
@@ -191,7 +213,7 @@ class Go2RtcSupervisor:
 
                 now_mono = time.monotonic()
                 cached_profile: tuple[list[str], frozenset[str]] | None = None
-                if self._net_profile_cache is not None and (now_mono - self._net_profile_cache[0]) < 60.0:
+                if self._net_profile_cache is not None and (now_mono - self._net_profile_cache[0]) < 600.0:
                     cached_profile = (list(self._net_profile_cache[1]), self._net_profile_cache[2])
                 (
                     self._temp_dir,

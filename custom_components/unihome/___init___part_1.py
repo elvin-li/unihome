@@ -129,6 +129,7 @@ def _preload_entry_imports(
     need_cid: bool,
 ) -> None:
     """Import split-backed entry modules on an executor thread to avoid event-loop I/O."""
+    _prewarm_all_splits()
     if need_cid:
         with contextlib.suppress(ImportError):
             from unihome.transports.cloud.account import new_client_id as _  # noqa: F401
@@ -159,6 +160,10 @@ def _preload_entry_imports(
         lambda: __import__(f"{__package__}.bridges.xiaoai", fromlist=("async_attach",)),
         lambda: __import__(f"{__package__}.panel", fromlist=("async_register_panel",)),
         lambda: __import__("unihome.core.customizes.store", fromlist=("set_user_customizes",)),
+        lambda: __import__("unihome.core.entities", fromlist=("build_entities",)),
+        lambda: __import__("unihome.ble.catalog", fromlist=("ble_entities",)),
+        lambda: __import__("unihome.transports.gateway_root.converters.zigbee", fromlist=("entities_for",)),
+        lambda: __import__("unihome.transports.gateway_root.converters.mgl03", fromlist=("mgl03_entities",)),
     ):
         with contextlib.suppress(ImportError):
             mod_loader()

@@ -13,6 +13,10 @@ class _VideoManagerSplitMixin3:
         """Resolve an active producer URL list when the user clicks Play on a WebRTC player."""
         cam_key = self._cam_cache_key(camera)
         self._stream_codecs_by_cam.pop(cam_key, None)
+        sid_pre = getattr(camera, "source_id", "")
+        if sid_pre:
+            # Yield camera RTSP/ffmpeg capacity immediately to live WebRTC if a cold snapshot is inflight.
+            self._direct_still.cancel_inflight_only(sid_pre)
         raw_uri = await camera.stream_source()
         if not raw_uri:
             return []
@@ -31,7 +35,7 @@ class _VideoManagerSplitMixin3:
                         open_p = await self._async_probe_ports_resilient(host, (23, 554))
                         self._record_host_ports(host, open_p, replace_ports=(23, 554))
                         if 554 in open_p:
-                            self._g2h_rtsp_ready_until[host] = now + 120.0
+                            self._g2h_rtsp_ready_until[host] = now + _G2H_RTSP_READY_TTL_S
                         else:
                             if 23 not in open_p:
                                 raise HomeAssistantError(
@@ -48,7 +52,7 @@ class _VideoManagerSplitMixin3:
                             )
                             if not res.get("ok"):
                                 raise HomeAssistantError(f"G2H 内存 RTSP 激活失败: {res.get('error') or '未知错误'}")
-                            self._g2h_rtsp_ready_until[host] = time.monotonic() + 120.0
+                            self._g2h_rtsp_ready_until[host] = time.monotonic() + _G2H_RTSP_READY_TTL_S
                             self._record_host_ports(host, {23, 554})
             self._stream_codecs_by_cam[cam_key] = ("H264", "AAC")
             urls = self.build_source_stream_urls({**row, "host": host, "port": 554, "path": f"/{chan}"})
@@ -75,6 +79,12 @@ class _VideoManagerSplitMixin3:
             cached_pro = self._aqara_pro_urls_cache.get(cache_key)
             if cached_pro is not None and now_pro < cached_pro[0]:
                 self._aqara_pro_urls_cache.move_to_end(cache_key)
+                if (cached_pro[0] - now_pro) < (_AQARA_PRO_URL_TTL_S - _AQARA_PRO_URL_REFRESH_S):
+                    t_user = str(row.get("telnet_user") or "root")
+                    self._schedule_bg_refresh(
+                        ("aqara_pro", host, chan),
+                        lambda: self._async_refresh_aqara_pro_urls(host, chan, t_user),
+                    )
                 self._stream_codecs_by_cam[cam_key] = ("H264", "PCMA")
                 return list(cached_pro[1])
             open_p = await self._async_probe_ports_resilient(host, (23,))

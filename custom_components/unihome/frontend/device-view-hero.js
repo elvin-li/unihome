@@ -84,13 +84,14 @@ export function renderRtcStageBox(camEid, name, draft, panel, s, esc, icon, { is
   const tokTail = String(camSt?.attributes?.access_token || "").slice(-8);
   const effTs = draft.cam_ts || (!draft.cam_err && (tokTail || camSt?.attributes?.entity_picture) ? (tokTail || "1") : "");
   const camSrc = effTs ? buildCamProxyUrl(panel, camEid, effTs) : "";
+  const rtcPoster = draft.cam_ts && camSrc ? `poster="${esc(camSrc)}" ` : "";
   const muted = draft.rtc_muted !== false;
   const camBusy = !!draft.cam_busy;
   if (isRtc) syncHaWebRtcVideo(`dlg:${camEid}`, muted, panel);
   return `<div class="mi-cam-wrap">
     <span class="mi-cam-badge"${badgeTxt ? "" : " hidden"}>${esc(badgeTxt)}</span>
     ${isRtc
-      ? `<video class="mi-cam-video" id="uh-dlg-rtc-video" data-rtc-eid="${esc(camEid)}" width="1280" height="720" ${camSrc ? `poster="${esc(camSrc)}" ` : ""}autoplay playsinline ${muted ? "muted" : ""} controls preload="none"></video>`
+      ? `<video class="mi-cam-video" id="uh-dlg-rtc-video" data-rtc-eid="${esc(camEid)}" width="1280" height="720" ${rtcPoster}autoplay playsinline ${muted ? "muted" : ""} controls preload="none"></video>`
       : `${camSrc ? `<img class="mi-cam-img" src="${esc(camSrc)}" alt="" data-a="lazy" data-mod="device" data-fn="rtc_start" data-eid="${esc(camEid)}">` : ""}<div class="mi-cam-overlay"${camSrc ? ' style="background:linear-gradient(180deg,rgba(15,23,42,.1),rgba(15,23,42,.62))"' : ""}><button type="button" class="btn pri" data-a="lazy" data-mod="device" data-fn="rtc_start" data-eid="${esc(camEid)}">${icon("play", 16)}${esc(s.cam_webrtc_play)}</button>${isZh ? `<small style="opacity:.88">${esc(s.cam_webrtc_idle)}</small>` : ""}</div>`}
   </div>
   <div class="dev-presets">

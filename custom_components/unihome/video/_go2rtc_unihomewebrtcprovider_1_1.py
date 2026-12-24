@@ -318,7 +318,8 @@ class _UniHomeWebRTCProviderSplitMixin1:
 
             ws_client.subscribe(on_messages)
             config = camera.async_get_webrtc_client_configuration()
-            await ws_client.send(WebRTCOffer(offer_sdp, config.configuration.ice_servers))
+            relay_ice = _filter_go2rtc_ice_servers(config.configuration.ice_servers)
+            await ws_client.send(WebRTCOffer(offer_sdp, relay_ice))
             while True:
                 if session_id in self._aborted_sessions or self._sessions.get(session_id) is not active_sess:
                     break

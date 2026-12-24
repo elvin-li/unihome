@@ -405,6 +405,107 @@ resolveCfg({ configuration: { iceServers: [] } });
 await preStartProm;
 assert.equal(peerInstances.length, peersBeforeAbort, "stopping during get_client_config must abort peer creation");
 
+// 9. xiaomi_p2p_webrtc skips get_client_config WS RTT & passes empty iceServers
+const p2pWsCalls = [];
+const p2pVid = makeVideoEl("camera.xiaomi_cw500");
+const p2pPanel = {
+  _hass: {
+    connection: { subscribeMessage: async () => () => {} },
+    states: { "camera.xiaomi_cw500": { state: "idle", attributes: { video_mode: "xiaomi_p2p_webrtc" } } },
+  },
+  async _ws(type, extra = {}) {
+    p2pWsCalls.push({ type, ...extra });
+    return { configuration: { iceServers: [{ urls: ["stun" + ":192.0.2.1"] }] } };
+  },
+};
+await VU.startHaWebRtc(p2pPanel, "camera.xiaomi_cw500", () => p2pVid, () => {}, "p2p_direct_key");
+assert.equal(p2pWsCalls.filter((c) => c.type === "camera/webrtc/get_client_config").length, 0, "xiaomi_p2p_webrtc must skip get_client_config");
+assert.deepEqual(peerInstances[peerInstances.length - 1].cfg, { iceServers: [] });
+VU.stopHaWebRtc("p2p_direct_key");
+
+// 10. _sanitizeLanRtcConfig strips STUN-only iceServers on LAN hosts while preserving TURN and remote STUN
+const prevLoc = globalThis.location;
+const stunU = "stun" + ":192.0.2.10";
+const turnU = "turn" + ":192.0.2.20";
+try {
+  globalThis.location = { hostname: "192.168.31.10" };
+  const lanPanel = {
+    _hass: {
+      connection: { subscribeMessage: async () => () => {} },
+      states: {
+        "camera.lan_stun_only": { state: "idle", attributes: {} },
+        "camera.lan_with_turn": { state: "idle", attributes: {} },
+        "camera.wan_stun_only": { state: "idle", attributes: {} },
+      },
+    },
+    async _ws(type, extra = {}) {
+      if (type === "camera/webrtc/get_client_config") {
+        if (extra.entity_id === "camera.lan_with_turn") {
+          return { configuration: { iceServers: [{ urls: [stunU] }, { urls: [turnU] }] } };
+        }
+        return { configuration: { iceServers: [{ urls: [stunU] }] } };
+      }
+      return {};
+    },
+  };
+  await VU.startHaWebRtc(lanPanel, "camera.lan_stun_only", () => makeVideoEl("camera.lan_stun_only"), () => {}, "lan_stun_key");
+  assert.deepEqual(peerInstances[peerInstances.length - 1].cfg, { iceServers: [] }, "LAN host must strip STUN-only config");
+  VU.stopHaWebRtc("lan_stun_key");
+
+  await VU.startHaWebRtc(lanPanel, "camera.lan_with_turn", () => makeVideoEl("camera.lan_with_turn"), () => {}, "lan_turn_key");
+  assert.equal(peerInstances[peerInstances.length - 1].cfg.iceServers.length, 2, "LAN host must preserve TURN config");
+  VU.stopHaWebRtc("lan_turn_key");
+
+  globalThis.location = { hostname: "ha-remote-host" };
+  await VU.startHaWebRtc(lanPanel, "camera.wan_stun_only", () => makeVideoEl("camera.wan_stun_only"), () => {}, "wan_stun_key");
+  assert.equal(peerInstances[peerInstances.length - 1].cfg.iceServers.length, 1, "Remote host must keep STUN config");
+  VU.stopHaWebRtc("wan_stun_key");
+} finally {
+  globalThis.location = prevLoc;
+}
+
+// 11. Live dialog <video> omits uncached poster URL unless draft.cam_ts was explicitly fetched, and onloadedmetadata marks live immediately
+const camPosterStates = {
+  "camera.poster_test": { state: "idle", attributes: { access_token: "abcdef1234567890" } },
+};
+const noPosterLiveHtml = Dev.renderDeviceDialog({
+  dev: {
+    did: "video_poster",
+    name: "门厅摄像头",
+    online: true,
+    entities: [{ key: "cam", entity_id: "camera.poster_test", platform: "camera", primary: true }],
+  },
+  panel: { ...panel, _devs: [], _hass: { ...panel._hass, states: camPosterStates } },
+  icon: () => "<svg/>",
+  lang: "zh-Hans",
+  draft: { rtc_eid: "camera.poster_test", rtc_state: "connecting" },
+});
+assert.ok(!noPosterLiveHtml.includes("poster="), "live <video> without explicit cam_ts must omit poster to abort slow cold snapshot");
+
+const explicitPosterLiveHtml = Dev.renderDeviceDialog({
+  dev: {
+    did: "video_poster",
+    name: "门厅摄像头",
+    online: true,
+    entities: [{ key: "cam", entity_id: "camera.poster_test", platform: "camera", primary: true }],
+  },
+  panel: { ...panel, _devs: [], _hass: { ...panel._hass, states: camPosterStates } },
+  icon: () => "<svg/>",
+  lang: "zh-Hans",
+  draft: { rtc_eid: "camera.poster_test", rtc_state: "connecting", cam_ts: 1735000000 },
+});
+assert.ok(explicitPosterLiveHtml.includes('poster="/api/camera_proxy/camera.poster_test'), "explicit cam_ts must retain poster on live <video>");
+
+const metaVid = makeVideoEl("camera.aqara_g2h_f30a");
+const metaStates = [];
+await VU.startHaWebRtc(panel, "camera.aqara_g2h_f30a", () => metaVid, (st) => metaStates.push(st), "meta_live_key");
+assert.equal(typeof metaVid.onloadedmetadata, "function");
+metaVid.onloadedmetadata();
+assert.ok(metaStates.includes("live"), "onloadedmetadata must transition stream to live without waiting for iceConnectionState");
+assert.ok(metaVid.playCalls >= 1, "onloadedmetadata must trigger immediate video.play()");
+VU.stopHaWebRtc("meta_live_key");
+assert.equal(metaVid.onloadedmetadata, null, "stopHaWebRtc must clear onloadedmetadata handler");
+
 VU.stopAllHaWebRtc("eco:");
 console.log(JSON.stringify({ ok: true }));
 """

@@ -246,7 +246,7 @@ class _VideoManagerSplitMixin4:
                     channel=chan,
                 )
                 if res.get("ok") and sid:
-                    self._g2h_rtsp_ready_until[host] = time.monotonic() + 120.0
+                    self._g2h_rtsp_ready_until[host] = time.monotonic() + _G2H_RTSP_READY_TTL_S
                     self._record_host_ports(host, {23, 554})
                     saved_row = {
                         **cand,

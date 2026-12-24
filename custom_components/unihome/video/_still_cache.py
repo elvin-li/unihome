@@ -104,6 +104,15 @@ class StillImageCache:
         if cancel_inflight and task is not None and not task.done():
             task.cancel()
 
+    def cancel_inflight_only(self, key: str) -> bool:
+        """Abort an active inflight fetch without evicting any already-cached still bytes."""
+        task = self.inflight.pop(key, None)
+        if task is not None and not task.done():
+            self.bump_gen(key)
+            task.cancel()
+            return True
+        return False
+
     def clear_entries(self) -> None:
         """Clear cached stills without mutating generations or inflight tasks."""
         self.cache.clear()

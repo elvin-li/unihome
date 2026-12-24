@@ -85,9 +85,9 @@ async def async_enable_g2h_ram_rtsp(
 
         # G2H camera -M initializes DSP/HomeKit/sensors over ~5-10s before binding :554.
         rtsp_res: dict[str, Any] = {"ok": False}
-        for _ in range(32):
-            await asyncio.sleep(0.5)
-            rtsp_res = await async_probe_rtsp(probe_url, timeout=1.2, method="OPTIONS")
+        for _ in range(64):
+            await asyncio.sleep(0.25)
+            rtsp_res = await async_probe_rtsp(probe_url, timeout=1.0, method="OPTIONS")
             if rtsp_res.get("ok"):
                 break
 

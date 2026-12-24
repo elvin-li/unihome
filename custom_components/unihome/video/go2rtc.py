@@ -7,7 +7,7 @@ from .._split_loader import load_split_part as _load_split_part
 
 import asyncio
 from collections import deque
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 import contextlib
 from dataclasses import dataclass
 import inspect

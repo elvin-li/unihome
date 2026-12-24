@@ -252,5 +252,5 @@ class XiaomiVideoAuth(_XiaomiVideoAuthSplitMixin1, _XiaomiVideoAuthSplitMixin2):
         self._still_inflight = self._still.inflight
         self._still_gen = self._still.gen
         self._wake_tasks: set[asyncio.Task[Any]] = set()
-        self._wake_retry_interval_s = 1.0
-        self._post_wake_settle_s = 0.8
+        self._wake_retry_interval_s = 0.35
+        self._post_wake_settle_s = 0.12

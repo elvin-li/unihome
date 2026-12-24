@@ -2,7 +2,10 @@
 """UniHome: the whole local-first MIoT stack running inside Home Assistant."""
 from __future__ import annotations
 
-from ._split_loader import load_split_part as _load_split_part
+from ._split_loader import (
+    load_split_part as _load_split_part,
+    prewarm_all_splits as _prewarm_all_splits,
+)
 
 
 import asyncio
@@ -53,6 +56,8 @@ if TYPE_CHECKING:
 UniHomeConfigEntry: TypeAlias = ConfigEntry["UniHomeRuntime"]
 
 _core_ok = ensure_core_importable()
+if asyncio._get_running_loop() is None:
+    _prewarm_all_splits()
 
 
 def _fallback_config_schema(cfg: dict[str, Any]) -> dict[str, Any]:

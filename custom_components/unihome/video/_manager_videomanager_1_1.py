@@ -61,8 +61,54 @@ class _VideoManagerSplitMixin1:
                     self._initial_scan_handle = loop.call_later(0.05, _kick)
         self.archive.start()
     async def _async_initial_scan(self) -> None:
+        stop_epoch = self._stop_epoch
+        with contextlib.suppress(Exception):
+            warmup_fn = getattr(self.supervisor, "async_warmup_binaries", None)
+            if callable(warmup_fn):
+                await warmup_fn()
+        if self._is_stopped(stop_epoch):
+            return
         with contextlib.suppress(Exception):
             await self.async_scan(timeout=1.6)
+        if self._is_stopped(stop_epoch):
+            return
+        with contextlib.suppress(Exception):
+            await self._async_prewarm_source_caches(stop_epoch)
+    async def _async_prewarm_source_caches(self, stop_epoch: int) -> None:
+        """Warm RTSP SDP codec cache and G2H Pro dynamic URLs off the Play click path."""
+        if self._is_stopped(stop_epoch):
+            return
+        coros: list[Any] = []
+        for row in self.enabled_direct_sources().values():
+            if is_battery_p2p_model(str(row.get("model") or "")):
+                continue
+            kind = str(row.get("kind") or "rtsp")
+            host = _norm_host(str(row.get("host") or ""))
+            if not host:
+                continue
+            if kind == "rtsp":
+                for url in self.build_source_stream_urls(row):
+                    coros.append(self._async_get_rtsp_codecs(url))
+            elif kind == "aqara_rtsp":
+                if row.get("username") or row.get("password"):
+                    urls = self.build_source_stream_urls(row)
+                    if urls:
+                        coros.append(self._async_get_rtsp_codecs(urls[0]))
+                elif 23 in (self._host_open_ports.get(host) or ()):
+                    chan = str(row.get("path") or "/1080p").lstrip("/") or "1080p"
+                    coros.append(self._async_refresh_aqara_pro_urls(host, chan, str(row.get("telnet_user") or "root")))
+        if coros:
+            await asyncio.gather(*coros, return_exceptions=True)
+    async def _async_refresh_aqara_pro_urls(self, host: str, chan: str, telnet_user: str) -> list[str]:
+        stop_epoch = self._stop_epoch
+        if self._is_stopped(stop_epoch) or not host:
+            return []
+        with contextlib.suppress(Exception):
+            urls = await async_fetch_aqara_pro_rtsp_urls(host, user=telnet_user, channel=chan)
+            if urls and not self._is_stopped(stop_epoch):
+                self._cache_aqara_pro_urls((host, chan), urls, time.monotonic())
+                return urls
+        return []
     def ensure_provider(self) -> UniHomeWebRTCProvider:
         if self.provider is None:
             self.provider = UniHomeWebRTCProvider(
@@ -107,6 +153,7 @@ class _VideoManagerSplitMixin1:
             *self._port_recheck_tasks.values(),
             *self._host_probe_inflight.values(),
             *self._g2h_auto_heal_tasks.values(),
+            *self._bg_refresh_tasks.values(),
         ):
             if not task.done():
                 task.cancel()
@@ -115,6 +162,7 @@ class _VideoManagerSplitMixin1:
         self._port_recheck_inflight.clear()
         self._host_probe_inflight.clear()
         self._g2h_auto_heal_tasks.clear()
+        self._bg_refresh_tasks.clear()
         if tasks_to_await:
             await asyncio.gather(*tasks_to_await, return_exceptions=True)
         unsub, self._provider_unsub = self._provider_unsub, None
@@ -217,6 +265,16 @@ class _VideoManagerSplitMixin1:
                 cport = int(cand.get("port") or _default_port(str(cand.get("kind") or "rtsp")))
                 cand["rtsp_open"] = cport in cur
         changed = (prev != cur) or (prev_alive != eff_alive)
+        if 554 in cur:
+            if any(
+                str(r.get("kind") or "") == "g2h_ram" and _norm_host(str(r.get("host") or "")) == norm_h
+                for r in self.enabled_direct_sources().values()
+            ):
+                ready_exp = time.monotonic() + _G2H_RTSP_READY_TTL_S
+                if ready_exp > self._g2h_rtsp_ready_until.get(norm_h, 0.0):
+                    self._g2h_rtsp_ready_until[norm_h] = ready_exp
+        elif 554 in replace_ports:
+            self._g2h_rtsp_ready_until.pop(norm_h, None)
         if cur:
             self._port_recheck_failures.pop(norm_h, None)
             self._port_recheck_next_ts.pop(norm_h, None)
@@ -348,7 +406,7 @@ class _VideoManagerSplitMixin1:
                 now = time.monotonic()
                 self._g2h_auto_heal_failures.pop(norm_h, None)
                 self._g2h_auto_heal_cooldown[norm_h] = now + 60.0
-                self._g2h_rtsp_ready_until[norm_h] = now + 120.0
+                self._g2h_rtsp_ready_until[norm_h] = now + _G2H_RTSP_READY_TTL_S
                 self._host_probe_ts[(norm_h, (23, 554))] = now
                 self._record_host_ports(norm_h, {23, 554})
             elif not self._is_stopped(stop_epoch):

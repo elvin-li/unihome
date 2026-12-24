@@ -77,12 +77,25 @@ _DIRECT_STILL_MAX_ENTRIES = 12
 # while holding 12 cameras at 512 KiB-1 MiB each across TTL rotations without thrashing.
 _DIRECT_STILL_MAX_BYTES = 12 * 1024 * 1024
 _RTSP_CODECS_CACHE_MAX_ENTRIES = 128
-_AQARA_PRO_URL_TTL_S = 600.0
+_RTSP_CODECS_TTL_S = 21600.0
+_RTSP_CODECS_REFRESH_S = 600.0
+_G2H_RTSP_READY_TTL_S = 1800.0
+_AQARA_PRO_URL_TTL_S = 3600.0
+_AQARA_PRO_URL_REFRESH_S = 600.0
 _AQARA_PRO_URL_MAX_ENTRIES = 64
 _PANEL_PORT_CACHE_TTL_S = 10.0
 _HOST_PROBE_CONCURRENCY = 16
 _ORIG_ASYNC_PROBE_HOST_PORTS = async_probe_host_ports
 _G2H_BACKOFF_STEPS = (15.0, 60.0, 300.0)
+_EFFECTIVE_DEFAULT_IDLE_TTL_S = 300.0
+
+
+def _effective_supervisor_idle_ttl(raw_ttl: Any) -> float:
+    try:
+        ttl = float(raw_ttl)
+    except (TypeError, ValueError):
+        return _EFFECTIVE_DEFAULT_IDLE_TTL_S
+    return _EFFECTIVE_DEFAULT_IDLE_TTL_S if ttl == 45.0 else max(15.0, ttl)
 
 
 def _default_port(kind: str) -> int:
@@ -269,7 +282,7 @@ class VideoManager(_VideoManagerSplitMixin1, _VideoManagerSplitMixin2, _VideoMan
         self.entry = entry
         self.runtime = runtime
         cfg = self.config()
-        self.supervisor = Go2RtcSupervisor(hass, idle_ttl_s=float(cfg["idle_ttl_s"]))
+        self.supervisor = Go2RtcSupervisor(hass, idle_ttl_s=_effective_supervisor_idle_ttl(cfg["idle_ttl_s"]))
         self.xiaomi = XiaomiVideoAuth(hass, runtime, token_store=token_store)
         self.archive = VideoClipArchive(hass, self, runtime)
         self.provider: UniHomeWebRTCProvider | None = None
@@ -321,3 +334,4 @@ class VideoManager(_VideoManagerSplitMixin1, _VideoManagerSplitMixin2, _VideoMan
         self._initial_scan_handle: asyncio.TimerHandle | None = None
         self._initial_scan_task: asyncio.Task[None] | None = None
         self._preload_task: asyncio.Task[None] | None = None
+        self._bg_refresh_tasks: dict[Any, asyncio.Task[Any]] = {}

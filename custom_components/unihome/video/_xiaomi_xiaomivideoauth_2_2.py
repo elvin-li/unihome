@@ -24,7 +24,7 @@ class _XiaomiVideoAuthSplitMixin2:
             await self._async_wake_p2p_device(did, p2p_start_action)
 
         pub_hex, priv_hex = generate_x25519_keypair_hex()
-        max_attempts = 12
+        max_attempts = 18
         miss: dict[str, Any] | None = None
         woke_attempts = 0
         legacy_fallback = False
@@ -40,7 +40,7 @@ class _XiaomiVideoAuthSplitMixin2:
                 break
             except TimeoutError:
                 if attempt + 1 < max_attempts:
-                    if (attempt == 0 and not battery_model) or attempt == 4:
+                    if (attempt == 0 and not battery_model) or attempt in (6, 12):
                         await self._async_wake_p2p_device(did, p2p_start_action)
                     await asyncio.sleep(self._wake_retry_interval_s)
                     continue
@@ -50,7 +50,7 @@ class _XiaomiVideoAuthSplitMixin2:
                     legacy_fallback = True
                     break
                 if _is_transient_p2p_wake_error(err) and attempt + 1 < max_attempts:
-                    if (attempt == 0 and not battery_model) or attempt == 4:
+                    if (attempt == 0 and not battery_model) or attempt in (6, 12):
                         await self._async_wake_p2p_device(did, p2p_start_action)
                     await asyncio.sleep(self._wake_retry_interval_s)
                     continue

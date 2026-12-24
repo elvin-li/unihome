@@ -372,6 +372,17 @@ class _VideoManagerSplitMixin2:
         for key in list(self._aqara_pro_urls_cache):
             if key[0] not in known_hosts:
                 self._aqara_pro_urls_cache.pop(key, None)
+    def _invalidate_source_stream_caches(self, row: Mapping[str, Any] | None) -> None:
+        if not isinstance(row, Mapping):
+            return
+        host = _norm_host(str(row.get("host") or ""))
+        if host:
+            self._g2h_rtsp_ready_until.pop(host, None)
+            for key in list(self._aqara_pro_urls_cache):
+                if key[0] == host:
+                    self._aqara_pro_urls_cache.pop(key, None)
+        for url in self.build_source_stream_urls(row):
+            self._rtsp_codecs_cache.pop(scrub_media_url(url), None)
     def apply_options(self) -> None:
         """Apply live changes under ``options['video']`` without rebuilding MIoT stack."""
         self._config_epoch += 1
@@ -381,16 +392,22 @@ class _VideoManagerSplitMixin2:
             sid: self._direct_source_still_sig(row) for sid, row in cfg["sources"].items()
         }
         prev_sigs = self._direct_still_source_sigs
+        prev_sources = (self._last_applied_cfg or {}).get("sources") or {}
         if not cfg["enabled"]:
             for sid in set(self._direct_still_cache) | set(self._direct_still_inflight) | set(prev_sigs):
                 self._invalidate_direct_still(sid)
+            self._rtsp_codecs_cache.clear()
+            self._aqara_pro_urls_cache.clear()
+            self._g2h_rtsp_ready_until.clear()
         else:
             for sid in set(prev_sigs) | set(new_sigs) | set(self._direct_still_cache) | set(self._direct_still_inflight):
                 if prev_sigs.get(sid) != new_sigs.get(sid):
                     self._invalidate_direct_still(sid)
+                    self._invalidate_source_stream_caches(prev_sources.get(sid))
+                    self._invalidate_source_stream_caches(cfg["sources"].get(sid))
         self._prune_source_tracking(cfg)
         self._direct_still_source_sigs = new_sigs
-        self.supervisor.idle_ttl_s = float(cfg["idle_ttl_s"])
+        self.supervisor.idle_ttl_s = _effective_supervisor_idle_ttl(cfg["idle_ttl_s"])
         self.sync_direct_cameras()
         self.archive.apply_options()
         self._last_applied_cfg = cfg
@@ -578,24 +595,60 @@ class _VideoManagerSplitMixin2:
         while len(self._aqara_pro_urls_cache) >= _AQARA_PRO_URL_MAX_ENTRIES:
             self._aqara_pro_urls_cache.popitem(last=False)
         self._aqara_pro_urls_cache[key] = (now + _AQARA_PRO_URL_TTL_S, list(urls))
-    async def _async_get_rtsp_codecs(self, url: str) -> tuple[tuple[str, ...], int]:
-        now = time.monotonic()
+    async def _async_refresh_rtsp_codecs(self, url: str) -> tuple[tuple[str, ...], int]:
         stop_epoch = self._stop_epoch
-        self._prune_rtsp_codecs_cache(now)
         cache_key = scrub_media_url(url)
-        cached = self._rtsp_codecs_cache.get(cache_key)
-        if cached is not None and now < cached[0]:
-            self._rtsp_codecs_cache.move_to_end(cache_key)
-            return cached[1], cached[2]
         with contextlib.suppress(Exception):
             res = await async_probe_rtsp(url, timeout=1.0, method="DESCRIBE")
             status = int(res.get("status") or (200 if res.get("ok") else 0))
             if res.get("ok"):
                 codecs = tuple(str(c).upper() for c in (res.get("codecs") or ()))
-                ttl = 600.0 if codecs else 60.0
+                ttl = _RTSP_CODECS_TTL_S if codecs else 60.0
                 if not self._is_stopped(stop_epoch):
                     done_now = time.monotonic()
                     self._cache_rtsp_codecs(cache_key, done_now + ttl, codecs, status, done_now)
                 return codecs, status
             return (), status
         return (), 0
+    def _schedule_bg_refresh(self, key: Any, factory: Callable[[], Any]) -> None:
+        if not self._started or self._is_stopped() or self.hass is None:
+            return
+        cur = self._bg_refresh_tasks.get(key)
+        if cur is not None and not cur.done():
+            return
+        spawn = getattr(self.hass, "async_create_task", None)
+        if not callable(spawn):
+            return
+        coro = factory()
+        try:
+            task = spawn(coro)
+        except Exception:
+            with contextlib.suppress(Exception):
+                coro.close()
+            return
+        if isinstance(task, asyncio.Task):
+            self._bg_refresh_tasks[key] = task
+
+            def _done(done_task: asyncio.Task[Any], _k: Any = key) -> None:
+                if self._bg_refresh_tasks.get(_k) is done_task:
+                    self._bg_refresh_tasks.pop(_k, None)
+                if not done_task.cancelled():
+                    done_task.exception()
+
+            task.add_done_callback(_done)
+        elif hasattr(task, "add_done_callback"):
+            task.add_done_callback(lambda d: None if d.cancelled() else d.exception())
+    async def _async_get_rtsp_codecs(self, url: str) -> tuple[tuple[str, ...], int]:
+        now = time.monotonic()
+        self._prune_rtsp_codecs_cache(now)
+        cache_key = scrub_media_url(url)
+        cached = self._rtsp_codecs_cache.get(cache_key)
+        if cached is not None and now < cached[0]:
+            self._rtsp_codecs_cache.move_to_end(cache_key)
+            if cached[1] and (cached[0] - now) < (_RTSP_CODECS_TTL_S - _RTSP_CODECS_REFRESH_S):
+                self._schedule_bg_refresh(
+                    ("rtsp", cache_key),
+                    lambda: self._async_refresh_rtsp_codecs(url),
+                )
+            return cached[1], cached[2]
+        return await self._async_refresh_rtsp_codecs(url)

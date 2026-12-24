@@ -11,6 +11,32 @@ const _RTC_CFG_CACHE = new Map();
 const _RTC_CFG_TTL_MS = 300_000;
 const _RTC_CFG_MAX = 32;
 
+function _isLanHost(rawHost) {
+  const h = String(rawHost || "").trim().toLowerCase().replace(/^\[|\]$/g, "");
+  if (!h) return false;
+  if (h === "localhost" || h === "127.0.0.1" || h === "::1" || h.endsWith(".local") || h.endsWith(".lan")) {
+    return true;
+  }
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+  if (!m) return false;
+  const a = Number(m[1]);
+  const b = Number(m[2]);
+  return a === 10 || a === 127 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31);
+}
+
+function _sanitizeLanRtcConfig(cfg) {
+  if (!cfg || typeof cfg !== "object" || !Array.isArray(cfg.iceServers) || cfg.iceServers.length === 0) {
+    return cfg;
+  }
+  if (!_isLanHost(globalThis.location?.hostname)) return cfg;
+  const hasTurn = cfg.iceServers.some((srv) => {
+    const raw = srv && (srv.urls ?? srv.url);
+    const list = Array.isArray(raw) ? raw : (raw ? [raw] : []);
+    return list.some((u) => /^turns?:/i.test(String(u || "").trim()));
+  });
+  return hasTurn ? cfg : { ...cfg, iceServers: [] };
+}
+
 function _panelScope(panel) {
   if (!panel || typeof panel !== "object") return "";
   if (typeof panel._uhRtcScope === "string" && panel._uhRtcScope) return panel._uhRtcScope;
@@ -56,6 +82,10 @@ function _attachRtcVideo(rec) {
   vid.playsInline = true;
   vid.disableRemotePlayback = true;
   vid.muted = rec.muted !== false;
+  vid.onloadedmetadata = () => {
+    rec.markLive?.();
+    vid.play?.()?.catch?.(() => {});
+  };
   vid.onloadeddata = () => rec.markLive?.();
   vid.onplaying = () => rec.markLive?.();
   if (rec.stream && typeof rec.stream.getTracks === "function" && rec.stream.getTracks().length > 0) {
@@ -137,6 +167,7 @@ function _clearElStreams(el, exceptStream = null) {
     const stream = el.srcObject;
     if (stream && stream !== exceptStream) _stopStreamTracks(stream);
     el.srcObject = null;
+    el.onloadedmetadata = null;
     el.onloadeddata = null;
     el.onplaying = null;
   } catch { /* ignore element cleanup */ }
@@ -199,6 +230,7 @@ export function stopHaWebRtc(keyOrEl, opts = {}, panel = null) {
         if (hasTracks && !vid._uhPrevStream) vid._uhPrevStream = recStream;
         if (recStream && recStream !== vid._uhPrevStream && recStream !== vid.srcObject) _stopStreamTracks(recStream);
       }
+      vid.onloadedmetadata = null;
       vid.onloadeddata = null;
       vid.onplaying = null;
       vid._uhRtc = null;
@@ -250,7 +282,8 @@ export async function startHaWebRtc(panel, entityId, videoElOrGetter, onState, k
     ? new MediaStream()
     : { _tracks: [], getTracks() { return this._tracks; }, addTrack(t) { this._tracks.push(t); } };
   const haSt = panel._hass?.states?.[entityId];
-  const isLocalDirect = haSt?.attributes?.video_mode === "webrtc_passthrough";
+  const vm = haSt?.attributes?.video_mode;
+  const isLocalDirect = vm === "webrtc_passthrough" || vm === "xiaomi_p2p_webrtc";
   let rtcCfg = isLocalDirect ? { iceServers: [] } : null;
   if (!rtcCfg) {
     const hit = _RTC_CFG_CACHE.get(entityId);
@@ -266,7 +299,7 @@ export async function startHaWebRtc(panel, entityId, videoElOrGetter, onState, k
     rtcCfg = {};
     try {
       const res = await panel._ws("camera/webrtc/get_client_config", { entity_id: entityId });
-      if (res && res.configuration) rtcCfg = res.configuration;
+      if (res && res.configuration) rtcCfg = _sanitizeLanRtcConfig(res.configuration);
       if (!_RTC_CFG_CACHE.has(entityId) && _RTC_CFG_CACHE.size >= _RTC_CFG_MAX) {
         _RTC_CFG_CACHE.delete(_RTC_CFG_CACHE.keys().next().value);
       }

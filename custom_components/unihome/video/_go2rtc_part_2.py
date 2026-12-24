@@ -28,6 +28,27 @@ _SNAPSHOT_MAX_BYTES = 4 * 1024 * 1024
 # Delay forwarding go2rtc host ICE candidates slightly after HAWebRTCAnswer because
 # HA Core's built-in <ha-web-rtc-player> does not await pc.setRemoteDescription(answer).
 _CANDIDATE_DELAY_S = 0.05
+_TURN_SCHEME_PREFIXES = ("turn:", "turns:")
+
+
+def _filter_go2rtc_ice_servers(ice_servers: Any) -> list[Any]:
+    """Keep only TURN/TURNS relay servers for go2rtc so blocked public STUN never stalls SDP answers."""
+    if not ice_servers:
+        return []
+    relays: list[Any] = []
+    for srv in ice_servers:
+        raw_urls = srv.get("urls") if isinstance(srv, Mapping) else getattr(srv, "urls", None)
+        if isinstance(raw_urls, str):
+            url_iter = (raw_urls,)
+        elif isinstance(raw_urls, Sequence):
+            url_iter = tuple(str(u or "") for u in raw_urls)
+        else:
+            url_iter = ()
+        if any(u.strip().lower().startswith(_TURN_SCHEME_PREFIXES) for u in url_iter):
+            relays.append(srv)
+    return relays
+
+
 _FAKE_IPV4_NET = ipaddress.ip_network("198.18.0.0/15")
 _CLASH_IPV6_NET = ipaddress.ip_network("fdfe:dcba:9876::/48")
 _TUN_IFACE_PREFIXES = ("utun", "tun", "tap", "ppp", "gif", "stf", "awdl", "llw", "anpi", "wg", "tailscale", "zt")
