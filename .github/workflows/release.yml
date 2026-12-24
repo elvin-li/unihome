@@ -373,7 +373,7 @@ jobs:
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/*.zip dist/wheels/*.whl dist/SHA256SUMS.txt --clobber
-            gh release edit "$TAG" --notes-file dist/notes.md
+            gh release edit "$TAG" --target "${GITHUB_SHA}" --title "UniHome $TAG" --notes-file dist/notes.md
           else
             gh release create "$TAG" dist/*.zip dist/wheels/*.whl dist/SHA256SUMS.txt \
               --title "UniHome $TAG" \
