@@ -87,6 +87,7 @@ pub(super) fn mutation_value_to_py(py: Python<'_>, val: &MutationValue) -> PyRes
             rgb24,
             level,
             on,
+            extra,
         } => {
             let d = PyDict::new_bound(py);
             dict_set!(py, d, "lightness", *lightness);
@@ -96,6 +97,21 @@ pub(super) fn mutation_value_to_py(py: Python<'_>, val: &MutationValue) -> PyRes
             dict_set!(py, d, "rgb24", *rgb24);
             dict_set!(py, d, "level", *level);
             dict_set!(py, d, "on", *on);
+            if let Some(ex) = extra {
+                dict_set!(py, d, "src", ex.src);
+                dict_set!(py, d, "dst", ex.dst);
+                dict_set!(py, d, "present_onoff", ex.present_onoff);
+                dict_set!(py, d, "target_onoff", ex.target_onoff);
+                dict_set!(py, d, "present_lightness", ex.present_lightness);
+                dict_set!(py, d, "target_lightness", ex.target_lightness);
+                dict_set!(py, d, "present_temperature", ex.present_temperature);
+                dict_set!(py, d, "target_temperature", ex.target_temperature);
+                dict_set!(py, d, "present_level", ex.present_level);
+                dict_set!(py, d, "target_level", ex.target_level);
+                dict_set!(py, d, "delta_uv", ex.delta_uv);
+                dict_set!(py, d, "target_delta_uv", ex.target_delta_uv);
+                dict_set!(py, d, "remaining_time", ex.remaining_time);
+            }
             d.into_py(py)
         }
         MutationValue::AccessMessage(msg) => {

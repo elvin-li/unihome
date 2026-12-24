@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import datetime as dt
+import inspect
 import json
 import subprocess
 import sys
@@ -287,4 +288,4 @@ async def test_issue61_strict_dataclass_device_info_never_uses_dict_access(hass,
 
     scene_ent = scene_mod.UniHomeScene(rt, {"id": "sc1", "name": "Goodnight", "home_id": "h1"})
     assert isinstance(scene_ent._attr_device_info, _StrictDeviceInfo)
-    assert asyncio.iscoroutinefunction(rt.sgcc.async_sync)
+    assert inspect.iscoroutinefunction(rt.sgcc.async_sync)

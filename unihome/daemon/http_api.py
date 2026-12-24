@@ -119,8 +119,12 @@ def _is_loopback_host_header(host_header: str) -> bool:
 
 def _is_allowed_origin(origin: str) -> bool:
     """Return True only when an Origin header refers to an http(s) loopback origin."""
-    parsed = urllib.parse.urlsplit(origin.strip())
-    return parsed.scheme in ("http", "https") and is_loopback(parsed.hostname)
+    try:
+        parsed = urllib.parse.urlsplit(origin.strip())
+        host = parsed.hostname
+    except ValueError:
+        return False
+    return parsed.scheme in ("http", "https") and is_loopback(host)
 
 
 class HttpApi:
