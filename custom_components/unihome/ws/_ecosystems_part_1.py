@@ -90,10 +90,8 @@ async def _sync_esphome_and_attach(
     *,
     push_panel: bool = True,
 ) -> None:
-    from ..ecosystems import async_sync_esphome_specs
-
     prev_specs = _snapshot_esphome_specs(rt)
-    await async_sync_esphome_specs(hass, rt.esphome, yaml_dir=yaml_dir, options=options)
+    await _eco_mod.async_sync_esphome_specs(hass, rt.esphome, yaml_dir=yaml_dir, options=options)
     _ensure_mesh_pool_attached(rt)
     mgr = getattr(rt, "esphome", None)
     node_ids_fn = getattr(mgr, "node_ids", None)
@@ -112,15 +110,10 @@ async def _ecosystems_payload(
     rt: Any,
     options: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    from ..ecosystems import async_build_ecosystems_payload
-
     built = list(getattr(getattr(rt, "stack", None), "platforms", None) or [])
-    from .._util import run_blocking
-    from ..ecosystems.bridges import warm_homekit_storage_paired_cache
-
-    await run_blocking(hass, warm_homekit_storage_paired_cache, hass)
+    await run_blocking(hass, _bridges_mod.warm_homekit_storage_paired_cache, hass)
     opts = rt.options if options is None else options
-    return await async_build_ecosystems_payload(
+    return await _eco_mod.async_build_ecosystems_payload(
         hass, rt.esphome, opts, built_platforms=built, entry=getattr(rt, "entry", None), runtime=rt
     )
 async def _ble_self_heal_result(rt: Any) -> dict[str, Any]:
@@ -209,13 +202,6 @@ async def ws_ecosystems(hass: HomeAssistant, connection: Any, msg: dict, rt: Any
 }, pass_rt=True)
 async def ws_ecosystem_action(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Toggle, configure, or probe a multi-ecosystem protocol or Matter bridge."""
-    from ..ecosystems import (
-        apply_aqara_update,
-        async_probe_protocol,
-        normalize_ecosystems_config,
-        validate_protocol_config,
-    )
-
     protocol = str(msg["protocol"])
     action = str(msg["action"])
     raw_cfg = msg.get("config") or {}
@@ -240,22 +226,16 @@ async def ws_ecosystem_action(hass: HomeAssistant, connection: Any, msg: dict, r
         return
 
     if protocol == "lan_brands":
-        from ..ecosystems.lan_brands import async_handle_lan_brands_action
-
         await _answer(
             connection,
             msg,
-            lambda: async_handle_lan_brands_action(hass, rt.entry, rt, action, msg),
+            lambda: _lan_brands_mod.async_handle_lan_brands_action(hass, rt.entry, rt, action, msg),
             ((ValueError, "invalid_args"),),
         )
         return
 
     if protocol == "matter_bridge":
-        from unihome.platforms.matter_bridge import MatterBridgeClientError
-
-        from ..ecosystems.matter_bridge import matter_bridge_manager
-
-        mgr = matter_bridge_manager(hass, rt.entry)
+        mgr = _matter_bridge_mod.matter_bridge_manager(hass, rt.entry)
         async def _mb_work() -> dict[str, Any]:
             bid = str(msg.get("bridge_id") or raw_cfg.get("bridge_id") or "")
             if action == "status":
@@ -308,14 +288,14 @@ async def ws_ecosystem_action(hass: HomeAssistant, connection: Any, msg: dict, r
         probe_cfg = dict(raw_cfg)
         if "enabled" in msg and msg["enabled"] is not None:
             probe_cfg["enabled"] = msg["enabled"]
-        cur_cfg = normalize_ecosystems_config(rt_opts).get(protocol, {})
+        cur_cfg = _eco_mod.normalize_ecosystems_config(rt_opts).get(protocol, {})
         cand_enabled = probe_cfg.get("enabled", cur_cfg.get("enabled", True))
         disabled = (cand_enabled == "off" or cand_enabled is False) if protocol == "aqara" else not bool(cand_enabled)
         if disabled:
             connection.send_error(msg["id"], "protocol_disabled", f"{protocol} is disabled")
             return
         try:
-            res = await async_probe_protocol(hass, protocol, probe_cfg, rt_opts)
+            res = await _eco_mod.async_probe_protocol(hass, protocol, probe_cfg, rt_opts)
         except (ValueError, TypeError) as err:
             connection.send_error(msg["id"], "invalid_args", _scrub_err_msg(err))
             return
@@ -330,7 +310,7 @@ async def ws_ecosystem_action(hass: HomeAssistant, connection: Any, msg: dict, r
 
     try:
         if protocol == "aqara":
-            next_aq = apply_aqara_update(
+            next_aq = _eco_mod.apply_aqara_update(
                 rt.option("aqara"),
                 raw_cfg,
                 enabled_override=msg.get("enabled"),
@@ -341,7 +321,7 @@ async def ws_ecosystem_action(hass: HomeAssistant, connection: Any, msg: dict, r
             save_cfg = dict(raw_cfg)
             if "enabled" in msg and msg["enabled"] is not None:
                 save_cfg["enabled"] = bool(msg["enabled"])
-            validated = validate_protocol_config(protocol, save_cfg, rt_opts)
+            validated = _eco_mod.validate_protocol_config(protocol, save_cfg, rt_opts)
             eco_all = dict(rt.option("ecosystems") or {})
             if eco_all.get(protocol) != validated:
                 eco_all[protocol] = validated
@@ -473,10 +453,8 @@ def _parse_esphome_host_port(
     *,
     allow_empty_host: bool = False,
 ) -> tuple[str, int]:
-    from ..ecosystems.config import _clean_host
-
     host_raw = msg.get("host") or raw_cfg.get("host") or ""
-    host = _clean_host(host_raw, label) if (not allow_empty_host or str(host_raw).strip()) else ""
+    host = _eco_cfg_mod._clean_host(host_raw, label) if (not allow_empty_host or str(host_raw).strip()) else ""
     if not allow_empty_host and not host:
         raise ValueError("host is required")
     port = msg.get("port") if msg.get("port") is not None else raw_cfg.get("port", 6053)

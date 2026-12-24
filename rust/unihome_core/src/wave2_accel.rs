@@ -26,8 +26,8 @@ use std::sync::Mutex;
 // ---------------------------------------------------------------------------
 
 #[pyfunction]
-pub fn scrub_log_line(text: &str) -> String {
-    mesh_core::redact::scrub_log_line(text)
+pub fn scrub_log_line(py: Python<'_>, text: &str) -> String {
+    maybe_allow_threads!(py, text.len(), mesh_core::redact::scrub_log_line(text))
 }
 
 #[pyfunction]
@@ -52,8 +52,8 @@ pub fn parse_zh_int(s: &str) -> Option<u64> {
 }
 
 #[pyfunction]
-pub fn replace_zh_numerals(s: &str) -> String {
-    mesh_core::redact::replace_zh_numerals(s)
+pub fn replace_zh_numerals(py: Python<'_>, s: &str) -> String {
+    maybe_allow_threads!(py, s.len(), mesh_core::redact::replace_zh_numerals(s))
 }
 
 // ---------------------------------------------------------------------------
@@ -122,7 +122,7 @@ pub fn coerce_miot_number(
 #[pyo3(signature = (eid, data, model = ""))]
 pub fn decode_mibeacon_eid<'py>(
     py: Python<'py>,
-    eid: i64,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i64>")] eid: i64,
     data: BytesLike,
     model: &str,
 ) -> PyResult<Bound<'py, PyList>> {
@@ -171,7 +171,7 @@ pub struct PyNativeCircuitBreaker {
 #[pymethods]
 impl PyNativeCircuitBreaker {
     #[new]
-    pub fn new(failures: i64, cooldown: f64, max_cooldown: f64, jitter: f64) -> Self {
+    pub fn new(#[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i64>")] failures: i64, cooldown: f64, max_cooldown: f64, jitter: f64) -> Self {
         Self {
             inner: Mutex::new(CircuitBreakerCore::new(
                 failures,
@@ -211,7 +211,7 @@ impl PyNativeCircuitBreaker {
     }
 
     #[setter]
-    pub fn set_failures(&self, v: i64) {
+    pub fn set_failures(&self, #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i64>")] v: i64) {
         self.inner.lock().unwrap_or_else(|e| e.into_inner()).failures = v.max(1) as u32;
     }
 
@@ -257,7 +257,7 @@ impl PyNativeCircuitBreaker {
     }
 
     #[setter]
-    pub fn set_trips(&self, v: u64) {
+    pub fn set_trips(&self, #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] v: u64) {
         self.inner.lock().unwrap_or_else(|e| e.into_inner()).trips = v;
     }
 
@@ -301,7 +301,7 @@ impl PyNativeCircuitBreaker {
         self.inner.lock().unwrap_or_else(|e| e.into_inner()).probe_in_flight = v;
     }
 
-    pub fn set_consecutive(&self, v: u32) {
+    pub fn set_consecutive(&self, #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] v: u32) {
         self.inner.lock().unwrap_or_else(|e| e.into_inner()).consecutive = v;
     }
 
@@ -371,7 +371,7 @@ impl PyNativeCircuitBreaker {
 
 #[pyfunction]
 #[pyo3(signature = (min_s, max_s, attempt, factor = 2.0))]
-pub fn backoff_capped_doubling(min_s: f64, max_s: f64, attempt: i32, factor: f64) -> f64 {
+pub fn backoff_capped_doubling(min_s: f64, max_s: f64, #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i32>")] attempt: i32, factor: f64) -> f64 {
     protocols_core::breaker::capped_doubling(min_s, max_s, attempt, factor)
 }
 
@@ -381,12 +381,12 @@ pub fn backoff_capped_doubling(min_s: f64, max_s: f64, attempt: i32, factor: f64
 pub fn backoff_extended_delay(
     current_wait: f64,
     max_s: f64,
-    fails: i32,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i32>")] fails: i32,
     escalate_min_max: f64,
-    threshold: i32,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i32>")] threshold: i32,
     max_scale: f64,
     abs_cap: f64,
-    max_exp: i32,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i32>")] max_exp: i32,
 ) -> f64 {
     protocols_core::breaker::extended_delay(
         current_wait,
@@ -714,9 +714,10 @@ pub fn json_loads_any(py: Python<'_>, raw: &Bound<'_, PyAny>) -> PyResult<PyObje
             .map_err(|e| PyValueError::new_err(e.to_string()))?
     } else {
         let bytes = raw.extract::<BytesLike>()?;
-        let text = std::str::from_utf8(&bytes).map_err(|e| PyValueError::new_err(e.to_string()))?;
-        maybe_allow_threads!(py, text.len(), serde_json::from_str(text))
-            .map_err(|e| PyValueError::new_err(e.to_string()))?
+        maybe_allow_threads!(py, bytes.len(), {
+            std::str::from_utf8(&bytes).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str(t).map_err(|e| e.to_string()))
+        })
+        .map_err(PyValueError::new_err)?
     };
     serde_val_to_py(py, &val)
 }
@@ -735,16 +736,11 @@ pub fn json_loads_object_opt<'py>(
         maybe_allow_threads!(py, s.len(), serde_json::from_str(s))
             .map_err(|e| PyValueError::new_err(e.to_string()))?
     } else if let Ok(bytes) = raw.extract::<BytesLike>() {
-        let text: Cow<'_, str> = if lossy {
-            String::from_utf8_lossy(&bytes)
-        } else {
-            match std::str::from_utf8(&bytes) {
-                Ok(s) => Cow::Borrowed(s),
-                Err(e) => return Err(PyValueError::new_err(e.to_string())),
-            }
-        };
-        maybe_allow_threads!(py, text.len(), serde_json::from_str(&text))
-            .map_err(|e| PyValueError::new_err(e.to_string()))?
+        maybe_allow_threads!(py, bytes.len(), {
+            let text_res: Result<Cow<'_, str>, String> = if lossy { Ok(String::from_utf8_lossy(&bytes)) } else { std::str::from_utf8(&bytes).map(Cow::Borrowed).map_err(|e| e.to_string()) };
+            text_res.and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string()))
+        })
+        .map_err(PyValueError::new_err)?
     } else {
         return Ok(None);
     };

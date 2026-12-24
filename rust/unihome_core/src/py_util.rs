@@ -131,6 +131,16 @@ pub fn extract_int_strict<'py, T: FromPyObject<'py>>(v: &Bound<'py, PyAny>) -> P
 }
 
 #[inline]
+pub fn extract_opt_int_strict<'py, T: FromPyObject<'py>>(
+    v: &Bound<'py, PyAny>,
+) -> PyResult<Option<T>> {
+    if v.is_none() {
+        return Ok(None);
+    }
+    extract_int_strict(v).map(Some)
+}
+
+#[inline]
 pub fn extract_u8_strict(v: &Bound<'_, PyAny>) -> PyResult<u8> {
     let iv: i64 = extract_int_strict(v)?;
     u8::try_from(iv).map_err(|_| PyValueError::new_err(format!("integer out of u8 range (0..=255): {iv}")))

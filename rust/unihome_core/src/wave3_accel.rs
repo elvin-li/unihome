@@ -36,11 +36,11 @@ impl PyNativePathStats {
     #[new]
     #[pyo3(signature = (window=512, fast_window=16, half_life_s=30.0, track_ewma=true, outcomes_window=32))]
     pub fn new(
-        window: usize,
-        fast_window: usize,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<usize>")] window: usize,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<usize>")] fast_window: usize,
         half_life_s: f64,
         track_ewma: bool,
-        outcomes_window: usize,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<usize>")] outcomes_window: usize,
     ) -> Self {
         Self {
             inner: Mutex::new(PathStatsCore::new(
@@ -199,7 +199,11 @@ pub struct PyNativeEventGate {
 impl PyNativeEventGate {
     #[new]
     #[pyo3(signature = (event_keep=512, event_ttl_s=300.0, cross_path_window_s=3.0))]
-    pub fn new(event_keep: usize, event_ttl_s: f64, cross_path_window_s: f64) -> Self {
+    pub fn new(
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<usize>")] event_keep: usize,
+        event_ttl_s: f64,
+        cross_path_window_s: f64,
+    ) -> Self {
         Self {
             inner: Mutex::new(EventGateCore::new(
                 event_keep,
@@ -389,7 +393,11 @@ pub fn rule_eval_cmp_py(
 
 #[cfg(feature = "smartcore-gemini")]
 #[pyfunction]
-pub fn rule_in_window_py(now_min: i32, after_hhmm: &str, before_hhmm: &str) -> Option<bool> {
+pub fn rule_in_window_py(
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i32>")] now_min: i32,
+    after_hhmm: &str,
+    before_hhmm: &str,
+) -> Option<bool> {
     smartcore_gemini::rule_in_window(now_min, after_hhmm, before_hhmm)
 }
 

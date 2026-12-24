@@ -17,15 +17,6 @@ class _HaierAccountManagerSplitMixin2:
         refresh_keys: bool = True,
     ) -> dict[str, Any]:
         """Discover Haier LAN appliances, fetch cloud inventory + localKeys, and update config."""
-        from unihome.platforms.haier.profiles import HAIER_PROFILES, profile_from_digital_model, register_profile
-
-        sweep_fn = globals().get("async_udiscovery_sweep")
-        if sweep_fn is None:
-            from unihome.platforms.haier.uss import async_udiscovery_sweep as sweep_fn
-        USS_PORT = globals().get("USS_PORT")
-        if USS_PORT is None:
-            from unihome.platforms.haier.uss import USS_PORT
-
         creds = await self.async_load()
         client = self._client()
 
@@ -37,7 +28,7 @@ class _HaierAccountManagerSplitMixin2:
             return await client.list_devices(creds)
 
         lan_found, cloud_devs = await asyncio.gather(
-            sweep_fn(timeout=timeout),
+            async_udiscovery_sweep(timeout=timeout),
             _fetch_cloud(),
         )
 

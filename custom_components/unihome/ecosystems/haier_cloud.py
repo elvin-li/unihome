@@ -21,11 +21,22 @@ from homeassistant.helpers.storage import Store
 
 from .._util import update_entry_options
 from ..const import DOMAIN
-from unihome.platforms.haier.cloud import scrub_haier_url as _scrub_url  # noqa: F401
+from unihome.platforms.haier.cloud import (
+    HaierCloudClient,
+    HaierCloudError,
+    HaierCredentials,
+    _mask_account,
+    scrub_haier_url as _scrub_url,  # noqa: F401
+)
+from unihome.platforms.haier.profiles import (
+    HAIER_PROFILES,
+    profile_for,
+    profile_from_digital_model,
+    register_profile,
+)
+from unihome.platforms.haier.transport import _prime_spec
+from unihome.platforms.haier.uss import USS_PORT, async_udiscovery_sweep
 from .payload import redact_haier_devices
-
-if TYPE_CHECKING:
-    from unihome.platforms.haier.cloud import HaierCloudClient, HaierCredentials
 
 _LOG = logging.getLogger(__name__)
 STORE_VERSION = 1
@@ -111,7 +122,6 @@ def _extract_external_haier_creds(hass: HomeAssistant) -> HaierCredentials | Non
         pw = str(acct.get("password") or "")
         if not (tok or rtok or (user and pw)):
             continue
-        from unihome.platforms.haier.cloud import HaierCredentials, _mask_account
 
         title = str(getattr(entry, "title", "") or "").strip()
         raw_hint = title.split(":", 1)[1].strip() if title.lower().startswith("haier:") else title
@@ -139,9 +149,6 @@ async def async_apply_live_haier_profile(
 ) -> None:
     """Prime *rt*'s SpecLoader with the registered profile for *model* and rebuild live HA entities."""
     try:
-        from unihome.platforms.haier.profiles import profile_for
-        from unihome.platforms.haier.transport import _prime_spec
-
         hub = getattr(rt, "hub", None)
         if hub is None:
             return

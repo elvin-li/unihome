@@ -71,9 +71,6 @@ async def async_setup(hass: HomeAssistant, config: dict[str, Any]) -> bool:
             "UniHome bundled core (_lib/unihome) is missing; install unihome.zip via HACS or GitHub Releases and restart Home Assistant"
         )
         return True
-    from .services import async_register_services
-    from .ws import async_register_commands
-
     async_register_commands(hass)
     async_register_services(hass)
     return True
@@ -122,11 +119,86 @@ async def _spec_loader(hass: HomeAssistant, options: Mapping[str, Any] | None = 
     if _accepts_kw(sa.default_spec_loader, "miio2miot_file"):
         kw["miio2miot_file"] = miio_file
     return await run_blocking(hass, sa.default_spec_loader, session, cache_dir, patch_file, **kw)
+def _preload_entry_imports(
+    *,
+    need_lan_brands: bool,
+    need_haier: bool,
+    need_ai: bool,
+    need_ha_ble: bool,
+    need_macos_ble: bool,
+    need_cid: bool,
+) -> None:
+    """Import split-backed entry modules on an executor thread to avoid event-loop I/O."""
+    if need_cid:
+        with contextlib.suppress(ImportError):
+            from unihome.transports.cloud.account import new_client_id as _  # noqa: F401
+    if need_lan_brands:
+        with contextlib.suppress(ImportError):
+            from .ecosystems import lan_brands as _  # noqa: F401
+    if need_haier:
+        with contextlib.suppress(ImportError):
+            from .ecosystems import haier_cloud as _  # noqa: F401
+    if need_ai:
+        with contextlib.suppress(ImportError):
+            from .ai import control as _  # noqa: F401
+    if need_ha_ble:
+        with contextlib.suppress(ImportError):
+            from unihome.ble import HaBluetoothSource as _  # noqa: F401
+    if need_macos_ble:
+        with contextlib.suppress(ImportError):
+            from unihome.ble import sources as _  # noqa: F401
+    if need_ha_ble or need_macos_ble:
+        with contextlib.suppress(ImportError):
+            from unihome.stack import StackParts as _  # noqa: F401
+    for mod_loader in (
+        lambda: __import__(f"{__package__}.core.cloud", fromlist=("CloudAccountManager",)),
+        lambda: __import__(f"{__package__}.ecosystems.aqara", fromlist=("platform_options",)),
+        lambda: __import__(f"{__package__}.runtime", fromlist=("UniHomeRuntime",)),
+        lambda: __import__(f"{__package__}.migration.legacy", fromlist=("async_migrate_unique_ids",)),
+        lambda: __import__(f"{__package__}.spatial.manager", fromlist=("SpatialRadarManager",)),
+        lambda: __import__(f"{__package__}.bridges.xiaoai", fromlist=("async_attach",)),
+        lambda: __import__(f"{__package__}.panel", fromlist=("async_register_panel",)),
+        lambda: __import__("unihome.core.customizes.store", fromlist=("set_user_customizes",)),
+    ):
+        with contextlib.suppress(ImportError):
+            mod_loader()
 async def async_setup_entry(hass: HomeAssistant, entry: UniHomeConfigEntry) -> bool:
     data = hass.data.setdefault(DOMAIN, {})
+    has_injected_factory = INJECT_STACK_FACTORY in data and data.get(INJECT_STACK_FACTORY) is not None
+    raw_opts = entry.options if isinstance(getattr(entry, "options", None), Mapping) else {}
+    ha_components = getattr(getattr(hass, "config", None), "components", ()) or ()
+    raw_haier = raw_opts.get("haier")
+    raw_ai = raw_opts.get("ai")
+    yaml_opts = data.get(DATA_YAML_OPTIONS)
+    yaml_ai = yaml_opts.get("ai") if isinstance(yaml_opts, Mapping) else None
+    raw_ble_opt = raw_opts.get("ble")
+    want_local_radio = (
+        bool(raw_opts.get("ble_local_radio"))
+        if "ble_local_radio" in raw_opts
+        else bool(isinstance(raw_ble_opt, Mapping) and raw_ble_opt.get("local_radio"))
+    )
+    need_lan_brands = any(
+        isinstance(v, Mapping) and isinstance(v.get("devices"), list) and v["devices"]
+        for v in raw_opts.values()
+    )
+    preload_kw = {
+        "need_lan_brands": need_lan_brands,
+        "need_haier": bool(isinstance(raw_haier, Mapping) and raw_haier.get("enabled") is not False and raw_haier.get("devices")),
+        "need_ai": bool((isinstance(raw_ai, Mapping) and raw_ai.get("enabled")) or (isinstance(yaml_ai, Mapping) and yaml_ai.get("enabled"))),
+        "need_ha_ble": "bluetooth" in ha_components,
+        "need_macos_ble": "bluetooth" not in ha_components and sys.platform == "darwin" and want_local_radio,
+        "need_cid": not bool(raw_opts.get(CONF_CENTRAL_CLIENT_ID)),
+    }
+
+    def _init_stack_and_bus() -> tuple[Any, Any]:
+        fac = None if has_injected_factory else sa.default_stack_factory()
+        b = sa.new_bus()
+        _preload_entry_imports(**preload_kw)
+        return fac, b
+
     try:
-        factory = data.get(INJECT_STACK_FACTORY) or sa.default_stack_factory()
-        bus = sa.new_bus()
+        loaded_factory, bus = await run_blocking(hass, _init_stack_and_bus)
+        factory = data.get(INJECT_STACK_FACTORY) or loaded_factory
     except sa.StackUnavailable as e:
         raise ConfigEntryNotReady(f"UniHome core not installed: {e}") from e
     except ImportError as e:

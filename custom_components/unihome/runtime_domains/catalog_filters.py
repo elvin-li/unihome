@@ -17,6 +17,7 @@ from homeassistant.core import callback
 from ..const import DOMAIN, PUSH_COALESCE_S
 from ..core import display as disp
 from ..core import filters as flt
+from ..core import proximity_room as _proximity_room
 from ..core import stack_adapter as sa
 from ..core import vrf_poll as _vrf_poll
 from ..entity import effective_platform

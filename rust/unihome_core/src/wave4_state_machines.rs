@@ -29,11 +29,11 @@ impl PyNativeMiioSession {
     #[new]
     #[pyo3(signature = (did=0, max_batch_props=14, stamp_max_age_ms=120_000, base_backoff_ms=500, max_backoff_ms=30_000))]
     fn new(
-        did: u32,
-        max_batch_props: usize,
-        stamp_max_age_ms: u64,
-        base_backoff_ms: u64,
-        max_backoff_ms: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] did: u32,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<usize>")] max_batch_props: usize,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] stamp_max_age_ms: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] base_backoff_ms: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] max_backoff_ms: u64,
     ) -> Self {
         Self {
             inner: Mutex::new(MiioSessionCore::new(
@@ -58,7 +58,12 @@ impl PyNativeMiioSession {
         lock_inner(&self.inner).fail_streak()
     }
 
-    fn calibrate_hello(&self, did: u32, device_stamp: u32, now_mono_ms: u64) {
+    fn calibrate_hello(
+        &self,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] did: u32,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] device_stamp: u32,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] now_mono_ms: u64,
+    ) {
         lock_inner(&self.inner).calibrate_hello(did, device_stamp, now_mono_ms);
     }
 
@@ -112,7 +117,10 @@ pub struct PyNativeMqttSessionState {
 impl PyNativeMqttSessionState {
     #[new]
     #[pyo3(signature = (max_inflight=256, inbound_qos2_cap=1024))]
-    fn new(max_inflight: usize, inbound_qos2_cap: usize) -> Self {
+    fn new(
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<usize>")] max_inflight: usize,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<usize>")] inbound_qos2_cap: usize,
+    ) -> Self {
         Self {
             inner: Mutex::new(MqttSessionStateCore::new(max_inflight, inbound_qos2_cap)),
         }
@@ -130,7 +138,7 @@ impl PyNativeMqttSessionState {
         lock_inner(&self.inner).alloc_packet_id()
     }
 
-    fn ack_packet_id(&self, pid: u16) -> bool {
+    fn ack_packet_id(&self, #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u16>")] pid: u16) -> bool {
         lock_inner(&self.inner).ack_packet_id(pid)
     }
 
@@ -138,11 +146,11 @@ impl PyNativeMqttSessionState {
         lock_inner(&self.inner).pending_outbound_ids()
     }
 
-    fn accept_inbound_qos2(&self, pid: u16) -> bool {
+    fn accept_inbound_qos2(&self, #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u16>")] pid: u16) -> bool {
         lock_inner(&self.inner).accept_inbound_qos2(pid)
     }
 
-    fn release_inbound_qos2(&self, pid: u16) -> bool {
+    fn release_inbound_qos2(&self, #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u16>")] pid: u16) -> bool {
         lock_inner(&self.inner).release_inbound_qos2(pid)
     }
 
@@ -183,9 +191,9 @@ impl PyNativeRouteOrderEngine {
         &self,
         did: &str,
         prop_key: &str,
-        value_hash: u64,
-        now_mono_ms: u64,
-        hold_window_ms: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] value_hash: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] now_mono_ms: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] hold_window_ms: u64,
     ) -> u64 {
         lock_inner(&self.inner).record_optimistic_write(
             did,
@@ -200,8 +208,8 @@ impl PyNativeRouteOrderEngine {
         &self,
         did: &str,
         prop_key: &str,
-        observed_value_hash: u64,
-        now_mono_ms: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] observed_value_hash: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] now_mono_ms: u64,
     ) -> bool {
         lock_inner(&self.inner).should_suppress_readback(
             did,
@@ -304,12 +312,12 @@ impl PyNativeZigbeeTelemetryGate {
     fn should_emit_numeric(
         &self,
         did: &str,
-        siid: i32,
-        piid: i32,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i32>")] siid: i32,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i32>")] piid: i32,
         value: f64,
-        now_ms: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] now_ms: u64,
         deadband: f64,
-        force_interval_ms: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] force_interval_ms: u64,
     ) -> bool {
         lock_inner(&self.inner).should_emit_numeric(
             did,

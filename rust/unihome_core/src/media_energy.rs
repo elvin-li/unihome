@@ -384,6 +384,7 @@ pub fn sm4_ecb_decrypt_bytes<'py>(
 
 #[pyfunction]
 pub fn compute_month_bill_py(
+    py: Python<'_>,
     config_json: &str,
     prev_kwh: f64,
     valley_kwh: f64,
@@ -391,12 +392,19 @@ pub fn compute_month_bill_py(
     peak_kwh: f64,
     tip_kwh: f64,
 ) -> PyResult<String> {
-    let cfg: energy_core::TariffConfig = serde_json::from_str(config_json)
-        .map_err(|e| PyValueError::new_err(format!("invalid tariff config: {e}")))?;
-    let raw = energy_core::compute_month_bill_json(
-        &cfg, prev_kwh, valley_kwh, flat_kwh, peak_kwh, tip_kwh,
-    );
-    String::from_utf8(raw).map_err(|e| PyValueError::new_err(e.to_string()))
+    maybe_allow_threads!(
+        py,
+        config_json.len(),
+        (|| -> Result<String, String> {
+            let cfg: energy_core::TariffConfig = serde_json::from_str(config_json)
+                .map_err(|e| format!("invalid tariff config: {e}"))?;
+            let raw = energy_core::compute_month_bill_json(
+                &cfg, prev_kwh, valley_kwh, flat_kwh, peak_kwh, tip_kwh,
+            );
+            String::from_utf8(raw).map_err(|e| e.to_string())
+        })()
+    )
+    .map_err(PyValueError::new_err)
 }
 
 
@@ -410,14 +418,28 @@ pub fn recommend_valley_window_py<'py>(
     duration_hours: u8,
     schedule_json: Option<&str>,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let cfg: energy_core::TariffConfig = serde_json::from_str(config_json)
-        .map_err(|e| PyValueError::new_err(format!("invalid tariff config: {e}")))?;
-    let sched: energy_core::TouHourSchedule = match schedule_json {
-        Some(s) if !s.trim().is_empty() => serde_json::from_str(s)
-            .map_err(|e| PyValueError::new_err(format!("invalid TOU schedule: {e}")))?,
-        _ => energy_core::TouHourSchedule::default(),
-    };
-    let adv = energy_core::recommend_valley_window(&cfg, &sched, current_tier, current_hour, duration_hours);
+    let total_len = config_json.len() + schedule_json.map_or(0, str::len);
+    let adv = maybe_allow_threads!(
+        py,
+        total_len,
+        (|| -> Result<_, String> {
+            let cfg: energy_core::TariffConfig = serde_json::from_str(config_json)
+                .map_err(|e| format!("invalid tariff config: {e}"))?;
+            let sched: energy_core::TouHourSchedule = match schedule_json {
+                Some(s) if !s.trim().is_empty() => serde_json::from_str(s)
+                    .map_err(|e| format!("invalid TOU schedule: {e}"))?,
+                _ => energy_core::TouHourSchedule::default(),
+            };
+            Ok(energy_core::recommend_valley_window(
+                &cfg,
+                &sched,
+                current_tier,
+                current_hour,
+                duration_hours,
+            ))
+        })()
+    )
+    .map_err(PyValueError::new_err)?;
     let d = PyDict::new_bound(py);
     dict_set!(py, d, "recommended_start_hour", adv.recommended_start_hour);
     dict_set!(py, d, "delay_hours", adv.delay_hours);

@@ -152,8 +152,8 @@ pub fn link_derive_session_mac_keys<'py>(
 pub fn link_wrap_auth_frame<'py>(
     py: Python<'py>,
     key: BytesLike,
-    direction: u8,
-    seq: u64,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] direction: u8,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] seq: u64,
     inner: BytesLike,
 ) -> PyResult<Bound<'py, PyBytes>> {
     let k32: &[u8; 32] = key
@@ -175,10 +175,10 @@ pub fn link_wrap_auth_frame<'py>(
 pub fn link_encode_auth_frame<'py>(
     py: Python<'py>,
     key: BytesLike,
-    direction: u8,
-    mac_seq: u64,
-    ftype: u8,
-    seq: u64,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] direction: u8,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] mac_seq: u64,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] ftype: u8,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] seq: u64,
     body: Option<&Bound<'py, PyAny>>,
     has_body: bool,
 ) -> PyResult<Bound<'py, PyBytes>> {
@@ -198,12 +198,59 @@ pub fn link_encode_auth_frame<'py>(
     let wrapped = maybe_allow_threads!(
         py,
         est_len,
-        rust_link_encode_frame(ftype, seq, val.as_ref()).and_then(|wire| {
-            let inner = protocols_core::unihome_link::strip_frame_length(&wire)?;
-            protocols_core::unihome_link::wrap_auth_frame(k32, direction, mac_seq, inner)
-        })
+        (|| -> Result<Vec<u8>, String> {
+            use protocols_core::unihome_link as ul;
+            if direction != ul::MAC_DIR_C2S && direction != ul::MAC_DIR_S2C {
+                return Err("bad auth direction".to_string());
+            }
+            if mac_seq == 0 {
+                return Err("bad auth seq".to_string());
+            }
+            if ftype == 0 || ftype >= 0x80 {
+                return Err("bad frame type".to_string());
+            }
+            let mut out = Vec::with_capacity(5 + ul::MAC_HDR_LEN + est_len + 16 + ul::MAC_TAG_LEN);
+            out.resize(5 + ul::MAC_HDR_LEN, 0);
+            out.push(ftype);
+            ul::enc_uvarint_into(seq, &mut out);
+            if let Some(v) = val.as_ref() {
+                ul::encode_value_into(v, &mut out, 0).map_err(|e| e.to_string())?;
+            }
+            let inner_len = out.len() - (5 + ul::MAC_HDR_LEN);
+            if inner_len > ul::MAX_FRAME {
+                return Err("frame too large".to_string());
+            }
+            let payload_len = ul::MAC_HDR_LEN
+                .checked_add(inner_len)
+                .and_then(|v| v.checked_add(ul::MAC_TAG_LEN))
+                .ok_or_else(|| "auth frame length overflow".to_string())?;
+            if payload_len > ul::MAX_FRAME + ul::MAC_OVERHEAD {
+                return Err("frame too large".to_string());
+            }
+            out[5] = direction;
+            out[6..14].copy_from_slice(&mac_seq.to_be_bytes());
+            let tag = mesh_core::crypto::hmac_sha256_parts(k32, &[&out[5..]]);
+            out.extend_from_slice(&tag);
+            let mut len_hdr = [0u8; 5];
+            let mut v = payload_len as u64;
+            let mut hlen = 0usize;
+            while v >= 0x80 {
+                len_hdr[hlen] = ((v & 0x7F) as u8) | 0x80;
+                v >>= 7;
+                hlen += 1;
+            }
+            len_hdr[hlen] = v as u8;
+            hlen += 1;
+            let start = 5 - hlen;
+            out[start..5].copy_from_slice(&len_hdr[..hlen]);
+            if start > 0 {
+                out.copy_within(start.., 0);
+                out.truncate(out.len() - start);
+            }
+            Ok(out)
+        })()
     )
-    .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    .map_err(PyValueError::new_err)?;
     Ok(PyBytes::new_bound(py, &wrapped))
 }
 
@@ -211,8 +258,8 @@ pub fn link_encode_auth_frame<'py>(
 pub fn link_unwrap_auth_frame<'py>(
     py: Python<'py>,
     key: BytesLike,
-    expected_direction: u8,
-    last_seq: u64,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] expected_direction: u8,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] last_seq: u64,
     payload: BytesLike,
 ) -> PyResult<(u64, Bound<'py, PyBytes>)> {
     let k32: &[u8; 32] = key
@@ -315,8 +362,8 @@ impl PyLinkRawFrameDecoder {
         py: Python<'py>,
         chunk: BytesLike,
         key: BytesLike,
-        expected_direction: u8,
-        last_seq: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] expected_direction: u8,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] last_seq: u64,
     ) -> PyResult<(u64, Bound<'py, PyList>)> {
         let k32: [u8; 32] = key
             .as_slice()

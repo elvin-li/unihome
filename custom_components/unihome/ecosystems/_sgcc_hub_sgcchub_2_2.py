@@ -92,8 +92,6 @@ class _SgccHubSplitMixin2:
             if not force and self.last_sync_at and (time.time() - self.last_sync_at) < fresh_s:
                 return {"skipped": True, "reason": "fresh", "status": await self.async_status_payload()}
 
-            from unihome.platforms.sgcc.client import ApiAuthError, ApiError, ApiSessionDead
-
             try:
                 account_ids = await self._run_blocking(self._sync_blocking, cfg, save=False)
             except ApiError as err:

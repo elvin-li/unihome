@@ -96,11 +96,9 @@ class _SgccHubSplitMixin1:
             return bool(self._csg_session_present)
         if cfg.get("account") and (not require_password or cfg.get("password")):
             return True
-        from unihome.platforms.sgcc.app_client import has_valid_app_session
-        from unihome.platforms.sgcc.client import has_reusable_session
 
         self._sgcc_app_session_present = bool(
-            await self._run_blocking(has_valid_app_session, self._sgcc_app_session_path)
+            await self._run_blocking(_sgcc_app_client.has_valid_app_session, self._sgcc_app_session_path)
         )
         if self._sgcc_app_session_present:
             return True
@@ -311,8 +309,6 @@ class _SgccHubSplitMixin1:
         )
     async def async_import_sgcc_session(self, raw_session: str = "", *, account: str = "") -> dict[str, Any]:
         """Validate and store a browser-verified 95598 session, clearing cooldown locks."""
-        from unihome.platforms.sgcc.client import import_session_state
-
         await self._run_blocking(
             import_session_state,
             self._session_path,
@@ -325,8 +321,6 @@ class _SgccHubSplitMixin1:
         return await self.async_status_payload()
     async def async_clear_bad_password_cache(self) -> bool:
         """Clear cached SGCC bad-password mark so re-saved credentials can attempt login."""
-        from unihome.platforms.sgcc.client import clear_bad_password_cache
-
         self.last_error = ""
         return bool(await self._run_blocking(clear_bad_password_cache, self._session_path))
     def _flush_store_sync(self) -> None:

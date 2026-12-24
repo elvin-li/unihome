@@ -13,11 +13,16 @@ FRONTEND = ROOT / "custom_components" / "unihome" / "frontend"
 
 
 def test_unihome_core_smarthome_rev_and_pybool_rejection() -> None:
+    import re
+
     from custom_components.unihome.native import try_native_core
 
     core = try_native_core()
     assert core is not None
-    assert str(core.SMARTHOME_CORE_REV).startswith("13ef89e73222")
+    cargo_toml = (ROOT / "rust" / "unihome_core" / "Cargo.toml").read_text(encoding="utf-8")
+    m = re.search(r'smarthome-core\.git",\s*rev\s*=\s*"([0-9a-f]{12,40})"', cargo_toml)
+    assert m is not None
+    assert str(core.SMARTHOME_CORE_REV).startswith(m.group(1)[:12])
 
     if hasattr(core, "BleMeshEngine"):
         eng = core.BleMeshEngine()

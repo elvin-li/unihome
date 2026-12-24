@@ -11,9 +11,11 @@ from typing import Any
 import voluptuous as vol
 from homeassistant.core import HomeAssistant
 
+from .. import migration as _migration
 from .._util import run_blocking as _run_blocking
 from .._util import update_entry_options
 from ..const import DOMAIN
+from ..migration import switch_as_x as _switch_as_x
 from .common import _answer, make_ws_cmd
 
 
@@ -91,25 +93,21 @@ def _clear_scan_snapshot(hass: Any) -> None:
 }, pass_rt=True)
 async def ws_migration_scan(hass: HomeAssistant, connection: Any, msg: dict, _rt: Any) -> None:
     """Scan existing Xiaomi/Aqara integrations and build a UniHome migration plan."""
-    from ..migration import MigrationError, _async_scan_migration_with_snapshot
-
     async def _work() -> dict[str, Any]:
-        plan, snap = await _async_scan_migration_with_snapshot(hass, sources=msg.get("sources"))
+        plan, snap = await _migration._async_scan_migration_with_snapshot(hass, sources=msg.get("sources"))
         _store_scan_snapshot(hass, snap.get("sources"), snap)
         return plan
 
     await _answer(
         connection, msg, _work,
-        ((MigrationError, "invalid_args"),),
+        ((_migration.MigrationError, "invalid_args"),),
     )
 
 
 @make_ws_cmd("unihome/migration_backups", pass_rt=True)
 async def ws_migration_backups(hass: HomeAssistant, connection: Any, msg: dict, _rt: Any) -> None:
     """List SHA-256 verified migration backups."""
-    from ..migration import async_list_backups
-
-    res = await async_list_backups(hass)
+    res = await _migration.async_list_backups(hass)
     connection.send_result(msg["id"], res)
 
 
@@ -120,19 +118,17 @@ async def ws_migration_backups(hass: HomeAssistant, connection: Any, msg: dict, 
 }, pass_rt=True)
 async def ws_migration_backup(hass: HomeAssistant, connection: Any, msg: dict, _rt: Any) -> None:
     """Create and persist a SHA-256 verified migration snapshot."""
-    from ..migration import MigrationError, _async_scan_migration_with_snapshot, async_create_backup
-
     async def _work() -> Any:
         plan = msg.get("plan")
         snap: dict[str, Any] | None = None
         if not isinstance(plan, dict) or not plan:
-            plan, snap = await _async_scan_migration_with_snapshot(hass, sources=msg.get("sources"))
+            plan, snap = await _migration._async_scan_migration_with_snapshot(hass, sources=msg.get("sources"))
             _store_scan_snapshot(hass, snap.get("sources"), snap)
         else:
             snap = _take_cached_scan_snapshot(hass, plan.get("sources") or msg.get("sources"))
-        return await async_create_backup(hass, plan, tag=msg.get("tag"), snapshot=snap)
+        return await _migration.async_create_backup(hass, plan, tag=msg.get("tag"), snapshot=snap)
 
-    await _answer(connection, msg, _work, ((MigrationError, "invalid_args"),))
+    await _answer(connection, msg, _work, ((_migration.MigrationError, "invalid_args"),))
 
 
 @make_ws_cmd("unihome/migration_apply", {
@@ -148,13 +144,6 @@ async def ws_migration_backup(hass: HomeAssistant, connection: Any, msg: dict, _
 }, pass_rt=True)
 async def ws_migration_apply(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Preview (dry_run) or apply lossless UniHome migration takeover."""
-    from ..migration import (
-        MigrationError,
-        MigrationStalePlanError,
-        _async_scan_migration_with_snapshot,
-        async_apply_migration,
-    )
-
     async def _work() -> Any:
         dry_run = bool(msg.get("dry_run", False))
         lock = _apply_lock(hass)
@@ -163,10 +152,10 @@ async def ws_migration_apply(hass: HomeAssistant, connection: Any, msg: dict, rt
             plan = msg.get("plan")
             snap: dict[str, Any] | None = None
             if not isinstance(plan, dict) or not plan:
-                plan, snap = await _async_scan_migration_with_snapshot(hass, sources=msg.get("sources"))
+                plan, snap = await _migration._async_scan_migration_with_snapshot(hass, sources=msg.get("sources"))
             else:
                 snap = _take_cached_scan_snapshot(hass, plan.get("sources") or msg.get("sources"))
-            res = await async_apply_migration(
+            res = await _migration.async_apply_migration(
                 hass,
                 plan,
                 backup=bool(msg.get("backup", True)),
@@ -206,46 +195,40 @@ async def ws_migration_apply(hass: HomeAssistant, connection: Any, msg: dict, rt
 
     await _answer(
         connection, msg, _work,
-        ((MigrationStalePlanError, None), (MigrationError, "migration_failed")),
+        ((_migration.MigrationStalePlanError, None), (_migration.MigrationError, "migration_failed")),
     )
 
 
 @make_ws_cmd("unihome/migration_restore", {vol.Required("backup_id"): str}, pass_rt=True)
 async def ws_migration_restore(hass: HomeAssistant, connection: Any, msg: dict, _rt: Any) -> None:
     """Losslessly restore registries and config entries from a verified backup."""
-    from ..migration import MigrationError, async_restore_backup
-
     async def _work() -> Any:
         _clear_scan_snapshot(hass)
-        return await async_restore_backup(hass, str(msg["backup_id"]))
+        return await _migration.async_restore_backup(hass, str(msg["backup_id"]))
 
     await _answer(
         connection, msg, _work,
-        ((FileNotFoundError, "not_found"), (MigrationError, "restore_failed")),
+        ((FileNotFoundError, "not_found"), (_migration.MigrationError, "restore_failed")),
     )
 
 
 @make_ws_cmd("unihome/migration_export", {vol.Required("backup_id"): str}, pass_rt=True)
 async def ws_migration_export(hass: HomeAssistant, connection: Any, msg: dict, _rt: Any) -> None:
     """Verify and return the JSON payload of a stored migration backup."""
-    from ..migration import MigrationError, export_backup
-
     await _answer(
-        connection, msg, lambda: _run_blocking(hass, export_backup, hass, str(msg["backup_id"])),
-        ((FileNotFoundError, "not_found"), (MigrationError, "invalid_backup")),
+        connection, msg, lambda: _run_blocking(hass, _migration.export_backup, hass, str(msg["backup_id"])),
+        ((FileNotFoundError, "not_found"), (_migration.MigrationError, "invalid_backup")),
     )
 
 
 @make_ws_cmd("unihome/migration_delete", {vol.Required("backup_id"): str}, pass_rt=True)
 async def ws_migration_delete(hass: HomeAssistant, connection: Any, msg: dict, _rt: Any) -> None:
     """Delete a migration backup file."""
-    from ..migration import MigrationError, delete_backup
-
     async def _work() -> dict[str, Any]:
-        deleted = await _run_blocking(hass, delete_backup, hass, str(msg["backup_id"]))
+        deleted = await _run_blocking(hass, _migration.delete_backup, hass, str(msg["backup_id"]))
         return {"deleted": deleted, "backup_id": str(msg["backup_id"])}
 
-    await _answer(connection, msg, _work, ((MigrationError, "invalid_args"),))
+    await _answer(connection, msg, _work, ((_migration.MigrationError, "invalid_args"),))
 
 
 _MAX_BACKUP_IMPORT_BYTES = 16 * 1024 * 1024
@@ -254,8 +237,6 @@ _MAX_BACKUP_IMPORT_BYTES = 16 * 1024 * 1024
 @make_ws_cmd("unihome/migration_import", {vol.Required("data"): vol.Any(str, dict)}, pass_rt=True)
 async def ws_migration_import(hass: HomeAssistant, connection: Any, msg: dict, _rt: Any) -> None:
     """Verify SHA-256 and store an uploaded migration backup JSON payload."""
-    from ..migration import MigrationError, import_backup
-
     raw = msg["data"]
     if isinstance(raw, str):
         if not raw.lstrip().startswith("{"):
@@ -270,16 +251,16 @@ async def ws_migration_import(hass: HomeAssistant, connection: Any, msg: dict, _
             try:
                 encoded_len = len(json.dumps(raw, ensure_ascii=False).encode("utf-8"))
             except (TypeError, ValueError, RecursionError) as exc:
-                raise MigrationError(f"Invalid backup payload: {exc}") from exc
+                raise _migration.MigrationError(f"Invalid backup payload: {exc}") from exc
             if encoded_len > _MAX_BACKUP_IMPORT_BYTES:
-                raise MigrationError("backup payload exceeds 16MB size limit")
-        return import_backup(hass, raw)
+                raise _migration.MigrationError("backup payload exceeds 16MB size limit")
+        return _migration.import_backup(hass, raw)
 
     await _answer(
         connection,
         msg,
         lambda: _run_blocking(hass, _bounded_import),
-        ((MigrationError, "invalid_backup"), (RecursionError, "invalid_backup"), (ValueError, "invalid_backup")),
+        ((_migration.MigrationError, "invalid_backup"), (RecursionError, "invalid_backup"), (ValueError, "invalid_backup")),
     )
 
 
@@ -290,14 +271,12 @@ async def ws_migration_import(hass: HomeAssistant, connection: Any, msg: dict, _
 }, pass_rt=True)
 async def ws_migrate_switch_as_x(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Scan or execute safe in-place migration of ``switch_as_x`` lights into UniHome."""
-    from ..migration.switch_as_x import async_migrate_switch_as_x
-
     dry_run = bool(msg.get("dry_run", True))
     entry_ids = msg.get("entry_ids")
     keep_map = msg.get("keep_canonical_map")
 
     async def _work() -> dict[str, Any]:
-        return await async_migrate_switch_as_x(
+        return await _switch_as_x.async_migrate_switch_as_x(
             hass,
             rt.entry,
             entry_ids=entry_ids,

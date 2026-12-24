@@ -362,7 +362,7 @@ impl PyHciTapDecoder {
         py: Python<'py>,
         chunk: BytesLike,
         engine: &BleMeshEngine,
-        proxy_id: u16,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u16>")] proxy_id: u16,
         filter_relevant: bool,
     ) -> PyResult<Bound<'py, PyList>> {
         let advs = py.allow_threads(|| {
@@ -398,7 +398,12 @@ impl PyHciTapDecoder {
 impl PyMeshPduCodec {
     #[new]
     #[pyo3(signature = (net_key, app_key, iv_index = 0, uni_address = 1))]
-    pub fn new(net_key: BytesLike, app_key: BytesLike, iv_index: u32, uni_address: u16) -> PyResult<Self> {
+    pub fn new(
+        net_key: BytesLike,
+        app_key: BytesLike,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] iv_index: u32,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u16>")] uni_address: u16,
+    ) -> PyResult<Self> {
         let nk: [u8; 16] = net_key
             .as_slice()
             .try_into()
@@ -413,7 +418,10 @@ impl PyMeshPduCodec {
         })
     }
 
-    pub fn set_iv_index(&mut self, iv_index: u32) {
+    pub fn set_iv_index(
+        &mut self,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] iv_index: u32,
+    ) {
         self.keys.iv_index = iv_index;
     }
 
@@ -458,13 +466,13 @@ impl PyMeshPduCodec {
         &self,
         py: Python<'py>,
         ctl: bool,
-        ttl: u8,
-        seq: u32,
-        src: u16,
-        dst: u16,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] ttl: u8,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] seq: u32,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u16>")] src: u16,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u16>")] dst: u16,
         transport_pdu: BytesLike,
         is_proxy_config: bool,
-        iv_index: Option<u32>,
+        #[pyo3(from_py_with = "crate::py_util::extract_opt_int_strict::<u32>")] iv_index: Option<u32>,
     ) -> PyResult<Bound<'py, PyBytes>> {
         let pdu = if let Some(iv) = iv_index.filter(|&v| v != self.keys.iv_index) {
             let mut k = self.keys.clone();
@@ -493,7 +501,7 @@ impl PyMeshPduCodec {
         py: Python<'py>,
         pdu: BytesLike,
         is_proxy_config: bool,
-        iv_index: Option<u32>,
+        #[pyo3(from_py_with = "crate::py_util::extract_opt_int_strict::<u32>")] iv_index: Option<u32>,
     ) -> Option<(u32, bool, u8, u32, u16, u16, Bound<'py, PyBytes>)> {
         let dec = if let Some(iv) = iv_index.filter(|&v| v != self.keys.iv_index) {
             let mut k = self.keys.clone();
@@ -518,12 +526,12 @@ impl PyMeshPduCodec {
     pub fn encrypt_access<'py>(
         &self,
         py: Python<'py>,
-        iv_index: u32,
-        seq: u32,
-        src: u16,
-        dst: u16,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] iv_index: u32,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] seq: u32,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u16>")] src: u16,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u16>")] dst: u16,
         access: BytesLike,
-        aszmic: u8,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] aszmic: u8,
         dev_key: Option<BytesLike>,
     ) -> PyResult<Bound<'py, PyBytes>> {
         if let Some(dk_raw) = dev_key {
@@ -564,12 +572,12 @@ impl PyMeshPduCodec {
     pub fn decrypt_access<'py>(
         &self,
         py: Python<'py>,
-        iv_index: u32,
-        seq: u32,
-        src: u16,
-        dst: u16,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] iv_index: u32,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] seq: u32,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u16>")] src: u16,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u16>")] dst: u16,
         enc_access: BytesLike,
-        aszmic: u8,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] aszmic: u8,
         dev_key: Option<BytesLike>,
     ) -> PyResult<Option<Bound<'py, PyBytes>>> {
         if let Some(dk_raw) = dev_key {

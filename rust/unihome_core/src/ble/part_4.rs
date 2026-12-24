@@ -408,6 +408,10 @@ impl PyProxyLinkScorer {
     ) -> (Option<String>, Option<String>) {
         let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         match usable_proxies {
+            Some(ref allow) if allow.len() > 8 => {
+                let set: FxHashSet<&str> = allow.iter().map(String::as_str).collect();
+                guard.select_best_proxies(device_id, now_s, |p| set.contains(p))
+            }
             Some(ref allow) => guard.select_best_proxies(device_id, now_s, |p| allow.iter().any(|x| x == p)),
             None => guard.select_best_proxies(device_id, now_s, |_| true),
         }

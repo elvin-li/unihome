@@ -497,8 +497,6 @@ async def ws_sgcc_save(hass: HomeAssistant, connection: Any, msg: dict, rt: Any)
 @make_ws_cmd("unihome/sgcc_sync", {vol.Optional("force", default=False): bool}, pass_rt=True)
 async def ws_sgcc_sync(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Trigger an in-process State Grid / CSG sync and import HA Energy statistics."""
-    from unihome.platforms.sgcc.client import ApiError
-
     await _answer_scrubbed(
         connection,
         msg,
@@ -516,8 +514,6 @@ def _save_csg_token(hass: HomeAssistant, rt: Any, token: str) -> None:
 }, pass_rt=True)
 async def ws_csg_qr_start(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Start China Southern Power Grid QR login flow."""
-    from unihome.platforms.sgcc.client import ApiError
-
     await _answer_scrubbed(
         connection,
         msg,
@@ -527,8 +523,6 @@ async def ws_csg_qr_start(hass: HomeAssistant, connection: Any, msg: dict, rt: A
 @make_ws_cmd("unihome/csg_qr_poll", {vol.Required("login_id"): str}, pass_rt=True)
 async def ws_csg_qr_poll(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Poll CSG QR login status and store auth_token once confirmed."""
-    from unihome.platforms.sgcc.client import ApiError
-
     try:
         done, token = await rt.sgcc.async_csg_qr_poll(str(msg["login_id"]))
     except ApiError as err:
@@ -550,8 +544,6 @@ async def ws_csg_qr_poll(hass: HomeAssistant, connection: Any, msg: dict, rt: An
 @make_ws_cmd("unihome/csg_sms_send", {vol.Required("phone"): str}, pass_rt=True)
 async def ws_csg_sms_send(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Send CSG SMS verification code."""
-    from unihome.platforms.sgcc.client import ApiError
-
     async def _work() -> dict[str, Any]:
         return {"ok": bool(await rt.sgcc.async_csg_sms_send(str(msg["phone"])))}
 
@@ -563,8 +555,6 @@ async def ws_csg_sms_send(hass: HomeAssistant, connection: Any, msg: dict, rt: A
 }, pass_rt=True)
 async def ws_csg_sms_login(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Complete CSG SMS (or password+SMS) login and store auth_token."""
-    from unihome.platforms.sgcc.client import ApiError
-
     try:
         token = await rt.sgcc.async_csg_sms_login(
             str(msg["phone"]),
@@ -587,8 +577,6 @@ async def ws_csg_sms_login(hass: HomeAssistant, connection: Any, msg: dict, rt: 
 @make_ws_cmd("unihome/sgcc_sms_send", {vol.Required("phone"): str}, pass_rt=True)
 async def ws_sgcc_sms_send(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Send 95598 native App SMS verification code."""
-    from unihome.platforms.sgcc.client import ApiError
-
     async def _work() -> dict[str, Any]:
         res = await rt.sgcc.async_sgcc_sms_send(str(msg["phone"]))
         return {"ok": True, **res}

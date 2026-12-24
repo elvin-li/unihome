@@ -44,9 +44,13 @@ async def async_apply_ha_optimization(
         out["apply_recommended_safe"] = True
 
     if bool(data.get("adopt_switch_as_x", False)):
-        from ..migration.switch_as_x import async_migrate_switch_as_x
+        def _load_sax() -> Any:
+            from ..migration.switch_as_x import async_migrate_switch_as_x
 
-        out["adopt_switch_as_x"] = await async_migrate_switch_as_x(hass, getattr(rt, "entry", None), apply_changes=True)
+            return async_migrate_switch_as_x
+
+        migrate_sax = await run_blocking(hass, _load_sax)
+        out["adopt_switch_as_x"] = await migrate_sax(hass, getattr(rt, "entry", None), apply_changes=True)
 
     if bool(data.get("adopt_router_wan", False)):
         from .router_wan import async_adopt_upnp_router_entities
@@ -96,10 +100,14 @@ async def async_apply_ha_optimization(
         if callable(trim_fn):
             allocator_info = await trim_fn()
         else:
-            from ..runtime import _gc_and_trim_os_allocator, _trim_all_caches
+            def _load_trim() -> tuple[Any, Any]:
+                from ..runtime import _gc_and_trim_os_allocator, _trim_all_caches
 
-            _trim_all_caches(getattr(getattr(rt, "stack", None), "spec_loader", None))
-            allocator_info = await run_blocking(hass, _gc_and_trim_os_allocator)
+                return _gc_and_trim_os_allocator, _trim_all_caches
+
+            gc_trim_fn, trim_caches_fn = await run_blocking(hass, _load_trim)
+            trim_caches_fn(getattr(getattr(rt, "stack", None), "spec_loader", None))
+            allocator_info = await run_blocking(hass, gc_trim_fn)
         after = await run_blocking(hass, read_process_memory_info)
         before_rss = before.get("rss_mb")
         after_rss = after.get("rss_mb")

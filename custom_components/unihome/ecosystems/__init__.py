@@ -681,7 +681,9 @@ async def async_build_ecosystems_payload(
     runtime: Any = None,
 ) -> dict[str, Any]:
     """Non-blocking wrapper that scans YAML files off the event loop."""
-    _ensure("is_esphome_enabled", "build_ecosystems_payload", "get_esphome_versions")
+    from .._util import run_blocking
+
+    await run_blocking(hass, _ensure, "is_esphome_enabled", "build_ecosystems_payload", "get_esphome_versions")
     haier_account: dict[str, Any] = {"logged_in": False}
     panasonic_account: dict[str, Any] = {"logged_in": False}
     matter_bridge: dict[str, Any] = {"enabled": False}
@@ -733,23 +735,22 @@ async def async_build_ecosystems_payload(
             or "matter_bridge_client_factory" in dom_map
         )
         try:
-            coros: list[Any] = []
-            tags: list[str] = []
-            if need_haier:
-                from .haier_cloud import haier_manager
+            def _load_mgrs() -> dict[str, Any]:
+                out: dict[str, Any] = {}
+                if need_haier:
+                    from .haier_cloud import haier_manager
+                    out["haier"] = haier_manager
+                if need_panasonic:
+                    from .panasonic_cloud import panasonic_manager
+                    out["panasonic"] = panasonic_manager
+                if need_matter:
+                    from .matter_bridge import matter_bridge_manager
+                    out["matter"] = matter_bridge_manager
+                return out
 
-                coros.append(haier_manager(hass, entry).async_status())
-                tags.append("haier")
-            if need_panasonic:
-                from .panasonic_cloud import panasonic_manager
-
-                coros.append(panasonic_manager(hass, entry).async_status())
-                tags.append("panasonic")
-            if need_matter:
-                from .matter_bridge import matter_bridge_manager
-
-                coros.append(matter_bridge_manager(hass, entry).async_summary())
-                tags.append("matter")
+            mgrs = await run_blocking(hass, _load_mgrs) if (need_haier or need_panasonic or need_matter) else {}
+            coros = [mgrs[t](hass, entry).async_summary() if t == "matter" else mgrs[t](hass, entry).async_status() for t in mgrs]
+            tags = list(mgrs)
             if coros:
                 res_list = await asyncio.gather(*coros, return_exceptions=True)
                 for tag, val in zip(tags, res_list, strict=True):

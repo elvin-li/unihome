@@ -18,6 +18,16 @@ import tempfile
 import time
 from typing import Any
 
+from unihome.platforms.sgcc import app_client as _sgcc_app_client
+from unihome.platforms.sgcc.client import (
+    ApiAuthError,
+    ApiError,
+    ApiSessionDead,
+    clear_bad_password_cache,
+    has_reusable_session,
+    import_session_state,
+)
+
 from .. import _util
 
 _LOG = logging.getLogger(__name__)

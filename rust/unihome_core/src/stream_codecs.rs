@@ -151,7 +151,7 @@ impl PyMqttStreamDecoder {
         &self,
         py: Python<'py>,
         chunk: BytesLike,
-        protocol_version: u8,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] protocol_version: u8,
         drop_malformed_publish: bool,
     ) -> PyResult<Bound<'py, PyList>> {
         let frames = maybe_allow_threads!(
@@ -625,8 +625,8 @@ pub(super) fn link_val_est_len(val: Option<&LinkVal>) -> usize {
 #[pyo3(signature = (ftype, seq = 0, body = None, has_body = false))]
 pub fn link_encode_frame<'py>(
     py: Python<'py>,
-    ftype: u8,
-    seq: u64,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] ftype: u8,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] seq: u64,
     body: Option<&Bound<'py, PyAny>>,
     has_body: bool,
 ) -> PyResult<Bound<'py, PyBytes>> {

@@ -67,6 +67,8 @@ if cv is None or not hasattr(cv, "config_entry_only_config_schema"):
 
     cv = _FallbackCV()  # type: ignore[assignment]
 _load_split_part('___init___part_1', globals())
+from .services import async_register_services
+from .ws import async_register_commands
 
 
 def _live_runtime_active(entry: UniHomeConfigEntry, rt: Any) -> bool:

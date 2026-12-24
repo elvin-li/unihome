@@ -121,9 +121,9 @@ impl PySmartCoreIoHub {
     pub fn ingest_external_ble(
         &self,
         py: Python<'_>,
-        source_id: u64,
-        mac: u64,
-        rssi: i32,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] source_id: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_mac_u64")] mac: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i32>")] rssi: i32,
         raw_ad: BytesLike,
     ) -> bool {
         py.allow_threads(|| self.inner.ingest_external_ble(source_id, mac, rssi, &raw_ad))

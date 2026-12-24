@@ -99,8 +99,6 @@ class _HaierAccountManagerSplitMixin1:
     def _cache_bucket(self) -> dict[str, Any]:
         return self.hass.data.setdefault(DOMAIN, {}).setdefault("_haier_account", {})
     def _client(self, session: Any = None) -> HaierCloudClient:
-        from unihome.platforms.haier.cloud import HaierCloudClient
-
         injected = (self.hass.data.get(DOMAIN) or {}).get(INJECT_HAIER_CLOUD)
         if injected is not None:
             return injected
@@ -113,8 +111,6 @@ class _HaierAccountManagerSplitMixin1:
             self._cloud_client = HaierCloudClient(session)
         return self._cloud_client
     async def async_load(self, *, persist_external: bool = True) -> HaierCredentials:
-        from unihome.platforms.haier.cloud import HaierCredentials
-
         eid = str(getattr(self.entry, "entry_id", DOMAIN))
         bucket = self._cache_bucket()
         if eid in bucket:
@@ -227,8 +223,6 @@ class _HaierAccountManagerSplitMixin1:
             await self._store.async_save(data)
     async def async_preload_profiles(self) -> int:
         """Load persisted Haier ``digitalModel`` schemas (and optional standalone caches) into :data:`HAIER_PROFILES`."""
-        from unihome.platforms.haier.profiles import HAIER_PROFILES, profile_from_digital_model, register_profile
-
         raw = await self._store.async_load()
         self._ingest_raw_local_keys(raw)
         dms = raw.get("_digital_models") if isinstance(raw, Mapping) else None
@@ -310,8 +304,6 @@ class _HaierAccountManagerSplitMixin1:
         app_source: str = "",
     ) -> dict[str, Any]:
         """Authenticate via username/password, refresh_token, or access_token and persist tokens."""
-        from unihome.platforms.haier.cloud import HaierCloudError, HaierCredentials, _mask_account
-
         client = self._client()
         u = str(username or "").strip()
         pw = str(password or "")
@@ -379,8 +371,6 @@ class _HaierAccountManagerSplitMixin1:
         await self._save_creds(creds)
         return creds.to_public_dict()
     async def async_logout(self) -> dict[str, Any]:
-        from unihome.platforms.haier.cloud import HaierCredentials
-
         creds = HaierCredentials(detached_external=True)
         await self._save_creds(creds)
         return creds.to_public_dict()
@@ -453,19 +443,12 @@ class _HaierAccountManagerSplitMixin1:
             return key, vers
     async def async_discover_lan(self, *, timeout: float = 2.0) -> list[dict[str, Any]]:
         """Run a read-only UDP 7083 LAN broadcast sweep for Haier appliances."""
-        sweep_fn = globals().get("async_udiscovery_sweep")
-        if sweep_fn is None:
-            from unihome.platforms.haier.uss import async_udiscovery_sweep as sweep_fn
-        uss_port = globals().get("USS_PORT")
-        if uss_port is None:
-            from unihome.platforms.haier.uss import USS_PORT as uss_port
-
-        found = await sweep_fn(timeout=timeout)
+        found = await async_udiscovery_sweep(timeout=timeout)
         return [
             {
                 "device_id": info.device_id,
                 "host": info.host,
-                "port": info.port or uss_port,
+                "port": info.port or USS_PORT,
                 "firmware": list(info.firmware),
                 "protocol_tag": info.protocol_tag,
                 "sdk_version": info.sdk_version,

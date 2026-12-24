@@ -32,7 +32,10 @@ impl BleMeshEngine {
         Ok(())
     }
 
-    pub fn add_tracked_mac(&self, mac: u64) {
+    pub fn add_tracked_mac(
+        &self,
+        #[pyo3(from_py_with = "crate::py_util::extract_mac_u64")] mac: u64,
+    ) {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.tracked_enabled = true;
         if mac != 0 {
@@ -40,7 +43,10 @@ impl BleMeshEngine {
         }
     }
 
-    pub fn remove_tracked_mac(&self, mac: u64) -> bool {
+    pub fn remove_tracked_mac(
+        &self,
+        #[pyo3(from_py_with = "crate::py_util::extract_mac_u64")] mac: u64,
+    ) -> bool {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if !st.tracked_set.contains(&mac) {
             return false;
@@ -84,7 +90,10 @@ impl BleMeshEngine {
         Ok(out)
     }
 
-    pub fn pin_device(&self, mac: u64) {
+    pub fn pin_device(
+        &self,
+        #[pyo3(from_py_with = "crate::py_util::extract_mac_u64")] mac: u64,
+    ) {
         self.state
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -92,7 +101,10 @@ impl BleMeshEngine {
             .pin_device(mac);
     }
 
-    pub fn unpin_device(&self, mac: u64) {
+    pub fn unpin_device(
+        &self,
+        #[pyo3(from_py_with = "crate::py_util::extract_mac_u64")] mac: u64,
+    ) {
         self.state
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -100,7 +112,10 @@ impl BleMeshEngine {
             .unpin_device(mac);
     }
 
-    pub fn invalidate_device(&self, mac: u64) {
+    pub fn invalidate_device(
+        &self,
+        #[pyo3(from_py_with = "crate::py_util::extract_mac_u64")] mac: u64,
+    ) {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.inner.invalidate_device(mac);
         if let Some(kentry) = st.mibeacon_keys.get_mut(&mac) {
@@ -114,7 +129,12 @@ impl BleMeshEngine {
     }
 
     #[pyo3(signature = (mac, key, dedup_window = 8))]
-    pub fn register_mibeacon_key(&self, mac: u64, key: BytesLike, dedup_window: usize) -> bool {
+    pub fn register_mibeacon_key(
+        &self,
+        #[pyo3(from_py_with = "crate::py_util::extract_mac_u64")] mac: u64,
+        key: BytesLike,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<usize>")] dedup_window: usize,
+    ) -> bool {
         if mac == 0 || rust_is_ph_bkey(&key) {
             return false;
         }
@@ -150,7 +170,13 @@ impl BleMeshEngine {
         true
     }
 
-    pub fn seed_mibeacon_v4_state(&self, mac: u64, cnt: u32, now_ms: u64, payload: BytesLike) {
+    pub fn seed_mibeacon_v4_state(
+        &self,
+        #[pyo3(from_py_with = "crate::py_util::extract_mac_u64")] mac: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] cnt: u32,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] now_ms: u64,
+        payload: BytesLike,
+    ) {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(kentry) = st.mibeacon_keys.get_mut(&mac) {
             if kentry.is_legacy_12 {
@@ -167,7 +193,10 @@ impl BleMeshEngine {
         }
     }
 
-    pub fn unregister_mibeacon_key(&self, mac: u64) {
+    pub fn unregister_mibeacon_key(
+        &self,
+        #[pyo3(from_py_with = "crate::py_util::extract_mac_u64")] mac: u64,
+    ) {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if st.mibeacon_keys.remove(&mac).is_some() {
             st.inner.unpin_device(mac);
@@ -196,11 +225,11 @@ impl BleMeshEngine {
     pub fn ingest_mibeacon_fast<'py>(
         &self,
         py: Python<'py>,
-        proxy_id: u16,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u16>")] proxy_id: u16,
         raw: BytesLike,
-        fallback_mac_u64: u64,
-        rssi: i16,
-        now_ms: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_mac_u64")] fallback_mac_u64: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i16>")] rssi: i16,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] now_ms: u64,
     ) -> PyResult<Option<(u8, u64, u16, u32, Option<Bound<'py, PyList>>, bool)>> {
         let fb_ml = (fallback_mac_u64 != 0).then(|| u64_to_mac_le(fallback_mac_u64));
         let Ok(fr) = parse_mibeacon_ref(&raw, fb_ml) else {
@@ -209,10 +238,14 @@ impl BleMeshEngine {
         if !fr.has_object || !fr.encrypted || fr.version < 4 || fr.is_mesh {
             return Ok(None);
         }
+        enum PlainBuf {
+            Inline([u8; 32], u8),
+            Heap(Vec<u8>),
+        }
         enum FastOut {
             Fallback,
             Dup(u8, u64, u16, u32, bool),
-            Decrypted(u64, u16, u32, Vec<u8>, bool),
+            Decrypted(u64, u16, u32, PlainBuf, bool),
         }
         let res = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -261,7 +294,14 @@ impl BleMeshEngine {
                     if proxy_id != 0 {
                         inner.ingest_frame_and_check_new(proxy_id, fr.mac_u64, &raw, rssi, now_ms);
                     }
-                    FastOut::Decrypted(fr.mac_u64, fr.product_id, cnt, plain.to_vec(), fr.registered)
+                    let pbuf = if plain.len() <= 32 {
+                        let mut arr = [0u8; 32];
+                        arr[..plain.len()].copy_from_slice(&plain);
+                        PlainBuf::Inline(arr, plain.len() as u8)
+                    } else {
+                        PlainBuf::Heap(plain.into_vec())
+                    };
+                    FastOut::Decrypted(fr.mac_u64, fr.product_id, cnt, pbuf, fr.registered)
                 }
             } else {
                 FastOut::Fallback
@@ -271,7 +311,11 @@ impl BleMeshEngine {
             FastOut::Fallback => Ok(None),
             FastOut::Dup(s, mac_u64, pdid, cnt, reg) => Ok(Some((s, mac_u64, pdid, cnt, None, reg))),
             FastOut::Decrypted(mac_u64, pdid, cnt, plain, reg) => {
-                let objs = parse_mibeacon_objects_ref(&plain, true);
+                let plain_slice = match &plain {
+                    PlainBuf::Inline(arr, len) => &arr[..*len as usize],
+                    PlainBuf::Heap(v) => v.as_slice(),
+                };
+                let objs = parse_mibeacon_objects_ref(plain_slice, true);
                 let out = PyList::empty_bound(py);
                 for (eid, edata) in objs {
                     out.append((eid, PyBytes::new_bound(py, edata)))?;
@@ -283,11 +327,11 @@ impl BleMeshEngine {
 
     pub fn ingest_frame_and_check_new(
         &self,
-        proxy_id: u16,
-        mac: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u16>")] proxy_id: u16,
+        #[pyo3(from_py_with = "crate::py_util::extract_mac_u64")] mac: u64,
         frame_bytes: BytesLike,
-        rssi: i16,
-        now_ms: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i16>")] rssi: i16,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] now_ms: u64,
     ) -> bool {
         self.state
             .lock()
@@ -296,7 +340,13 @@ impl BleMeshEngine {
             .ingest_frame_and_check_new(proxy_id, mac, &frame_bytes, rssi, now_ms)
     }
 
-    pub fn ingest_and_check_new(&self, proxy_id: u16, mac: u64, pkt_id: u16, rssi: i16) -> bool {
+    pub fn ingest_and_check_new(
+        &self,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u16>")] proxy_id: u16,
+        #[pyo3(from_py_with = "crate::py_util::extract_mac_u64")] mac: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u16>")] pkt_id: u16,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i16>")] rssi: i16,
+    ) -> bool {
         self.state
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -304,7 +354,12 @@ impl BleMeshEngine {
             .ingest_and_check_new(proxy_id, mac, pkt_id, rssi)
     }
 
-    pub fn observe_rssi(&self, proxy_id: u16, mac: u64, rssi: i16) {
+    pub fn observe_rssi(
+        &self,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u16>")] proxy_id: u16,
+        #[pyo3(from_py_with = "crate::py_util::extract_mac_u64")] mac: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i16>")] rssi: i16,
+    ) {
         self.state
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -315,9 +370,9 @@ impl BleMeshEngine {
     #[pyo3(signature = (mac, current_proxy = None, hysteresis_db = 5))]
     pub fn resolve_nearest_proxy(
         &self,
-        mac: u64,
-        current_proxy: Option<u16>,
-        hysteresis_db: i16,
+        #[pyo3(from_py_with = "crate::py_util::extract_mac_u64")] mac: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_opt_int_strict::<u16>")] current_proxy: Option<u16>,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i16>")] hysteresis_db: i16,
     ) -> Option<u16> {
         self.state
             .lock()
@@ -326,7 +381,10 @@ impl BleMeshEngine {
             .resolve_nearest_proxy(mac, current_proxy, hysteresis_db)
     }
 
-    pub fn proxy_rssi_map(&self, mac: u64) -> Vec<(u16, i32)> {
+    pub fn proxy_rssi_map(
+        &self,
+        #[pyo3(from_py_with = "crate::py_util::extract_mac_u64")] mac: u64,
+    ) -> Vec<(u16, i32)> {
         self.state
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -422,7 +480,7 @@ impl BleMeshEngine {
 #[pyo3(signature = (raw, fallback_mac_u64 = 0))]
 pub fn extract_fe95_dedup_fields(
     raw: BytesLike,
-    fallback_mac_u64: u64,
+    #[pyo3(from_py_with = "crate::py_util::extract_mac_u64")] fallback_mac_u64: u64,
 ) -> Option<(u16, u8, u16, u8, u64, u16, bool, bool, bool, bool, u16)> {
     rust_extract_fe95(&raw, fallback_mac_u64).map(|f| {
         (

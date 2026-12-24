@@ -275,8 +275,14 @@ class DiscoveredCentralHubs:
         self._probe = probe
         self._standby_hosts: set[str] = set()
 
-    async def browse(self, service_type: str, timeout: float = 3.0) -> list[Any]:
+    @staticmethod
+    def _load_stack_discovery_symbols() -> tuple[str, Any]:
         from unihome.stack import CENTRAL_SERVICE, ServiceRecord
+
+        return CENTRAL_SERVICE, ServiceRecord
+
+    async def browse(self, service_type: str, timeout: float = 3.0) -> list[Any]:
+        CENTRAL_SERVICE, ServiceRecord = await run_blocking(self._hass, self._load_stack_discovery_symbols)
 
         if service_type != CENTRAL_SERVICE:
             return []
@@ -303,7 +309,7 @@ class DiscoveredCentralHubs:
 
     async def _from_account_central_candidates(self, seen_hp: set[tuple[str, int]]) -> list[Any]:
         """Fallback TCP probe for cloud-known Xiaomi Central Hubs / built-in router hubs when mDNS is isolated."""
-        from unihome.stack import ServiceRecord
+        _central_svc, ServiceRecord = await run_blocking(self._hass, self._load_stack_discovery_symbols)
 
         devs_fn = getattr(self._account, "devices", None)
         if not callable(devs_fn) or not callable(self._probe):
@@ -345,17 +351,41 @@ class DiscoveredCentralHubs:
                 recs.append(rec)
         return recs
 
+    @staticmethod
+    def _load_zeroconf_deps() -> tuple[Any, ...]:
+        import socket
+        from homeassistant.components.zeroconf import async_get_async_instance
+        from zeroconf import DNSPointer, ServiceStateChange
+        from zeroconf.asyncio import AsyncServiceBrowser, AsyncServiceInfo
+        from unihome.stack import ServiceRecord
+        from unihome.transports.central_mips.mdns import decode_profile
+
+        return (
+            socket,
+            async_get_async_instance,
+            DNSPointer,
+            ServiceStateChange,
+            AsyncServiceBrowser,
+            AsyncServiceInfo,
+            ServiceRecord,
+            decode_profile,
+        )
+
     async def _from_ha_zeroconf(self, service_type: str, timeout: float) -> list[Any]:
         self._standby_hosts = set()
         if self._hass is None:
             return []
         try:
-            import asyncio
-            import socket
-            from homeassistant.components.zeroconf import async_get_async_instance
-            from zeroconf import DNSPointer, ServiceStateChange
-            from zeroconf.asyncio import AsyncServiceBrowser, AsyncServiceInfo
-            from unihome.stack import ServiceRecord
+            (
+                socket,
+                async_get_async_instance,
+                DNSPointer,
+                ServiceStateChange,
+                AsyncServiceBrowser,
+                AsyncServiceInfo,
+                ServiceRecord,
+                decode_profile,
+            ) = await run_blocking(self._hass, self._load_zeroconf_deps)
         except Exception:
             return []
         try:
@@ -368,7 +398,6 @@ class DiscoveredCentralHubs:
                 if isinstance(entry, DNSPointer) and entry.alias not in seen_names:
                     seen_names.add(entry.alias)
                     names.append(entry.alias)
-            from unihome.transports.central_mips.mdns import decode_profile
 
             async def _resolve_records(target_names: list[str], *, force_request: bool = False) -> tuple[list[Any], set[str]]:
                 recs: list[Any] = []

@@ -52,6 +52,7 @@ _RMM_DOMAIN = "radar_map_manager"
 _RMM_SIGNAL = "rmm_stream_update"
 _OFFLINE_STATES = frozenset(("unknown", "unavailable", "none", "na"))
 _UNIT_MM = {"m": 1000.0, "cm": 10.0, "mm": 1.0, "in": 25.4, "ft": 304.8}
+_FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
 
 
 def is_lumi_magnet_model(model: str) -> bool:
@@ -105,8 +106,7 @@ class SpatialRadarManager:
         if self._started:
             return
         self._started = True
-        frontend_dir = Path(__file__).resolve().parent.parent / "frontend"
-        ensure_spatial_http_views(self.hass, frontend_dir)
+        ensure_spatial_http_views(self.hass, _FRONTEND_DIR)
         self._register_stream_ws_commands()
 
         saved = await self._store.async_load()

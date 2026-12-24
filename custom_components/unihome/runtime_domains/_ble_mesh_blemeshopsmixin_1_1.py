@@ -134,8 +134,6 @@ class _BleMeshOpsMixinSplitMixin1:
         if esp is None or not callable(getattr(esp, "node_ids", None)):
             return 0
         from homeassistant.helpers import area_registry as ar, device_registry as dr
-        from ..bridges.esphome import EspHomeHaBridge
-        from ..core.proximity_room import resolve_esphome_proxy_room
 
         dev_reg = dr.async_get(self.hass)
         area_reg = ar.async_get(self.hass)
@@ -173,7 +171,7 @@ class _BleMeshOpsMixinSplitMixin1:
             ):
                 assigned += 1
                 continue
-            res = resolve_esphome_proxy_room(self, nid, dev_reg=dev_reg, area_reg=area_reg)
+            res = _proximity_room.resolve_esphome_proxy_room(self, nid, dev_reg=dev_reg, area_reg=area_reg)
             if res is None:
                 continue
             room_name, _home_name, why = res
@@ -244,7 +242,6 @@ class _BleMeshOpsMixinSplitMixin1:
         if getattr(self, "_stopped", False) or getattr(self, "entry", None) is None or not self.option("auto_assign_ble_mesh_room", True):
             return 0
         from homeassistant.helpers import area_registry as ar, device_registry as dr
-        from ..core.proximity_room import is_ble_or_mesh_device, resolve_nearest_ble_mesh_room
 
         esp_assigned = 0
         if dids is None:
@@ -259,7 +256,7 @@ class _BleMeshOpsMixinSplitMixin1:
         needs_check = any(
             (info := self.hub.device(d)) is not None
             and d not in self.excluded
-            and is_ble_or_mesh_device(info)
+            and _proximity_room.is_ble_or_mesh_device(info)
             and not _base.rt.room_of(info)
             and d not in known_acct_dids
             for d in targets
@@ -283,7 +280,7 @@ class _BleMeshOpsMixinSplitMixin1:
             if getattr(self, "_stopped", False) or did in self.excluded:
                 continue
             info = self.hub.device(did)
-            if not is_ble_or_mesh_device(info) or _base.rt.room_of(info):
+            if not _proximity_room.is_ble_or_mesh_device(info) or _base.rt.room_of(info):
                 continue
             dev = self._lookup_ha_device(dev_reg, did)
             if dev is None or getattr(dev, "area_id", None):
@@ -294,7 +291,7 @@ class _BleMeshOpsMixinSplitMixin1:
             else:
                 if c_hit is not None and c_hit[1] and isinstance(getattr(info, "extra", None), dict) and not info.extra.get("home"):
                     info.extra["home"] = c_hit[1]
-                res = resolve_nearest_ble_mesh_room(self, info)
+                res = _proximity_room.resolve_nearest_ble_mesh_room(self, info)
                 if res is None:
                     continue
                 room_name, home_name, why = res

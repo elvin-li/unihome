@@ -8,12 +8,10 @@ if not globals().get("__load_split_active__"):
 
 async def _migrate_takeover(hass: HomeAssistant, call: ServiceCall) -> dict[str, Any]:
     await _require_admin(hass, call)
-    from .migration import MigrationError, async_apply_migration, async_scan_migration
-
     sources = call.data.get("sources")
     try:
-        plan = await async_scan_migration(hass, sources=sources)
-        res = await async_apply_migration(
+        plan = await _migration.async_scan_migration(hass, sources=sources)
+        res = await _migration.async_apply_migration(
             hass,
             plan,
             backup=bool(call.data.get("backup", True)),
@@ -24,6 +22,6 @@ async def _migrate_takeover(hass: HomeAssistant, call: ServiceCall) -> dict[str,
             dry_run=bool(call.data.get("dry_run", True)),
             tag=call.data.get("tag"),
         )
-    except MigrationError as e:
+    except _migration.MigrationError as e:
         raise HomeAssistantError(str(e)) from e
     return _jsonable(res)

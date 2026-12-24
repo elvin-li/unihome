@@ -11,7 +11,8 @@ from typing import Any
 
 from .. import _util
 
-from ..core import stack_adapter as sa
+from ..bridges.esphome import EspHomeHaBridge
+from ..core import proximity_room as _proximity_room, stack_adapter as sa
 from . import _base
 
 

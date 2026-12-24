@@ -17,9 +17,24 @@ from typing import TYPE_CHECKING, Any
 import voluptuous as vol
 from homeassistant.core import HomeAssistant
 
+from unihome.platforms.haier import probe_haier_lan
+from unihome.platforms.haier.cloud import HaierCloudError
+from unihome.platforms.matter_bridge import MatterBridgeClientError
+from unihome.platforms.sgcc.client import ApiError
+
+from .. import ecosystems as _eco_mod
 from .._util import accepts_kw, ha_config_dir, maybe_await, run_blocking, update_entry_options
 from ..core.redact import scrub
 from ..core.stack_adapter import central_ssh_known_hosts
+from ..ecosystems import (
+    bridges as _bridges_mod,
+    config as _eco_cfg_mod,
+    curator as _curator_mod,
+    haier_cloud as _haier_cloud_mod,
+    lan_brands as _lan_brands_mod,
+    matter_bridge as _matter_bridge_mod,
+    router_wan as _router_wan_mod,
+)
 from ..ecosystems.payload import find_mesh_pool_and_transport as _find_mesh_pool_and_transport
 from .common import _answer, _fail, _is_valid_port, _LOG, _resolve_masked_secret, make_ws_cmd
 
@@ -38,9 +53,7 @@ CSG_COMMANDS = (ws_csg_qr_start, ws_csg_qr_poll, ws_csg_sms_send, ws_csg_sms_log
 @make_ws_cmd("unihome/bridge_overview", pass_rt=True)
 async def ws_bridge_overview(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Return unified HomeKit Bridges, Matter Bridge, HA exposure, and cross-bridge overlaps."""
-    from ..ecosystems.bridges import async_bridge_overview
-
-    await _answer(connection, msg, lambda: async_bridge_overview(hass, rt.entry))
+    await _answer(connection, msg, lambda: _bridges_mod.async_bridge_overview(hass, rt.entry))
 
 
 @make_ws_cmd("unihome/homekit_action", {
@@ -50,12 +63,10 @@ async def ws_bridge_overview(hass: HomeAssistant, connection: Any, msg: dict, rt
 }, pass_rt=True)
 async def ws_homekit_action(hass: HomeAssistant, connection: Any, msg: dict, _rt: Any) -> None:
     """Run an Apple HomeKit bridge helper action (reset_accessory or setup_sheet)."""
-    from ..ecosystems.bridges import async_homekit_action
-
     await _answer(
         connection,
         msg,
-        lambda: async_homekit_action(
+        lambda: _bridges_mod.async_homekit_action(
             hass,
             str(msg["action"]),
             entry_id=str(msg.get("entry_id") or ""),
@@ -73,12 +84,10 @@ async def ws_homekit_action(hass: HomeAssistant, connection: Any, msg: dict, _rt
 }, pass_rt=True)
 async def ws_expose_apply(hass: HomeAssistant, connection: Any, msg: dict, _rt: Any) -> None:
     """Apply safe assistant exposure preset without auto-exposing locks/alarms/config."""
-    from ..ecosystems.bridges import async_apply_exposure_preset
-
     await _answer(
         connection,
         msg,
-        lambda: async_apply_exposure_preset(
+        lambda: _bridges_mod.async_apply_exposure_preset(
             hass,
             preset=str(msg.get("preset") or "unihome_primary_safe"),
             assistants=msg.get("assistants"),
@@ -114,9 +123,7 @@ def _curate_options_from_msg(msg: dict[str, Any]) -> dict[str, Any]:
 @make_ws_cmd("unihome/room_mapping_get", {})
 async def ws_room_mapping_get(hass: HomeAssistant, connection: Any, msg: dict) -> None:
     """Return Step 0 HA room hygiene audit and cross-ecosystem room mapping table."""
-    from ..ecosystems.curator import async_get_room_mapping
-
-    await _answer(connection, msg, lambda: async_get_room_mapping(hass))
+    await _answer(connection, msg, lambda: _curator_mod.async_get_room_mapping(hass))
 
 
 @make_ws_cmd("unihome/room_mapping_set", {
@@ -128,13 +135,11 @@ async def ws_room_mapping_get(hass: HomeAssistant, connection: Any, msg: dict) -
 })
 async def ws_room_mapping_set(hass: HomeAssistant, connection: Any, msg: dict) -> None:
     """Save cross-ecosystem room mapping overrides (all or per-ecosystem scope)."""
-    from ..ecosystems.curator import async_set_room_mapping
-
     raw_map = msg.get("mapping") or {}
     await _answer(
         connection,
         msg,
-        lambda: async_set_room_mapping(
+        lambda: _curator_mod.async_set_room_mapping(
             hass,
             raw_map,
             google_room_lang=msg.get("google_room_lang"),
@@ -163,12 +168,10 @@ async def ws_room_mapping_set(hass: HomeAssistant, connection: Any, msg: dict) -
 })
 async def ws_room_manage(hass: HomeAssistant, connection: Any, msg: dict) -> None:
     """Create, rename, delete, or assign HA areas directly from Curator."""
-    from ..ecosystems.curator import async_manage_room
-
     await _answer(
         connection,
         msg,
-        lambda: async_manage_room(
+        lambda: _curator_mod.async_manage_room(
             hass,
             str(msg["action"]),
             area_id=msg.get("area_id", ""),
@@ -212,15 +215,13 @@ _CURATE_COMMON_SCHEMA: dict[Any, Any] = {
 }, pass_rt=True)
 async def ws_ecosystem_curate_plan(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Preview curated entities, quotas, room mappings, and warnings for one ecosystem."""
-    from ..ecosystems.curator import async_curate_plan
-
     target = str(msg.get("target") or "homekit")
     opts = _curate_options_from_msg(msg)
     include_mb = bool(msg.get("include_multi_bridge_plan", False))
     await _answer(
         connection,
         msg,
-        lambda: async_curate_plan(
+        lambda: _curator_mod.async_curate_plan(
             hass,
             target,
             entry=rt.entry,
@@ -240,14 +241,12 @@ async def ws_ecosystem_curate_plan(hass: HomeAssistant, connection: Any, msg: di
 }, pass_rt=True)
 async def ws_ecosystem_curate_apply(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Dry-run or apply curated whitelist/config to HomeKit, Google Assistant, or Matter Bridge."""
-    from ..ecosystems.curator import async_curate_apply
-
     target = str(msg.get("target") or "homekit")
     opts = _curate_options_from_msg(msg)
     await _answer(
         connection,
         msg,
-        lambda: async_curate_apply(
+        lambda: _curator_mod.async_curate_apply(
             hass,
             target,
             entry=rt.entry,
@@ -266,13 +265,11 @@ async def ws_ecosystem_curate_apply(hass: HomeAssistant, connection: Any, msg: d
 }, pass_rt=True)
 async def ws_ecosystem_curate_rollback(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Restore a previously saved ecosystem curation snapshot."""
-    from ..ecosystems.curator import async_curate_rollback
-
     snapshot_id = str(msg.get("snapshot_id") or "").strip()
     await _answer(
         connection,
         msg,
-        lambda: async_curate_rollback(hass, snapshot_id, entry=rt.entry),
+        lambda: _curator_mod.async_curate_rollback(hass, snapshot_id, entry=rt.entry),
         ((ValueError, "invalid_args"),),
     )
 
@@ -308,11 +305,7 @@ async def ws_haier_probe(hass: HomeAssistant, connection: Any, msg: dict, rt: An
     """Probe a Haier LAN appliance, sweep UDP 7083, or manage Haier cloud account & sync."""
     action = str(msg.get("action") or "probe")
     if action != "probe":
-        from unihome.platforms.haier.cloud import HaierCloudError
-
-        from ..ecosystems.haier_cloud import haier_manager
-
-        mgr = haier_manager(hass, rt.entry)
+        mgr = _haier_cloud_mod.haier_manager(hass, rt.entry)
         try:
             if action == "discover":
                 connection.send_result(msg["id"], {"ok": True, "discovered": await mgr.async_discover_lan()})
@@ -332,15 +325,13 @@ async def ws_haier_probe(hass: HomeAssistant, connection: Any, msg: dict, rt: An
                 try:
                     synced = await mgr.async_sync_devices(rt)
                 except Exception as sync_err:
-                    from ..ecosystems.payload import redact_haier_devices
-
                     cur_devs = list((rt.option("haier") or {}).get("devices") or ())
                     connection.send_result(
                         msg["id"],
                         {
                             "ok": True,
                             "haier_account": acct,
-                            "haier_lan": redact_haier_devices(cur_devs),
+                            "haier_lan": _eco_mod.redact_haier_devices(cur_devs),
                             "discovered": [],
                             "cloud_devices": [],
                             "sync_error": _scrub_err_msg(sync_err),
@@ -357,11 +348,8 @@ async def ws_haier_probe(hass: HomeAssistant, connection: Any, msg: dict, rt: An
             _fail(connection, msg, err)
         return
 
-    from ..ecosystems.config import _clean_host
-    from unihome.platforms.haier import probe_haier_lan
-
     try:
-        host = _clean_host(msg.get("host"), "haier host")
+        host = _eco_cfg_mod._clean_host(msg.get("host"), "haier host")
     except ValueError as err:
         connection.send_error(msg["id"], "invalid_args", _scrub_err_msg(err))
         return
@@ -369,11 +357,10 @@ async def ws_haier_probe(hass: HomeAssistant, connection: Any, msg: dict, rt: An
     if not _is_valid_port(port):
         connection.send_error(msg["id"], "invalid_args", "port must be 1..65535")
         return
-    from ..ecosystems.haier_cloud import resolve_haier_local_key
 
     stored_key = next(
         (
-            resolve_haier_local_key(hass, mac=d.get("mac"), host=d.get("host"), fallback=d.get("key"))
+            _haier_cloud_mod.resolve_haier_local_key(hass, mac=d.get("mac"), host=d.get("host"), fallback=d.get("key"))
             for d in (rt.option("haier") or {}).get("devices") or []
             if isinstance(d, dict) and d.get("host") == host
         ),
@@ -407,9 +394,6 @@ async def ws_haier_probe(hass: HomeAssistant, connection: Any, msg: dict, rt: An
 }, pass_rt=True)
 def ws_haier_save(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Save, update, or remove a Haier local LAN appliance without echoing its key."""
-    from ..ecosystems import redact_haier_devices
-    from ..ecosystems.config import _clean_host
-
     del_host = str(msg.get("delete_host") or "").strip()
     cur = dict(rt.option("haier") or {})
     devs = [dict(d) for d in (cur.get("devices") or []) if isinstance(d, dict)]
@@ -418,11 +402,11 @@ def ws_haier_save(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> N
         saved = {"enabled": bool(next_devs) and bool(cur.get("enabled", True)), "devices": next_devs}
         if saved != cur:
             update_entry_options(hass, rt.entry, haier=saved)
-        connection.send_result(msg["id"], {"ok": True, "haier_lan": redact_haier_devices(next_devs)})
+        connection.send_result(msg["id"], {"ok": True, "haier_lan": _eco_mod.redact_haier_devices(next_devs)})
         return
 
     try:
-        host = _clean_host(msg.get("host"), "haier host")
+        host = _eco_cfg_mod._clean_host(msg.get("host"), "haier host")
     except ValueError as err:
         connection.send_error(msg["id"], "invalid_args", _scrub_err_msg(err))
         return
@@ -430,11 +414,10 @@ def ws_haier_save(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> N
     if not _is_valid_port(port):
         connection.send_error(msg["id"], "invalid_args", "port must be 1..65535")
         return
-    from ..ecosystems.haier_cloud import cache_haier_local_key, haier_manager, resolve_haier_local_key
 
     existing = next((d for d in devs if d.get("host") == host), None)
     existing_secret = (
-        resolve_haier_local_key(
+        _haier_cloud_mod.resolve_haier_local_key(
             hass, mac=existing.get("mac"), host=existing.get("host"), fallback=existing.get("key")
         )
         if existing is not None
@@ -468,10 +451,10 @@ def ws_haier_save(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> N
         if isinstance(ev, int) and not isinstance(ev, bool):
             vers_int = ev
     if final_key:
-        cache_haier_local_key(hass, mac=mac_val, host=host, key=final_key, vers=vers_int)
+        _haier_cloud_mod.cache_haier_local_key(hass, mac=mac_val, host=host, key=final_key, vers=vers_int)
         if hasattr(hass, "async_create_task") and getattr(rt, "entry", None) is not None:
             ident_k = mac_val or host
-            mgr = haier_manager(hass, rt.entry)
+            mgr = _haier_cloud_mod.haier_manager(hass, rt.entry)
             hass.async_create_task(mgr.async_save_local_keys({ident_k: (final_key, vers_int)}))
     if existing is not None:
         existing.update(rec)
@@ -480,21 +463,19 @@ def ws_haier_save(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> N
     saved = {"enabled": bool(cur.get("enabled", False) or rec["enabled"]), "devices": devs}
     if saved != cur:
         update_entry_options(hass, rt.entry, haier=saved)
-    connection.send_result(msg["id"], {"ok": True, "haier_lan": redact_haier_devices(devs)})
+    connection.send_result(msg["id"], {"ok": True, "haier_lan": _eco_mod.redact_haier_devices(devs)})
 
 
 @make_ws_cmd("unihome/router_wan_status", {}, pass_rt=True)
 async def ws_router_wan_status(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Return current RouterWanCoordinator status and resolved target host."""
-    from ..ecosystems.router_wan import resolve_router_wan_host
-
     opts = getattr(rt.entry, "options", None) or {}
     rw_opt = opts.get("router_wan") if isinstance(opts.get("router_wan"), Mapping) else {}
     coord = getattr(rt, "attached_router_wan", None)
     data = getattr(coord, "data", None) if coord is not None else None
     connection.send_result(msg["id"], {
         "enabled": bool(rw_opt.get("enabled", False)),
-        "host": resolve_router_wan_host(rt.entry),
+        "host": _router_wan_mod.resolve_router_wan_host(rt.entry),
         "running": coord is not None,
         "last_update_success": bool(getattr(coord, "last_update_success", False)) if coord is not None else False,
         "data": dict(data) if isinstance(data, Mapping) else None,
@@ -512,8 +493,6 @@ async def ws_router_wan_status(hass: HomeAssistant, connection: Any, msg: dict, 
 )
 async def ws_router_wan_adopt(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Adopt existing HA ``upnp`` WAN entities and optionally toggle/configure ``router_wan``."""
-    from ..ecosystems.router_wan import async_adopt_upnp_router_entities, resolve_router_wan_host
-
     async def _work() -> dict[str, Any]:
         opts = dict(getattr(rt.entry, "options", None) or {})
         cur_rw = dict(opts["router_wan"]) if isinstance(opts.get("router_wan"), Mapping) else {}
@@ -544,7 +523,7 @@ async def ws_router_wan_adopt(hass: HomeAssistant, connection: Any, msg: dict, r
 
         adopted: list[str] = []
         if bool(msg.get("adopt", True)):
-            adopted = await async_adopt_upnp_router_entities(hass, rt.entry)
+            adopted = await _router_wan_mod.async_adopt_upnp_router_entities(hass, rt.entry)
             if adopted and not cur_rw.get("enabled") and "enabled" not in msg:
                 cur_rw["enabled"] = True
                 update_entry_options(hass, rt.entry, router_wan=cur_rw)
@@ -558,7 +537,7 @@ async def ws_router_wan_adopt(hass: HomeAssistant, connection: Any, msg: dict, r
             "adopted": adopted,
             "count": len(adopted),
             "enabled": bool(cur_rw.get("enabled", False)),
-            "host": resolve_router_wan_host(rt.entry),
+            "host": _router_wan_mod.resolve_router_wan_host(rt.entry),
             "running": coord is not None,
             "last_update_success": bool(getattr(coord, "last_update_success", False)) if coord is not None else False,
             "data": dict(data) if isinstance(data, Mapping) else None,

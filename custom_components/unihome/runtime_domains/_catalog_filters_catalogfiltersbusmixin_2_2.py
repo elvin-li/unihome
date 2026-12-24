@@ -157,9 +157,7 @@ class _CatalogFiltersBusMixinSplitMixin2:
             and self.option("auto_assign_ble_mesh_room", True)
             and not _base.rt.room_of(info)
         ):
-            from ..core.proximity_room import is_ble_or_mesh_device
-
-            if is_ble_or_mesh_device(info):
+            if _proximity_room.is_ble_or_mesh_device(info):
                 self.schedule_ble_mesh_room_assign([did], delay_s=6.0)
         return n
     @staticmethod

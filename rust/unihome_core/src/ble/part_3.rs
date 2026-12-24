@@ -115,11 +115,15 @@ pub(super) fn mutation_value_to_py(py: Python<'_>, val: &MutationValue) -> PyRes
             dict_set!(py, d, "data_hex", &msg.data_hex);
             dict_set!(py, d, "present_onoff", msg.present_onoff);
             dict_set!(py, d, "target_onoff", msg.target_onoff);
+            dict_set!(py, d, "remaining_time", msg.remaining_time);
             dict_set!(py, d, "present_level", msg.present_level);
+            dict_set!(py, d, "target_level", msg.target_level);
             dict_set!(py, d, "present_lightness", msg.present_lightness);
             dict_set!(py, d, "target_lightness", msg.target_lightness);
             dict_set!(py, d, "present_temperature", msg.present_temperature);
             dict_set!(py, d, "target_temperature", msg.target_temperature);
+            dict_set!(py, d, "delta_uv", msg.delta_uv);
+            dict_set!(py, d, "target_delta_uv", msg.target_delta_uv);
             dict_set!(py, d, "present_hue", msg.present_hue);
             dict_set!(py, d, "present_saturation", msg.present_saturation);
             dict_set!(py, d, "rgb24", msg.rgb24);
@@ -183,11 +187,17 @@ impl PyMeshRuntimeCore {
         Ok(())
     }
 
-    pub fn add_tracked_mac(&mut self, mac: u64) {
+    pub fn add_tracked_mac(
+        &mut self,
+        #[pyo3(from_py_with = "crate::py_util::extract_mac_u64")] mac: u64,
+    ) {
         self.inner.add_tracked_mac(mac);
     }
 
-    pub fn remove_tracked_mac(&mut self, mac: u64) -> bool {
+    pub fn remove_tracked_mac(
+        &mut self,
+        #[pyo3(from_py_with = "crate::py_util::extract_mac_u64")] mac: u64,
+    ) -> bool {
         self.inner.remove_tracked_mac(mac)
     }
 
@@ -199,7 +209,10 @@ impl PyMeshRuntimeCore {
         self.inner.tracked_macs_len()
     }
 
-    pub fn is_tracked_mac(&self, mac: u64) -> bool {
+    pub fn is_tracked_mac(
+        &self,
+        #[pyo3(from_py_with = "crate::py_util::extract_mac_u64")] mac: u64,
+    ) -> bool {
         self.inner.is_tracked_mac(mac)
     }
 
@@ -208,10 +221,10 @@ impl PyMeshRuntimeCore {
         &mut self,
         net_key: &[u8],
         app_key: &[u8],
-        iv_index: u32,
-        unicast_address: u16,
-        seq: u32,
-        committed_watermark: Option<u32>,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] iv_index: u32,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u16>")] unicast_address: u16,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] seq: u32,
+        #[pyo3(from_py_with = "crate::py_util::extract_opt_int_strict::<u32>")] committed_watermark: Option<u32>,
     ) -> PyResult<()> {
         self.inner
             .configure(
@@ -225,11 +238,17 @@ impl PyMeshRuntimeCore {
             .map_err(|e| PyValueError::new_err(e.to_string()))
     }
 
-    pub fn reserve_seq_block(&self, block_size: u32) -> (u32, u32) {
+    pub fn reserve_seq_block(
+        &self,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] block_size: u32,
+    ) -> (u32, u32) {
         self.inner.reserve_seq_block(block_size)
     }
 
-    pub fn commit_seq_watermark(&mut self, persisted_ceiling: u32) -> PyResult<u32> {
+    pub fn commit_seq_watermark(
+        &mut self,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] persisted_ceiling: u32,
+    ) -> PyResult<u32> {
         self.inner
             .commit_seq_watermark(persisted_ceiling)
             .map_err(|e| PyValueError::new_err(e.to_string()))
@@ -238,8 +257,8 @@ impl PyMeshRuntimeCore {
     #[pyo3(signature = (persisted_ceiling, expected_gen = None))]
     pub fn commit_seq_watermark_if_gen(
         &mut self,
-        persisted_ceiling: u32,
-        expected_gen: Option<u64>,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] persisted_ceiling: u32,
+        #[pyo3(from_py_with = "crate::py_util::extract_opt_int_strict::<u64>")] expected_gen: Option<u64>,
     ) -> PyResult<u32> {
         self.inner
             .commit_seq_watermark_if_gen(persisted_ceiling, expected_gen)
@@ -250,7 +269,7 @@ impl PyMeshRuntimeCore {
     pub fn register_mesh_device(
         &mut self,
         did: &str,
-        pri_address: u16,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u16>")] pri_address: u16,
         mac: &str,
         dev_key: Option<&[u8]>,
         rules: Option<Vec<(u8, u8, String, String)>>,
@@ -299,11 +318,11 @@ impl PyMeshRuntimeCore {
         &mut self,
         py: Python<'py>,
         proxy_name: &str,
-        mac_u64: u64,
-        rssi: i16,
-        service_uuid: u16,
+        #[pyo3(from_py_with = "crate::py_util::extract_mac_u64")] mac_u64: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i16>")] rssi: i16,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u16>")] service_uuid: u16,
         raw_payload: &[u8],
-        now_ms: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] now_ms: u64,
     ) -> PyResult<Bound<'py, PyList>> {
         let muts = maybe_allow_threads!(
             py,
@@ -318,10 +337,10 @@ impl PyMeshRuntimeCore {
         &mut self,
         py: Python<'py>,
         proxy_name: &str,
-        mac_u64: u64,
-        rssi: i16,
+        #[pyo3(from_py_with = "crate::py_util::extract_mac_u64")] mac_u64: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i16>")] rssi: i16,
         raw_ad: &[u8],
-        now_ms: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] now_ms: u64,
     ) -> PyResult<Bound<'py, PyList>> {
         let muts = maybe_allow_threads!(
             py,
@@ -337,7 +356,7 @@ impl PyMeshRuntimeCore {
         py: Python<'py>,
         proxy_name: &str,
         payload: &[u8],
-        now_ms: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] now_ms: u64,
     ) -> PyResult<Bound<'py, PyList>> {
         let muts = maybe_allow_threads!(
             py,
@@ -408,7 +427,7 @@ impl PyMeshRuntimeCore {
 #[pyo3(signature = (uuid16, payload, mac = "", bindkey = None))]
 pub fn bthome_parse_service_data<'py>(
     py: Python<'py>,
-    uuid16: u16,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u16>")] uuid16: u16,
     payload: BytesLike,
     mac: &str,
     bindkey: Option<BytesLike>,

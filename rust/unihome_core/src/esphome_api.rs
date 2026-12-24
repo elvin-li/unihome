@@ -1,4 +1,4 @@
-use crate::py_util::{dict_get_int_opt, dict_get_opt, dict_set, BytesLike};
+use crate::py_util::{dict_get_int_opt, dict_get_opt, dict_set, maybe_allow_threads, BytesLike};
 use protocols_core::esphome_proto::{
     decode_auth_resp as rust_decode_auth, decode_device_info_resp_compat as rust_decode_devinfo,
     decode_entity_state as rust_decode_state, decode_hello_resp as rust_decode_hello,
@@ -517,27 +517,34 @@ pub fn esphome_encode_get_time_resp<'py>(
 #[pyo3(signature = (key, arg_specs, args_json, call_id = None, return_response = false, api_major = 1, api_minor = 10))]
 pub fn esphome_encode_execute_service<'py>(
     py: Python<'py>,
-    key: u32,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] key: u32,
     arg_specs: Vec<(String, u32)>,
     args_json: &str,
-    call_id: Option<u32>,
+    #[pyo3(from_py_with = "crate::py_util::extract_opt_int_strict::<u32>")] call_id: Option<u32>,
     return_response: bool,
-    api_major: u32,
-    api_minor: u32,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] api_major: u32,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] api_minor: u32,
 ) -> PyResult<Bound<'py, PyBytes>> {
-    let args_val: serde_json::Value = serde_json::from_str(args_json)
-        .map_err(|e| PyValueError::new_err(format!("invalid args_json: {e}")))?;
-    let specs_ref: Vec<(&str, u32)> = arg_specs.iter().map(|(n, t)| (n.as_str(), *t)).collect();
-    let raw = rust_encode_exec_svc(
-        key,
-        &specs_ref,
-        &args_val,
-        call_id,
-        return_response,
-        api_major,
-        api_minor,
+    let raw = maybe_allow_threads!(
+        py,
+        args_json.len(),
+        (|| -> Result<Vec<u8>, String> {
+            let args_val: serde_json::Value = serde_json::from_str(args_json)
+                .map_err(|e| format!("invalid args_json: {e}"))?;
+            let specs_ref: Vec<(&str, u32)> = arg_specs.iter().map(|(n, t)| (n.as_str(), *t)).collect();
+            rust_encode_exec_svc(
+                key,
+                &specs_ref,
+                &args_val,
+                call_id,
+                return_response,
+                api_major,
+                api_minor,
+            )
+            .map_err(|e| e.to_string())
+        })()
     )
-    .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    .map_err(PyValueError::new_err)?;
     Ok(PyBytes::new_bound(py, &raw))
 }
 
@@ -675,10 +682,10 @@ pub fn esphome_encode_fan_cmd<'py>(
 #[pyo3(signature = (key, command, code = None, device_id = None))]
 pub fn esphome_encode_lock_cmd<'py>(
     py: Python<'py>,
-    key: u32,
-    command: u32,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] key: u32,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] command: u32,
     code: Option<String>,
-    device_id: Option<u32>,
+    #[pyo3(from_py_with = "crate::py_util::extract_opt_int_strict::<u32>")] device_id: Option<u32>,
 ) -> Bound<'py, PyBytes> {
     let cmd = LockCmd {
         key,

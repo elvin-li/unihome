@@ -21,7 +21,7 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
-from .._util import maybe_await
+from .._util import maybe_await, run_blocking
 _load_split_part('_stack_adapter_part_1', globals())
 _load_split_part('_stack_adapter_part_2', globals())
 

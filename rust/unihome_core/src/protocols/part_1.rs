@@ -222,16 +222,15 @@ pub fn tplink_klap_encrypt<'py>(
     iv[..12].copy_from_slice(&iv_prefix);
     iv[12..16].copy_from_slice(&seq_bytes);
 
+    let cipher = <mesh_core::crypto::Aes128Enc as mesh_core::crypto::AesKeyInit>::new(k.into());
     let out = maybe_allow_threads!(py, plaintext.len(), {
-        let ct = mesh_core::crypto::aes128_cbc_encrypt(k, &iv, &plaintext);
-        let mut sig_in = Vec::with_capacity(28 + 4 + ct.len());
-        sig_in.extend_from_slice(&sig_key);
-        sig_in.extend_from_slice(&seq_bytes);
-        sig_in.extend_from_slice(&ct);
-        let sig = mesh_core::crypto::sha256_bytes(&sig_in);
-        let mut frame = Vec::with_capacity(32 + ct.len());
-        frame.extend_from_slice(&sig);
-        frame.extend_from_slice(&ct);
+        let pad_len = 16 - (plaintext.len() % 16);
+        let mut frame = Vec::with_capacity(32 + plaintext.len() + pad_len);
+        frame.extend_from_slice(&sig_key);
+        frame.extend_from_slice(&seq_bytes);
+        mesh_core::crypto::aes128_cbc_encrypt_into(&cipher, &iv, &plaintext, &mut frame);
+        let sig = mesh_core::crypto::sha256_bytes(&frame);
+        frame[..32].copy_from_slice(&sig);
         frame
     });
     Ok(PyBytes::new_bound(py, &out))

@@ -14,8 +14,6 @@ if not globals().get("__load_split_active__"):
 }, pass_rt=True)
 async def ws_sgcc_sms_login(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Verify 95598 native App SMS OTP and persist session token."""
-    from unihome.platforms.sgcc.client import ApiError
-
     phone = str(msg["phone"]).strip()
     try:
         res = await rt.sgcc.async_sgcc_sms_login(

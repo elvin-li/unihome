@@ -28,7 +28,8 @@ import voluptuous as vol
 from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
 from homeassistant.exceptions import HomeAssistantError, Unauthorized
 
-from ._util import now_local
+from . import migration as _migration
+from ._util import now_local, run_blocking
 from .core import stack_adapter as sa
 from .entity import effective_platform
 from .const import (
@@ -59,11 +60,9 @@ _load_split_part('_services_part_2', globals())
 
 async def _migrate_restore(hass: HomeAssistant, call: ServiceCall) -> dict[str, Any]:
     await _require_admin(hass, call)
-    from .migration import MigrationError, async_restore_backup
-
     try:
-        res = await async_restore_backup(hass, str(call.data["backup_id"]))
-    except (FileNotFoundError, MigrationError) as e:
+        res = await _migration.async_restore_backup(hass, str(call.data["backup_id"]))
+    except (FileNotFoundError, _migration.MigrationError) as e:
         raise HomeAssistantError(str(e)) from e
     return _jsonable(res)
 
@@ -315,9 +314,14 @@ async def _ai_command(hass: HomeAssistant, call: ServiceCall) -> dict[str, Any]:
 async def _optimize_memory(hass: HomeAssistant, call: ServiceCall) -> dict[str, Any]:
     await _require_admin(hass, call)
     rt = get_runtime(hass)
-    from .ecosystems.system_optimizer import async_apply_ha_optimization
 
-    res = await async_apply_ha_optimization(
+    def _load_opt() -> Any:
+        from .ecosystems.system_optimizer import async_apply_ha_optimization
+
+        return async_apply_ha_optimization
+
+    apply_opt = await run_blocking(hass, _load_opt)
+    res = await apply_opt(
         hass,
         rt,
         {

@@ -307,7 +307,7 @@ impl CatalogEngine {
         piid: u32,
         raw_val: &Bound<'py, PyAny>,
     ) -> PyResult<Option<PyObject>> {
-        let Some(cm) = lookup_compiled_miio(model)? else {
+        let Some(cm) = py.allow_threads(|| lookup_compiled_miio(model))? else {
             return Ok(None);
         };
         if cm.without_props {
@@ -329,7 +329,7 @@ impl CatalogEngine {
         piid: u32,
         val: &Bound<'py, PyAny>,
     ) -> PyResult<Option<(String, PyObject)>> {
-        let Some(cm) = lookup_compiled_miio(model)? else {
+        let Some(cm) = py.allow_threads(|| lookup_compiled_miio(model))? else {
             return Ok(None);
         };
         if cm.without_props {
@@ -353,7 +353,7 @@ impl CatalogEngine {
         aiid: u32,
         params: &Bound<'py, PyAny>,
     ) -> PyResult<Option<(String, PyObject)>> {
-        let Some(cm) = lookup_compiled_miio(model)? else {
+        let Some(cm) = py.allow_threads(|| lookup_compiled_miio(model))? else {
             return Ok(None);
         };
         if cm.without_props {
