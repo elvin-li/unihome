@@ -52,7 +52,7 @@ if TYPE_CHECKING:
 
 UniHomeConfigEntry: TypeAlias = ConfigEntry["UniHomeRuntime"]
 
-ensure_core_importable()
+_core_ok = ensure_core_importable()
 
 
 def _fallback_config_schema(cfg: dict[str, Any]) -> dict[str, Any]:
@@ -67,8 +67,12 @@ if cv is None or not hasattr(cv, "config_entry_only_config_schema"):
 
     cv = _FallbackCV()  # type: ignore[assignment]
 _load_split_part('___init___part_1', globals())
-from .services import async_register_services
-from .ws import async_register_commands
+if _core_ok:
+    from .services import async_register_services
+    from .ws import async_register_commands
+else:
+    async_register_services = None  # type: ignore[assignment]
+    async_register_commands = None  # type: ignore[assignment]
 
 
 def _live_runtime_active(entry: UniHomeConfigEntry, rt: Any) -> bool:

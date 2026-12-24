@@ -18,7 +18,7 @@ for (const [lang] of LANGS) {
   const el = new P.UniHomePanel();
   el._mods = { root: Root };
   el._hass = { language: "en", states: {}, connection: conn };
-  Object.assign(el._s, { status: { counts: {}, transports: [], cloud: {}, hubs: {} }, hist: {}, settings, schema, draft: {}, logs: [], langPref: lang });
+  Object.assign(el._s, { status: { counts: {}, transports: [], cloud: {}, hubs: {} }, hist: {}, settings, schema, draft: {}, logs: [], langPref: lang, lazyDraft: { settings: { set_tab: "all" } } });
   const html = el._p_settings();
   const text = (s) => s.replace(/<[^>]+>/g, "|").replace(/&amp;/g, "&").replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, "<").replace(/&gt;/g, ">");
   const labels = {}, helps = {};

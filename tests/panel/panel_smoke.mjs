@@ -1428,6 +1428,8 @@ try {
   ];
   el._s.settings = { zhonghong_host: "", xiaomihub_host: "", cloud_region: "cn", ai_enabled: false };
   el._s.draft = {};
+  const prevSetTab = el._s.lazyDraft?.settings?.set_tab;
+  ((el._s.lazyDraft ||= {}).settings ||= {}).set_tab = "all";
   const settingsHtml = el._p_settings();
   assert.match(settingsHtml, /data-a="nav" data-p="hubs"/);
   assert.match(settingsHtml, /data-a="nav" data-p="ecosystems"/);
@@ -1464,6 +1466,8 @@ try {
   assert.match(bleSettingsHtml, /lazy\.root\.rb_host/);
   assert.match(bleSettingsHtml, /lazy\.root\.rb_control/);
   assert.doesNotMatch(bleSettingsHtml, /<b>x<\/b>|undefined|NaN|\[object /);
+  if (prevSetTab === undefined) delete el._s.lazyDraft.settings.set_tab;
+  else el._s.lazyDraft.settings.set_tab = prevSetTab;
 
   sentMsgs.length = 0;
   await el._act("lazy", { dataset: { mod: "root", fn: "rb_toggle_control", pid: "router_ble:10.0.0.38", host: "10.0.0.38", next: "0" } });

@@ -1,7 +1,7 @@
 // Ecosystems unified camera grid, WebRTC stage, and video archive drawer.
-import { arcDraftKey, areClipUrlsFresh, bannerHtml, bumpClipCacheVersion, busyCall, COMMON_STATE_ZH, copyText, detailsBox, detailsCss, dotPill, draftOr, esc as _esc, fieldHtml, fmtClipBytes, fmtClipDuration, fmtClipEventType, fmtClipTime, fmtFloat, fmtIsoFinishTime, fmtOptionLabel, fmtScaledValUnit, fmtUnit, fmtUptime, getClipCacheVersion, handleRouterBleAction, hasValState, isClipUrlFresh, isZhLang, lazyDraft, loadingMarkup, NO_AUTO, openCameraArchive, openMoreInfo, opt, pickLocale, safeClipUrl, safeHrefUrl, safeImgSrc, safeSvgImg, startHaWebRtc, stopAllHaWebRtc, stopHaWebRtc, swRow, syncHaWebRtcVideo, useCss } from "./view-utils.js";
-import { ECO_STATE_ZH, L, MB_DOMAINS, PROTO_ICONS, PROTO_ORDER, ecoPillCls, fmtEcoState, loc } from "./ecosystems-view-i18n.js";
-import { ECO_CSS, _cleanEcoLabel, bf, bi, bs, eb, ecoBox, fsBlock, renderEntityControl, renderEntityRow, renderHaCards, renderMetaLine, subBox } from "./ecosystems-view-ui.js";
+import { arcDraftKey, areClipUrlsFresh, bannerHtml, busyCall, detailsBox, draftOr, fmtClipBytes, fmtClipDuration, fmtClipEventType, fmtClipTime, fmtUnit, getClipCacheVersion, hasValState, isClipUrlFresh, NO_AUTO, opt, safeClipUrl, safeHrefUrl, safeImgSrc, swRow, syncHaWebRtcVideo } from "./view-utils.js";
+import { ecoPillCls, fmtEcoState } from "./ecosystems-view-i18n.js";
+import { _cleanEcoLabel, bf, bi, bs, eb, renderEntityRow, renderMetaLine, subBox } from "./ecosystems-view-ui.js";
 
 export function buildUnifiedCameras(data) {
   const vid = data.video || {};

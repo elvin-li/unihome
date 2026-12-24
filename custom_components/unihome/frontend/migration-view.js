@@ -1,7 +1,7 @@
 // Lazy-loaded migration and rollback assistant + system optimizer view.
-import { busyCall, copyText, esc as _esc, isZhLang, lazyDraft, pickLocale, swRow, useCss } from "./view-utils.js";
+import { busyCall, copyText, esc as _esc, isZhLang, lazyDraft, swRow, useCss } from "./view-utils.js";
 
-import { SOURCES, L, loc, boolOpt, sameSourceList, evaluateRefs, SRC_ZH, MATCH_REASON_ZH, CONFLICT_REASON_ZH, UNSCANNED_REASON_ZH, REF_TYPE_ZH } from "./migration-i18n.js";
+import { SOURCES, loc, boolOpt, sameSourceList, evaluateRefs, SRC_ZH, MATCH_REASON_ZH, CONFLICT_REASON_ZH, UNSCANNED_REASON_ZH, REF_TYPE_ZH } from "./migration-i18n.js";
 
 const MIG_CSS = `
 .mig-page{font-variant-numeric:tabular-nums;min-inline-size:0;max-inline-size:100%}

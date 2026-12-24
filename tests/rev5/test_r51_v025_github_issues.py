@@ -29,10 +29,11 @@ from unihome.transports.gateway_root.mqtt_bridge import (
 def test_issue_82_homekit_accessory_mode_banner_in_frontend() -> None:
     """Accessory Mode cards render a green active banner instead of a yellow Accessory Mode warning."""
     js = Path("custom_components/unihome/frontend/ecosystems-view.js").read_text(encoding="utf-8")
+    bridges_js = Path("custom_components/unihome/frontend/ecosystems-view-bridges.js").read_text(encoding="utf-8")
     assert 'hk_acc_mode_ok: "已使用独立配件模式"' in js
     assert 'hk_acc_mode_ok: "Accessory Mode active"' in js
-    assert 'const isAccMode = String(b.mode || "bridge").toLowerCase() === "accessory";' in js
-    assert 'isAccMode' in js and 'banner ok' in js and 's.hk_acc_mode_ok' in js
+    assert 'const isAccMode = String(b.mode || "bridge").toLowerCase() === "accessory";' in bridges_js
+    assert 'isAccMode' in bridges_js and 'banner ok' in bridges_js and 's.hk_acc_mode_ok' in bridges_js
 
 
 @pytest.mark.asyncio

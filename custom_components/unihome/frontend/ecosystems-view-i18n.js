@@ -1,5 +1,5 @@
 // Ecosystems view English locale dictionary, protocol constants, and state formatters.
-import { arcDraftKey, areClipUrlsFresh, bannerHtml, bumpClipCacheVersion, busyCall, COMMON_STATE_ZH, copyText, detailsBox, detailsCss, dotPill, draftOr, esc as _esc, fieldHtml, fmtClipBytes, fmtClipDuration, fmtClipEventType, fmtClipTime, fmtFloat, fmtIsoFinishTime, fmtOptionLabel, fmtScaledValUnit, fmtUnit, fmtUptime, getClipCacheVersion, handleRouterBleAction, hasValState, isClipUrlFresh, isZhLang, lazyDraft, loadingMarkup, NO_AUTO, openCameraArchive, openMoreInfo, opt, pickLocale, safeClipUrl, safeHrefUrl, safeImgSrc, safeSvgImg, startHaWebRtc, stopAllHaWebRtc, stopHaWebRtc, swRow, syncHaWebRtcVideo, useCss } from "./view-utils.js";
+import { fmtFloat, fmtIsoFinishTime, fmtOptionLabel, opt, pickLocale } from "./view-utils.js";
 import { ECO_STATE_ZH, L_ZH } from "./ecosystems-view-i18n-zh.js";
 
 export { ECO_STATE_ZH, L_ZH };

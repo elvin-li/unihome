@@ -1,9 +1,7 @@
-import { renderHomekitAccModeBanner } from "./ecosystems-view.js";
 // Ecosystems HomeKit, Mesh gateway pool, Router BLE/WAN, and SmartCore bridge cards.
-import { renderSmartCoreCard } from "./smartcore-view.js";
-import { arcDraftKey, areClipUrlsFresh, bannerHtml, bumpClipCacheVersion, busyCall, COMMON_STATE_ZH, copyText, detailsBox, detailsCss, dotPill, draftOr, esc as _esc, fieldHtml, fmtClipBytes, fmtClipDuration, fmtClipEventType, fmtClipTime, fmtFloat, fmtIsoFinishTime, fmtOptionLabel, fmtScaledValUnit, fmtUnit, fmtUptime, getClipCacheVersion, handleRouterBleAction, hasValState, isClipUrlFresh, isZhLang, lazyDraft, loadingMarkup, NO_AUTO, openCameraArchive, openMoreInfo, opt, pickLocale, safeClipUrl, safeHrefUrl, safeImgSrc, safeSvgImg, startHaWebRtc, stopAllHaWebRtc, stopHaWebRtc, swRow, syncHaWebRtcVideo, useCss } from "./view-utils.js";
-import { ECO_STATE_ZH, L, MB_DOMAINS, PROTO_ICONS, PROTO_ORDER, ecoPillCls, fmtEcoState, loc } from "./ecosystems-view-i18n.js";
-import { ECO_CSS, _cleanEcoLabel, bf, bi, bs, eb, ecoBox, fsBlock, renderEntityControl, renderEntityRow, renderHaCards, renderMetaLine, subBox } from "./ecosystems-view-ui.js";
+import { bannerHtml, detailsBox, dotPill, draftOr, fieldHtml, fmtClipBytes, fmtUptime, NO_AUTO, safeSvgImg, swRow } from "./view-utils.js";
+import { MB_DOMAINS } from "./ecosystems-view-i18n.js";
+import { bf, bi, bs, eb, ecoBox, fsBlock } from "./ecosystems-view-ui.js";
 import { collectAvailableAreas, mbCurrentFilter, renderCuratorCard } from "./ecosystems-view-curator.js";
 
 export function renderHomeKitCard(ov, d, busy, s, esc, icon) {
@@ -496,4 +494,11 @@ export function renderRouterWanCard(data, d, busy, s, esc, icon, isZh) {
   </div>
   ${res ? bannerHtml(icon, "ok", esc(isZh ? `已保存 WAN 配置，纳管 UPnP 实体 ${res.count ?? 0} 项${res.host ? `（目标网关 ${res.host}）` : ""}` : `Saved WAN settings; adopted ${res.count ?? 0} UPnP entities`), { style: "margin:8px 0 0" }) : ""}
 </article>`;
+}
+
+export function renderHomekitAccModeBanner(b, needAcc, s, icon, esc, bannerHtml) {
+  const isAccMode = String(b.mode || "bridge").toLowerCase() === "accessory";
+  return isAccMode
+    ? `<div class="banner ok" style="margin:6px 0">${icon("check", 16)}<div><b>${esc(s.hk_acc_mode_ok)}</b></div></div>`
+    : (needAcc.length ? bannerHtml(icon, "warn", `<b>${esc(s.hk_need_acc_mode)} (${needAcc.length}):</b> <code>${esc(needAcc.slice(0, 6).join(", "))}${needAcc.length > 6 ? "…" : ""}</code>`, { style: "margin:6px 0" }) : "");
 }

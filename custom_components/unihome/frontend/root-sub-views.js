@@ -1,5 +1,5 @@
 // Lazy-loaded root wizard, logs, import filters, keys, settings, and cloud views.
-import { bannerHtml, copyText, esc as _esc, handleRouterBleAction, isZhLang, NO_AUTO, openCameraArchive, safeHrefUrl, safeImgSrc, useCss , groupBy } from "./view-utils.js";
+import { bannerHtml, copyText, esc as _esc, handleRouterBleAction, isZhLang, openCameraArchive, safeHrefUrl, useCss } from "./view-utils.js";
 
 const LOGS_CSS = `.logs{font-family:var(--code-font-family,monospace);font-size:12.5px;scrollbar-width:thin;scrollbar-color:color-mix(in oklab,var(--uh-sec) 40%,transparent) transparent;line-height:1.55;max-height:calc(100dvh - 300px);min-height:300px;overflow:auto;overflow-anchor:none;scrollbar-gutter:stable;overscroll-behavior:contain;padding:8px 0}.logs div{display:grid;grid-template-columns:auto auto 1fr;gap:10px;padding:1px 12px;white-space:pre-wrap;word-break:break-word}.logs div:hover{background:var(--um)}.logs .lv{font-weight:600;width:58px}.lv.INFO{color:var(--uh-pri)}.lv.DEBUG{color:var(--uh-sec)}.lv.WARNING{color:var(--uh-warn)}.lv.ERROR{color:var(--uh-err)}.log-diag{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-bottom:10px;font-size:12px}.log-diag .pill{font-size:11.5px}`;
 export function renderLogs({ t, s, ls, LEVELS, opt, esc = _esc, icon, panel }) {

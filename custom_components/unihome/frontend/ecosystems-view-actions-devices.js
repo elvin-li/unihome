@@ -1,6 +1,5 @@
 // Ecosystems bridge, HomeKit, Mesh pool, Matter filter, LAN brand, Panasonic, and Haier actions.
-import { arcDraftKey, areClipUrlsFresh, bannerHtml, bumpClipCacheVersion, busyCall, COMMON_STATE_ZH, copyText, detailsBox, detailsCss, dotPill, draftOr, esc as _esc, fieldHtml, fmtClipBytes, fmtClipDuration, fmtClipEventType, fmtClipTime, fmtFloat, fmtIsoFinishTime, fmtOptionLabel, fmtScaledValUnit, fmtUnit, fmtUptime, getClipCacheVersion, handleRouterBleAction, hasValState, isClipUrlFresh, isZhLang, lazyDraft, loadingMarkup, NO_AUTO, openCameraArchive, openMoreInfo, opt, pickLocale, safeClipUrl, safeHrefUrl, safeImgSrc, safeSvgImg, startHaWebRtc, stopAllHaWebRtc, stopHaWebRtc, swRow, syncHaWebRtcVideo, useCss } from "./view-utils.js";
-import { ECO_STATE_ZH, L, MB_DOMAINS, PROTO_ICONS, PROTO_ORDER, ecoPillCls, fmtEcoState, loc } from "./ecosystems-view-i18n.js";
+import { bumpClipCacheVersion, busyCall, copyText, handleRouterBleAction, lazyDraft } from "./view-utils.js";
 import { LAN_BRAND_META, LAN_BRAND_ORDER } from "./ecosystems-view-protocols.js";
 import { mbCurrentFilter } from "./ecosystems-view-curator.js";
 import { _updateEntityState } from "./ecosystems-view-actions-curator.js";

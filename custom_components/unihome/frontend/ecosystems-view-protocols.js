@@ -1,8 +1,7 @@
 // Ecosystems zero-overhead protocol cards, LAN brands, Panasonic, and Haier sections.
-import { renderBrandSetupDrawer } from "./ecosystem-wizard.js";
-import { arcDraftKey, areClipUrlsFresh, bannerHtml, bumpClipCacheVersion, busyCall, COMMON_STATE_ZH, copyText, detailsBox, detailsCss, dotPill, draftOr, esc as _esc, fieldHtml, fmtClipBytes, fmtClipDuration, fmtClipEventType, fmtClipTime, fmtFloat, fmtIsoFinishTime, fmtOptionLabel, fmtScaledValUnit, fmtUnit, fmtUptime, getClipCacheVersion, handleRouterBleAction, hasValState, isClipUrlFresh, isZhLang, lazyDraft, loadingMarkup, NO_AUTO, openCameraArchive, openMoreInfo, opt, pickLocale, safeClipUrl, safeHrefUrl, safeImgSrc, safeSvgImg, startHaWebRtc, stopAllHaWebRtc, stopHaWebRtc, swRow, syncHaWebRtcVideo, useCss } from "./view-utils.js";
-import { ECO_STATE_ZH, L, MB_DOMAINS, PROTO_ICONS, PROTO_ORDER, ecoPillCls, fmtEcoState, loc } from "./ecosystems-view-i18n.js";
-import { ECO_CSS, _cleanEcoLabel, bf, bi, bs, eb, ecoBox, fsBlock, renderEntityControl, renderEntityRow, renderHaCards, renderMetaLine, subBox } from "./ecosystems-view-ui.js";
+import { bannerHtml, detailsBox, dotPill, draftOr, NO_AUTO, swRow } from "./view-utils.js";
+import { PROTO_ICONS } from "./ecosystems-view-i18n.js";
+import { bf, bs, eb, ecoBox, fsBlock, subBox } from "./ecosystems-view-ui.js";
 
 export function protoFields(pid, cfg, hints, d, s, esc) {
   const fld = s.fields;

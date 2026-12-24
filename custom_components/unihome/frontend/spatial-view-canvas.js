@@ -85,8 +85,8 @@ function drawPillLabel(ctx, text, cx, cy, borderCol) {
 
 export function drawStudioCanvas(st) {
   if (!st._built) return;
-  const stageEl = st.shadowRoot.getElementById("st-stage");
-  const cv = st.shadowRoot.getElementById("st-cv");
+  const stageEl = st._stageEl?.isConnected ? st._stageEl : (st._stageEl = st.shadowRoot.getElementById("st-stage"));
+  const cv = st._cvEl?.isConnected ? st._cvEl : (st._cvEl = st.shadowRoot.getElementById("st-cv"));
   if (!stageEl || !cv) return;
   const rect = stageEl.getBoundingClientRect();
   if (!rect || rect.width <= 0 || rect.height <= 0) return;
@@ -128,8 +128,12 @@ export function drawStudioCanvas(st) {
         else ctx.lineTo(px, py);
       });
       ctx.closePath();
-      ctx.fillStyle = `${col}24`;
+      ctx.fillStyle = defCol;
+      ctx.fillStyle = col;
+      ctx.globalAlpha = 0.14;
       ctx.fill();
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = defCol;
       ctx.strokeStyle = col;
       ctx.lineWidth = 2;
       ctx.stroke();
@@ -349,29 +353,44 @@ export function buildStudioHtml() {
     `;
 }
 
+export function syncStudioToolBar(st) {
+  if (!st._built) return;
+  const sr = st.shadowRoot;
+  sr.querySelectorAll("[data-tool]").forEach((b) => b.classList.toggle("on", b.dataset.tool === st._tool));
+  const doneBtn = sr.getElementById("st-poly-done");
+  if (doneBtn) doneBtn.hidden = st._draftPts.length < 3;
+  const cancelBtn = sr.getElementById("st-poly-cancel");
+  if (cancelBtn) cancelBtn.hidden = st._draftPts.length === 0;
+}
+
 export function syncStudioSidebar(st) {
     if (!st._built || !st._data) return;
     const sr = st.shadowRoot;
+    const cache = (st._uiCache ||= {});
+    const setHtml = (el, key, html) => {
+      if (!el || cache[key] === html) return;
+      cache[key] = html;
+      el.innerHTML = html;
+    };
     const active = sr.activeElement || (typeof document !== "undefined" ? document.activeElement : null);
     const maps = st._data.stream?.maps || {};
     const m = st._curMap();
     const meta = m.meta || {};
 
-    sr.querySelectorAll("[data-tool]").forEach((b) => b.classList.toggle("on", b.dataset.tool === st._tool));
-    sr.getElementById("st-poly-done").hidden = st._draftPts.length < 3;
-    sr.getElementById("st-poly-cancel").hidden = st._draftPts.length === 0;
+    syncStudioToolBar(st);
     const delBtn = sr.getElementById("st-map-del");
     if (delBtn) delBtn.hidden = st._mapId === "default" && Object.keys(maps).length <= 1;
 
-    const floorsEl = sr.getElementById("st-floors");
-    if (floorsEl) {
-      floorsEl.innerHTML = Object.entries(maps)
+    setHtml(
+      sr.getElementById("st-floors"),
+      "floors",
+      Object.entries(maps)
         .map(
           ([mid, md]) =>
             `<button type="button" class="sp-chip ${mid === st._mapId ? "on" : ""}" data-mid="${_esc(mid)}">${_esc(md?.meta?.title || md?.meta?.floor_name || mid)}</button>`
         )
-        .join("");
-    }
+        .join("")
+    );
     const kb = sr.getElementById("st-kernel-badge");
     if (kb) kb.textContent = st._data.native_rust ? "Rust spatial-core" : "Python Fallback";
 
@@ -404,8 +423,9 @@ export function syncStudioSidebar(st) {
       }
     }
 
-    const setSelectKeepVal = (sel, html) => {
-      if (!sel || active === sel) return;
+    const setSelectKeepVal = (sel, key, html) => {
+      if (!sel || active === sel || cache[key] === html) return;
+      cache[key] = html;
       const prev = sel.value;
       sel.innerHTML = html;
       if (prev && Array.from(sel.options).some((o) => o.value === prev)) sel.value = prev;
@@ -414,6 +434,7 @@ export function syncStudioSidebar(st) {
     const vacs = st._data.discovery?.vacuum_candidates || [];
     setSelectKeepVal(
       sr.getElementById("st-vac-sel"),
+      "vac_sel",
       vacs.length
         ? vacs.map((v) => `<option value="${_esc(v.id)}">${_esc(v.name)} (${v.map_entity_id ? _esc(v.map_entity_id) : "无地图相机"}${v.has_calibration ? " · SLAM激光标定" : ""}${v.room_count ? ` · ${_esc(v.room_count)}房间` : ""})</option>`).join("")
         : `<option value="">未自动发现扫地机 (可在下方直接填 camera.* 地图实体)</option>`
@@ -422,6 +443,7 @@ export function syncStudioSidebar(st) {
     const cands = st._data.discovery?.radar_candidates || [];
     setSelectKeepVal(
       sr.getElementById("st-cand"),
+      "cand",
       cands.length
         ? cands.map((c) => `<option value="${_esc(c.id)}">${_esc(c.radar_name)} (${_esc(c.kind)} · ${_esc(c.model)})</option>`).join("")
         : `<option value="">未发现待纳管雷达 (支持手动添加或 UDP :18888)</option>`
@@ -436,9 +458,10 @@ export function syncStudioSidebar(st) {
       rotIn.value = `${Number(curRadarLay.pitch_deg ?? 0).toFixed(0)} / ${Number(curRadarLay.rotation ?? 0).toFixed(0)}`;
     }
 
-    const rList = sr.getElementById("st-radars");
-    if (rList) {
-      rList.innerHTML = Object.entries(radars)
+    setHtml(
+      sr.getElementById("st-radars"),
+      "radars",
+      Object.entries(radars)
         .filter(([, r]) => (r.map_group || "default") === st._mapId)
         .map(
           ([rn, r]) => `
@@ -453,8 +476,8 @@ export function syncStudioSidebar(st) {
             </div>
           </div>`
         )
-        .join("");
-    }
+        .join("")
+    );
 
     const rmseEl = sr.getElementById("st-rmse");
     if (rmseEl) {
@@ -470,11 +493,12 @@ export function syncStudioSidebar(st) {
     const bindSel = sr.getElementById("st-bind-target");
     if (st._tool === "pin") {
       const devs = st._data.discovery?.unihome_devices || [];
-      setSelectKeepVal(bindSel, devs.map((d) => `<option value="${_esc(d.did)}">${_esc(d.name)} (${_esc(d.room || d.model)})</option>`).join(""));
+      setSelectKeepVal(bindSel, "bind_target", devs.map((d) => `<option value="${_esc(d.did)}">${_esc(d.name)} (${_esc(d.room || d.model)})</option>`).join(""));
     } else {
       const areas = st._data.discovery?.areas || [];
       setSelectKeepVal(
         bindSel,
+        "bind_target",
         `<option value="">-- 可选绑定 HA 区域 --</option>` + areas.map((a) => `<option value="${_esc(a.area_id)}">${_esc(a.name)} (门磁:${(a.door_entities || []).length})</option>`).join("")
       );
     }
@@ -492,7 +516,7 @@ export function syncStudioSidebar(st) {
       for (const p of m.zones?.device_pins || []) {
         rows.push(`<div class="sp-item"><span><span class="sp-badge">图钉</span> ${_esc(p.name || p.label || "")}</span><button class="sp-chip" data-zdel="${_esc(p.id)}" data-zt="device_pins" type="button">删除</button></div>`);
       }
-      zList.innerHTML = rows.join("") || `<div class="sp-muted">点击顶部「绘制分区」或「放置设备」在户型图上点选顶点</div>`;
+      setHtml(zList, "zones", rows.join("") || `<div class="sp-muted">点击顶部「绘制分区」或「放置设备」在户型图上点选顶点</div>`);
     }
 
 }

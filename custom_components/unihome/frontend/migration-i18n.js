@@ -1,5 +1,5 @@
 // Lazy-loaded migration and rollback assistant + system optimizer view.
-import { busyCall, copyText, esc as _esc, isZhLang, lazyDraft, pickLocale, swRow, useCss } from "./view-utils.js";
+import { pickLocale } from "./view-utils.js";
 
 export const SOURCES = [
   "xiaomi_home",

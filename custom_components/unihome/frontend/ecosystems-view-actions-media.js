@@ -1,6 +1,5 @@
 // Ecosystems tab navigation, proactive diagnostics, router WAN, and video/camera actions.
-import { arcDraftKey, areClipUrlsFresh, bannerHtml, bumpClipCacheVersion, busyCall, COMMON_STATE_ZH, copyText, detailsBox, detailsCss, dotPill, draftOr, esc as _esc, fieldHtml, fmtClipBytes, fmtClipDuration, fmtClipEventType, fmtClipTime, fmtFloat, fmtIsoFinishTime, fmtOptionLabel, fmtScaledValUnit, fmtUnit, fmtUptime, getClipCacheVersion, handleRouterBleAction, hasValState, isClipUrlFresh, isZhLang, lazyDraft, loadingMarkup, NO_AUTO, openCameraArchive, openMoreInfo, opt, pickLocale, safeClipUrl, safeHrefUrl, safeImgSrc, safeSvgImg, startHaWebRtc, stopAllHaWebRtc, stopHaWebRtc, swRow, syncHaWebRtcVideo, useCss } from "./view-utils.js";
-import { ECO_STATE_ZH, L, MB_DOMAINS, PROTO_ICONS, PROTO_ORDER, ecoPillCls, fmtEcoState, loc } from "./ecosystems-view-i18n.js";
+import { arcDraftKey, areClipUrlsFresh, bumpClipCacheVersion, busyCall, getClipCacheVersion, isClipUrlFresh, isZhLang, lazyDraft, openCameraArchive, openMoreInfo, safeClipUrl, startHaWebRtc, stopAllHaWebRtc, stopHaWebRtc } from "./view-utils.js";
 import { LAN_BRAND_META, LAN_BRAND_ORDER } from "./ecosystems-view-protocols.js";
 
 export const UNHANDLED = Symbol("ECO_UNHANDLED");

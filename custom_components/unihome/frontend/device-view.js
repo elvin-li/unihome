@@ -1,13 +1,13 @@
 // Lazy-loaded device control and settings dialog view.
-import { areClipUrlsFresh, bumpClipCacheVersion, COMMON_STATE_ZH, copyText, ensureStyle, esc as _esc, fieldHtml, fmtBytes, fmtClipBytes, fmtClipDuration, fmtClipEventType, fmtClipTime, fmtEventTime, fmtFloat, fmtIsoFinishTime, fmtLocalFullTime, fmtMs, fmtOptionLabel, fmtRelTime, fmtScaledValUnit, fmtStep, fmtUnit, fmtUptime, getClipCacheVersion, haFormatState, hasValState, isClipUrlFresh, isIsoTimestamp, isZhLang, lazyDraft, openCameraArchive, openMoreInfo, opt, pickLocale, rangeSlider, safeClipUrl, safeImgSrc, safeNum, setHaWebRtcMuted, sliderPct, startHaWebRtc, stopAllHaWebRtc, stopHaWebRtc, syncHaWebRtcVideo } from "./view-utils.js";
-import { DRAWER_STYLES, authorizedDevices as _authorizedDevices, buildLightGroupMemberMap as _buildLightGroupMemberMap, cloneLgDraft as _cloneLgDraft, formatMemberLabel as _formatMemberLabel, lightModeCaps as _lightModeCaps, collectLightGroupCandidates as _collectLgCands, lightGroupCandEid as _lightGroupCandEid, renderLightGroupFormBody as _renderLgFormBody, renderLightGroupMembersControl as _renderLgMembersCtl, resolveLightGroupMember } from "./device-drawer.js";
+import { ensureStyle, esc as _esc, fieldHtml, fmtBytes, fmtEventTime, fmtLocalFullTime, fmtMs, fmtScaledValUnit, fmtUnit, fmtUptime, hasValState, isIsoTimestamp, isZhLang, lazyDraft, opt, stopAllHaWebRtc } from "./view-utils.js";
+import { DRAWER_STYLES } from "./device-drawer.js";
 import { TOPO_CSS, renderDeviceMiniTopology } from "./device-topology.js";
-import { ACTIVE_ST, CONN_ZH, COUNTDOWN_RE, ENT_ZH, EVENT_TYPE_ZH, FAN_ZH, HVAC_ZH, L, LIGHT_SCENES, PRESET_ZH, RAW_ENT_DOMAIN_ZH, RGB_SWATCHES, STATE_ZH, SWING_ZH, YEELIGHT_SCENE_ZH, _AQ_KIND_RE, _AQ_SPECS, _AQ_T_COLORS, _aqEvalMetric, _aqKind, _coll, _isTempF, _toCelsius, cleanEntName, connLabel, fmtEventType, fmtFanMode, fmtHvacMode, fmtPresetMode, fmtState, fmtSwingMode, fmtWhMode, fmtWhStatus, isAirQualityMonitor, isDiagNoiseEnt, isFaultEnt, isHealthyFaultVal, isIdleCountdownEnt, loc, renderFaultPill, stripDevPrefix } from "./device-view-i18n.js";
-import { ctlBlock, db, entDomain, entHint, entIcon, entState, fmtEventParts, haInfoBtn, hexToRgb, initDialog, iosGroup, miotTag, onPreviewInput, parseJsonOrPrim, pwrBtn, renderControlRow, rgbToHex, sb, segButtons, srow, togSvc } from "./device-view-controls.js";
-import { HERO_KPI_KEYS, WH_KPI_KEYS, buildCamProxyUrl, buildHeroStrip, heroKpiRank, renderCateyeHero, renderHero, renderRtcStageBox } from "./device-view-hero.js";
-import { _HT_CACHE, _HT_INFLIGHT, _evalComfortComposite, _extractHtEntities, _renderHtChartCard, isTempHumidityDevice, renderTempHumiditySection } from "./device-view-charts.js";
-import { _CLIP_CACHE, _CLIP_INFLIGHT, _LOG_CACHE, _LOG_INFLIGHT, _STATELESS_CTL_PLATFORMS, _clearDevLogCache, _clipCacheKey, _collectDeviceLogEntities, _ensureDevClips, _ensureDevLog, _fmtControlStatusMeta, _renderControlStatusSection, _renderDeviceClipsCard, _renderDeviceLogCard, _resolveArchiveCam, _setDevClipsCache } from "./device-view-logs.js";
-import { _SUPPORTED_HA_ENT_DOMAINS, _collectExistingHaEntityCandidates, _collectHomeRoomCatalog, _orderedPrefsRooms, _renderDlgLayoutBtn, _roomHomeCandidates, classifyDeviceEntities, collectLightGroupCandidates, renderAirQualityStage, renderDeviceLightGroupSection, renderDevicePrefsDialog, renderDispBlock, renderLightGroupFormBody, renderLightGroupMembersControl } from "./device-view-prefs.js";
+import { ACTIVE_ST, _aqKind, cleanEntName, connLabel, fmtFanMode, fmtHvacMode, fmtPresetMode, fmtState, fmtSwingMode, fmtWhMode, fmtWhStatus, isAirQualityMonitor, isDiagNoiseEnt, isFaultEnt, isIdleCountdownEnt, loc, renderFaultPill } from "./device-view-i18n.js";
+import { ctlBlock, db, entIcon, entState, fmtEventParts, haInfoBtn, initDialog, iosGroup, onPreviewInput, renderControlRow, rgbToHex, sb, srow } from "./device-view-controls.js";
+import { buildHeroStrip, renderCateyeHero, renderHero, renderRtcStageBox } from "./device-view-hero.js";
+import { _extractHtEntities, _renderHtChartCard, isTempHumidityDevice, renderTempHumiditySection } from "./device-view-charts.js";
+import { _STATELESS_CTL_PLATFORMS, _renderControlStatusSection, _renderDeviceClipsCard, _renderDeviceLogCard, _resolveArchiveCam } from "./device-view-logs.js";
+import { _collectHomeRoomCatalog, _renderDlgLayoutBtn, _roomHomeCandidates, classifyDeviceEntities, renderAirQualityStage, renderDeviceLightGroupSection, renderDevicePrefsDialog, renderDispBlock, renderLightGroupMembersControl } from "./device-view-prefs.js";
 import { handleAction, handleChange, loadDeviceExtendedDetail } from "./device-view-actions.js";
 
 export {
@@ -712,9 +712,4 @@ export function renderDeviceDialog({ dev, panel, esc = _esc, icon, sparkline, lo
   </div>`;
 }
 
-export function renderLightRgbControl({ hasRgb, ctlBlock, esc, s, showRgb, rgbNums, disHa, eid, rgbToHex, rgbColor }) {
-  return hasRgb ? ctlBlock({ title: esc(s.rgb_color), body: `<div class="swatches">${RGB_SWATCHES.map((c) => { const match = showRgb && Math.max(Math.abs(c[0] - rgbNums[0]), Math.abs(c[1] - rgbNums[1]), Math.abs(c[2] - rgbNums[2])) <= 8; return `<button type="button" class="swatch ${match ? "on" : ""}" style="background:rgb(${c.join(",")})" ${disHa} data-a="lazy" data-mod="device" data-fn="light_rgb_preset" data-eid="${esc(eid)}" data-rgb="${c.join(",")}" aria-label="rgb(${c.join(",")})"></button>`; }).join("")}<input class="dev-color" type="color" value="${esc(rgbToHex(rgbColor))}" ${disHa} data-ch="dev_ctl" data-mode="light_rgb" data-eid="${esc(eid)}"></div>` }) : "";
-}
-export function renderLightEffectsControl({ effects, ctlBlock, esc, s, effect, fmtState, isZh, panel, eid, disHa }) {
-  return effects.length ? ctlBlock({ title: esc(s.effect), out: effect ? `<output>${esc(fmtState(effect, isZh, null, panel, eid))}</output>` : "", body: `<div class="dev-presets mi-seg-grid" role="group">${effects.map((fx) => `<button type="button" class="btn sm mi-seg-btn ${fx === effect ? "pri on" : ""}" ${disHa} aria-pressed="${fx === effect}" data-a="lazy" data-mod="device" data-fn="light_fx" data-mode="light_fx" data-eid="${esc(eid)}" data-val="${esc(fx)}">${esc(fmtState(fx, isZh, null, panel, eid))}</button>`).join("")}</div>` }) : "";
-}
+export { renderLightEffectsControl, renderLightRgbControl } from "./device-view-hero.js";

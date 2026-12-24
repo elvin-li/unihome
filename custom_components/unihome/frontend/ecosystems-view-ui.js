@@ -1,9 +1,7 @@
 // Ecosystems view styles and shared form/card UI primitives.
-import { arcDraftKey, areClipUrlsFresh, bannerHtml, bumpClipCacheVersion, busyCall, COMMON_STATE_ZH, copyText, detailsBox, detailsCss, dotPill, draftOr, esc as _esc, fieldHtml, fmtClipBytes, fmtClipDuration, fmtClipEventType, fmtClipTime, fmtFloat, fmtIsoFinishTime, fmtOptionLabel, fmtScaledValUnit, fmtUnit, fmtUptime, getClipCacheVersion, handleRouterBleAction, hasValState, isClipUrlFresh, isZhLang, lazyDraft, loadingMarkup, NO_AUTO, openCameraArchive, openMoreInfo, opt, pickLocale, safeClipUrl, safeHrefUrl, safeImgSrc, safeSvgImg, startHaWebRtc, stopAllHaWebRtc, stopHaWebRtc, swRow, syncHaWebRtcVideo, useCss } from "./view-utils.js";
-import { ECO_STATE_ZH, L, MB_DOMAINS, PROTO_ICONS, PROTO_ORDER, ecoPillCls, fmtEcoState, loc } from "./ecosystems-view-i18n.js";
+import { detailsBox, fieldHtml, fmtIsoFinishTime, fmtUnit, hasValState, NO_AUTO, opt } from "./view-utils.js";
+import { fmtEcoState } from "./ecosystems-view-i18n.js";
 
-import { ECO_CSS } from "./ecosystems-view.js";
-export { ECO_CSS };
 export const eb = (fn, label, { cls = "", ic = "", attrs = "", dis = false } = {}) =>
   `<button type="button" class="btn sm${cls ? ` ${cls}` : ""}" data-a="lazy" data-mod="ecosystems" data-fn="${fn}"${attrs ? ` ${attrs}` : ""}${dis ? " disabled" : ""}>${ic}${label}</button>`;
 export const bi = (esc, bind, val, { type = "", ph = "", cls = "", attrs = NO_AUTO, extra = "" } = {}) =>

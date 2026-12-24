@@ -1,6 +1,6 @@
 // UniHome Spatial Floorplan & Radar Studio View (<= 800 lines, Firefox/WebView safe CSS)
 import "./unihome-spatial-card.js";
-import { ZONE_TYPES, buildStudioHtml, drawStudioCanvas, syncStudioSidebar } from "./spatial-view-canvas.js";
+import { ZONE_TYPES, buildStudioHtml, drawStudioCanvas, syncStudioSidebar, syncStudioToolBar } from "./spatial-view-canvas.js";
 
 const _MAX_UPLOAD_BYTES = 12 * 1024 * 1024;
 
@@ -216,6 +216,9 @@ export class UniHomeSpatialStudio extends HTMLElement {
   _ensureBuilt() {
     if (this._built) return;
     this._built = true;
+    this._uiCache = {};
+    this._stageEl = null;
+    this._cvEl = null;
     this.shadowRoot.innerHTML = buildStudioHtml();
     this._bindEvents();
   }
@@ -413,7 +416,7 @@ export class UniHomeSpatialStudio extends HTMLElement {
     sr.getElementById("st-poly-done")?.addEventListener("click", () => this._commitPolygon());
     sr.getElementById("st-poly-cancel")?.addEventListener("click", () => {
       this._draftPts = [];
-      this._syncSidebar();
+      this._syncToolBar();
       this._drawCanvas();
     });
     sr.getElementById("st-hist-load")?.addEventListener("click", async () => {
@@ -597,7 +600,7 @@ export class UniHomeSpatialStudio extends HTMLElement {
     }
     if (this._tool === "poly") {
       this._draftPts.push([Number(pt[0].toFixed(2)), Number(pt[1].toFixed(2))]);
-      this._syncSidebar();
+      this._syncToolBar();
       this._scheduleDraw();
       return;
     }
@@ -705,6 +708,9 @@ export class UniHomeSpatialStudio extends HTMLElement {
     });
   }
 
+  _syncToolBar() {
+    syncStudioToolBar(this);
+  }
   _syncSidebar() {
     syncStudioSidebar(this);
   }

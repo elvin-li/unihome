@@ -1,9 +1,9 @@
 // Lazy-loaded multi-protocol hub, ESPHome, appliances, Haier, cameras, and Matter/Google/SmartCore bridge view.
 import { renderSmartCoreCard } from "./smartcore-view.js";
 import { renderBrandSetupDrawer, renderProactiveDiagnosticsCard } from "./ecosystem-wizard.js";
-import { arcDraftKey, areClipUrlsFresh, bannerHtml, bumpClipCacheVersion, busyCall, COMMON_STATE_ZH, copyText, detailsBox, detailsCss, dotPill, draftOr, esc as _esc, fieldHtml, fmtClipBytes, fmtClipDuration, fmtClipEventType, fmtClipTime, fmtFloat, fmtIsoFinishTime, fmtOptionLabel, fmtScaledValUnit, fmtUnit, fmtUptime, getClipCacheVersion, handleRouterBleAction, hasValState, isClipUrlFresh, isZhLang, lazyDraft, loadingMarkup, NO_AUTO, openCameraArchive, openMoreInfo, opt, pickLocale, safeClipUrl, safeHrefUrl, safeImgSrc, safeSvgImg, startHaWebRtc, stopAllHaWebRtc, stopHaWebRtc, swRow, syncHaWebRtcVideo, useCss } from "./view-utils.js";
-import { ECO_STATE_ZH, L, MB_DOMAINS, PROTO_ICONS, PROTO_ORDER, ecoPillCls, fmtEcoState, loc } from "./ecosystems-view-i18n.js";
-import { _cleanEcoLabel, bf, bi, bs, eb, ecoBox, fsBlock, renderEntityControl, renderEntityRow, renderHaCards, renderMetaLine, subBox } from "./ecosystems-view-ui.js";
+import { bannerHtml, detailsCss, dotPill, draftOr, esc as _esc, fieldHtml, fmtScaledValUnit, fmtUnit, fmtUptime, hasValState, isZhLang, lazyDraft, loadingMarkup, NO_AUTO, safeHrefUrl, swRow, useCss } from "./view-utils.js";
+import { PROTO_ORDER, fmtEcoState, loc } from "./ecosystems-view-i18n.js";
+import { bf, bs, eb, ecoBox, renderHaCards, renderMetaLine, subBox } from "./ecosystems-view-ui.js";
 import { buildUnifiedCameras, renderUnifiedCameras } from "./ecosystems-view-cameras.js";
 import { LAN_BRAND_META, LAN_BRAND_ORDER, renderHaierSection, renderLanBrandsCard, renderPanasonicChinaSection, renderProtocolCard } from "./ecosystems-view-protocols.js";
 import { renderBridgeCard, renderMeshPoolCard, renderRouterWanCard } from "./ecosystems-view-bridges.js";
@@ -450,7 +450,9 @@ export function renderEcosystems({ data, busy, esc = _esc, icon, lang, espDraft,
 </article>`;
   })() : "";
 
-  const unifiedCams = buildUnifiedCameras(data);
+  const needCams = show("cameras") || counts.cameras == null;
+  const unifiedCams = needCams ? buildUnifiedCameras(data) : null;
+  const camCount = unifiedCams ? Math.max(counts.cameras || 0, unifiedCams.length) : (counts.cameras || 0);
   const camCard = show("cameras") ? (() => {
     const hkGuide = subBox(icon, false, `${icon("information-outline", 16)}<span>${esc(s.hk_guide_title)}</span>`, `<ul style="margin:0;padding-inline-start:18px;font-size:12.5px;display:grid;gap:6px">${(s.hk_guide_steps || []).map((step) => `<li>${esc(step)}</li>`).join("")}</ul>`, "", "margin-top:12px");
     const camGrid = renderUnifiedCameras(data, hd, busy, s, { esc, icon, isZh, rtcEid: hd.eco_rtc_eid || "", rtcSt: hd.eco_rtc_st || "", rtcErr: hd.eco_rtc_err || "", unified: unifiedCams, panel });
@@ -469,7 +471,7 @@ export function renderEcosystems({ data, busy, esc = _esc, icon, lang, espDraft,
   const bridgeCard = show("bridge") ? `${renderSmartCoreCard({ busy, esc, icon, lang, panel })}${renderBridgeCard(data, hd, busy, s, esc, icon, tab, isZh)}` : "";
 
   return `${cssHtml}<div class="eco-page">${bannerHtml(icon, "", esc(s.zero_banner), { size: undefined })}
-<div class="chips rooms">${tabBtn("", s.tab_all, null)}${tabBtn("lan_brands", s.tab_lan_brands, counts.lan_brands || 0)}${hasProtos ? tabBtn("protocols", s.tab_protocols, protoTotal) : ""}${tabBtn("esphome", s.tab_esphome, counts.esphome || 0)}${tabBtn("appliances", s.tab_appliances, counts.appliances || 0)}${tabBtn("cameras", s.tab_cameras, Math.max(counts.cameras || 0, unifiedCams.length))}${tabBtn("bridge", s.tab_bridge, null)}</div>
+<div class="chips rooms">${tabBtn("", s.tab_all, null)}${tabBtn("lan_brands", s.tab_lan_brands, counts.lan_brands || 0)}${hasProtos ? tabBtn("protocols", s.tab_protocols, protoTotal) : ""}${tabBtn("esphome", s.tab_esphome, counts.esphome || 0)}${tabBtn("appliances", s.tab_appliances, counts.appliances || 0)}${tabBtn("cameras", s.tab_cameras, camCount)}${tabBtn("bridge", s.tab_bridge, null)}</div>
 ${(!tab || tab === "esphome" || tab === "bridge") ? renderProactiveDiagnosticsCard({ diag: hd.proactive_diag || data.proactive_diag || null, busy, esc, icon, lang, panel }) : ""}
 ${lanBrandsCard}
 ${protoCards}
@@ -493,11 +495,4 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
   res = await handleEcoCuratorAction(ctx);
   if (res !== UNHANDLED) return res;
   return handleEcoDevicesAction(ctx);
-}
-
-export function renderHomekitAccModeBanner(b, needAcc, s, icon, esc, bannerHtml) {
-  const isAccMode = String(b.mode || "bridge").toLowerCase() === "accessory";
-  return isAccMode
-    ? `<div class="banner ok" style="margin:6px 0">${icon("check", 16)}<div><b>${esc(s.hk_acc_mode_ok)}</b></div></div>`
-    : (needAcc.length ? bannerHtml(icon, "warn", `<b>${esc(s.hk_need_acc_mode)} (${needAcc.length}):</b> <code>${esc(needAcc.slice(0, 6).join(", "))}${needAcc.length > 6 ? "…" : ""}</code>`, { style: "margin:6px 0" }) : "");
 }

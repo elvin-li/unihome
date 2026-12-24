@@ -1,5 +1,5 @@
 // Slide-over Multi-Brand LAN Setup Wizard + Rust Proactive Health Diagnostics Banner/Drawer.
-import { esc as _esc, fieldHtml, isZhLang, NO_AUTO, opt, useCss } from "./view-utils.js";
+import { esc as _esc, fieldHtml, isZhLang, NO_AUTO, useCss } from "./view-utils.js";
 
 export const WIZARD_CSS = `
 .eco-diag-bar{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:12px 0}
