@@ -390,7 +390,7 @@ _MAX_TRACKED_PROP_KEYS = 16384
 _UNCONFIRMED_DEFAULT_MAX_AGE_S = 300.0
 _UNCONFIRMED_SWEEP_INTERVAL_S = 30.0
 _DURATION_PROP_NAMES = ("no-one-duration", "has-someone-duration")
-_UNOCCUPIED_VALS = frozenset({0, False, "0", "No One", "no one", "no_one", "none", "无人"})
+_UNOCCUPIED_VALS = frozenset({0, "0", "No One", "no one", "no_one", "none", "无人"})
 class Hub:
     """Merges discovery from all transports and fronts control calls."""
     def __init__(

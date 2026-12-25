@@ -308,7 +308,7 @@ def _legacy_map(info: DeviceInfo) -> dict[tuple[int, int], str]:
 class _IoHubMiioDatagramTransport(asyncio.DatagramTransport):
     """DatagramTransport adapter delegating MiIO UDP :54321 I/O to Tokio ``SmartCoreIoHub``."""
 
-    __slots__ = ("_bus_id", "_closing", "_hub", "_sockname")
+    __slots__ = ("__dict__", "_bus_id", "_closing", "_hub", "_sockname")
 
     def __init__(self, hub: Any, bus_id: int, sockname: tuple[str, int]) -> None:
         super().__init__()
@@ -1471,6 +1471,9 @@ class MiioLanTransport(Transport):
     ) -> None:
         dev = self._devs.get(did) or self._match_dev(addr, hdr_did)
         if dev is None:
+            return
+        if "_on_datagram" in self.__dict__:
+            self._on_datagram(dev.codec.pack(hdr_did, dev_stamp, plain_json), addr)
             return
         try:
             msg = decode_json(plain_json)

@@ -203,9 +203,10 @@ def _service_names(name: str, siid: int, description: str) -> frozenset[str]:
 @lru_cache(maxsize=16384)
 def _element_names(sname: str, siid: int, name: str, iid: int, description: str, prop: bool) -> frozenset[str]:
     if _NATIVE_BUILD_ELEMENT_NAMES is not None:
-        return frozenset(
-            _NATIVE_BUILD_ELEMENT_NAMES(sname, int(siid), name, int(iid), description or "", bool(prop))
-        )
+        res = _NATIVE_BUILD_ELEMENT_NAMES(sname, int(siid), name, int(iid), description or "", bool(prop))
+        if not name or not name.strip():
+            return frozenset((*res, "", name.lower()))
+        return frozenset(res)
     sn = fmt(sname)
     en = fmt(name)
     names = {en, name.lower(), f"{en}-{iid}", f"{sn}.{en}", f"{sn}-{siid}.{en}-{iid}", f"{sn}-{siid}.{en}"}

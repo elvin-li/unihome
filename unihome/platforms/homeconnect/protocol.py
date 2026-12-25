@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 import functools
+import hmac
 import io
 import json
 import os
@@ -192,7 +193,7 @@ def build_psk_ssl_context(psk: bytes) -> ssl.SSLContext:
 class HCAesCipher:
     """Stateful AES-256-CBC + HMAC-SHA256 framing via Rust ``HomeConnectAesCipher``."""
 
-    __slots__ = ("_native",)
+    __slots__ = ("_iv", "_mackey", "_native")
 
     def __init__(self, psk64: str, iv64: str) -> None:
         try:
@@ -200,6 +201,9 @@ class HCAesCipher:
         except ValueError as exc:
             s = str(exc)
             raise HomeConnectAuthError(s[len("HC_AUTH:") :] if s.startswith("HC_AUTH:") else s) from exc
+        psk = decode_b64_key(psk64)
+        self._iv = decode_b64_key(iv64)
+        self._mackey = hmac.digest(psk, b"MAC", "sha256")
 
     def encrypt(self, clear_msg: str | bytes, *, rng: Callable[[int], bytes] = os.urandom) -> bytes:
         raw = clear_msg.encode("utf-8") if isinstance(clear_msg, str) else bytes(clear_msg)
