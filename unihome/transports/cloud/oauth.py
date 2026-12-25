@@ -206,7 +206,8 @@ class OAuthClient(_SessionOwner):
                 or not secrets.compare_digest(state.encode(), expected.encode())):
             raise AuthError("OAuth state mismatch")
         self._state = None  # one use: a replayed code/state pair is refused
-        await self._token_request({"code": code})
+        async with self._lock:
+            await self._token_request({"code": code})
 
     # ---- token lifecycle ----
     @property
@@ -249,10 +250,10 @@ class OAuthClient(_SessionOwner):
             raise AuthError("token endpoint returned no token")
         prev = self._token if isinstance(self._token, dict) else {}
         tok = {
-            "client_id": self.client_id,
-            "redirect_uri": self.redirect_uri,
-            "device_id": self.device_id,
-            **{k: prev[k] for k in ("client_id", "redirect_uri", "device_id", "user_id", "region") if k in prev},
+            **{k: prev[k] for k in ("user_id", "region") if k in prev},
+            "client_id": self.client_id or prev.get("client_id", ""),
+            "redirect_uri": self.redirect_uri or prev.get("redirect_uri", ""),
+            "device_id": self.device_id or prev.get("device_id", ""),
             "kind": "oauth",
             "access_token": res["access_token"],
             "refresh_token": res["refresh_token"],

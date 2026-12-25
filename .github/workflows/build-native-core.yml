@@ -88,6 +88,13 @@ jobs:
         with:
           targets: ${{ matrix.rust_target }}
 
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "rust/unihome_core -> target"
+          shared-key: "unihome-abi3-${{ matrix.tag }}"
+          cache-on-failure: true
+
       - name: Install cross-compilation dependencies (Linux)
         if: matrix.use_zig
         run: |

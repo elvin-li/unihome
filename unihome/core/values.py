@@ -113,6 +113,8 @@ def _from_list(prop: SpecProperty, v: Any) -> Any:
                         f"{[i.description for i in vl]}"
                     ) from None
     if prop.format in INT_FORMATS:
+        if isinstance(v, bool):
+            raise SpecValueError(f"{_where(prop)}: not an integer: {v!r}")
         if type(v) is int:
             cand: Any = v
         else:

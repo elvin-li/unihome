@@ -136,8 +136,15 @@ class CloudHttpTransport(Transport):
             raise
 
     async def _periodic_refresh_devices(self) -> None:
+        import random
+
         while not self._stopping:
-            await asyncio.sleep(self._refresh_interval_s)
+            delay = (
+                self._refresh_interval_s * random.uniform(0.85, 1.15)
+                if self._refresh_interval_s >= 10.0
+                else self._refresh_interval_s
+            )
+            await asyncio.sleep(delay)
             if self._stopping:
                 return
             try:

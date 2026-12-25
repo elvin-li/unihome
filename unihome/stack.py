@@ -1190,7 +1190,9 @@ async def _build_platforms_async(stack: Stack) -> list[Any]:
     if not popts:
         return []
     try:
-        mod = importlib.import_module("unihome.platforms")
+        mod = sys.modules.get("unihome.platforms") or await asyncio.to_thread(
+            importlib.import_module, "unihome.platforms"
+        )
         registry = stack.parts.platform_registry or await asyncio.to_thread(mod.default_registry)
         want_names = [
             pname

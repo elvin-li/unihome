@@ -125,13 +125,13 @@ async def _fetch_appliance_xml_features(
         return {}
     if not zip_bytes or len(zip_bytes) > MAX_PROFILE_UPLOAD_BYTES:
         return {}
-    try:
+    def _extract_features_sync(payload: bytes) -> dict[str, Any]:
         import io
         import zipfile
         from .protocol import parse_feature_and_description_xml
 
         max_total = MAX_PROFILE_UPLOAD_BYTES * 4
-        with zipfile.ZipFile(io.BytesIO(zip_bytes)) as zf:
+        with zipfile.ZipFile(io.BytesIO(payload)) as zf:
             actual_total = 0
             fxml = ""
             dxml = ""
@@ -153,9 +153,14 @@ async def _fetch_appliance_xml_features(
                     dxml = raw.decode("utf-8", errors="replace")
         if fxml and dxml:
             return parse_feature_and_description_xml(fxml, dxml).get("features", {})
+        return {}
+
+    try:
+        if len(zip_bytes) >= 8192:
+            return await asyncio.to_thread(_extract_features_sync, zip_bytes)
+        return _extract_features_sync(zip_bytes)
     except Exception:
         return {}
-    return {}
 
 
 async def async_fetch_cloud_profiles(

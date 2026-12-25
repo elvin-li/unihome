@@ -792,7 +792,9 @@ def prune_archive_sync(
         elif sd not in failed_dev_cap:
             if ov_files > 0 and dev_counts.get(sd, 0) > ov_files:
                 drop = True
-            elif ov_bytes > 0 and dev_bytes.get(sd, 0) > ov_bytes and dev_counts.get(sd, 0) > 1:
+            elif ov_bytes > 0 and dev_bytes.get(sd, 0) > ov_bytes and (
+                dev_counts.get(sd, 0) > 1 or int(clip["size_bytes"]) > ov_bytes
+            ):
                 drop = True
         if drop:
             if not _drop_idx(idx):
@@ -805,11 +807,13 @@ def prune_archive_sync(
         drop = False
         if max_files > 0 and remaining > max_files:
             drop = True
-        elif max_bytes > 0 and total_bytes > max_bytes and remaining > 1:
+        elif max_bytes > 0 and total_bytes > max_bytes and (
+            remaining > 1 or int(clip["size_bytes"]) > max_bytes
+        ):
             drop = True
         if drop:
             if not _drop_idx(idx):
-                break
+                continue
 
     if affected_out is not None and dropped_sdids:
         for sd in dropped_sdids:

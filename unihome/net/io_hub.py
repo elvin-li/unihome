@@ -467,8 +467,12 @@ class AsyncIoHub:
             for ev in events:
                 try:
                     self._dispatch_event(ev)
-                except Exception:
-                    _LOG.debug("io_hub event dispatch error", exc_info=True)
+                except Exception as exc:
+                    now_m = time.monotonic()
+                    if now_m - getattr(self, "_last_cb_warn_ts", 0.0) >= 60.0:
+                        self._last_cb_warn_ts = now_m
+                        _LOG.warning("io_hub event dispatch error (%s): %s", type(exc).__name__, exc)
+                    _LOG.debug("io_hub event dispatch traceback", exc_info=True)
                 if self._closed:
                     return
             if len(events) < _DRAIN_BATCH_SIZE:

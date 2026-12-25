@@ -1341,7 +1341,7 @@ class RouterDispatchMixin:
                     for v in batch:
                         if v.key in attempt_pvs and v.key not in failed_pvs:
                             failed_pvs[v.key] = attempt_pvs[v.key]
-                if _is_timeout(exc):
+                if _is_timeout(exc) or _is_ambiguous(exc):
                     cuts.append((t, self._clock()))
                 continue
             finally:

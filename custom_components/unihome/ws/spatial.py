@@ -461,6 +461,22 @@ async def ws_spatial_import_vacuum(hass: HomeAssistant, connection: Any, msg: di
         connection.send_error(msg["id"], "spatial_import_vacuum_failed", _err_msg(exc))
 
 
+_SENSITIVE_SPATIAL_KEYS = frozenset(
+    {"token", "password", "secret", "api_key", "apikey", "psk", "noise_psk", "access_token", "auth"}
+)
+
+
+def _scrub_spatial_for_viewer(obj: Any) -> Any:
+    if isinstance(obj, dict):
+        return {
+            k: ("***" if str(k).lower() in _SENSITIVE_SPATIAL_KEYS else _scrub_spatial_for_viewer(v))
+            for k, v in obj.items()
+        }
+    if isinstance(obj, list):
+        return [_scrub_spatial_for_viewer(item) for item in obj]
+    return obj
+
+
 @make_ws_cmd("unihome/spatial_stream", require_admin=False)
 def ws_spatial_stream(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) -> None:
     from homeassistant.components import websocket_api
@@ -469,9 +485,19 @@ def ws_spatial_stream(hass: HomeAssistant, connection: Any, msg: dict[str, Any])
     if mgr is None:
         return
     mid = msg["id"]
-    connection.send_result(mid, mgr.facade.engine.stream_payload())
+    user = getattr(connection, "user", None)
+    is_admin = bool(user is not None and getattr(user, "is_admin", False))
+    init_payload = mgr.facade.engine.stream_payload()
+    if not is_admin:
+        init_payload = _scrub_spatial_for_viewer(init_payload)
+    connection.send_result(mid, init_payload)
     connection.subscriptions[mid] = mgr.subscribe_stream(
-        lambda payload: connection.send_message(websocket_api.event_message(mid, {"data": payload}))
+        lambda payload: connection.send_message(
+            websocket_api.event_message(
+                mid,
+                {"data": payload if is_admin else _scrub_spatial_for_viewer(payload)},
+            )
+        )
     )
 
 

@@ -7,6 +7,21 @@ that matches the tag as the GitHub release notes.
 
 ## [Unreleased]
 
+## [1.2.3] - 2026-12-25
+
+### Performance & Security
+- **Shared Rust Core Hot-Path & Safety Hardening (`smarthome-core`)**:
+  - **8-Way FNV-1a Sharded `CatalogEngine` Cache**: Split `CatalogEngine` single-mutex LRU into 8 FNV-1a shards and isolated the memory budget into `3/4` spec entry cache + `1/4` decompressed UHCB block cache to eliminate multi-thread contention during burst device setup.
+  - **Zero-Allocation Protocol Fast Paths & Decompression Bounds**: Added a `64 KiB` (`GzDecoder::take(65_537)`) decompression bomb cap, `declared < 10` header length underflow guard, and precomputed static `EPP_GET_ALL_WIRE` in `protocols-core::haier`; switched `homeconnect` Base64 key decoding to a zero-heap 128-byte stack buffer; accelerated `miio_session::strip_json_trailing_commas` via byte-jumping spans; and added zero-parse `prop_diff::json_val_matches_raw_fast` scalar comparison.
+  - **Coalesced I/O Wakeups, Adaptive TS Remux & HTTP Caps**: Added `AtomicBool` pending coalescing on `WakeupFd` (`smartcore-omni`), replaced the hardcoded 30fps (`3000`-tick) fallback in `media-core::ts_remux` with adaptive `last_dts_step` (`450..=18_000` 90kHz ticks for 15/20/25/30fps cameras), and enforced a `16 MiB` `MAX_HTTP_BODY_BYTES` guard on `smartcore-gemini`.
+- **PyO3 Native Bridge & CI Build Acceleration (`rust/unihome_core`, `.github/workflows/build-native-core.yml`)**:
+  - Released the Python GIL unconditionally (`py.allow_threads`) inside `haier_parse_localkey_response` during gzip/zlib inflate, rejected `PyBool` coercion in `extract_float_strict` / `dict_get_float_opt!`, interned 12 hot MIoT dictionary keys via `pyo3::intern!`, and enabled `Swatinem/rust-cache@v2` across native CI builds.
+
+### Fixed
+- **Router Write-Ordering Guard, Monotonic Budgets & Multi-Platform Hardening**:
+  - Armed `TransportRouter` `_WriteGuard` (`cuts`) on mid-flight `AmbiguousTransportError` failovers alongside timeouts while preserving idempotent `set_props` failover, tracked chained write timeouts against a monotonic deadline budget, and stabilized power-on-first property ordering (`unihome/router/domains/{dispatch,ordering}.py`).
+  - Pruned completed background task references in `Hub` (`unihome/core/hub.py`), rejected non-finite `NaN`/`Inf` values in `unihome/core/values.py` and `custom_components/unihome/ws/spatial.py`, guarded closed event loops in `unihome/net/io_hub.py`, added jittered exponential backoff in `miio_lan/polling.py`, enforced `hmac.compare_digest` OAuth state verification & bounded error body reads in `transports/cloud/{oauth,http_transport}.py`, validated inner response MACs & socket teardown in `platforms/gree/transport.py`, enforced monotonic cumulative `kWh` clamping & `NaN` filtering in `platforms/sgcc/statistics.py`, validated PKCE verifier entropy & `429 Retry-After` in `platforms/homeconnect/cloud.py`, enforced SSRF scheme/loopback validation in `video/go2rtc.py` and `resolve().is_relative_to(...)` path containment in `video/archive.py`, and bounded AI plan step counts/timeouts/entity domains in `unihome/ai/{plan,executor}.py`.
+
 ## [1.2.2] - 2026-12-25
 
 ### Performance & Architecture

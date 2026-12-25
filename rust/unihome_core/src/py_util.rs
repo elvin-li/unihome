@@ -109,6 +109,13 @@ macro_rules! dict_get_int_opt {
     };
 }
 
+macro_rules! dict_get_float_opt {
+    ($py:expr, $dict:expr, $key:literal) => {
+        $crate::py_util::opt_float_item($dict, ::pyo3::intern!($py, $key))?
+    };
+}
+
+pub(crate) use dict_get_float_opt;
 pub(crate) use dict_get_int_opt;
 pub(crate) use dict_get_opt;
 pub(crate) use dict_set;
@@ -126,6 +133,14 @@ pub fn extract_mac_u64(obj: &Bound<'_, PyAny>) -> PyResult<u64> {
 pub fn extract_int_strict<'py, T: FromPyObject<'py>>(v: &Bound<'py, PyAny>) -> PyResult<T> {
     if v.is_instance_of::<PyBool>() {
         return Err(PyTypeError::new_err("integer field cannot be bool"));
+    }
+    v.extract::<T>()
+}
+
+#[inline]
+pub fn extract_float_strict<'py, T: FromPyObject<'py>>(v: &Bound<'py, PyAny>) -> PyResult<T> {
+    if v.is_instance_of::<PyBool>() {
+        return Err(PyTypeError::new_err("float field cannot be bool"));
     }
     v.extract::<T>()
 }
@@ -180,6 +195,17 @@ pub fn opt_int_item<'py, T: FromPyObject<'py>>(
     }
 }
 
+#[inline]
+pub fn opt_float_item<'py, T: FromPyObject<'py>>(
+    d: &Bound<'py, PyDict>,
+    key: &Bound<'py, PyString>,
+) -> PyResult<Option<T>> {
+    match d.get_item(key)? {
+        Some(v) if !v.is_none() => Ok(Some(extract_float_strict(&v)?)),
+        _ => Ok(None),
+    }
+}
+
 pub fn serde_val_to_py(py: Python<'_>, val: &Value) -> PyResult<PyObject> {
     Ok(match val {
         Value::Null => py.None(),
@@ -213,7 +239,22 @@ pub fn serde_map_to_py_dict<'py>(
 ) -> PyResult<Bound<'py, PyDict>> {
     let d = PyDict::new_bound(py);
     for (k, v) in map {
-        d.set_item(k, serde_val_to_py(py, v)?)?;
+        let py_v = serde_val_to_py(py, v)?;
+        match k.as_str() {
+            "did" => d.set_item(::pyo3::intern!(py, "did"), py_v)?,
+            "siid" => d.set_item(::pyo3::intern!(py, "siid"), py_v)?,
+            "piid" => d.set_item(::pyo3::intern!(py, "piid"), py_v)?,
+            "aiid" => d.set_item(::pyo3::intern!(py, "aiid"), py_v)?,
+            "eiid" => d.set_item(::pyo3::intern!(py, "eiid"), py_v)?,
+            "value" => d.set_item(::pyo3::intern!(py, "value"), py_v)?,
+            "code" => d.set_item(::pyo3::intern!(py, "code"), py_v)?,
+            "ts" => d.set_item(::pyo3::intern!(py, "ts"), py_v)?,
+            "src" => d.set_item(::pyo3::intern!(py, "src"), py_v)?,
+            "state" => d.set_item(::pyo3::intern!(py, "state"), py_v)?,
+            "entity_id" => d.set_item(::pyo3::intern!(py, "entity_id"), py_v)?,
+            "domain" => d.set_item(::pyo3::intern!(py, "domain"), py_v)?,
+            _ => d.set_item(k, py_v)?,
+        }
     }
     Ok(d)
 }

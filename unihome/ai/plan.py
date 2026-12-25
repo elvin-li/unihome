@@ -26,8 +26,8 @@ REASON_LEN = 200
 TOP_KEYS = frozenset({"actions", "reply", "reason"})
 SET_KEYS = frozenset({"device", "prop", "value"})
 ACTION_KEYS = frozenset({"device", "action", "args"})
-_LOCKING = ("lock",)
-_UNLOCKING = _LOCK_OPEN_WORDS
+_LOCKING = ("lock", "上锁", "反锁", "落锁", "锁门")
+_UNLOCKING = tuple({*_LOCK_OPEN_WORDS, "unlock", "unlatch", "release", "disarm", "解锁", "开锁", "开门"})
 
 
 class PlanError(ValueError):

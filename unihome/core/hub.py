@@ -16,6 +16,7 @@ from collections import OrderedDict
 import asyncio
 import contextlib
 import dataclasses
+import heapq
 import logging
 import math
 import re
@@ -416,6 +417,7 @@ class Hub:
         self._last_write_seq: dict[PropKey, int] = {}
         self._last_device_ts: dict[PropKey, float] = {}
         self._unconfirmed_writes: dict[PropKey, tuple[float, Any]] = {}
+        self._unconfirmed_prev: dict[PropKey, PropValue | None] = {}
         self._unconfirmed_by_did: dict[str, set[PropKey]] = {}
         self._unconfirmed_indexed_len: int = 0
         self._last_unconfirmed_sweep_ts: float = -999.0
@@ -494,9 +496,14 @@ class Hub:
             if uw_keys:
                 for k in uw_keys:
                     self._unconfirmed_writes.pop(k, None)
+                    self._unconfirmed_prev.pop(k, None)
         if self._unconfirmed_writes:
             for k in [k for k in self._unconfirmed_writes if k.did in did_set]:
                 self._unconfirmed_writes.pop(k, None)
+                self._unconfirmed_prev.pop(k, None)
+        if self._unconfirmed_prev:
+            for k in [k for k in self._unconfirmed_prev if k.did in did_set]:
+                self._unconfirmed_prev.pop(k, None)
         self._unconfirmed_indexed_len = len(self._unconfirmed_writes)
         for store_map in (self._write_ts, self._last_write_seq, self._last_device_ts):
             if store_map:
@@ -1197,7 +1204,7 @@ class Hub:
             self._backfill_occupancy_from_duration_prop(pv)
     def _backfill_occupancy_from_duration_prop(self, pv: PropValue) -> None:
         val = pv.value
-        if isinstance(val, bool) or not isinstance(val, (int, float)) or val <= 0:
+        if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val) or val <= 0:
             return
         did = pv.key.did
         spec = self._dev_specs.get(did)
@@ -1282,7 +1289,13 @@ class Hub:
             return
         candidates: list[PropValue] = []
         for (s, p), pv in list(dmap.items()):
-            if pv.code != 0 or isinstance(pv.value, bool) or not isinstance(pv.value, (int, float)) or pv.value <= 0:
+            if (
+                pv.code != 0
+                or isinstance(pv.value, bool)
+                or not isinstance(pv.value, (int, float))
+                or not math.isfinite(pv.value)
+                or pv.value <= 0
+            ):
                 continue
             prop = spec.prop(s, p)
             if prop is not None and prop.name in _DURATION_PROP_NAMES:
@@ -1446,6 +1459,9 @@ class Hub:
 
     def _prune_prop_tracking(self, max_keys: int = _MAX_TRACKED_PROP_KEYS) -> None:
         devices = self._devices
+        if len(self._did_values) > max(256, len(devices) * 2):
+            for orphan_did in [d for d in self._did_values if d not in devices]:
+                self._did_values.pop(orphan_did, None)
         keep_target = max(1, (max_keys * 3) // 4)
         for store_map in (self._last_device_ts, self._last_write_seq):
             if len(store_map) <= max_keys:
@@ -1455,17 +1471,31 @@ class Hub:
                 store_map.pop(k, None)
             if len(store_map) > max_keys:
                 drop_n = len(store_map) - keep_target
-                oldest = sorted(store_map.items(), key=lambda item: item[1])[:drop_n]
+                oldest = heapq.nsmallest(drop_n, store_map.items(), key=lambda item: item[1])
                 for k, _ in oldest:
                     store_map.pop(k, None)
 
     def _sweep_unconfirmed(self, now: float, max_age_s: float = _UNCONFIRMED_DEFAULT_MAX_AGE_S) -> None:
         self._last_unconfirmed_sweep_ts = now
-        stale_all = [k for k, (wts, _) in self._unconfirmed_writes.items() if (now - wts) > max_age_s]
-        for sk in stale_all:
+        stale_all = [(k, wts) for k, (wts, _) in self._unconfirmed_writes.items() if (now - wts) > max_age_s]
+        for sk, wts in stale_all:
+            had_prev = sk in self._unconfirmed_prev
+            prev_pv = self._unconfirmed_prev.get(sk)
             self._discard_unconfirmed(sk)
+            if not had_prev:
+                continue
+            cur_pv = self._get_pv(sk)
+            if cur_pv is not None and cur_pv.origin == CLIENT_FILLED_ORIGIN and cur_pv.ts <= wts + 1e-6:
+                dmap = self._did_values.get(sk.did)
+                if dmap is not None:
+                    if prev_pv is None:
+                        dmap.pop((sk.siid, sk.piid), None)
+                    else:
+                        dmap[(sk.siid, sk.piid)] = prev_pv
+                        self.bus.publish(topics.PROP, prev_pv)
 
     def _discard_unconfirmed(self, key: PropKey) -> None:
+        self._unconfirmed_prev.pop(key, None)
         if self._unconfirmed_writes.pop(key, None) is not None:
             s = self._unconfirmed_by_did.get(key.did)
             if s is not None:
@@ -1700,6 +1730,10 @@ class Hub:
                 self._write_ts[rk] = now
                 echoed = r.code == 0 and r.value is not None and r.origin != CLIENT_FILLED_ORIGIN
                 val = r.value if echoed else sent[rk].value
+                if not echoed and rk not in self._unconfirmed_prev:
+                    cur_before = self._get_pv(rk)
+                    if cur_before is None or cur_before.origin != CLIENT_FILLED_ORIGIN:
+                        self._unconfirmed_prev[rk] = cur_before
                 self._unconfirmed_writes[rk] = (now, val)
                 self._unconfirmed_by_did.setdefault(rk.did, set()).add(rk)
                 self._unconfirmed_indexed_len = len(self._unconfirmed_writes)

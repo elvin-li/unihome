@@ -1555,7 +1555,7 @@ pub fn haier_parse_localkey_response(
     py: Python<'_>,
     payload: BytesLike,
 ) -> (Option<String>, Option<i64>, Option<i64>) {
-    maybe_allow_threads!(py, payload.len(), haier::parse_localkey_response(&payload))
+    py.allow_threads(|| haier::parse_localkey_response(&payload))
 }
 
 #[pyfunction]

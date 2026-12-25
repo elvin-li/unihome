@@ -125,6 +125,26 @@ def _period_cost_stats(user_id: str, rows: list[dict[str, Any]], period: str, tz
                    unit=COST_UNIT, unit_class=UNIT_CLASS_NONE, tz_suffix=tz_suffix)
 
 
+def resolve_ha_tz_suffix(hass: Any = None, fallback: str = "+08:00") -> str:
+    """Resolve the formatted UTC offset (e.g. ``+08:00``) for Home Assistant's configured time zone."""
+    tz_name = getattr(getattr(hass, "config", None), "time_zone", None) if hass is not None else None
+    if not tz_name or not isinstance(tz_name, str):
+        return fallback
+    try:
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        off = datetime.now(ZoneInfo(tz_name)).utcoffset()
+        if off is None:
+            return fallback
+        total_min = int(off.total_seconds() // 60)
+        sign = "+" if total_min >= 0 else "-"
+        abs_min = abs(total_min)
+        return f"{sign}{abs_min // 60:02d}:{abs_min % 60:02d}"
+    except Exception:
+        return fallback
+
+
 def build_usage_statistics(user_id: str, daily: list[dict[str, Any]], tz_suffix: str = "+08:00") -> dict[str, Any]:
     rows = sorted((r for r in daily if r.get("date")), key=lambda r: str(r["date"]))
     return _usage_stats(user_id, rows, tz_suffix)

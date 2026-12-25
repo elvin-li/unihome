@@ -303,13 +303,31 @@ def _write_go2rtc_config(
         with contextlib.suppress(OSError):
             os.chmod(cfg_path, 0o600)
         return
-    fd = os.open(cfg_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    parent_dir = os.path.dirname(os.path.abspath(cfg_path)) or None
+    fd, tmp_path = tempfile.mkstemp(prefix=".go2rtc_", suffix=".tmp", dir=parent_dir)
     try:
-        os.write(fd, body)
-    finally:
+        with contextlib.suppress(OSError):
+            os.fchmod(fd, 0o600)
+        view = memoryview(body)
+        written = 0
+        while written < len(view):
+            n = os.write(fd, view[written:])
+            if n <= 0:
+                raise OSError("short write on go2rtc config")
+            written += n
+        os.fsync(fd)
         os.close(fd)
-    with contextlib.suppress(OSError):
-        os.chmod(cfg_path, 0o600)
+        fd = -1
+        with contextlib.suppress(OSError):
+            os.chmod(tmp_path, 0o600)
+        os.replace(tmp_path, cfg_path)
+    except BaseException:
+        if fd >= 0:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_path)
+        raise
 def _prepare_go2rtc_spawn(
     existing_dir: str | None,
     ffmpeg: str | None,

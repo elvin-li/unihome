@@ -34,6 +34,7 @@ class AdaptivePoller:
         "_interval",
         "_keys",
         "_last",
+        "_parent_sems",
         "_sem",
         "_tasks",
         "_wake",
@@ -66,6 +67,7 @@ class AdaptivePoller:
         self._tasks: dict[str, asyncio.Task] = {}
         self._forced: set[str] = set()
         self._sem = asyncio.Semaphore(8)
+        self._parent_sems: dict[str, asyncio.Semaphore] = {}
         self.skipped = 0            # polls skipped because the device pushes
 
     def pushed(self, did: str) -> bool:
@@ -118,8 +120,23 @@ class AdaptivePoller:
         if not keys:
             return False
         changed = False
-        async with self._sem:
-            pvs = await self.transport.get_props(keys)
+        parent_did: str | None = None
+        parent_lookup = getattr(self.transport, "parent_did_for", None)
+        if callable(parent_lookup):
+            parent_did = parent_lookup(did)
+        elif isinstance(getattr(self.transport, "_child_parent", None), dict):
+            parent_did = self.transport._child_parent.get(did)
+        if parent_did:
+            psem = self._parent_sems.get(parent_did)
+            if psem is None:
+                if len(self._parent_sems) > 128:
+                    self._parent_sems.clear()
+                psem = self._parent_sems.setdefault(parent_did, asyncio.Semaphore(2))
+            async with self._sem, psem:
+                pvs = await self.transport.get_props(keys)
+        else:
+            async with self._sem:
+                pvs = await self.transport.get_props(keys)
         if did not in self._keys:
             return False
         for pv in pvs:

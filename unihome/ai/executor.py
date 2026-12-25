@@ -203,6 +203,9 @@ class Executor:
             if len(self._last_by_did) > 256:
                 cutoff = now - self.cooldown_s
                 self._last_by_did = {k: t for k, t in self._last_by_did.items() if t > cutoff}
+                if len(self._last_by_did) >= 1024:
+                    oldest_key = min(self._last_by_did, key=self._last_by_did.__getitem__)
+                    self._last_by_did.pop(oldest_key, None)
             self._last_by_did[step.did] = now
             if source != SOURCE_UNDO:
                 self._window.append(now)
@@ -230,6 +233,9 @@ class Executor:
         if source == SOURCE_UNDO:
             return ""
         now = self.clock()
+        if len(self._last_by_did) > 128:
+            cutoff = now - self.cooldown_s
+            self._last_by_did = {k: t for k, t in self._last_by_did.items() if t > cutoff}
         last = self._last_by_did.get(step.did)
         if cooldown and last is not None and now - last < self.cooldown_s:
             return "device cooldown"

@@ -214,6 +214,7 @@ class GreeTransport(BaseLanPlatformTransport):
             self._apply_initial_statuses(client, devs)
 
     async def stop(self) -> None:
+        self._started = False
         await super().stop()
         await self._close_clients(self._clients)
 

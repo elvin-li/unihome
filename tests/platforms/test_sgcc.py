@@ -497,9 +497,6 @@ async def test_sgcc_rk1003_classification_14d_reuse_and_session_import(tmp_path:
         option=lambda k: stored_opts.get(k, {"enabled": True, "account": "", "password": ""}),
     )
     rt.entry.runtime_data = rt
-    fake_hass = SimpleNamespace(
-        config_entries=SimpleNamespace(async_entries=lambda _d: [rt.entry]),
-    )
     sent: list[tuple[int, Any]] = []
 
     class _Conn:
@@ -511,6 +508,16 @@ async def test_sgcc_rk1003_classification_14d_reuse_and_session_import(tmp_path:
 
         def send_error(self, msg_id: int, code: str, text: str) -> None:
             raise AssertionError(f"unexpected ws error {code}: {text}")
+
+    def _spawn_bg1(coro: Any, *_a: Any, **_kw: Any) -> Any:
+        t = __import__("asyncio").create_task(coro)
+        conn.tasks.append(t)
+        return t
+
+    fake_hass = SimpleNamespace(
+        config_entries=SimpleNamespace(async_entries=lambda _d: [rt.entry]),
+        async_create_background_task=_spawn_bg1,
+    )
 
     import custom_components.unihome.ws.ecosystems as ws_eco
 
@@ -675,12 +682,6 @@ async def test_sgcc_app_325_sms_channel_hub_and_ws(tmp_path: Path, monkeypatch: 
         option=lambda k: stored_opts.get(k, {"enabled": True, "provider": "sgcc", "account": ""}),
     )
     rt.entry.runtime_data = rt
-    fake_hass = SimpleNamespace(config_entries=SimpleNamespace(async_entries=lambda _d: [rt.entry]))
-    import custom_components.unihome.ws.ecosystems as ws_eco
-
-    monkeypatch.setattr(ws_eco, "update_entry_options", lambda _h, _e, **kw: stored_opts.update(kw))
-    hub._run_blocking = lambda fn, *a, **kw: asyncio.sleep(0, result=fn(*a, **kw))  # type: ignore[method-assign]
-
     ws_out: list[tuple[int, Any]] = []
 
     class _Conn:
@@ -692,6 +693,20 @@ async def test_sgcc_app_325_sms_channel_hub_and_ws(tmp_path: Path, monkeypatch: 
 
         def send_error(self, msg_id: int, code: str, text: str) -> None:
             raise AssertionError(f"ws error {code}: {text}")
+
+    def _spawn_bg2(coro: Any, *_a: Any, **_kw: Any) -> Any:
+        t = asyncio.create_task(coro)
+        conn.tasks.append(t)
+        return t
+
+    fake_hass = SimpleNamespace(
+        config_entries=SimpleNamespace(async_entries=lambda _d: [rt.entry]),
+        async_create_background_task=_spawn_bg2,
+    )
+    import custom_components.unihome.ws.ecosystems as ws_eco
+
+    monkeypatch.setattr(ws_eco, "update_entry_options", lambda _h, _e, **kw: stored_opts.update(kw))
+    hub._run_blocking = lambda fn, *a, **kw: asyncio.sleep(0, result=fn(*a, **kw))  # type: ignore[method-assign]
 
     conn = _Conn()
     ws_sgcc_sms_send(fake_hass, conn, {"id": 101, "phone": "13800138000"})

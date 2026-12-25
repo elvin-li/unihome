@@ -711,11 +711,22 @@ class RouterOrderingMixin:
             for t in group
         }
         remaining = list(group)
-        while len(remaining) > 1:
-            best = remaining[0]
+        used = [False] * len(remaining)
+        rem_count = len(remaining)
+        while rem_count > 1:
+            best_idx = -1
+            for idx, item in enumerate(remaining):
+                if not used[idx]:
+                    best_idx = idx
+                    best = item
+                    break
+            first_idx = best_idx
             rb = lat[id(best)]
             saw_local = not cloud_map.get(id(best), is_cloud(best.kind))
-            for c in remaining[1:]:
+            for idx in range(first_idx + 1, len(remaining)):
+                if used[idx]:
+                    continue
+                c = remaining[idx]
                 cid = id(c)
                 rc = lat[cid]
                 c_cloud = cloud_map.get(cid, is_cloud(c.kind))
@@ -724,12 +735,15 @@ class RouterOrderingMixin:
                 if (rb is not None and rc is not None and sts[cid] is BreakerState.CLOSED
                         and not (c_cloud and saw_local)
                         and rc * ratio < rb):
-                    best, rb = c, rc
-            if why is not None and best is not remaining[0]:
+                    best_idx, best, rb = idx, c, rc
+            if why is not None and best_idx != first_idx:
                 why[id(best)].append("faster")
+            used[best_idx] = True
+            rem_count -= 1
             out.append(best)
-            remaining.remove(best)
-        out.extend(remaining)
+        for idx, item in enumerate(remaining):
+            if not used[idx]:
+                out.append(item)
     def _by_latency(self, group: list[Transport], did: str, op: str,
                     sts: dict[int, BreakerState], why: dict[int, list[str]] | None) -> list[Transport]:
         """Priority order; a later path moves ahead only when its circuit is closed and its
