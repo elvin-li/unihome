@@ -724,6 +724,9 @@ class CatalogFiltersBusMixin:
         ent_prop_idx = getattr(self, "_ent_prop_idx", None)
         if ent_prop_idx is not None:
             ent_prop_idx.pop(did, None)
+        coal = getattr(self, "_native_prop_coalescer", None)
+        if coal is not None:
+            coal.forget_device(did)
         pprops = getattr(self, "_pending_props", None)
         if pprops:
             pprops.pop(did, None)
@@ -1113,10 +1116,15 @@ class CatalogFiltersBusMixin:
                 return
             batch = coal.drain()
             for did, pairs in batch:
-                if len(pairs) == 1:
-                    self._notify(did, "prop", pairs[0])
-                else:
-                    self._notify_props_batch(did, pairs)
+                if self._stopped:
+                    break
+                try:
+                    if len(pairs) == 1:
+                        self._notify(did, "prop", pairs[0])
+                    else:
+                        self._notify_props_batch(did, pairs)
+                except Exception:
+                    _base.rt._LOG.debug("prop notify callback failed for %s", did, exc_info=True)
             if not pprops_fb:
                 return
         pprops = getattr(self, "_pending_props", None)

@@ -2455,6 +2455,9 @@ class UniHomeRuntime(PollingVrfMixin, BleMeshOpsMixin, CatalogFiltersBusMixin, P
         ent_prop_idx = getattr(self, "_ent_prop_idx", None)
         if ent_prop_idx is not None:
             ent_prop_idx.clear()
+        coal = getattr(self, "_native_prop_coalescer", None)
+        if coal is not None:
+            coal.clear()
         if getattr(self, "_pending_props", None):
             self._pending_props.clear()
         self._prop_notify_scheduled = False

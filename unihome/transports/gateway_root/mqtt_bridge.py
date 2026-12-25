@@ -575,6 +575,7 @@ class MqttBridge:
             for did, dev in self.devices.items()
             if did not in self._excluded
             and not is_presence_model(getattr(dev, "model", "") or "")
+            and (getattr(dev, "model", "") or "") != "lumi.magnet.ac01"
         ]
         setter("gateway_root", eligible_dids=eligible, excluded_dids=self._excluded)
 
@@ -586,7 +587,10 @@ class MqttBridge:
             sess = self._native_mqtt_sess()
             inv = getattr(sess, "invalidate_prop", None)
             if callable(inv):
-                inv(pv.key.did, pv.key.siid, pv.key.piid)
+                if pv.key.did.startswith("lumi.") and pv.key.siid > 0:
+                    inv(pv.key.did, 0, 0)
+                else:
+                    inv(pv.key.did, pv.key.siid, pv.key.piid)
     async def start(self) -> None:
         self._stopping = False
         if self._unsub_prop is None:

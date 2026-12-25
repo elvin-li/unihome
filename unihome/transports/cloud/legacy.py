@@ -499,6 +499,7 @@ class LegacyApi(CloudApi):
         plain_headers: bool = False,
         method: str = "POST",
         raw_bytes: bool = False,
+        decrypted_bytes: bool = False,
         extra_params: Mapping[str, str] | None = None,
     ):
         http_method = method.upper()
@@ -545,9 +546,35 @@ class LegacyApi(CloudApi):
         if raw_bytes:
             return 200, raw
         try:
-            return 200, loads(rc4.decrypt(sn, raw))
+            plain = rc4.decrypt(sn, raw)
+            if decrypted_bytes:
+                return 200, plain
+            return 200, loads(plain)
         except ValueError as e:
             raise CloudError(f"{path}: undecodable reply") from e
+
+    async def _call_raw_json_bytes(self, path: str, payload: dict[str, Any]) -> bytes | None:
+        if (
+            "_call" in self.__dict__
+            or "_post" in self.__dict__
+            or type(self)._call is not LegacyApi._call
+            or type(self)._post is not LegacyApi._post
+        ):
+            return None
+
+        def _refresh(tok: dict[str, Any]) -> Any:
+            if isinstance(self.auth, LegacyAuth):
+                return self.auth.session_token(relogin=True, failed_token=tok.get("service_token"))
+            return self.auth.session_token(relogin=True)
+
+        raw_plain = await self._call_with_refresh(
+            path,
+            lambda tok: self._post_to(path, payload, tok, decrypted_bytes=True),
+            self.auth.session_token,
+            _refresh,
+            rejected_msg="session rejected after re-login",
+        )
+        return bytes(raw_plain) if isinstance(raw_plain, (bytes, bytearray, memoryview)) else None
 
     async def _call(self, path: str, payload: dict[str, Any]) -> Any:
         def _refresh(tok: dict[str, Any]) -> Any:
@@ -697,8 +724,12 @@ class LegacyApi(CloudApi):
             "get_third_device": True,
             "get_cariot_device": True,
         }
-        res = _result(await self._call(self.path_devices, payload), "device_list")
-        raw_devs = [d for d in (parse_device(x) for x in device_rows(res, "device_list")) if d]
+        raw_b = await self._call_raw_json_bytes(self.path_devices, payload)
+        if raw_b is not None:
+            raw_devs = self.parse_device_list_bytes(raw_b, fold=False)
+        else:
+            res = _result(await self._call(self.path_devices, payload), "device_list")
+            raw_devs = [d for d in (parse_device(x) for x in device_rows(res, "device_list")) if d]
         known_homes = getattr(self, "_known_homes", ())
         if known_homes:
             by_did = {d.did: d for d in raw_devs}

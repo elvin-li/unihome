@@ -479,10 +479,33 @@ class CloudApi(abc.ABC):
             await asyncio.gather(*tasks, return_exceptions=True)
             raise
     @abc.abstractmethod
+    async def _call_raw_json_bytes(self, path: str, payload: dict[str, Any]) -> bytes | None:
+        """Optional raw UTF-8 JSON bytes fast-path; returns ``None`` when overridden or unsupported."""
+        return None
+
+    @staticmethod
+    def _raise_if_rust_cloud_error(exc: ValueError, what: str) -> None:
+        msg = str(exc)
+        if not msg.startswith("cloud_code:"):
+            raise CloudError(f"{what}: undecodable reply") from exc
+        parts = msg.split(":", 2)
+        raw_code = parts[1] if len(parts) > 1 else ""
+        detail = parts[2] if len(parts) > 2 else ""
+        code_i = coerce_int(raw_code)
+        if code_i is not None and code_i in DEVICE_OFFLINE_CODES:
+            raise CloudDeviceOffline(f"{what}: device offline (cloud code {code_i})", code=code_i) from None
+        code_lbl = code_i if code_i is not None else raw_code
+        raise CloudError(f"{what}: cloud code {code_lbl} {detail}".strip(), code=code_i) from None
+
+    @abc.abstractmethod
     async def device_list(self) -> list[DeviceInfo]: ...
 
     @staticmethod
-    def parse_device_list_bytes(raw_json: bytes | bytearray | memoryview) -> list[DeviceInfo]:
+    def parse_device_list_bytes(
+        raw_json: bytes | bytearray | memoryview,
+        *,
+        fold: bool = True,
+    ) -> list[DeviceInfo]:
         """Parse a raw Xiaomi Cloud ``device_list`` JSON payload off the GIL in Rust."""
         try:
             from unihome.core.native import get_native_core
@@ -491,41 +514,55 @@ class CloudApi(abc.ABC):
         except Exception:
             fn = None
         if callable(fn):
-            rows = fn(raw_json)
+            try:
+                rows = fn(raw_json)
+            except ValueError as exc:
+                CloudApi._raise_if_rust_cloud_error(exc, "device_list")
+                raise
             devs: list[DeviceInfo] = []
             for r in rows:
                 did_s = str(r.get("did") or "")
                 model_s = str(r.get("model") or "")
                 if not did_s or not model_s:
                     continue
+                urn_s = str(r.get("urn") or "")
+                proto_s = str(r.get("protocol") or "")
                 ip_val = _opt_str(r.get("ip"))
                 pid_val = r.get("pid")
                 extra: dict[str, Any] = {}
-                for ek in ("pid", "pdid", "fw_version", "bssid", "ssid", "rssi", "beaconkey", "voice_ctrl"):
+                for ek in ("pid", "pdid", "uid", "subclass_id", "fw_version", "bssid", "ssid", "rssi", "beaconkey", "voice_ctrl"):
                     ev = r.get(ek)
                     if ev is not None and ev != "":
                         extra[ek] = ev
+                inner_extra = {
+                    ik: extra[ik]
+                    for ik in ("fw_version", "pdid", "pid")
+                    if ik in extra
+                }
+                if inner_extra:
+                    extra["extra"] = inner_extra
                 devs.append(
                     DeviceInfo(
                         did=did_s,
                         model=model_s,
                         name=str(r.get("name") or ""),
-                        urn="",
+                        urn=urn_s,
                         token=_opt_str(r.get("token")),
                         ip=ip_val,
                         mac=_opt_str(r.get("mac")),
                         parent_did=_opt_str(r.get("parent_did")),
-                        protocol=infer_device_protocol(did_s, "", model_s, ip=ip_val, pid=pid_val),
+                        protocol=infer_device_protocol(did_s, urn_s, model_s, proto_s, ip=ip_val, pid=pid_val),
                         online=r.get("online"),
                         extra=extra,
                     )
                 )
-            return fold_split_devices(devs)
+            return fold_split_devices(devs) if fold else devs
         from unihome.net import jsonwire
 
         body = jsonwire.loads(bytes(raw_json))
         res = _result(body, "device_list") if isinstance(body, dict) and "result" in body else body
-        return fold_split_devices([d for d in (parse_device(x) for x in device_rows(res, "device_list")) if d])
+        parsed = [d for d in (parse_device(x) for x in device_rows(res, "device_list")) if d]
+        return fold_split_devices(parsed) if fold else parsed
 
     async def get_interim_file_url(self, obj_name: str) -> Any:
         """Sign a temporary Xiaomi FDS download URL for a vacuum map object."""
@@ -543,10 +580,18 @@ class CloudApi(abc.ABC):
                 from unihome.core.native import get_native_core
 
                 fn = getattr(get_native_core(), "parse_cloud_prop_rows_json_py", None)
-                if callable(fn):
-                    return dict(fn(res))
             except Exception:
-                pass
+                fn = None
+            if callable(fn):
+                try:
+                    return dict(fn(res))
+                except ValueError as exc:
+                    CloudApi._raise_if_rust_cloud_error(exc, "prop/get")
+                    raise
+            from unihome.net import jsonwire
+
+            body = jsonwire.loads(bytes(res))
+            res = _result(body, "prop/get") if isinstance(body, dict) and ("result" in body or "code" in body) else body
         by_key: dict[tuple[str, int, int], tuple[Any, int, float | None]] = {}
         for r in _rows(res):
             try:
@@ -588,9 +633,12 @@ class CloudApi(abc.ABC):
             params = [{"did": k.did, "siid": k.siid, "piid": k.piid} for k in chunk]
             local_offline: dict[tuple[str, int, int], int] = {}
             try:
-                res = _result(
-                    await self._call(self.path_prop_get, {"datasource": datasource, "params": params}),
-                    "prop/get",
+                req_payload = {"datasource": datasource, "params": params}
+                raw_b = await self._call_raw_json_bytes(self.path_prop_get, req_payload)
+                res: Any = (
+                    raw_b
+                    if raw_b is not None
+                    else _result(await self._call(self.path_prop_get, req_payload), "prop/get")
                 )
             except asyncio.CancelledError:
                 raise

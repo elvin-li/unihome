@@ -774,6 +774,8 @@ pub fn parse_cloud_device_list_json_py<'py>(
         dict_set!(py, row, "did", d.did);
         dict_set!(py, row, "model", d.model);
         dict_set!(py, row, "name", d.name);
+        dict_set!(py, row, "urn", d.urn);
+        dict_set!(py, row, "protocol", d.protocol);
         dict_set!(py, row, "mac", d.mac);
         dict_set!(py, row, "ip", d.ip);
         dict_set!(py, row, "token", d.token);
@@ -787,6 +789,8 @@ pub fn parse_cloud_device_list_json_py<'py>(
         dict_set!(py, row, "pdid", d.pdid);
         dict_set!(py, row, "beaconkey", d.beaconkey);
         dict_set!(py, row, "voice_ctrl", d.voice_ctrl);
+        dict_set!(py, row, "uid", d.uid);
+        dict_set!(py, row, "subclass_id", d.subclass_id);
         out.append(row)?;
     }
     Ok(out)

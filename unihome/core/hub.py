@@ -1499,8 +1499,11 @@ class Hub:
     def _prune_prop_tracking(self, max_keys: int = _MAX_TRACKED_PROP_KEYS) -> None:
         devices = self._devices
         if len(self._did_values) > max(256, len(devices) * 2):
+            nps = getattr(self, "_native_prop_store", None)
             for orphan_did in [d for d in self._did_values if d not in devices]:
                 self._did_values.pop(orphan_did, None)
+                if nps is not None:
+                    nps.forget_device(orphan_did)
         keep_target = max(1, (max_keys * 3) // 4)
         for store_map in (self._last_device_ts, self._last_write_seq):
             if len(store_map) <= max_keys:
@@ -1526,11 +1529,17 @@ class Hub:
             cur_pv = self._get_pv(sk)
             if cur_pv is not None and cur_pv.origin == CLIENT_FILLED_ORIGIN and cur_pv.ts <= wts + 1e-6:
                 dmap = self._did_values.get(sk.did)
+                nps = getattr(self, "_native_prop_store", None)
                 if dmap is not None:
                     if prev_pv is None:
                         dmap.pop((sk.siid, sk.piid), None)
+                        if nps is not None:
+                            nps.invalidate_key(sk.did, sk.siid, sk.piid)
                     else:
                         dmap[(sk.siid, sk.piid)] = prev_pv
+                        if nps is not None:
+                            nps.invalidate_key(sk.did, sk.siid, sk.piid)
+                            nps.ingest(sk.did, sk.siid, sk.piid, prev_pv.value, float(prev_pv.ts))
                         self.bus.publish(topics.PROP, prev_pv)
 
     def _discard_unconfirmed(self, key: PropKey) -> None:

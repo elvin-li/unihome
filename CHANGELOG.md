@@ -7,6 +7,20 @@ that matches the tag as the GitHub release notes.
 
 ## [Unreleased]
 
+## [1.2.7] - 2026-12-25
+
+### Fixed & Optimized
+- **Locked CI `Cargo.lock` Git-Source Preservation & Pure-Python Test Guard**:
+  - Restored full `git+...?rev=<sha>#<sha>` package provenance in `Cargo.lock` across native crates so `cargo build --release --locked` succeeds deterministically in GitHub Actions matrix builds, and guarded `tests/core/test_rust_architecture_accel.py` cleanly when native `.abi3.so` binaries are absent.
+- **GIL-Free Xiaomi Cloud Live Byte-Stream Wiring & Millisecond `updateTime` Guard**:
+  - Wired `LegacyCloudApi.device_list()` and `CloudApi.prop_get()` directly from RC4-decrypted UTF-8 JSON bytes into `parse_cloud_device_list_json_py` / `parse_cloud_prop_rows_json_py` without intermediate Python `json.loads` allocations, preserved `spec_type`/`urn`, `protocol`, and nested `extra` metadata, and normalized millisecond `updateTime` (`> 1e12 -> / 1000.0`, rejecting `<= 1e9`) so raw millisecond epoch values never poison monotonic property ordering (`protocols-core::cloud_inventory`, `unihome/transports/cloud/{api,legacy}.py`).
+- **Deterministic Multi-Proxy Breaker Tiering & Idempotent RSSI Snapshot Sync (`mesh-core::proxy_pool`)**:
+  - Added `set_breaker_state` (`Closed > HalfOpen > Open`), `set_rssi_snapshot` (eliminating `_npool_rssi_synced` set growth and EWMA double-blending), and `include_open_on_attempt_zero` tier control on `EspHomeProxyPoolCore`, keeping `HalfOpen` recovery proxies strictly ranked above `Open` circuit-breakers (`unihome/transports/esphome_mesh/pool.py`).
+- **Stateless Zigbee Cube/Tilt Resource Exemption & Lumi Whole-Device Cross-Transport Invalidation**:
+  - Exempted stateless Aqara vibration tilt (`0.2.85`), Magic Cube rotation (`0.3.85`), pairing lifecycle (`8.0.208*`, `8.0.21*`), and `lumi.magnet.ac01` action frames from `MqttPropDiffMode::GatewayRoot`, and added whole-device `(did, 0, 0)` invalidation for Lumi `res_name` hashed slots on cross-transport updates (`smartcore-omni::io_mqtt`, `unihome/transports/gateway_root/mqtt_bridge.py`).
+- **ESPHome Sub-Device `(device_id, key)` State Gate Isolation & Microsecond O(1) `ReadScheduler`**:
+  - Keyed `EsphomeEntityStateGate` by `(msg_type, device_id, key)` with single-slot bounded eviction and `connect()` reset (`protocols-core::esphome_proto`, `unihome/platforms/esphome/native_client.py`), upgraded `ReadScheduler` (`supervisor.py`) to 1-microsecond `NativePollScheduler` ticks with O(1) fast-path mutation checks, and synchronized `Hub`/`CatalogFiltersBusMixin` orphan eviction, unconfirmed-write rollback, and callback exception isolation.
+
 ## [1.2.6] - 2026-12-25
 
 ### Performance & Architecture

@@ -270,6 +270,7 @@ class ReadScheduler:
         self._handle: asyncio.TimerHandle | None = None
         self._stagger_handles: set[asyncio.TimerHandle] = set()
         self._deadlines: dict[str, tuple[float, int]] = {}  # did -> (due_at, priority: 0=urgent, 1=staggered)
+        self._synced_pending_sizes: tuple[int, int] = (0, 0)
         self._armed_due: float | None = None
         try:
             from ..native import get_native_core
@@ -314,6 +315,7 @@ class ReadScheduler:
         self._pending.discard(did)
         self._pending_boot.discard(did)
         self._deadlines.pop(did, None)
+        self._synced_pending_sizes = (len(self._pending), len(self._pending_boot))
         if self._native_sched is not None:
             self._native_sched.forget(did)
         self.boot_read.pop(did, None)
@@ -378,11 +380,18 @@ class ReadScheduler:
         return True
 
     @staticmethod
-    def _to_sched_ms(ts_s: float) -> int:
-        return max(0, round(float(ts_s) * 1000.0))
+    def _to_sched_us(ts_s: float) -> int:
+        return max(0, round(float(ts_s) * 1_000_000.0))
 
-    def _reconcile_direct_mutations(self, now: float) -> None:
+    def _reconcile_direct_mutations(self, now: float, *, full: bool = False) -> None:
         """Sync direct external test mutations on ``_pending`` / ``_pending_boot`` into ``_deadlines``."""
+        cur_sizes = (len(self._pending), len(self._pending_boot))
+        if (
+            not full
+            and cur_sizes == self._synced_pending_sizes
+            and bool(self._deadlines) == bool(cur_sizes[0] or cur_sizes[1])
+        ):
+            return
         active = self._pending | self._pending_boot
         ns = self._native_sched
         for did in list(self._deadlines):
@@ -394,7 +403,8 @@ class ReadScheduler:
             if did not in self._deadlines:
                 self._deadlines[did] = (now, 0)
                 if ns is not None:
-                    ns.reschedule_exact(did, self._to_sched_ms(now), 0)
+                    ns.reschedule_exact(did, self._to_sched_us(now), 0)
+        self._synced_pending_sizes = (len(self._pending), len(self._pending_boot))
 
     def _arm_timer(self, now: float) -> None:
         loop = getattr(getattr(self.rt, "hass", None), "loop", None)
@@ -407,9 +417,9 @@ class ReadScheduler:
             self._armed_due = None
             return
         ns = self._native_sched
-        nxt_ms = ns.next_due_ms() if ns is not None and len(ns) == len(self._deadlines) else None
-        earliest = (nxt_ms / 1000.0) if nxt_ms is not None else min(meta[0] for meta in self._deadlines.values())
-        if self._handle is not None and self._armed_due is not None and self._armed_due <= earliest + 1e-3:
+        nxt_us = ns.next_due_ms() if ns is not None and len(ns) == len(self._deadlines) else None
+        earliest = (nxt_us / 1_000_000.0) if nxt_us is not None else min(meta[0] for meta in self._deadlines.values())
+        if self._handle is not None and self._armed_due is not None and self._armed_due <= earliest + 1e-6:
             return
         if self._handle is not None:
             self._handle.cancel()
@@ -425,7 +435,7 @@ class ReadScheduler:
         now = self.clock()
         self._reconcile_direct_mutations(now)
         due_at = now + max(0.0, float(delay))
-        due_ms = self._to_sched_ms(due_at)
+        due_us = self._to_sched_us(due_at)
         ns = self._native_sched
         target = self._pending_boot if boot else self._pending
         for did in dids:
@@ -434,7 +444,8 @@ class ReadScheduler:
             eff = min(prev[0], due_at) if prev is not None else due_at
             self._deadlines[did] = (eff, 0)
             if ns is not None:
-                ns.schedule(did, min(self._to_sched_ms(eff), due_ms), 0)
+                ns.schedule(did, min(self._to_sched_us(eff), due_us), 0)
+        self._synced_pending_sizes = (len(self._pending), len(self._pending_boot))
         self._arm_timer(now)
 
     def request_many(self, dids: Iterable[str], delay: float = RECONNECT_READ_DELAY_S, *,
@@ -470,7 +481,8 @@ class ReadScheduler:
             else:
                 self._deadlines[did] = (when_at, 1)
         if ns is not None and eligible_batch:
-            ns.schedule_staggered(eligible_batch, self._to_sched_ms(base), 50, 1)
+            ns.schedule_staggered(eligible_batch, self._to_sched_us(base), 50_000, 1)
+        self._synced_pending_sizes = (len(self._pending), len(self._pending_boot))
         if self._deadlines:
             self._arm_timer(now)
 
@@ -581,12 +593,12 @@ class ReadScheduler:
     def _take_due(self, *, force_all: bool = False) -> list[tuple[str, int]]:
         """Extract due entries ordered by priority (urgent first), then deadline."""
         now = self.clock()
-        self._reconcile_direct_mutations(now)
+        self._reconcile_direct_mutations(now, full=True)
         if not self._deadlines:
             return []
         ns = self._native_sched
         if not force_all and ns is not None and len(ns) == len(self._deadlines):
-            popped = ns.pop_due(self._to_sched_ms(now) + 1, len(self._deadlines) + 8)
+            popped = ns.pop_due(self._to_sched_us(now) + 1, len(self._deadlines) + 8)
             if not popped:
                 return []
             todo_native: list[tuple[str, int]] = []
@@ -599,6 +611,7 @@ class ReadScheduler:
                     continue
                 self.last_read[did] = now
                 todo_native.append((did, int(prio)))
+            self._synced_pending_sizes = (len(self._pending), len(self._pending_boot))
             return todo_native
         due_items = [
             (meta[1], meta[0], did)
@@ -620,6 +633,7 @@ class ReadScheduler:
                 continue
             self.last_read[did] = now
             todo.append((did, prio))
+        self._synced_pending_sizes = (len(self._pending), len(self._pending_boot))
         return todo
 
     async def _read(

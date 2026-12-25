@@ -772,6 +772,9 @@ class EspHomeNativeClient(EspHomeProxyClient):
             self._states_subscribed = False
             self._ble_adv_subscribed = False
             self._conn_free_subscribed = False
+            gate = getattr(self, "_state_gate", None)
+            if gate is not None:
+                gate.clear()
             try:
                 hello_pb = _ENCODE_HELLO(self.client_info, 1, 10)
                 hello_resp = await self._open_and_hello(hello_pb, timeout=timeout, gen=gen)
