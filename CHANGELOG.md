@@ -7,6 +7,24 @@ that matches the tag as the GitHub release notes.
 
 ## [Unreleased]
 
+## [1.2.2] - 2026-12-25
+
+### Performance & Architecture
+- **Multi-Ecosystem Protocol & Media Rust Kernel Sinking (`smarthome-core@59c31318`)**:
+  - Consolidated the complete Haier protocol stack into `protocols-core::haier` (`38` native functions covering uSS v2 TCP `56800` framing/handshake/`LocalKeyRotated`, Biz AES-128-CBC+MD5 & EPP/CAE stuffing, LHPA200/AC codecs, `UDISCOVERY_UWT` UDP `7083`, China uSDK gateway auth & gzip/plain `devLocalkey` extraction, uHome `0xAA55` CRC-16/AES-128-CBC anti-downgrade codec, and Haier SmartHome Cloud SHA-256 request signing: `0.56 µs/op` uSS AC + CAE, `0.83 µs/op` uHome AES+CRC).
+  - Sunk ZhongHong VRF Modbus-like gateway framing & 16-unit batch decoding (`11.41 µs/batch`, `0.71 µs/unit` with `0x12 0x34` heartbeat vs. `gw=0x12 FN_FAN` disambiguation), TP-Link Kasa XOR framing & Tapo KLAP v2 SHA-256/AES-128-CBC session cipher (`2.51 µs/op` enc+dec), Midea `0xAA` UART CRC-8 + `0xAC`/`0xCC` HVAC codecs (`0.57 µs/op`), and Home Connect local running-IV AES-256-CBC + chained directional (`E`/`C`) 16-byte HMAC-SHA256 cipher (`2.35 µs/op`) into `smarthome-core` and `unihome_core`.
+  - Added single-pass `mesh-core::passive_ble` (MiBeacon, BTHome v1/v2, ATC, pvvx), streaming AES-128-CBC HLS `.ts` decryption & H.264/HEVC `+faststart` MP4 remuxing (`media-core::hls_archive`, `parse_h265_sps_dims`), 64-bit sequence Tokio `io_miio` UDP reactor, `.rodata` zero-regex `catalog-engine::entity_accel`, and `spatial-core::vacuum_map` RLE/gzip raster decoding.
+- **Cohesive Module Consolidation & `_split_loader` Retirement**:
+  - Restored all `310` artificially split Rust (`part_*.rs`) and Python (`_part_*.py`, `_*SplitMixin*`, `_settings_labels_a/b.py`) fragments back into natural domain-cohesive modules and permanently retired `_split_loader.py` runtime `compile()`/`exec()` injection.
+  - Restored native Python `ABCMeta` `@abstractmethod` enforcement across abstract base classes, removed all blanket `# ruff: noqa` header masks with zero static lint warnings, and reduced the packaged HACS release archive to `507` files.
+
+### Fixed
+- **Zhimeng Human Presence Sensor (`zywjw.sensor_occupy.c01`, FW `2.1.2_0035`, BLE Mesh 2.0 `0000C824`) Stuck at `Unknown`**:
+  - Exempted mains-powered `sensor_occupy` models (`is_mains_occupancy_model`) from `is_sleepy_or_passive_device` even when the MIoT spec exposes an auxiliary `motion-sensor` service (`siid=3`), restoring boot `_initial_refresh` and `5 s` `_fast_occupancy_plan` polling.
+  - Added `zywjw.sensor_occupy.c01` (`执梦人体存在传感器`, `kind="mesh"`) to `product_names.json.gz`, `.rodata` `build.rs`, and `gateway_root` converter catalog.
+  - Enabled `CloudApi.prop_get` `datasource=2` shadow-cache fallback for mains occupancy sensors when `datasource=1` returns BLE Mesh gateway RPC errors (`-704083036`), while keeping mains smart plugs (`giot.plug.*`) strict on offline codes.
+  - Added `Hub._backfill_occupancy_from_duration_prop` so firmware `2.1.2_0035` periodic `2.8 no-one-duration > 0` / `2.7 has-someone-duration > 0` notifications automatically synthesize uncached or stale `2.1 occupancy-status` (`0` / `1`) and zero the opposite duration counter.
+
 ## [1.2.1] - 2026-12-24
 
 ### Performance & Architecture
