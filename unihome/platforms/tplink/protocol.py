@@ -72,17 +72,11 @@ GET_LIGHT_STATE_FRAME: bytes = pack_tcp_frame(GET_LIGHT_STATE_QUERY)
 
 
 def unpack_tcp_frame(frame: bytes) -> bytes:
-    """Unframe and XOR-decrypt a complete Kasa TCP port 9999 message."""
-    if len(frame) < 4:
-        raise TpLinkProtocolError(f"truncated TP-Link TCP header ({len(frame)} bytes)")
-    length = _U32_BE.unpack_from(frame, 0)[0]
-    if length > MAX_FRAME_BYTES:
-        raise TpLinkProtocolError(f"TP-Link TCP frame exceeds limit: {length}")
-    if len(frame) < 4 + length:
-        raise TpLinkProtocolError(
-            f"truncated TP-Link TCP payload: expected {length} bytes, got {len(frame) - 4}"
-        )
-    return xor_decrypt(memoryview(frame)[4 : 4 + length])
+    """Unframe and XOR-decrypt a complete Kasa TCP port 9999 message via Rust."""
+    try:
+        return get_native_core().tplink_unpack_tcp_frame(frame, MAX_FRAME_BYTES)
+    except ValueError as exc:
+        raise TpLinkProtocolError(str(exc)) from exc
 
 
 async def read_tcp_frame(
@@ -157,16 +151,17 @@ class KlapSession:
             self._derive_keys()
 
     def _derive_keys(self) -> None:
-        if len(self.remote_seed) != 16:
-            raise TpLinkProtocolError(
-                f"KLAP remote_seed must be 16 bytes, got {len(self.remote_seed)}"
+        try:
+            self.key, self.iv_prefix, self.sig_key, self.seq = (
+                get_native_core().tplink_klap_derive_keys(
+                    self.local_seed, self.remote_seed, self.auth_hash
+                )
             )
-        material = self.local_seed + self.remote_seed + self.auth_hash
-        self.key = hashlib.sha256(b"lsk" + material).digest()[:16]
-        iv_hash = hashlib.sha256(b"iv" + material).digest()
-        self.iv_prefix = iv_hash[:12]
-        self.seq = int.from_bytes(iv_hash[-4:], "big", signed=True)
-        self.sig_key = hashlib.sha256(b"ldk" + material).digest()[:28]
+        except ValueError as exc:
+            s = str(exc)
+            if s.startswith("KLAP_AUTH:"):
+                raise TpLinkAuthError(s[len("KLAP_AUTH:") :]) from exc
+            raise TpLinkProtocolError(s) from exc
         self._aes_alg = None
         self._sig_hasher = None
 
@@ -175,27 +170,35 @@ class KlapSession:
         return self.local_seed
 
     def verify_handshake1(self, body: bytes, session_id: str = "") -> bytes:
-        """Validate ``/app/handshake1`` response, derive session keys, and return ``handshake2`` body."""
-        if len(body) < 48:
-            raise TpLinkProtocolError(
-                f"KLAP handshake1 response too short ({len(body)} bytes, expected 48)"
+        """Validate ``/app/handshake1`` response, derive session keys, and return ``handshake2`` body via Rust."""
+        try:
+            rseed, key, ivp, sk, seq, hs2 = get_native_core().tplink_klap_verify_handshake1(
+                self.local_seed, self.auth_hash, body
             )
-        remote_seed = body[:16]
-        server_hash = body[16:48]
-        expected_hash = hashlib.sha256(self.local_seed + remote_seed + self.auth_hash).digest()
-        if not hmac.compare_digest(server_hash, expected_hash):
-            raise TpLinkAuthError("KLAP handshake1 server hash verification failed")
-        self.remote_seed = remote_seed
+        except ValueError as exc:
+            s = str(exc)
+            if s.startswith("KLAP_AUTH:"):
+                raise TpLinkAuthError(s[len("KLAP_AUTH:") :]) from exc
+            raise TpLinkProtocolError(s) from exc
+        self.remote_seed = rseed
+        self.key = key
+        self.iv_prefix = ivp
+        self.sig_key = sk
+        self.seq = seq
+        self._aes_alg = None
+        self._sig_hasher = None
         if session_id:
             self.session_id = session_id
-        self._derive_keys()
-        return self.handshake2_payload()
+        return hs2
 
     def handshake2_payload(self) -> bytes:
-        """Return the 32-byte client proof body for ``POST /app/handshake2``."""
-        if len(self.remote_seed) != 16:
-            raise TpLinkProtocolError("KLAP remote_seed not initialized")
-        return hashlib.sha256(self.remote_seed + self.local_seed + self.auth_hash).digest()
+        """Return the 32-byte client proof body for ``POST /app/handshake2`` via Rust."""
+        try:
+            return get_native_core().tplink_klap_handshake2_payload(
+                self.local_seed, self.remote_seed, self.auth_hash
+            )
+        except ValueError as exc:
+            raise TpLinkProtocolError(str(exc)) from exc
 
     def _require_ready(self) -> None:
         if len(self.key) != 16 or len(self.iv_prefix) != 12 or len(self.sig_key) != 28:

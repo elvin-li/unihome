@@ -434,6 +434,11 @@ class _VideoClipArchiveSplitMixin1:
         ts_segments_mem: list[bytes] = []
         total_dl = 0
         is_ts = False
+        stream_remuxer = (
+            _NATIVE_HLS_REMUXER_CLS(str(work_dir), True)
+            if _NATIVE_HLS_REMUXER_CLS is not None
+            else None
+        )
         try:
             for idx, seg in enumerate(segs):
                 if not _is_allowed_xiaomi_url(seg.url, endpoints):
@@ -450,9 +455,29 @@ class _VideoClipArchiveSplitMixin1:
                     raise RuntimeError(f"segment {idx} unreadable")
                 if len(raw_seg) > _MAX_SEGMENT_BYTES:
                     raise ValueError(f"segment {idx} exceeded max segment size")
+                if not raw_seg:
+                    raise ValueError(f"segment {idx} is empty")
                 total_dl += len(raw_seg)
                 if total_dl > max_clip_bytes:
                     raise ValueError("clip exceeded archive capacity bound")
+                if stream_remuxer is not None:
+                    if seg.key_method == "AES-128" and seg.key_uri:
+                        key_bytes = await self._resolve_key_bytes(sess, seg.key_uri, endpoints, key_cache)
+                        iv_bytes: bytes | None = seg.iv
+                    elif seg.key_method == "NONE":
+                        key_bytes = None
+                        iv_bytes = None
+                    else:
+                        raise ValueError(f"unsupported HLS key method {seg.key_method}")
+                    await run_blocking(
+                        self.hass,
+                        stream_remuxer.push_segment,
+                        raw_seg,
+                        key_bytes,
+                        iv_bytes,
+                    )
+                    continue
+
                 if seg.key_method == "AES-128" and seg.key_uri:
                     key_bytes = await self._resolve_key_bytes(sess, seg.key_uri, endpoints, key_cache)
                     plain_seg = await run_blocking(self.hass, decrypt_aes_cbc_pkcs7, raw_seg, key_bytes, seg.iv)
@@ -475,7 +500,15 @@ class _VideoClipArchiveSplitMixin1:
 
             out_mp4 = work_dir / "out.mp4"
             remuxed_in_rust = False
-            if is_ts and ts_segments_mem and _NATIVE_REMUX_TS_TO_MP4 is not None:
+            if stream_remuxer is not None:
+                outcome = await run_blocking(self.hass, stream_remuxer.finish_to_path, str(out_mp4))
+                if outcome[0] == "native_mp4":
+                    remuxed_in_rust = True
+                else:
+                    _, is_ts, fb_paths, fb_reason = outcome
+                    part_paths = [Path(p) for p in fb_paths]
+                    _LOG.debug("native streaming HLS remux fell back to ffmpeg: %s", fb_reason)
+            elif is_ts and ts_segments_mem and _NATIVE_REMUX_TS_TO_MP4 is not None:
                 try:
                     mp4_bytes = await run_blocking(self.hass, _NATIVE_REMUX_TS_TO_MP4, ts_segments_mem)
                     await run_blocking(self.hass, _write_segment_file_sync, out_mp4, mp4_bytes)

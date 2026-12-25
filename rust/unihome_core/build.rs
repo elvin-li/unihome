@@ -215,6 +215,31 @@ fn supplemental_xg3_entries() -> Vec<Value> {
                 {"conv": "BatVoltConv", "attr": "battery", "domain": "sensor", "mi": "8.0.2008"},
             ],
         },
+        {
+            "section": "mesh",
+            "models": [
+                {
+                    "model": "zywjw.sensor_occupy.c01",
+                    "kind": "mesh",
+                    "brand": "Xiaomi",
+                    "name": "执梦人体存在传感器",
+                    "market": "zywjw.sensor_occupy.c01",
+                    "alias": [],
+                },
+            ],
+            "spec": [
+                {"conv": "BoolConv", "attr": "occupancy", "domain": "binary_sensor", "mi": "2.p.1"},
+                {"conv": "BaseConv", "attr": "illuminance", "domain": "sensor", "mi": "2.p.5"},
+                {"conv": "MathConv", "attr": "has_someone_duration", "domain": "sensor", "mi": "2.p.7", "entity": {"category": "diagnostic", "units": "min"}},
+                {"conv": "MathConv", "attr": "no_one_duration", "domain": "sensor", "mi": "2.p.8", "entity": {"category": "diagnostic", "units": "min"}},
+                {"conv": "MathConv", "attr": "occupancy_timeout", "domain": "number", "mi": "2.p.2", "params": {"min": 5, "max": 1500}, "entity": {"category": "config", "units": "s"}},
+                {"conv": "MathConv", "attr": "has_someone_confirm", "domain": "number", "mi": "2.p.6", "params": {"min": 0, "max": 10000}, "entity": {"category": "config"}},
+                {"conv": "MathConv", "attr": "sensitivity", "domain": "number", "mi": "3.p.10", "params": {"min": 1, "max": 9}, "entity": {"category": "config"}},
+                {"conv": "MathConv", "attr": "max_distance", "domain": "number", "mi": "3.p.11", "params": {"min": 1, "max": 10}, "entity": {"category": "config", "units": "m"}},
+                {"conv": "MathConv", "attr": "min_distance", "domain": "number", "mi": "3.p.13", "params": {"min": 0, "max": 900}, "entity": {"category": "config"}},
+                {"conv": "BaseConv", "attr": "led", "domain": "switch", "mi": "6.p.1", "entity": {"category": "config"}},
+            ],
+        },
     ])
     .as_array()
     .unwrap()

@@ -38,11 +38,15 @@ from .go2rtc import scrub_media_url
 
 try:
     _nc_arc = get_native_core()
+    _NATIVE_AES_CBC_LENIENT = getattr(_nc_arc, "decrypt_aes128_cbc_lenient_py", None)
     _NATIVE_AES_CBC_DECRYPT = getattr(_nc_arc, "aes_cbc_decrypt", None)
     _NATIVE_REMUX_TS_TO_MP4 = getattr(_nc_arc, "remux_ts_segments_to_mp4_py", None)
+    _NATIVE_HLS_REMUXER_CLS = getattr(_nc_arc, "HlsArchiveRemuxer", None)
 except NativeKernelUnavailableError:
+    _NATIVE_AES_CBC_LENIENT = None
     _NATIVE_AES_CBC_DECRYPT = None
     _NATIVE_REMUX_TS_TO_MP4 = None
+    _NATIVE_HLS_REMUXER_CLS = None
 _load_split_part('_archive_part_3', globals())
 _load_split_part('_archive_part_4', globals())
 

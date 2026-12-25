@@ -20,8 +20,13 @@ import struct
 from dataclasses import dataclass
 from typing import Any
 
-from unihome.core.native import get_native_core
+from unihome.core.native import NativeKernelUnavailableError, get_native_core
 from unihome.net.jsonwire import dumps_bytes, loads
+
+try:
+    _NATIVE_SANITIZE_MIIO_JSON = getattr(get_native_core(), "sanitize_miio_json_py", None)
+except NativeKernelUnavailableError:
+    _NATIVE_SANITIZE_MIIO_JSON = None
 
 MAGIC = b"\x21\x31"
 _MAGIC_U16 = 0x2131
@@ -151,16 +156,27 @@ def decode_json(plain: bytes) -> dict:
     try:
         obj = loads(trimmed)
     except ValueError:
-        text = trimmed.decode("utf-8", "replace").strip()
-        try:
-            obj = loads(text)
-        except ValueError:
-            # Some firmwares emit ",," or a trailing comma inside arrays/objects.
-            fixed = text.replace(",,", ",").replace(",]", "]").replace(",}", "}")
+        if _NATIVE_SANITIZE_MIIO_JSON is not None:
+            cleaned = _NATIVE_SANITIZE_MIIO_JSON(trimmed)
             try:
-                obj = loads(fixed)
+                obj = loads(cleaned)
             except ValueError:
-                raise FrameError("reply is not JSON") from None
+                text = cleaned.decode("utf-8", "replace")
+                try:
+                    obj = loads(text)
+                except ValueError:
+                    raise FrameError("reply is not JSON") from None
+        else:
+            text = trimmed.decode("utf-8", "replace").strip()
+            try:
+                obj = loads(text)
+            except ValueError:
+                # Some firmwares emit ",," or a trailing comma inside arrays/objects.
+                fixed = text.replace(",,", ",").replace(",]", "]").replace(",}", "}")
+                try:
+                    obj = loads(fixed)
+                except ValueError:
+                    raise FrameError("reply is not JSON") from None
     if not isinstance(obj, dict):
         raise FrameError("reply is not a JSON object")
     return obj

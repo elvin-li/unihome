@@ -169,6 +169,97 @@ class _AsyncIoHubSplitMixin2:
     def link_rtt_ms(self, conn_id: int) -> float | None:
         fn = self._require_native("link_rtt_ms")
         return fn(int(conn_id))
+    def open_miio_bus(
+        self,
+        bind_host: str = "0.0.0.0",
+        port: int = 0,
+        *,
+        subscriber: int | None = None,
+        on_hello: Callable[[tuple[str, int], int, int, bool, float | None, bytes], Any],
+        on_msg: Callable[[str, tuple[str, int], int, int, bool, bytes], Any],
+        on_raw: Callable[[tuple[str, int], bytes], Any],
+        on_closed: Callable[[str], Any],
+    ) -> tuple[int, tuple[str, int]]:
+        native_open = self._require_native("open_miio_bus")
+        bid = self._alloc_id()
+        self._miios[bid] = _MiioBusEntry(
+            on_hello=on_hello,
+            on_msg=on_msg,
+            on_raw=on_raw,
+            on_closed=on_closed,
+        )
+        sub_u64 = (int(subscriber) & 0xFFFFFFFFFFFFFFFF) if subscriber is not None else None
+        try:
+            ip_s, port_n = native_open(bid, str(bind_host or "0.0.0.0"), int(port), sub_u64)
+        except BaseException:
+            self._miios.pop(bid, None)
+            raise
+        local_addr = (str(ip_s), int(port_n))
+        _LOG.info("SmartCoreIoHub opened native MiIO UDP bus#%d (%s:%d)", bid, local_addr[0], local_addr[1])
+        return bid, local_addr
+    def close_miio_bus(self, bus_id: int) -> None:
+        bid = int(bus_id)
+        self._miios.pop(bid, None)
+        if self._closed:
+            return
+        fn = getattr(self._native, "close_miio_bus", None)
+        if callable(fn):
+            with contextlib.suppress(Exception):
+                fn(bid)
+    def miio_upsert_peer(
+        self,
+        bus_id: int,
+        did: str,
+        did_int: int,
+        host: str,
+        port: int,
+        token: bytes,
+        *,
+        auto_ack_uplink: bool = True,
+        prop_diff_enabled: bool = True,
+    ) -> None:
+        fn = self._require_native("miio_upsert_peer")
+        fn(
+            int(bus_id),
+            str(did),
+            int(did_int) & 0xFFFFFFFFFFFFFFFF,
+            str(host),
+            int(port),
+            token,
+            bool(auto_ack_uplink),
+            bool(prop_diff_enabled),
+        )
+    def miio_remove_peer(self, bus_id: int, did: str) -> None:
+        if self._closed:
+            return
+        fn = getattr(self._native, "miio_remove_peer", None)
+        if callable(fn):
+            with contextlib.suppress(Exception):
+                fn(int(bus_id), str(did))
+    def miio_send_raw(
+        self,
+        bus_id: int,
+        host: str,
+        port: int,
+        data: bytes,
+        *,
+        is_broadcast: bool = False,
+        track_probe: bool = False,
+    ) -> None:
+        fn = self._require_native("miio_send_raw")
+        fn(int(bus_id), str(host), int(port), data, bool(is_broadcast), bool(track_probe))
+    def miio_invalidate_prop(self, bus_id: int, did: str, siid: int, piid: int) -> None:
+        if self._closed:
+            return
+        fn = getattr(self._native, "miio_invalidate_prop", None)
+        if callable(fn):
+            with contextlib.suppress(Exception):
+                fn(int(bus_id), str(did), int(siid), int(piid))
+    def miio_peer_rtt_ms(self, bus_id: int, did: str) -> float | None:
+        if self._closed:
+            return None
+        fn = getattr(self._native, "miio_peer_rtt_ms", None)
+        return fn(int(bus_id), str(did)) if callable(fn) else None
     def refresh_tracked_macs(self) -> None:
         if self._closed:
             return
@@ -243,7 +334,7 @@ class _AsyncIoHubSplitMixin2:
                 fut.set_exception(OSError("io_hub closed"))
             else:
                 callbacks.append(pending_entry.on_closed)
-        for passive_entry in (*self._taps.values(), *self._udps.values()):
+        for passive_entry in (*self._taps.values(), *self._udps.values(), *self._miios.values()):
             callbacks.append(passive_entry.on_closed)
         self._conns.clear()
         self._taps.clear()
@@ -252,6 +343,7 @@ class _AsyncIoHubSplitMixin2:
         self._udps.clear()
         self._wss.clear()
         self._links.clear()
+        self._miios.clear()
         self._tracked_providers.clear()
         self._last_tracked_macs = None
         self._last_allow_untracked = None

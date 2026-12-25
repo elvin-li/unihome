@@ -22,7 +22,16 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from unihome.core.native import NativeKernelUnavailableError, get_native_core
 from unihome.core.scale_s400 import S400_SENSOR_DEFS, S400_VIRTUAL_SIID, is_s400_model
+
+try:
+    _nc_ent = get_native_core()
+    _NATIVE_NORMALIZE_HA_UNIT = getattr(_nc_ent, "normalize_ha_unit_py", None)
+    _NATIVE_STEP_PRECISION = getattr(_nc_ent, "step_precision_py", None)
+except NativeKernelUnavailableError:
+    _NATIVE_NORMALIZE_HA_UNIT = None
+    _NATIVE_STEP_PRECISION = None
 from unihome.core.spec import (
     _CENTIWATT_COMMENT_TOKENS,
     INT_FORMATS,
@@ -47,10 +56,26 @@ _POWER_ENERGY = {
 }
 
 
+_HA_UNIT_CACHE: dict[str, str | None] = {**_UNIT_MAP}
+
+
 def ha_unit(unit: str | None) -> str | None:
     if not unit:
         return None
-    return _POWER_ENERGY.get(unit.lower()) or _UNIT_MAP.get(unit, unit)
+    hit = _HA_UNIT_CACHE.get(unit, _HA_UNIT_MISS)
+    if hit is not _HA_UNIT_MISS:
+        return hit  # type: ignore[return-value]
+    res = (
+        _NATIVE_NORMALIZE_HA_UNIT(unit)
+        if _NATIVE_NORMALIZE_HA_UNIT is not None
+        else (_POWER_ENERGY.get(unit.lower()) or _UNIT_MAP.get(unit, unit))
+    )
+    if len(_HA_UNIT_CACHE) < 512:
+        _HA_UNIT_CACHE[unit] = res
+    return res
+
+
+_HA_UNIT_MISS = object()
 
 
 def step_precision(step: float | None) -> int | None:
@@ -59,6 +84,8 @@ def step_precision(step: float | None) -> int | None:
         return None
     if type(step) is int or (isinstance(step, float) and step.is_integer()):
         return 0
+    if _NATIVE_STEP_PRECISION is not None:
+        return _NATIVE_STEP_PRECISION(float(step))
     text = f"{float(step):.6f}".rstrip("0").rstrip(".")
     dot = text.find(".")
     return len(text) - dot - 1 if dot >= 0 else 0

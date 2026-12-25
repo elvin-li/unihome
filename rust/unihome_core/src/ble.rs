@@ -284,4 +284,10 @@ pub use self::part_4::proximity_infer_nearest_room;
 #[cfg(feature = "mesh-runtime")]
 pub use self::part_4::proximity_infer_proxy_room;
 pub use self::part_4::evaluate_coin_cell_health_py;
+pub use self::part_4::normalize_passive_mac_py;
+pub use self::part_4::decode_qingping_py;
+pub use self::part_4::decode_atc_pvvx_py;
+pub use self::part_4::decode_switchbot_py;
+pub use self::part_4::decode_passive_ble_adv_py;
+pub use self::part_4::decode_passive_ble_raw_ad_py;
 pub use self::part_4::register;

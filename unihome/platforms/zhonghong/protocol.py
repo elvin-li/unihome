@@ -280,46 +280,19 @@ class Frame:
         )
 
     def statuses(self) -> list[UnitStatus]:
-        if self.function != FN_STATUS or self.control not in _CLIMATE_CONTROLS:
-            return []
-        p = self.payload
-        rem = len(p) % 10
-        buf = p if rem == 0 else memoryview(p)[: len(p) - rem]
-        return [
-            UnitStatus(out, ind, pw == 1 or pw == 3, tgt, mode, fan, room, err, swing)
-            for out, ind, pw, tgt, mode, fan, room, err, swing in _STATUS_REC_STRUCT.iter_unpack(buf)
-        ]
+        rows = get_native_core().zhonghong_decode_statuses(self.function, self.control, self.payload)
+        return [UnitStatus(*r) for r in rows]
 
     def presence(self) -> list[UnitPresence]:
-        if self.function != FN_STATUS or self.control != ST_BUS:
-            return []
-        p = self.payload
-        rem = len(p) % 3
-        buf = p if rem == 0 else memoryview(p)[: len(p) - rem]
-        return [UnitPresence(out, ind, on) for out, ind, on in _PRESENCE_REC_STRUCT.iter_unpack(buf)]
+        rows = get_native_core().zhonghong_decode_presence(self.function, self.control, self.payload)
+        return [UnitPresence(*r) for r in rows]
 
     def faults(self) -> list[UnitFault]:
-        if self.function != FN_STATUS or self.control != ST_FAULT:
-            return []
-        p = self.payload
-        return [
-            UnitFault(
-                outdoor=p[i],
-                indoor=p[i + 1],
-                code=p[i + 2 : i + 10].split(b"\x00", 1)[0].strip().decode("ascii", errors="replace"),
-            )
-            for i in range(0, len(p) - 9, 10)
-        ]
+        rows = get_native_core().zhonghong_decode_faults(self.function, self.control, self.payload)
+        return [UnitFault(*r) for r in rows]
 
     def addresses(self) -> list[tuple[int, int]]:
-        if self.function not in CONTROL_FUNCTIONS or (
-            self.count > 1 and self.payload == b"\xff\xff"
-        ):
-            return []
-        p = self.payload
-        rem = len(p) & 1
-        buf = p if rem == 0 else memoryview(p)[: len(p) - 1]
-        return list(_ADDR_REC_STRUCT.iter_unpack(buf))
+        return get_native_core().zhonghong_decode_addresses(self.function, self.count, self.payload)
 
 
 def payload_len(function: int, control: int, count: int) -> int | None:
@@ -368,18 +341,8 @@ def _starts_valid_frame(
 
 
 def is_empty_status_frame(data: bytes | bytearray, gateway: int | None = None) -> int | None:
-    """Return gateway byte if *data* contains a valid 5-byte empty status reply (count == 0)."""
-    for i in range(len(data) - 4):
-        gw = data[i]
-        if (
-            (gateway is None or gw == gateway)
-            and data[i + 1] == FN_STATUS
-            and data[i + 2] in _STATUS_RECORD
-            and data[i + 3] == 0
-            and ((gw + FN_STATUS + data[i + 2]) & 0xFF) == data[i + 4]
-        ):
-            return gw
-    return None
+    """Return gateway byte if *data* contains a valid 5-byte empty status reply (count == 0) via Rust."""
+    return get_native_core().zhonghong_is_empty_status_frame(data, gateway)
 
 
 def _is_heartbeat_head(view: memoryview, pos: int, rem: int, gateway: int | None) -> bool | None:
@@ -412,105 +375,9 @@ def _scan_frames(
     frames: list[Frame],
     raw_bytes: bytes | None = None,
 ) -> tuple[int, int, int]:
-    """Scan *view* with a cursor, returning ``(consumed, dropped, heartbeats)``."""
-    n_buf = len(view)
-    pos = 0
-    dropped = 0
-    heartbeats = 0
-    append_frame = frames.append
-    hdr_len = HEADER_LEN
-    hb0 = _HB0
-    hb1 = _HB1
-    fn_status = FN_STATUS
-    control_fns = CONTROL_FUNCTIONS
-    status_rec = _STATUS_RECORD
-    status_len_get = status_rec.get
-    addr_record = _ADDR_RECORD
-    while pos < n_buf:
-        rem = n_buf - pos
-        if rem >= 2 and view[pos] == hb0 and view[pos + 1] == hb1:
-            hb = _is_heartbeat_head(view, pos, rem, gateway)
-            if hb is True:
-                pos += 2  # 2-byte TCP keepalive frame (0x12 0x34)
-                heartbeats += 1
-                continue
-            if hb is None:
-                break
-        if rem < hdr_len + 1:
-            break
-        gw, fn, ctl, n = view[pos], view[pos + 1], view[pos + 2], view[pos + 3]
-        if gateway is not None and gw != gateway:
-            pos += 1
-            dropped += 1
-            continue
-        if n == 0:
-            if (
-                fn == fn_status
-                and ctl in status_rec
-                and view[pos + 4] == ((gw + fn_status + ctl) & 0xFF)
-            ):
-                pos += 5  # Empty status reply (count == 0)
-            else:
-                pos += 1
-                dropped += 1
-            continue
-        if (
-            fn == fn_status
-            and n == 0xFF
-            and rem >= 7
-            and view[pos + 4] == 0xFF
-            and view[pos + 5] == 0xFF
-        ):
-            if view[pos + 6] == ((gw + ctl + 0x4D) & 0xFF):
-                pos += 7  # reflected "every unit" query (ST_ALL / ST_BUS / ST_FAULT)
-            else:
-                pos += 1
-                dropped += 1
-            continue
-        if n > 1 and fn in control_fns:
-            if n == 0xFF and (
-                (rem >= 5 and view[pos + 4] != 0xFF)
-                or (rem >= 6 and view[pos + 5] != 0xFF)
-            ):
-                pos += 1
-                dropped += 1
-                continue
-            if rem < 7:
-                break
-            if (
-                view[pos + 4] == 0xFF
-                and view[pos + 5] == 0xFF
-                and view[pos + 6] == ((gw + fn + ctl + n - 2) & 0xFF)
-            ):
-                raw = raw_bytes if (raw_bytes is not None and pos == 0 and n_buf == 7) else bytes(view[pos : pos + 7])
-                append_frame(Frame(gw, fn, ctl, n, b"\xff\xff", raw))
-                pos += 7
-                continue
-            if n == 0xFF:
-                pos += 1
-                dropped += 1
-                continue
-        if fn == fn_status:
-            rec_len = status_len_get(ctl)
-            plen = None if rec_len is None else rec_len * n
-        elif fn in control_fns:
-            plen = addr_record * n
-        else:
-            plen = None
-        if plen is None:
-            pos += 1
-            dropped += 1
-            continue
-        total = hdr_len + plen + 1
-        if rem < total:
-            break
-        raw = raw_bytes if (raw_bytes is not None and pos == 0 and total == n_buf) else bytes(view[pos : pos + total])
-        if ((sum(raw) - raw[-1]) & 0xFF) != raw[-1]:
-            pos += 1
-            dropped += 1
-            continue
-        append_frame(Frame(gw, fn, ctl, n, raw[hdr_len : total - 1], raw))
-        pos += total
+    """Scan *view* with Rust ``zhonghong_scan_frames``, returning ``(consumed, dropped, heartbeats)``."""
+    rows, pos, dropped, heartbeats = get_native_core().zhonghong_scan_frames(view, gateway)
+    frames.extend(Frame(gw, fn, ctl, n, pl, raw) for gw, fn, ctl, n, pl, raw in rows)
     return pos, dropped, heartbeats
 
 
@@ -602,65 +469,6 @@ def decode_datagram(
     *,
     expect_uid: bool = True,
 ) -> tuple[list[Frame], str | None, int]:
-    """Decode one discrete UDP datagram into ``(frames, gateway_uid, dropped_bytes)``.
-
-    Valid status/bus/control frames have lengths ``5 + 10n``, ``5 + 3n`` or ``5 + 2n``, none
-    of which can ever equal 16; a 16-byte datagram is the hardware UID answer to ``0xB0``.
-    """
-    raw = data if type(data) is bytes else bytes(data)
-    if raw == _HEARTBEAT_BYTES:
-        return [], None, 0
-    nbytes = len(raw)
-    if nbytes == 5:
-        gw, fn, ctl, count = raw[0], raw[1], raw[2], raw[3]
-        if (
-            count == 0
-            and (gateway is None or gw == gateway)
-            and fn == FN_STATUS
-            and ctl in _STATUS_RECORD
-            and ((gw + FN_STATUS + ctl) & 0xFF) == raw[4]
-        ):
-            return [], None, 0
-    elif nbytes >= 7:
-        gw, fn, ctl, count = raw[0], raw[1], raw[2], raw[3]
-        if count >= 1 and (gateway is None or gw == gateway):
-            if fn == FN_STATUS:
-                rec_len = _STATUS_RECORD.get(ctl)
-                if (
-                    rec_len is not None
-                    and nbytes == HEADER_LEN + rec_len * count + 1
-                    and ((sum(raw) - raw[-1]) & 0xFF) == raw[-1]
-                ):
-                    return (
-                        [Frame(gw, fn, ctl, count, raw[HEADER_LEN : nbytes - 1], raw)],
-                        None,
-                        0,
-                    )
-            elif fn in CONTROL_FUNCTIONS:
-                if nbytes == 7:
-                    if count == 1 and ((gw + fn + ctl + 1 + raw[4] + raw[5]) & 0xFF) == raw[6]:
-                        return [Frame(gw, fn, ctl, 1, raw[4:6], raw)], None, 0
-                    if (
-                        count > 1
-                        and raw[4] == 0xFF
-                        and raw[5] == 0xFF
-                        and ((gw + fn + ctl + count - 2) & 0xFF) == raw[6]
-                    ):
-                        return [Frame(gw, fn, ctl, count, b"\xff\xff", raw)], None, 0
-                elif (
-                    count < 0xFF
-                    and nbytes == HEADER_LEN + _ADDR_RECORD * count + 1
-                    and ((sum(raw) - raw[-1]) & 0xFF) == raw[-1]
-                ):
-                    return (
-                        [Frame(gw, fn, ctl, count, raw[HEADER_LEN : nbytes - 1], raw)],
-                        None,
-                        0,
-                    )
-    reader = FrameReader(gateway)
-    frames = reader.feed(raw)
-    if reader.pending == len(_HEARTBEAT_BYTES) and reader._buf == _HEARTBEAT_BYTES:
-        frames.extend(reader.resync())
-    if expect_uid and nbytes == GW_UID_LEN and (not frames or reader.dropped or reader.pending):
-        return [], raw.hex().upper(), 0
-    return frames, None, reader.dropped + reader.pending
+    """Decode one discrete UDP datagram into ``(frames, gateway_uid, dropped_bytes)`` via Rust."""
+    rows, uid, dropped = get_native_core().zhonghong_decode_datagram(data, gateway, bool(expect_uid))
+    return [Frame(gw, fn, ctl, n, pl, raw) for gw, fn, ctl, n, pl, raw in rows], uid, dropped

@@ -135,57 +135,21 @@ def _ascii_field(buf: bytes, start: int, end: int) -> str:
         return ""
     return buf[start:end].split(b"\x00", 1)[0].decode("ascii", "replace").strip()
 def build_udiscovery_query() -> bytes:
-    """Build the 77-byte UDISCOVERY_UWT UDP :7083 search datagram."""
-    payload = bytearray(56)
-    payload[0x10:0x15] = b"2.0.0"
-    payload[0x18:0x26] = b"UDISCOVERY_SDK"
-    return _UDISC_MAGIC + _UDISC_HDR_STRUCT.pack(_UDISC_CMD_SEARCH, len(payload)) + bytes(payload)
+    """Build the 77-byte UDISCOVERY_UWT UDP :7083 search datagram via Rust."""
+    return get_native_core().haier_build_udiscovery_query()
 def parse_udiscovery_reply(data: bytes) -> UDiscoveryInfo | None:
-    """Parse a UDISCOVERY_UWT UDP :7083 reply, or return ``None`` if invalid."""
-    if len(data) < 0x49 or data[:5] != _UDISC_MAGIC:
+    """Parse a UDISCOVERY_UWT UDP :7083 reply via Rust, or return ``None`` if invalid."""
+    parsed = get_native_core().haier_parse_udiscovery_reply(bytes(data))
+    if parsed is None:
         return None
-    (cmd,) = _U32_BE.unpack_from(data, 5)
-    if cmd != _UDISC_CMD_INFO:
-        return None
-
-    tlvs: dict[int, bytes] = {}
-    (count,) = _U32_BE.unpack_from(data, 0x45)
-    pos = 0x49
-    for _ in range(min(count, 32)):
-        if pos + 2 > len(data):
-            break
-        kind, length = data[pos], data[pos + 1]
-        if kind == 0:
-            break
-        val = data[pos + 2 : pos + 2 + length]
-        if len(val) < length:
-            break
-        tlvs.setdefault(kind, val)
-        pos += 2 + length
-
-    dev_id = _ascii_field(data, 0x15, 0x25)
-    if not dev_id and 0x01 in tlvs:
-        dev_id = tlvs[0x01].split(b"\x00", 1)[0].decode("ascii", "replace").strip()
-
-    cloud_state: int | None = None
-    if 0x03 in tlvs and len(tlvs[0x03]) == 4:
-        (cloud_state,) = _U32_BE.unpack_from(tlvs[0x03], 0)
-
-    uplus_id = data[0x25:0x45].hex()
-    host = _ascii_field(data, 0xE5, 0xF5)
-    port = _U16_BE.unpack_from(data, 0xF5)[0] if len(data) >= 0xF7 else USS_PORT
-    sdk_ver = _ascii_field(data, 0xFD, 0x102)
-    fw = tuple(
-        s for s in (_ascii_field(data, 0x105, 0x10D), _ascii_field(data, 0x10D, 0x115)) if s
-    )
-    proto_tag = _ascii_field(data, 0x115, 0x135)
+    dev_id, host, uplus_id, port, sdk_ver, fw, proto_tag, cloud_state = parsed
     return UDiscoveryInfo(
         device_id=dev_id,
         host=host,
         uplus_id=uplus_id,
         port=port or USS_PORT,
         sdk_version=sdk_ver,
-        firmware=fw,
+        firmware=tuple(fw),
         protocol_tag=proto_tag,
         cloud_state=cloud_state,
     )
@@ -281,56 +245,47 @@ def encode_uss(
     flag: int = 0,
     session: int = 0,
 ) -> bytes:
-    """Encode a uSS message header and payload."""
-    hdr = _HDR_STRUCT.pack(
-        USS_CODE_BASE + info_type,
-        len(payload) + 0x0A,
-        type_byte & 0xFF,
-        flag & 0xFF,
-        sn & 0xFFFFFFFF,
-        0,
-        session & 0xFFFF,
+    """Encode a uSS message header and payload via Rust."""
+    return get_native_core().haier_encode_uss(
+        int(info_type) & 0xFFFF,
+        int(sn) & 0xFFFFFFFF,
+        bytes(payload),
+        int(type_byte) & 0xFF,
+        int(flag) & 0xFF,
+        int(session) & 0xFFFF,
     )
-    return hdr + payload
 def decode_uss(buf: bytes | bytearray | memoryview) -> tuple[UssMessage, int]:
-    """Decode one uSS message from *buf*, returning ``(message, bytes_consumed)``."""
-    if len(buf) < _HDR_LEN:
-        raise HaierProtocolError("incomplete uSS frame")
-    info_code, length, type_byte, flag, sn, _code2, session = _HDR_STRUCT.unpack_from(buf, 0)
-    if length < 0x0A or info_code < USS_CODE_BASE:
-        raise HaierProtocolError(f"invalid uSS header: code=0x{info_code:x} len={length}")
-    total = 6 + length
-    if len(buf) < total:
-        raise HaierProtocolError("incomplete uSS frame body")
-    msg = UssMessage(
-        info_type=info_code - USS_CODE_BASE,
-        info_code=info_code,
-        type_byte=type_byte,
-        flag=flag,
-        sn=sn,
-        session=session,
-        payload=bytes(buf[_HDR_LEN:total]),
-    )
-    return msg, total
+    """Decode one uSS message from *buf* via Rust, returning ``(message, bytes_consumed)``."""
+    try:
+        raw_msg, consumed = get_native_core().haier_decode_uss(buf)
+    except ValueError as exc:
+        raise HaierProtocolError(str(exc)) from exc
+    return UssMessage(*raw_msg), consumed
 def hello_frame(device_id: str, *, sn: int = 1) -> bytes:
-    """Build uSS v2 HELLO frame for *device_id*."""
-    return encode_uss(INFO_HELLO, sn, _normalize_device_id(device_id), type_byte=TYPE_BYTE_V2)
+    """Build uSS v2 HELLO frame for *device_id* via Rust."""
+    try:
+        return get_native_core().haier_hello_frame(str(device_id), int(sn) & 0xFFFFFFFF)
+    except ValueError as exc:
+        raise HaierProtocolError(str(exc)) from exc
 def parse_hello_resp(
     msg: UssMessage, *, expected_version: int | None = None
 ) -> tuple[int, int]:
-    """Validate HELLO_RESP and return ``(session, localkey_version)``."""
-    if msg.info_type != INFO_HELLO_RESP:
-        raise HaierProtocolError(f"unexpected uSS handshake reply 0x{msg.info_code:x}")
-    if len(msg.payload) < 8:
-        raise HaierProtocolError("truncated uSS HELLO_RESP payload")
-    status, version = _U32_PAIR_BE.unpack_from(msg.payload, 0)
-    if status != 1:
-        raise HaierProtocolError(
-            f"haier uSS rejected handshake (status={status}); check device_id/mac"
+    """Validate HELLO_RESP and return ``(session, localkey_version)`` via Rust."""
+    exp = None if expected_version is None else (int(expected_version) & 0xFFFFFFFF)
+    try:
+        return get_native_core().haier_parse_hello_resp(
+            int(msg.info_type) & 0xFFFF,
+            int(msg.info_code) & 0xFFFFFFFF,
+            int(msg.session) & 0xFFFF,
+            msg.payload,
+            exp,
         )
-    if expected_version is not None and version and version != expected_version:
-        raise LocalKeyRotatedError(version, expected_version)
-    return msg.session, version
+    except ValueError as exc:
+        s = str(exc)
+        if s.startswith("LOCALKEY_ROTATED:"):
+            _, dv, hv = s.split(":", 2)
+            raise LocalKeyRotatedError(int(dv), int(hv)) from exc
+        raise HaierProtocolError(s) from exc
 @functools.lru_cache(maxsize=16)
 def uss_aes_key(local_key: str) -> bytes:
     """Derive 16-byte uSS AES-128 key via Rust ``unihome_core``."""
@@ -366,43 +321,27 @@ def biz_encrypt(sn: int, data: bytes, local_key: str, *, pre4: bytes | None = No
     except ValueError as exc:
         raise HaierProtocolError(str(exc)) from exc
 def build_epp_frame(frame_type: int, cmd: bytes, data: bytes = b"") -> bytes:
-    """Build an EPP ``FF FF | len | 00*6 | type | cmd(2) | data | checksum`` frame."""
-    if len(cmd) != 2:
-        raise HaierProtocolError("EPP cmd must be exactly 2 bytes")
-    payload = b"\x00" * 6 + bytes([frame_type & 0xFF]) + cmd + data
-    body = bytes([len(payload) + 1]) + payload
-    checksum = (sum(body) + 0x55 * body.count(0xFF)) & 0xFF
-    return EPP_HEAD + body + bytes([checksum])
+    """Build an EPP ``FF FF | len | 00*6 | type | cmd(2) | data | checksum`` frame via Rust."""
+    try:
+        return get_native_core().haier_build_epp_frame(int(frame_type) & 0xFF, bytes(cmd), bytes(data))
+    except ValueError as exc:
+        raise HaierProtocolError(str(exc)) from exc
 _EPP_GET_ALL_FRAME = build_epp_frame(EPP_FRAME_TYPE_CTRL, EPP_CMD_GET_ALL)
 def build_cae_op_request(epp_frame: bytes, device_id: str, counter: int = 1) -> bytes:
-    """Wrap an EPP frame inside a CAE 0x2714 outbound request envelope."""
-    wire = stuff_epp(epp_frame)
-    return _CAE_HDR_STRUCT.pack(CAE_OP_REQUEST, _normalize_device_id(device_id), counter, len(wire)) + wire
+    """Wrap an EPP frame inside a CAE 0x2714 outbound request envelope via Rust."""
+    try:
+        return get_native_core().haier_build_cae_op_request(
+            bytes(epp_frame), str(device_id), int(counter) & 0xFFFFFFFF
+        )
+    except ValueError as exc:
+        raise HaierProtocolError(str(exc)) from exc
 def read_epp_field(data: bytes, start_word: int, start_bit: int, length: int) -> int | None:
-    """Extract an unsigned bitfield from a 16-bit big-endian word array (1-based *start_word*)."""
-    if start_word < 1 or length <= 0:
+    """Extract an unsigned bitfield from a 16-bit big-endian word array via Rust."""
+    if start_word < 1 or start_bit < 0 or length <= 0 or length > 64:
         return None
-    high = start_word - start_bit // 16
-    low = start_word - (start_bit + length - 1) // 16
-    end = 2 * high
-    if low < 1 or end > len(data):
-        return None
-    if high == low:
-        raw = _U16_BE.unpack_from(data, 2 * (low - 1))[0]
-    else:
-        raw = int.from_bytes(data[2 * (low - 1) : end], "big")
-    return (raw >> (start_bit % 16)) & ((1 << length) - 1)
+    return get_native_core().haier_read_epp_field(data, int(start_word), int(start_bit), int(length))
 def _epp_frame_parts(blob: bytes) -> tuple[int, bytes, bytes] | None:
-    at = blob.find(EPP_HEAD)
-    if at < 0 or len(blob) < at + 13:
-        return None
-    declared = blob[at + 2]
-    end = at + 2 + declared  # byte immediately before checksum is end - 1
-    if declared < 10 or end >= len(blob):
-        data = blob[at + 12 : -1] if len(blob) > at + 13 else b""
-    else:
-        data = blob[at + 12 : end]
-    return blob[at + 9], bytes(blob[at + 10 : at + 12]), data
+    return get_native_core().haier_epp_frame_parts(blob)
 def _endpoint_lock(host: str, port: int) -> asyncio.Lock:
     loop = asyncio.get_running_loop()
     locks = _ENDPOINT_LOCKS.get(loop)
@@ -466,19 +405,19 @@ def unify_ac_swing(vertical: bool, horizontal: bool) -> str:
         return "horizontal"
     return "off"
 def split_ac_swing(mode: Any) -> tuple[bool, bool]:
-    """Split unified 4-way AC swing mode into ``(vertical, horizontal)`` booleans."""
-    if isinstance(mode, bool):
-        return (mode, mode)
-    hit = _SWING_ALIAS_MAP.get(str(mode or "").strip().lower())
-    if hit is not None:
-        return hit
-    raise HaierProtocolError(f"unsupported AC swing mode: {mode!r}")
+    """Split unified 4-way AC swing mode into ``(vertical, horizontal)`` booleans via Rust."""
+    try:
+        return get_native_core().haier_split_ac_swing(mode)
+    except ValueError as exc:
+        raise HaierProtocolError(f"unsupported AC swing mode: {mode!r}") from exc
 def decode_lhpa200_status(
     blob: bytes,
     _parts: tuple[int, bytes, bytes] | None = None,
 ) -> dict[str, Any] | None:
     """Decode a decrypted CAE/EPP ``6D01`` blob for ``LHPA200-1.0HU1``."""
-    parts = _parts if _parts is not None else _epp_frame_parts(blob)
+    if _parts is None:
+        return get_native_core().haier_decode_lhpa200_status(blob)
+    parts = _parts
     if parts is None:
         return None
     frame_type, cmd, data = parts

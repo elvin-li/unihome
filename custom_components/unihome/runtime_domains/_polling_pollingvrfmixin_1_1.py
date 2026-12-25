@@ -500,14 +500,18 @@ class _PollingVrfMixinSplitMixin1:
         plan: list[tuple[str, list[Any]]] = []
         for did, info in list(devices_map.items()):
             raw_srcs = get_sources(did)
-            if not raw_srcs or did in excluded or did.startswith("blt.") or info is None:
+            if not raw_srcs or did in excluded or info is None:
+                continue
+            proto = str(getattr(info, "protocol", "") or "").strip().lower()
+            model_low = str(getattr(info, "model", "") or "").strip().lower()
+            if did.startswith("blt.") and not (
+                proto in ("mesh", "ble_mesh") and model_low in _base.rt._MAINS_OCCUPANCY_MODELS
+            ):
                 continue
             if _base.rt._is_sleepy_or_passive_device(hub, did, info):
                 continue
-            proto = str(getattr(info, "protocol", "") or "").strip().lower()
             if proto in ("ble", "bt"):
                 continue
-            model_low = str(getattr(info, "model", "") or "").strip().lower()
             spec = spec_for(did) if callable(spec_for) else None
             svc_names: set[str] = set()
             if spec is not None:

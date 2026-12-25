@@ -10,6 +10,8 @@ if not globals().get('__load_split_active__'):
 _MAX_TRACKED_PROP_KEYS = 16384
 _UNCONFIRMED_DEFAULT_MAX_AGE_S = 300.0
 _UNCONFIRMED_SWEEP_INTERVAL_S = 30.0
+_DURATION_PROP_NAMES = ("no-one-duration", "has-someone-duration")
+_UNOCCUPIED_VALS = frozenset({0, False, "0", "No One", "no one", "no_one", "none", "无人"})
 
 
 class _HubSplitMixin2:
@@ -151,6 +153,103 @@ class _HubSplitMixin2:
                 self._prune_prop_tracking()
         if self._unconfirmed_writes:
             self._discard_unconfirmed(key)
+        if dev_specs:
+            self._backfill_occupancy_from_duration_prop(pv)
+    def _backfill_occupancy_from_duration_prop(self, pv: PropValue) -> None:
+        val = pv.value
+        if isinstance(val, bool) or not isinstance(val, (int, float)) or val <= 0:
+            return
+        did = pv.key.did
+        spec = self._dev_specs.get(did)
+        if spec is None:
+            return
+        prop = spec.prop(pv.key.siid, pv.key.piid)
+        if prop is None or prop.name not in _DURATION_PROP_NAMES:
+            return
+        dmap = self._did_values.get(did)
+        if dmap is None:
+            return
+        is_occupied = prop.name == "has-someone-duration"
+        opp_name = "no-one-duration" if is_occupied else "has-someone-duration"
+        occ_prop = None
+        opp_prop = None
+        for p in spec.iter_props():
+            if p.siid != pv.key.siid:
+                continue
+            if p.name == "occupancy-status" and occ_prop is None:
+                occ_prop = p
+            elif p.name == opp_name and opp_prop is None:
+                opp_prop = p
+        if occ_prop is None:
+            hit_occ = self._virtual_target(spec, 23) or self._virtual_target(spec, 6)
+            if hit_occ is not None and hit_occ[2].name == "occupancy-status":
+                occ_prop = hit_occ[2]
+        if opp_prop is None:
+            hit_opp = self._virtual_target(spec, 21 if opp_name == "no-one-duration" else 22)
+            if hit_opp is not None:
+                opp_prop = hit_opp[2]
+        if occ_prop is not None:
+            cur_occ = dmap.get((occ_prop.siid, occ_prop.piid))
+            need_occ = (
+                cur_occ is None
+                or cur_occ.code != 0
+                or (
+                    pv.ts >= cur_occ.ts
+                    and (
+                        (cur_occ.value in _UNOCCUPIED_VALS)
+                        if is_occupied
+                        else (cur_occ.value not in _UNOCCUPIED_VALS)
+                    )
+                )
+            )
+            if need_occ:
+                raw_occ: Any = is_occupied if occ_prop.is_bool else (1 if is_occupied else 0)
+                tkey = PropKey(did, occ_prop.siid, occ_prop.piid)
+                synth = PropValue(
+                    key=tkey,
+                    value=raw_occ,
+                    code=0,
+                    ts=pv.ts,
+                    source=pv.source,
+                    origin=pv.origin,
+                )
+                self._bridging.add(tkey)
+                try:
+                    self.bus.publish(topics.PROP, synth)
+                finally:
+                    self._bridging.discard(tkey)
+        if opp_prop is not None:
+            cur_opp = dmap.get((opp_prop.siid, opp_prop.piid))
+            if cur_opp is None or cur_opp.code != 0:
+                opp_key = PropKey(did, opp_prop.siid, opp_prop.piid)
+                synth_opp = PropValue(
+                    key=opp_key,
+                    value=0,
+                    code=0,
+                    ts=pv.ts,
+                    source=pv.source,
+                    origin=pv.origin,
+                )
+                self._bridging.add(opp_key)
+                try:
+                    self.bus.publish(topics.PROP, synth_opp)
+                finally:
+                    self._bridging.discard(opp_key)
+    def _backfill_occupancy_from_durations(self, did: str) -> None:
+        dmap = self._did_values.get(did)
+        spec = self._dev_specs.get(did)
+        if not dmap or spec is None:
+            return
+        candidates: list[PropValue] = []
+        for (s, p), pv in list(dmap.items()):
+            if pv.code != 0 or isinstance(pv.value, bool) or not isinstance(pv.value, (int, float)) or pv.value <= 0:
+                continue
+            prop = spec.prop(s, p)
+            if prop is not None and prop.name in _DURATION_PROP_NAMES:
+                candidates.append(pv)
+        candidates.sort(key=lambda item: item.ts)
+        for pv in candidates:
+            self._backfill_occupancy_from_duration_prop(pv)
     def _virtual_target(self, spec: DeviceSpec, vpiid: int) -> tuple[int, int, Any] | None:
         sid = id(spec)
         entry = self._virtual_index.get(sid)
@@ -245,6 +344,7 @@ class _HubSplitMixin2:
                 else:
                     continue
             self._bridge_virtual_prop(pv, vpiid)
+        self._backfill_occupancy_from_durations(did)
     def _prune_write_ts(self, now: float) -> None:
         wts = self._write_ts
         if len(wts) == 1:

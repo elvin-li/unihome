@@ -143,10 +143,9 @@ _STRIP_WS_TRANS = str.maketrans("", "", " \t\r\n")
 _OK_RET_CODES = frozenset({None, "00000", "0", 0, 200})
 _AUTH_RET_CODES = frozenset({"401", "1001", "1002", "20001", "43005"})
 def _sign_request(app_id: str, app_key: str, timestamp: str, url: str, body: str = "") -> str:
-    path = urlsplit(url).path
-    compact = str(body or "").translate(_STRIP_WS_TRANS)
-    payload = f"{path}{compact}{app_id}{app_key}{timestamp}"
-    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+    return get_native_core().haier_sign_cloud_request(
+        str(app_id), str(app_key), str(timestamp), str(url), str(body or "")
+    )
 def _extract_data(doc: Any) -> dict[str, Any]:
     if not isinstance(doc, Mapping):
         raise HaierCloudError("haier_bad_reply", "unexpected cloud response")

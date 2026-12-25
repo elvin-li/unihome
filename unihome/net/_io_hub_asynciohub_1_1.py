@@ -21,6 +21,7 @@ class _AsyncIoHubSplitMixin1:
             or self._udps
             or self._wss
             or self._links
+            or self._miios
         )
     def _alloc_id(self) -> int:
         ident = self._next_id
@@ -260,6 +261,38 @@ class _AsyncIoHubSplitMixin1:
                 fut.set_exception(_connect_exc(reason))
             else:
                 l_entry.on_closed(reason)
+            return
+
+        if kind == "miio_hello":
+            bid = int(ev[1])
+            mb = self._miios.get(bid)
+            if mb is not None:
+                addr = (str(ev[2][0]), int(ev[2][1]))
+                rtt = float(ev[6]) if ev[6] is not None else None
+                mb.on_hello(addr, int(ev[3]), int(ev[4]), bool(ev[5]), rtt, ev[7])
+            return
+
+        if kind == "miio_msg":
+            bid = int(ev[1])
+            mb = self._miios.get(bid)
+            if mb is not None:
+                addr = (str(ev[3][0]), int(ev[3][1]))
+                mb.on_msg(str(ev[2]), addr, int(ev[4]), int(ev[5]), bool(ev[6]), ev[7])
+            return
+
+        if kind == "miio_raw":
+            bid = int(ev[1])
+            mb = self._miios.get(bid)
+            if mb is not None:
+                addr = (str(ev[2][0]), int(ev[2][1]))
+                mb.on_raw(addr, ev[3])
+            return
+
+        if kind == "miio_closed":
+            bid, reason = int(ev[1]), str(ev[2] or "closed")
+            mb = self._miios.pop(bid, None)
+            if mb is not None:
+                mb.on_closed(reason)
     def _on_wakeup(self) -> None:
         if self._closed:
             return

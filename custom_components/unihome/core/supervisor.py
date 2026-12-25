@@ -39,6 +39,7 @@ from unihome.core.device_classify import (
     SLEEPY_MODEL_TOKENS,
     SLEEPY_URN_TOKENS,
     ZIGBEE_SLEEPY_MODELS,
+    is_mains_occupancy_model,
 )
 
 from .stack_adapter import kind_str

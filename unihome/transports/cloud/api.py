@@ -25,6 +25,7 @@ from unihome.core.device_classify import (
     MESH_MODEL_PREFIXES,
     WIFI_OVERRIDE_MODELS,
     is_lumi_motion_model,
+    is_mains_occupancy_model,
     is_sleepy_device_info,
 )
 from unihome.core.types import ActionCall, CLIENT_FILLED_ORIGIN, DeviceInfo, PropKey, PropValue, TransportKind

@@ -88,10 +88,38 @@ class _MiioLanTransportSplitMixin1:
             )
         ):
             await asyncio.to_thread(miio2miot._data)
+        from unihome.net.io_hub import get_io_hub, io_hub_enabled
+
         loop = asyncio.get_running_loop()
         self._loop = loop
-        self._udp, _ = await loop.create_datagram_endpoint(
-            lambda: _Proto(self), local_addr=(self.bind_host, 0))
+        self._native_hub = None
+        self._native_bus_id = None
+        if (
+            io_hub_enabled("miio_lan")
+            and "create_datagram_endpoint" not in getattr(loop, "__dict__", {})
+        ):
+            hub = get_io_hub()
+            if hub is not None:
+                try:
+                    bid, local_addr = hub.open_miio_bus(
+                        self.bind_host,
+                        0,
+                        subscriber=self.subscriber if self.subscribe else None,
+                        on_hello=self._on_native_miio_hello,
+                        on_msg=self._on_native_miio_msg,
+                        on_raw=self._on_native_miio_raw,
+                        on_closed=self._on_native_miio_closed,
+                    )
+                    self._native_hub = hub
+                    self._native_bus_id = bid
+                    self._udp = _IoHubMiioDatagramTransport(hub, bid, local_addr)
+                except (NotImplementedError, OSError, RuntimeError):
+                    self._native_hub = None
+                    self._native_bus_id = None
+                    self._udp = None
+        if self._udp is None:
+            self._udp, _ = await loop.create_datagram_endpoint(
+                lambda: _Proto(self), local_addr=(self.bind_host, 0))
         if self._unsub_devices is None:
             self._unsub_devices = self.bus.subscribe(DEVICES, self._on_bus_devices)
         for info in self._configured:
@@ -128,6 +156,8 @@ class _MiioLanTransportSplitMixin1:
             self._clear_pushed_keys(dev.info.did)
         await cancel_tasks(tasks, exclude_current=False)
         self._tasks.clear()
+        self._native_hub = None
+        self._native_bus_id = None
         if self._udp is not None:
             self._udp.close()
             self._udp = None
@@ -235,6 +265,7 @@ class _MiioLanTransportSplitMixin1:
         self._by_addr.setdefault(addr, []).append(dev)
         if info.did.isdigit():
             self._by_did_int[int(info.did)] = dev
+        self._sync_native_miio_peer(dev)
         if self.subscribe and info.did not in self._excluded:
             self._start_keepalive(dev)
         if saved_children and not (info.model or "").strip().lower().startswith(_CHILD_UNSUPPORTED_GW_PREFIXES):
@@ -447,6 +478,8 @@ class _MiioLanTransportSplitMixin1:
         for child_did in [c_did for c_did, c in self._children.items() if c.parent_did == did]:
             del self._children[child_did]
             self._last_op_rtt_ms.pop(child_did, None)
+        if self._native_hub is not None and self._native_bus_id is not None:
+            self._native_hub.miio_remove_peer(self._native_bus_id, did)
         dev = self._devs.pop(did, None)
         if dev is not None:
             if did.isdigit():
@@ -507,7 +540,24 @@ class _MiioLanTransportSplitMixin1:
         dev.rpc_fails = 0
         dev.rpc_backoff_until = 0.0
         self._by_addr.setdefault(new_addr, []).append(dev)
+        self._sync_native_miio_peer(dev)
         _LOG.info("miio %s (%s): re-homed LAN IP %s -> %s", dev.info.did, dev.info.model, old_addr[0], new_addr[0])
+    def _sync_native_miio_peer(self, dev: _Dev) -> None:
+        hub = getattr(self, "_native_hub", None)
+        bid = getattr(self, "_native_bus_id", None)
+        if hub is None or bid is None:
+            return
+        with contextlib.suppress(Exception):
+            hub.miio_upsert_peer(
+                bid,
+                dev.info.did,
+                int(dev.did_int or 0) & 0xFFFFFFFFFFFFFFFF,
+                dev.addr[0],
+                dev.addr[1],
+                dev.codec._token,
+                auto_ack_uplink=bool(self.subscribe),
+                prop_diff_enabled=True,
+            )
     def _on_bus_devices(self, payload: Any) -> None:
         parsed = parse_devices_bus_payload(payload)
         if parsed is None:

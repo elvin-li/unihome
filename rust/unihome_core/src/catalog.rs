@@ -399,7 +399,76 @@ impl CatalogEngine {
     }
 }
 
+#[pyfunction]
+pub fn clean_spec_label_py(text: &str) -> String {
+    catalog_engine::clean_spec_label(text)
+}
+
+#[pyfunction]
+pub fn clean_i18n_label_py(text: &str) -> String {
+    catalog_engine::clean_i18n_label(text)
+}
+
+#[pyfunction]
+pub fn shorten_i18n_tag_py(tag: &str) -> Option<String> {
+    catalog_engine::shorten_i18n_tag(tag)
+}
+
+#[pyfunction]
+pub fn fmt_customize_name_py(name: &str) -> String {
+    catalog_engine::fmt_customize_name(name)
+}
+
+#[pyfunction]
+pub fn fnmatch_case_py(pattern: &str, text: &str) -> bool {
+    catalog_engine::fnmatch_case(pattern, text)
+}
+
+#[pyfunction]
+pub fn pattern_specificity_py(pattern: &str, model: &str) -> Option<u32> {
+    catalog_engine::pattern_specificity(pattern, model)
+}
+
+#[pyfunction]
+pub fn normalize_ha_unit_py(unit: &str) -> Option<String> {
+    catalog_engine::normalize_ha_unit(unit).map(|c| c.into_owned())
+}
+
+#[pyfunction]
+pub fn step_precision_py(step: f64) -> Option<u8> {
+    catalog_engine::step_precision(step)
+}
+
+#[pyfunction]
+#[pyo3(signature = (name, siid, description = ""))]
+pub fn build_service_match_names_py(name: &str, siid: i64, description: &str) -> Vec<String> {
+    catalog_engine::build_service_match_names(name, siid, description)
+}
+
+#[pyfunction]
+#[pyo3(signature = (sname, siid, name, iid, description = "", is_prop = true))]
+pub fn build_element_match_names_py(
+    sname: &str,
+    siid: i64,
+    name: &str,
+    iid: i64,
+    description: &str,
+    is_prop: bool,
+) -> Vec<String> {
+    catalog_engine::build_element_match_names(sname, siid, name, iid, description, is_prop)
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<CatalogEngine>()?;
+    m.add_function(wrap_pyfunction!(clean_spec_label_py, m)?)?;
+    m.add_function(wrap_pyfunction!(clean_i18n_label_py, m)?)?;
+    m.add_function(wrap_pyfunction!(shorten_i18n_tag_py, m)?)?;
+    m.add_function(wrap_pyfunction!(fmt_customize_name_py, m)?)?;
+    m.add_function(wrap_pyfunction!(fnmatch_case_py, m)?)?;
+    m.add_function(wrap_pyfunction!(pattern_specificity_py, m)?)?;
+    m.add_function(wrap_pyfunction!(normalize_ha_unit_py, m)?)?;
+    m.add_function(wrap_pyfunction!(step_precision_py, m)?)?;
+    m.add_function(wrap_pyfunction!(build_service_match_names_py, m)?)?;
+    m.add_function(wrap_pyfunction!(build_element_match_names_py, m)?)?;
     Ok(())
 }

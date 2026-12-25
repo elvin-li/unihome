@@ -1,10 +1,8 @@
 """Home Connect local LAN protocol: mDNS discovery, TLS-PSK/AES framing, messages, and XML profiles."""
 from __future__ import annotations
 
-import base64
 import contextlib
 import functools
-import hmac
 import io
 import json
 import os
@@ -18,6 +16,7 @@ from dataclasses import dataclass
 from typing import Any
 from xml.etree import ElementTree as ET
 
+from unihome.core.native import get_native_core
 from unihome.platforms._lan_common import (
     decode_dns_name,
     mdns_browse_ptr,
@@ -165,23 +164,11 @@ def parse_hc_message(raw: str | Mapping[str, Any]) -> HCMessage:
 
 
 def decode_b64_key(raw: str) -> bytes:
-    """Decode urlsafe/standard base64 (with or without padding) or hex key material."""
-    s = str(raw or "").strip()
-    if not s:
-        raise HomeConnectAuthError("empty Home Connect key")
-    padded = s + ("=" * (-len(s) % 4))
+    """Decode urlsafe/standard base64 (with or without padding) or hex key material via Rust."""
     try:
-        dec = base64.urlsafe_b64decode(padded.encode("ascii"))
-        if dec:
-            return dec
-    except Exception:
-        pass
-    if len(s) >= 32 and len(s) % 2 == 0:
-        try:
-            return bytes.fromhex(s)
-        except ValueError:
-            pass
-    raise HomeConnectAuthError("invalid base64/hex Home Connect key")
+        return get_native_core().homeconnect_decode_b64_key(str(raw or ""))
+    except ValueError as exc:
+        raise HomeConnectAuthError(str(exc)) from exc
 
 
 @functools.lru_cache(maxsize=16)
@@ -203,52 +190,34 @@ def build_psk_ssl_context(psk: bytes) -> ssl.SSLContext:
 
 
 class HCAesCipher:
-    """Stateful AES-256-CBC + HMAC-SHA256 framing for older port-80 Home Connect appliances."""
+    """Stateful AES-256-CBC + HMAC-SHA256 framing via Rust ``HomeConnectAesCipher``."""
 
-    __slots__ = ("_dec", "_enc", "_iv", "_last_rx_hmac", "_last_tx_hmac", "_mackey")
+    __slots__ = ("_native",)
 
     def __init__(self, psk64: str, iv64: str) -> None:
-        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-
-        psk = decode_b64_key(psk64)
-        self._iv = decode_b64_key(iv64)
-        if len(self._iv) != 16:
-            raise HomeConnectAuthError("Home Connect AES IV must be 16 bytes")
-        enckey = hmac.digest(psk, b"ENC", "sha256")
-        self._mackey = hmac.digest(psk, b"MAC", "sha256")
-        self._enc = Cipher(algorithms.AES(enckey), modes.CBC(self._iv)).encryptor()
-        self._dec = Cipher(algorithms.AES(enckey), modes.CBC(self._iv)).decryptor()
-        self._last_tx_hmac = bytes(16)
-        self._last_rx_hmac = bytes(16)
+        try:
+            self._native = get_native_core().HomeConnectAesCipher(str(psk64 or ""), str(iv64 or ""))
+        except ValueError as exc:
+            s = str(exc)
+            raise HomeConnectAuthError(s[len("HC_AUTH:") :] if s.startswith("HC_AUTH:") else s) from exc
 
     def encrypt(self, clear_msg: str | bytes, *, rng: Callable[[int], bytes] = os.urandom) -> bytes:
         raw = clear_msg.encode("utf-8") if isinstance(clear_msg, str) else bytes(clear_msg)
-        pad_len = 16 - (len(raw) % 16)
-        if pad_len == 1:
-            pad_len += 16
-        padded = raw + b"\x00" + rng(pad_len - 2) + bytes([pad_len])
-        enc_msg = self._enc.update(padded)
-        hmac_input = self._iv + ENCRYPT_DIRECTION + self._last_tx_hmac + enc_msg
-        self._last_tx_hmac = hmac.digest(self._mackey, hmac_input, "sha256")[:16]
-        return enc_msg + self._last_tx_hmac
+        rnd_len = self._native.next_random_pad_len(len(raw))
+        random_pad = rng(rnd_len) if rnd_len > 0 else b""
+        try:
+            return self._native.encrypt(raw, random_pad)
+        except ValueError as exc:
+            raise HomeConnectProtocolError(str(exc)) from exc
 
     def decrypt(self, buf: bytes) -> str:
-        if len(buf) < 32 or len(buf) % 16 != 0:
-            raise HomeConnectProtocolError(f"invalid AES frame length {len(buf)}")
-        enc_msg, recv_hmac = buf[:-16], buf[-16:]
-        hmac_input = self._iv + DECRYPT_DIRECTION + self._last_rx_hmac + enc_msg
-        calc_hmac = hmac.digest(self._mackey, hmac_input, "sha256")[:16]
-        if not hmac.compare_digest(recv_hmac, calc_hmac):
-            raise HomeConnectAuthError("AES-CBC frame HMAC verification failed")
-        self._last_rx_hmac = recv_hmac
-        plain = self._dec.update(enc_msg)
-        pad_len = plain[-1]
-        if pad_len < 2 or pad_len > len(plain):
-            raise HomeConnectProtocolError("invalid AES-CBC frame padding")
         try:
-            return plain[:-pad_len].decode("utf-8")
-        except UnicodeDecodeError as exc:
-            raise HomeConnectProtocolError(f"invalid UTF-8 in AES-CBC frame: {exc}") from exc
+            return self._native.decrypt(buf)
+        except ValueError as exc:
+            s = str(exc)
+            if s.startswith("HC_AUTH:"):
+                raise HomeConnectAuthError(s[len("HC_AUTH:") :]) from exc
+            raise HomeConnectProtocolError(s) from exc
 
 
 # ------------------------------------------------------------------ XML / profile parsing

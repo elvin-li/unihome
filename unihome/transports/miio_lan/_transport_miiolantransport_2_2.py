@@ -371,7 +371,76 @@ class _MiioLanTransportSplitMixin2:
             return True
         finally:
             dev.sub_busy = False
-    def _on_uplink(self, dev: _Dev, mid: int, msg: dict, now: float | None = None) -> None:
+    def _on_native_miio_hello(
+        self,
+        addr: tuple[str, int],
+        _did: int,
+        _stamp: int,
+        _token_present: bool,
+        rtt_ms: float | None,
+        raw_header: bytes,
+    ) -> None:
+        self._on_datagram(raw_header, addr)
+        if rtt_ms is not None and rtt_ms >= 0.0:
+            dev = self._match_dev(addr, _did)
+            if dev is not None:
+                dev.rtt_warm = True
+                self._rtt(rtt_ms / 1000.0, dev)
+    def _on_native_miio_raw(self, addr: tuple[str, int], data: bytes) -> None:
+        self._on_datagram(data, addr)
+    def _on_native_miio_closed(self, reason: str) -> None:
+        if self._udp is not None:
+            _LOG.debug("native MiIO UDP bus closed: %s", reason)
+    def _on_native_miio_msg(
+        self,
+        did: str,
+        addr: tuple[str, int],
+        hdr_did: int,
+        dev_stamp: int,
+        acked_uplink: bool,
+        plain_json: bytes,
+    ) -> None:
+        dev = self._devs.get(did) or self._match_dev(addr, hdr_did)
+        if dev is None:
+            return
+        try:
+            msg = decode_json(plain_json)
+        except FrameError:
+            return
+        mid = msg.get("id")
+        if type(mid) is not int:
+            return
+        now = time.monotonic()
+        need_rehello = False
+        if hdr_did:
+            if dev.hdr_did and hdr_did != dev.hdr_did:
+                dev.last_hello = None
+                need_rehello = True
+            dev.hdr_did = hdr_did
+        if dev_stamp > 0:
+            dev.dev_stamp = dev_stamp
+            dev.stamp_base = now
+            if dev.hdr_did and not need_rehello:
+                dev.last_hello = now
+        dev.rpc_misses = 0
+        if self.subscribe and PU.is_uplink(msg):
+            self._on_uplink(dev, mid, msg, now=now, already_acked=acked_uplink, skip_dup_check=acked_uplink)
+            return
+        dev.last_seen = now
+        dev.seen_ev.set()
+        fut = self._pending.get((dev.addr, mid)) or self._pending.get((addr, mid))
+        if fut is not None and not fut.done():
+            fut.set_result(msg)
+    def _on_uplink(
+        self,
+        dev: _Dev,
+        mid: int,
+        msg: dict,
+        now: float | None = None,
+        *,
+        already_acked: bool = False,
+        skip_dup_check: bool = False,
+    ) -> None:
         if now is None:
             now = _loop_time()
         dev.last_seen = now
@@ -379,25 +448,28 @@ class _MiioLanTransportSplitMixin2:
         excluded = dev.info.did in self._excluded
         if not excluded:
             self._mark(dev, True, now=now)
-        if (
-            len(self._seen_uplink) > UPLINK_PRUNE_THRESHOLD
-            or (now - self._last_uplink_prune) >= PU.DUP_WINDOW
-        ):
-            self._last_uplink_prune = now
-            expired = [k for k, t in self._seen_uplink.items() if now - t > PU.DUP_WINDOW]
-            for k in expired:
-                del self._seen_uplink[k]
-        key = (dev.info.did, mid)
-        prev_ts = self._seen_uplink.pop(key, None)
-        dup = prev_ts is not None and (now - prev_ts) <= PU.DUP_WINDOW
-        self._seen_uplink[key] = now
-        while len(self._seen_uplink) > UPLINK_DEDUP_MAX:
-            del self._seen_uplink[next(iter(self._seen_uplink))]
-        try:
-            pkt = dev.codec.pack(dev.hdr_did, dev.stamp(now), f'{{"id":{mid},"result":{{"code":0}}}}'.encode())
-            self._send(pkt, dev.addr)
-        except (TransportError, OSError):
-            pass
+        dup = False
+        if not skip_dup_check:
+            if (
+                len(self._seen_uplink) > UPLINK_PRUNE_THRESHOLD
+                or (now - self._last_uplink_prune) >= PU.DUP_WINDOW
+            ):
+                self._last_uplink_prune = now
+                expired = [k for k, t in self._seen_uplink.items() if now - t > PU.DUP_WINDOW]
+                for k in expired:
+                    del self._seen_uplink[k]
+            key = (dev.info.did, mid)
+            prev_ts = self._seen_uplink.pop(key, None)
+            dup = prev_ts is not None and (now - prev_ts) <= PU.DUP_WINDOW
+            self._seen_uplink[key] = now
+            while len(self._seen_uplink) > UPLINK_DEDUP_MAX:
+                del self._seen_uplink[next(iter(self._seen_uplink))]
+        if not already_acked:
+            try:
+                pkt = dev.codec.pack(dev.hdr_did, dev.stamp(now), f'{{"id":{mid},"result":{{"code":0}}}}'.encode())
+                self._send(pkt, dev.addr)
+            except (TransportError, OSError):
+                pass
         if dup or excluded:
             return
         props, events = PU.parse_uplink(dev.info.did, msg, self.kind)

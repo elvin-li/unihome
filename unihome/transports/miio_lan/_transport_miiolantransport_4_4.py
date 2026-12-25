@@ -46,6 +46,11 @@ class _MiioLanTransportSplitMixin4:
         return res
     async def set_props(self, values: Iterable[PropValue]) -> list[PropValue]:
         values = list(values)
+        nhub = getattr(self, "_native_hub", None)
+        nbid = getattr(self, "_native_bus_id", None)
+        if nhub is not None and nbid is not None:
+            for v in values:
+                nhub.miio_invalidate_prop(nbid, v.key.did, v.key.siid, v.key.piid)
         targets = {d: self._resolve_target(d) for d in {v.key.did for v in values}}
         by_dev: dict[str, list[PropValue]] = {}
         for v in values:

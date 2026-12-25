@@ -522,9 +522,25 @@ fn spatial_build_ld2450_area_cmd_py<'py>(
     PyBytes::new_bound(py, &bytes)
 }
 
+#[pyfunction]
+#[pyo3(signature = (b64_payload, max_json_bytes = spatial_core::DEFAULT_MAX_VACUUM_MAP_JSON_BYTES))]
+fn decode_vacuum_map_py(
+    py: Python<'_>,
+    b64_payload: BytesLike,
+    max_json_bytes: usize,
+) -> PyResult<PyObject> {
+    let val = py
+        .allow_threads(|| {
+            spatial_core::decode_vacuum_map_snapshot(b64_payload.as_slice(), max_json_bytes)
+        })
+        .map_err(|e| PyValueError::new_err(e.message()))?;
+    serde_val_to_py(py, &val)
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<SpatialEnginePy>()?;
     m.add_function(wrap_pyfunction!(spatial_decode_ld2450_raw_py, m)?)?;
     m.add_function(wrap_pyfunction!(spatial_build_ld2450_area_cmd_py, m)?)?;
+    m.add_function(wrap_pyfunction!(decode_vacuum_map_py, m)?)?;
     Ok(())
 }

@@ -12,7 +12,9 @@ def decode_ac_status(
     _parts: tuple[int, bytes, bytes] | None = None,
 ) -> dict[str, Any] | None:
     """Decode a decrypted CAE/EPP ``6D01`` blob for Haier AC models with 4-way swing."""
-    parts = _parts if _parts is not None else _epp_frame_parts(blob)
+    if _parts is None:
+        return get_native_core().haier_decode_ac_status(blob)
+    parts = _parts
     if parts is None:
         return None
     frame_type, cmd, data = parts
@@ -52,65 +54,21 @@ _LHPA200_MODE_EPP: dict[str, int] = {
 def _epp_ctrl_u16(cmd: bytes, val: int) -> bytes:
     return build_epp_frame(EPP_FRAME_TYPE_CTRL, cmd, _U16_BE.pack(val))
 def encode_lhpa200_command(attr: str, value: Any) -> bytes:
-    """Build an outbound EPP ``5Dxx`` control frame for writable ``LHPA200-1.0HU1`` attributes."""
-    if attr == "power":
-        return _epp_ctrl_u16(b"\x5d\x00", 1 if bool(value) else 0)
-    if attr == "target_temp":
-        return _epp_ctrl_u16(b"\x5d\x01", _clamp_target_temp(value, 35, 75) - 30)
-    if attr == "running_mode":
-        if isinstance(value, bool):
-            raise HaierProtocolError(f"unsupported running_mode: {value!r}")
-        if isinstance(value, str):
-            low = value.strip().lower()
-            code = _LHPA200_MODE_EPP.get(low)
-            if code is None:
-                try:
-                    code = max(0, min(14, int(low) - 1))
-                except ValueError as err:
-                    raise HaierProtocolError(f"unsupported running_mode: {value!r}") from err
-        elif isinstance(value, (int, float)):
-            code = max(0, min(14, int(value) - 1))
-        else:
-            raise HaierProtocolError(f"unsupported running_mode: {value!r}")
-        return _epp_ctrl_u16(b"\x5d\x04", code)
-    if attr == "mode":
-        if isinstance(value, bool):
-            flag = 1 if value else 0
-        elif isinstance(value, (int, float)) and int(value) in (0, 1):
-            flag = int(value)
-        elif isinstance(value, str):
-            low = value.strip().lower()
-            if low in _HEAT_PUMP_MODES:
-                flag = 0
-            elif low in _DUAL_HEAT_MODES:
-                flag = 1
-            else:
-                raise HaierProtocolError(f"unsupported haier mode: {value!r}")
-        else:
-            raise HaierProtocolError(f"unsupported haier mode: {value!r}")
-        return _epp_ctrl_u16(b"\x5d\x05", flag)
-    if attr == "dual_heater":
-        return _epp_ctrl_u16(b"\x5d\x05", 1 if bool(value) else 0)
-    raise NotSupported(f"haier uSS attribute not writable: {attr}")
+    """Build an outbound EPP ``5Dxx`` control frame for writable ``LHPA200-1.0HU1`` attributes via Rust."""
+    try:
+        return get_native_core().haier_encode_lhpa200_command(str(attr), value)
+    except NotImplementedError as exc:
+        raise NotSupported(str(exc)) from exc
+    except ValueError as exc:
+        raise HaierProtocolError(str(exc)) from exc
 def encode_ac_command(attr: str, value: Any) -> bytes:
-    """Build an outbound EPP ``5Dxx`` control frame for Haier AC models (including 4-way swing)."""
-    if attr == "power":
-        return _epp_ctrl_u16(b"\x5d\x00", 1 if bool(value) else 0)
-    if attr == "target_temp":
-        return _epp_ctrl_u16(b"\x5d\x01", _clamp_target_temp(value, 16, 30) - 16)
-    if attr == "mode":
-        code = _AC_MODE_NAME_TO_EPP.get(str(value or "").strip().lower())
-        if code is None:
-            raise HaierProtocolError(f"unsupported AC mode: {value!r}")
-        return _epp_ctrl_u16(b"\x5d\x02", code)
-    if attr == "swing":
-        vert, horiz = split_ac_swing(value)
-        return _epp_ctrl_u16(b"\x5d\x03", (1 if vert else 0) | (2 if horiz else 0))
-    if attr == "vertical_swing":
-        return _epp_ctrl_u16(b"\x5d\x03", 1 if bool(value) else 0)
-    if attr == "horizontal_swing":
-        return _epp_ctrl_u16(b"\x5d\x04", 2 if bool(value) else 0)
-    raise NotSupported(f"haier AC uSS attribute not writable: {attr}")
+    """Build an outbound EPP ``5Dxx`` control frame for Haier AC models via Rust."""
+    try:
+        return get_native_core().haier_encode_ac_command(str(attr), value)
+    except NotImplementedError as exc:
+        raise NotSupported(str(exc)) from exc
+    except ValueError as exc:
+        raise HaierProtocolError(str(exc)) from exc
 def _decode_status_for_target(
     blob: bytes,
     *,

@@ -475,11 +475,16 @@ def _is_sleepy_or_passive_device(hub: Any, did: str, info: Any = None) -> bool:
     if callable(hub_fn):
         with contextlib.suppress(Exception):
             return bool(hub_fn(did))
-    if did.startswith("blt."):
-        return True
     if info is None:
         dev_fn = getattr(hub, "device", None)
         info = dev_fn(did) if callable(dev_fn) else None
+    if did.startswith("blt."):
+        if info is None:
+            return True
+        proto = str(getattr(info, "protocol", "") or "").strip().lower()
+        model_low = str(getattr(info, "model", "") or "").strip().lower()
+        if not (proto in ("mesh", "ble_mesh") and model_low in _MAINS_OCCUPANCY_MODELS):
+            return True
     spec_fn = getattr(hub, "spec_for", None)
     spec = spec_fn(did) if callable(spec_fn) else None
     from .core.supervisor import is_sleepy_or_passive_device as _sup_sleepy

@@ -312,6 +312,84 @@ pub(super) fn events_to_py_list<'py>(py: Python<'py>, events: Vec<IoEvent>) -> P
                     );
                     out_items.push(tup.into_py(py));
                 }
+                IoEvent::MiioHello {
+                    bus_id,
+                    peer_addr,
+                    did,
+                    stamp,
+                    token_present,
+                    rtt_ms,
+                    raw_header,
+                } => {
+                    let addr_tup = (peer_addr.ip().to_string(), peer_addr.port());
+                    let tup = PyTuple::new_bound(
+                        py,
+                        &[
+                            ::pyo3::intern!(py, "miio_hello").clone().into_py(py),
+                            bus_id.into_py(py),
+                            addr_tup.into_py(py),
+                            did.into_py(py),
+                            stamp.into_py(py),
+                            token_present.into_py(py),
+                            rtt_ms.into_py(py),
+                            PyBytes::new_bound(py, &raw_header).into_py(py),
+                        ],
+                    );
+                    out_items.push(tup.into_py(py));
+                }
+                IoEvent::MiioMessage {
+                    bus_id,
+                    did,
+                    peer_addr,
+                    hdr_did,
+                    stamp,
+                    acked_uplink,
+                    plain_json,
+                } => {
+                    let addr_tup = (peer_addr.ip().to_string(), peer_addr.port());
+                    let tup = PyTuple::new_bound(
+                        py,
+                        &[
+                            ::pyo3::intern!(py, "miio_msg").clone().into_py(py),
+                            bus_id.into_py(py),
+                            did.into_py(py),
+                            addr_tup.into_py(py),
+                            hdr_did.into_py(py),
+                            stamp.into_py(py),
+                            acked_uplink.into_py(py),
+                            PyBytes::new_bound(py, &plain_json).into_py(py),
+                        ],
+                    );
+                    out_items.push(tup.into_py(py));
+                }
+                IoEvent::MiioRawDatagram {
+                    bus_id,
+                    peer_addr,
+                    data,
+                } => {
+                    let addr_tup = (peer_addr.ip().to_string(), peer_addr.port());
+                    let tup = PyTuple::new_bound(
+                        py,
+                        &[
+                            ::pyo3::intern!(py, "miio_raw").clone().into_py(py),
+                            bus_id.into_py(py),
+                            addr_tup.into_py(py),
+                            PyBytes::new_bound(py, &data).into_py(py),
+                        ],
+                    );
+                    out_items.push(tup.into_py(py));
+                }
+                IoEvent::MiioClosed { bus_id, reason } => {
+                    let tup = PyTuple::new_bound(
+                        py,
+                        &[
+                            ::pyo3::intern!(py, "miio_closed").clone().into_py(py),
+                            bus_id.into_py(py),
+                            reason.into_py(py),
+                        ],
+                    );
+                    out_items.push(tup.into_py(py));
+                }
             }
         }
         Ok(PyList::new_bound(py, out_items))

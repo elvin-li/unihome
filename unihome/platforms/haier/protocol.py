@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import binascii
 from dataclasses import dataclass
 import functools
-import hashlib
 import hmac
 import os
 import struct
@@ -56,25 +54,13 @@ class UHomeFrame:
 
 
 def crc16_ccitt(data: bytes | bytearray | memoryview) -> int:
-    """Compute CRC-16/CCITT-FALSE over *data*."""
-    return binascii.crc_hqx(data, 0xFFFF)
+    """Compute CRC-16/CCITT-FALSE over *data* via Rust."""
+    return int(get_native_core().haier_crc16_ccitt(data))
 
 
 def derive_aes_key(key: str | bytes | None) -> bytes | None:
-    """Derive a 16-byte AES-128 key from hex, bytes, or passphrase (None = plaintext)."""
-    if not key:
-        return None
-    if isinstance(key, bytes):
-        if len(key) == 16:
-            return key
-        return hashlib.sha256(key).digest()[:16]
-    text = key.strip()
-    if len(text) == 32:
-        try:
-            return bytes.fromhex(text)
-        except ValueError:
-            pass
-    return hashlib.sha256(text.encode("utf-8")).digest()[:16]
+    """Derive a 16-byte AES-128 key from hex, bytes, or passphrase (None = plaintext) via Rust."""
+    return get_native_core().haier_derive_uhome_key(key)
 
 
 @functools.lru_cache(maxsize=32)
@@ -158,21 +144,19 @@ def pack_frame(
     aes_key: bytes | None = None,
     iv: bytes | None = None,
 ) -> bytes:
-    """Encode a framed uHome packet: header + optional encrypted body + CRC16."""
+    """Encode a framed uHome packet: header + optional encrypted body + CRC16 via Rust."""
     raw = (
         _jsonwire.dumps_bytes(payload, ensure_ascii=False)
         if isinstance(payload, dict)
         else payload
     )
-    if aes_key is not None:
-        flags_type = msg_type | 0x80
-        body = _encrypt_payload(raw, aes_key, iv)
-    else:
-        flags_type = msg_type & 0x7F
-        body = raw
-    hdr = _HDR_STRUCT.pack(FRAME_MAGIC, FRAME_VERSION, flags_type, seq & 0xFFFF, len(body))
-    crc = binascii.crc_hqx(body, binascii.crc_hqx(hdr, 0xFFFF))
-    return hdr + body + _U16_BE.pack(crc)
+    iv_bytes = iv if iv is not None else (os.urandom(_IV_LEN) if aes_key is not None else None)
+    try:
+        return get_native_core().haier_pack_uhome_frame(
+            int(seq) & 0xFFFF, int(msg_type) & 0xFF, raw, aes_key, iv_bytes
+        )
+    except ValueError as exc:
+        raise HaierProtocolError(str(exc)) from exc
 
 
 def unpack_frame(
@@ -180,44 +164,12 @@ def unpack_frame(
     *,
     aes_key: bytes | None = None,
 ) -> tuple[UHomeFrame, int]:
-    """Decode one frame from *buf*, returning ``(frame, bytes_consumed)``."""
-    own_view = not isinstance(buf, memoryview)
-    view = memoryview(buf) if own_view else buf
-    body_view: memoryview | None = None
+    """Decode one frame from *buf* via Rust, returning ``(frame, bytes_consumed)``."""
     try:
-        if len(view) < _HDR_LEN + 2:
-            raise HaierProtocolError("incomplete frame")
-        magic, version, flags_type, seq, length = _HDR_STRUCT.unpack_from(view, 0)
-        if magic != FRAME_MAGIC:
-            raise HaierProtocolError(f"bad magic {magic!r}")
-        if version != FRAME_VERSION:
-            raise HaierProtocolError(f"unsupported frame version {version}")
-        body_end = _HDR_LEN + length
-        total = body_end + 2
-        if len(view) < total:
-            raise HaierProtocolError("truncated frame body")
-        (got_crc,) = _U16_BE.unpack_from(view, body_end)
-        if crc16_ccitt(view[:body_end]) != got_crc:
-            raise HaierProtocolError("CRC16 mismatch")
-        encrypted = bool(flags_type & 0x80)
-        msg_type = flags_type & 0x7F
-        body_view = view[_HDR_LEN:body_end]
-        if encrypted:
-            if aes_key is None:
-                raise HaierProtocolError("encrypted frame received without key")
-            body = _decrypt_payload(body_view, aes_key)
-        elif aes_key is not None:
-            # A device with a key never sends plaintext; accepting it would let anyone on the TCP
-            # path downgrade or forge replies (same rule as encrypted BTHome frames).
-            raise HaierProtocolError("plaintext frame rejected: a key is configured")
-        else:
-            body = bytes(body_view)
-        return UHomeFrame(version=version, msg_type=msg_type, seq=seq, encrypted=encrypted, payload=body), total
-    finally:
-        if body_view is not None:
-            body_view.release()
-        if own_view:
-            view.release()
+        raw_frame, total = get_native_core().haier_unpack_uhome_frame(buf, aes_key)
+    except ValueError as exc:
+        raise HaierProtocolError(str(exc)) from exc
+    return UHomeFrame(*raw_frame), total
 
 
 def decode_json_payload(frame: UHomeFrame) -> dict[str, Any]:

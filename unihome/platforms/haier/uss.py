@@ -164,41 +164,20 @@ def _mqtt_encode_len(n: int) -> bytes:
 
 
 def derive_gateway_auth(username_body: str | None = None) -> tuple[str, str]:
-    """Derive ``(username, password)`` for Haier's uSDK MQTT gateway CONNECT packet."""
+    """Derive ``(username, password)`` for Haier's uSDK MQTT gateway CONNECT packet via Rust."""
     body = username_body if username_body is not None else f"{secrets.randbelow(100_000_000):08d}"
-    key = hashlib.md5(body.encode("ascii")).digest()
-    return "01" + body, get_native_core().aes_ecb(key, _GATEWAY_AUTH_BLOCK).hex()
+    return get_native_core().haier_derive_gateway_auth(str(body))
 
 
 def localkey_request_payload(device_id: str, access_token: str, *, sn: str | int) -> str:
-    """Build the ``devLocalkey`` JSON publish payload for the uSDK MQTT gateway."""
-    clean_did = norm_mac_compact(device_id)
-    inner = json.dumps({"sn": str(sn), "dev": clean_did, "flag": 0}, separators=(",", ":"))
-    data = base64.b64encode(inner.encode("utf-8")).decode("ascii")
-    return json.dumps({"type": "devLocalkey", "data": data, "tokens": [access_token]}, separators=(",", ":"))
+    """Build the ``devLocalkey`` JSON publish payload for the uSDK MQTT gateway via Rust."""
+    return get_native_core().haier_localkey_request_payload(str(device_id), str(access_token), str(sn))
 
 
 def parse_localkey_response(payload: bytes | str) -> tuple[str | None, int | None, int | None]:
-    """Parse a ``devLocalkey`` reply into ``(local_key, version, err_no)``."""
-    try:
-        outer = json.loads(payload)
-        if not isinstance(outer, dict) or outer.get("type") != "devLocalkey" or "data" not in outer:
-            return None, None, None
-        raw_data = base64.b64decode(outer["data"])
-        try:
-            inner = json.loads(raw_data)
-        except (ValueError, UnicodeDecodeError):
-            inner = json.loads(zlib.decompress(raw_data, 16 + zlib.MAX_WBITS))
-        if not isinstance(inner, dict):
-            return None, None, None
-    except Exception:
-        return None, None, None
-
-    key = inner.get("key") or inner.get("localkey")
-    vers_raw = inner.get("vers")
-    if vers_raw is None:
-        vers_raw = inner.get("localkey_vers")
-    return (str(key) if key else None), _opt_int(vers_raw), _opt_int(inner.get("errNo"))
+    """Parse a ``devLocalkey`` reply into ``(local_key, version, err_no)`` via Rust."""
+    raw = payload.encode("utf-8", "replace") if isinstance(payload, str) else bytes(payload)
+    return get_native_core().haier_parse_localkey_response(raw)
 
 
 def _china_gateway_ssl_context() -> ssl.SSLContext:

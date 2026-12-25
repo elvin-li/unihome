@@ -395,6 +395,8 @@ def decrypt_aes_cbc_pkcs7(enc: bytes, key: bytes, iv: bytes) -> bytes:
         raise ValueError(f"AES-128 IV must be 16 bytes, got {len(iv)}")
     if not enc or (len(enc) % 16) != 0:
         raise ValueError("AES-128-CBC ciphertext must be a non-empty multiple of 16 bytes")
+    if _NATIVE_AES_CBC_LENIENT is not None:
+        return _NATIVE_AES_CBC_LENIENT(enc, key, iv)
     if _NATIVE_AES_CBC_DECRYPT is not None:
         plain = _NATIVE_AES_CBC_DECRYPT(key, iv, enc, False)
     else:

@@ -19,7 +19,16 @@ from collections.abc import Iterable, Mapping
 from functools import lru_cache
 from typing import Any
 
+from unihome.core.native import NativeKernelUnavailableError, get_native_core
 from unihome.core.spec import DeviceSpec
+
+try:
+    _nc_i18n = get_native_core()
+    _NATIVE_SHORTEN_I18N_TAG = getattr(_nc_i18n, "shorten_i18n_tag_py", None)
+    _NATIVE_CLEAN_I18N_LABEL = getattr(_nc_i18n, "clean_i18n_label_py", None)
+except NativeKernelUnavailableError:
+    _NATIVE_SHORTEN_I18N_TAG = None
+    _NATIVE_CLEAN_I18N_LABEL = None
 
 # HA language code -> keys the miot-spec site uses, best first
 _SPECIAL: dict[str, tuple[str, ...]] = {
@@ -366,6 +375,9 @@ def site_keys(lang: str) -> tuple[str, ...]:
 def _short(tag: str) -> str | None:
     if not tag.startswith("service:"):
         return None
+    if _NATIVE_SHORTEN_I18N_TAG is not None:
+        res = _NATIVE_SHORTEN_I18N_TAG(tag)
+        return sys.intern(res) if res is not None else None
     parts = tag.split(":")
     try:
         nums = [int(x) for x in parts[1::2]]
@@ -454,7 +466,11 @@ def _clean_label(text: str | None) -> str | None:
     if not text:
         return text
     s = text.strip()
-    if not s or s.isascii() or not _cjk(s):
+    if not s or s.isascii():
+        return s
+    if _NATIVE_CLEAN_I18N_LABEL is not None:
+        return _NATIVE_CLEAN_I18N_LABEL(s)
+    if not _cjk(s):
         return s
     if "(" in s or "（" in s:
         cleaned = _ZH_PAREN_RE.sub(_drop_noisy_paren, s).strip()

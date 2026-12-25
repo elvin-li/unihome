@@ -37,20 +37,38 @@ class _CloudApiSplitMixin1:
         if sleepy is None:
             sleepy = set()
             self._sleepy_dids = sleepy
+        mains_occ: set[str] | None = getattr(self, "_mains_occ_dids", None)
+        if mains_occ is None:
+            mains_occ = set()
+            self._mains_occ_dids = mains_occ
         for d in devices:
             did = getattr(d, "did", None)
             if not did:
                 continue
             did_s = str(did)
             model = getattr(d, "model", None)
-            if model:
-                models[did_s] = str(model)
-            if is_sleepy_device_info(d):
+            model_s = str(model) if model else ""
+            if model_s:
+                models[did_s] = model_s
+            is_slp = is_sleepy_device_info(d)
+            if is_slp:
                 sleepy.add(did_s)
             else:
                 sleepy.discard(did_s)
+            urn_s = str(getattr(d, "urn", None) or "").lower()
+            if is_mains_occupancy_model(model_s) or (not is_slp and ":occupancy-sensor:" in urn_s):
+                mains_occ.add(did_s)
+            else:
+                mains_occ.discard(did_s)
     def _is_sleepy_did(self, did: str) -> bool:
         return did.startswith("blt.") or did in (getattr(self, "_sleepy_dids", None) or ())
+    def _allows_ds2_cache_fallback(self, did: str) -> bool:
+        if self._is_sleepy_did(did):
+            return True
+        if did in (getattr(self, "_mains_occ_dids", None) or ()):
+            return True
+        models = getattr(self, "_did_models", None)
+        return bool(models and is_mains_occupancy_model(models.get(did, "")))
     @abc.abstractmethod
     async def _call(self, path: str, payload: dict[str, Any]) -> Any: ...
     async def _call_with_refresh(
@@ -165,13 +183,13 @@ class _CloudApiSplitMixin1:
             except DeviceOffline as e:
                 # the cloud reached us and says the device is offline: a per-prop answer
                 sleepy_chunk = (
-                    [k for k in chunk if self._is_sleepy_did(k.did)]
+                    [k for k in chunk if self._allows_ds2_cache_fallback(k.did)]
                     if (datasource != 2 and allow_cache_fallback)
                     else []
                 )
                 offline_code = e.code or CODE_NO_RESULT
                 for k in chunk:
-                    if not sleepy_chunk or not self._is_sleepy_did(k.did):
+                    if not sleepy_chunk or not self._allows_ds2_cache_fallback(k.did):
                         local_offline[(k.did, k.siid, k.piid)] = offline_code
                 chunk_by_key_fb: dict[tuple[str, int, int], tuple[Any, int, float | None]] = {}
                 if sleepy_chunk:
@@ -207,7 +225,7 @@ class _CloudApiSplitMixin1:
                         if (got := chunk_by_key.get((k.did, k.siid, k.piid))) is None
                         or (
                             got[1] != 0
-                            and (got[1] not in DEVICE_OFFLINE_CODES or self._is_sleepy_did(k.did))
+                            and (got[1] not in DEVICE_OFFLINE_CODES or self._allows_ds2_cache_fallback(k.did))
                             and got[1] not in _PERMANENT_PROP_ERRORS
                         )
                     ]

@@ -17,7 +17,22 @@ import re
 from collections.abc import Iterable
 from functools import lru_cache
 
+from unihome.core.native import NativeKernelUnavailableError, get_native_core
 from unihome.core.spec import DeviceSpec, SpecAction, SpecProperty, SpecService
+
+try:
+    _nc_names = get_native_core()
+    _NATIVE_CLEAN_SPEC_LABEL = getattr(_nc_names, "clean_spec_label_py", None)
+    _NATIVE_FMT_CUSTOMIZE_NAME = getattr(_nc_names, "fmt_customize_name_py", None)
+    _NATIVE_PATTERN_SPECIFICITY = getattr(_nc_names, "pattern_specificity_py", None)
+    _NATIVE_BUILD_SERVICE_NAMES = getattr(_nc_names, "build_service_match_names_py", None)
+    _NATIVE_BUILD_ELEMENT_NAMES = getattr(_nc_names, "build_element_match_names_py", None)
+except NativeKernelUnavailableError:
+    _NATIVE_CLEAN_SPEC_LABEL = None
+    _NATIVE_FMT_CUSTOMIZE_NAME = None
+    _NATIVE_PATTERN_SPECIFICITY = None
+    _NATIVE_BUILD_SERVICE_NAMES = None
+    _NATIVE_BUILD_ELEMENT_NAMES = None
 
 _NON_WORD = re.compile(r"\W+")
 _LABEL_PAREN_RE = re.compile(r"\s*[（(]([^（）()]+)[）)]")
@@ -76,7 +91,11 @@ def pattern_specificity(pattern: str, model: str) -> int | None:
     """None = no match. Exact match wins, then longer literal part."""
     if pattern == model:
         return 10**6
-    if has_glob(pattern) and fnmatch.fnmatchcase(model, pattern):
+    if not has_glob(pattern):
+        return None
+    if _NATIVE_PATTERN_SPECIFICITY is not None:
+        return _NATIVE_PATTERN_SPECIFICITY(pattern, model)
+    if fnmatch.fnmatchcase(model, pattern):
         return len(pattern.replace("*", "").replace("?", ""))
     return None
 
@@ -100,8 +119,10 @@ def _is_noisy_paren(inner: str) -> bool:
 
 def clean_spec_label(text: str) -> str:
     """Strip developer/engineering annotations from a localized MIoT spec label."""
-    if not isinstance(text, str):
+    if not isinstance(text, str) or not text:
         return ""
+    if _NATIVE_CLEAN_SPEC_LABEL is not None:
+        return _NATIVE_CLEAN_SPEC_LABEL(text)
     s = text.strip()
     if not s:
         return ""
@@ -148,7 +169,10 @@ def clean_spec_label(text: str) -> str:
 
 def fmt(name: str) -> str:
     """Normalise one name part: ``Fan-Level`` -> ``fan_level``."""
-    return _NON_WORD.sub("_", str(name).strip()).lower()
+    s = name if type(name) is str else str(name)
+    if _NATIVE_FMT_CUSTOMIZE_NAME is not None:
+        return _NATIVE_FMT_CUSTOMIZE_NAME(s)
+    return _NON_WORD.sub("_", s.strip()).lower()
 
 
 def _desc(text: str) -> str:
@@ -166,6 +190,8 @@ def _desc(text: str) -> str:
 
 @lru_cache(maxsize=4096)
 def _service_names(name: str, siid: int, description: str) -> frozenset[str]:
+    if _NATIVE_BUILD_SERVICE_NAMES is not None:
+        return frozenset(_NATIVE_BUILD_SERVICE_NAMES(name, int(siid), description or ""))
     n = fmt(name)
     out = {n, f"{n}-{siid}", name.lower()}
     d = _desc(description)
@@ -176,6 +202,10 @@ def _service_names(name: str, siid: int, description: str) -> frozenset[str]:
 
 @lru_cache(maxsize=16384)
 def _element_names(sname: str, siid: int, name: str, iid: int, description: str, prop: bool) -> frozenset[str]:
+    if _NATIVE_BUILD_ELEMENT_NAMES is not None:
+        return frozenset(
+            _NATIVE_BUILD_ELEMENT_NAMES(sname, int(siid), name, int(iid), description or "", bool(prop))
+        )
     sn = fmt(sname)
     en = fmt(name)
     names = {en, name.lower(), f"{en}-{iid}", f"{sn}.{en}", f"{sn}-{siid}.{en}-{iid}", f"{sn}-{siid}.{en}"}

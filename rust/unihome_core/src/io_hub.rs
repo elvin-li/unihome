@@ -1,11 +1,12 @@
 mod events;
+use std::net::{IpAddr, SocketAddr};
+
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
 use smartcore_omni::{
-    IoEvent, LinkEndpointConfig, MqttPropDiffMode, MqttTlsMode, SmartCoreIoHub as InnerIoHub,
-    SmartCoreRuntime,
-    UdpPollConfig, WsOutCmd,
+    IoEvent, LinkEndpointConfig, MiioPeerConfig, MqttPropDiffMode, MqttTlsMode,
+    SmartCoreIoHub as InnerIoHub, SmartCoreRuntime, UdpPollConfig, WsOutCmd,
 };
 
 use crate::ble::adv_is_empty;
@@ -663,6 +664,147 @@ impl PySmartCoreIoHub {
         py.allow_threads(|| self.inner.link_rtt_ms(conn_id))
     }
 
+    #[pyo3(signature = (bus_id, bind_host = "0.0.0.0", port = 0, subscriber = None))]
+    pub fn open_miio_bus(
+        &self,
+        py: Python<'_>,
+        bus_id: u64,
+        bind_host: &str,
+        port: u16,
+        #[pyo3(from_py_with = "crate::py_util::extract_opt_int_strict::<u64>")] subscriber: Option<
+            u64,
+        >,
+    ) -> PyResult<(String, u16)> {
+        let host_owned = bind_host.to_string();
+        let addr = py
+            .allow_threads(|| self.inner.open_miio_bus(bus_id, host_owned, port, subscriber))
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        Ok((addr.ip().to_string(), addr.port()))
+    }
+
+    pub fn close_miio_bus(&self, py: Python<'_>, bus_id: u64) {
+        py.allow_threads(|| self.inner.close_miio_bus(bus_id));
+    }
+
+    pub fn miio_local_addr(&self, py: Python<'_>, bus_id: u64) -> Option<(String, u16)> {
+        py.allow_threads(|| self.inner.miio_local_addr(bus_id))
+            .map(|a| (a.ip().to_string(), a.port()))
+    }
+
+    #[pyo3(signature = (
+        bus_id,
+        did,
+        did_int,
+        host,
+        port,
+        token,
+        auto_ack_uplink = true,
+        prop_diff_enabled = true,
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    pub fn miio_upsert_peer(
+        &self,
+        py: Python<'_>,
+        bus_id: u64,
+        did: String,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] did_int: u64,
+        host: &str,
+        port: u16,
+        token: BytesLike,
+        auto_ack_uplink: bool,
+        prop_diff_enabled: bool,
+    ) -> PyResult<()> {
+        let tok: [u8; 16] = token
+            .as_slice()
+            .try_into()
+            .map_err(|_| PyValueError::new_err("MiIO token must be 16 bytes"))?;
+        let ip: IpAddr = host
+            .trim()
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse()
+            .map_err(|e| PyValueError::new_err(format!("invalid MiIO peer IP {host:?}: {e}")))?;
+        let cfg = MiioPeerConfig {
+            did,
+            did_int,
+            addr: SocketAddr::new(ip, port),
+            token: tok,
+            auto_ack_uplink,
+            prop_diff_enabled,
+        };
+        py.allow_threads(|| self.inner.miio_upsert_peer(bus_id, cfg))
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))
+    }
+
+    pub fn miio_remove_peer(&self, py: Python<'_>, bus_id: u64, did: &str) {
+        py.allow_threads(|| self.inner.miio_remove_peer(bus_id, did));
+    }
+
+    #[pyo3(signature = (bus_id, host, port, data, is_broadcast = false, track_probe = false))]
+    pub fn miio_send_raw(
+        &self,
+        py: Python<'_>,
+        bus_id: u64,
+        host: &str,
+        port: u16,
+        data: BytesLike,
+        is_broadcast: bool,
+        track_probe: bool,
+    ) -> PyResult<()> {
+        let ip: IpAddr = host
+            .trim()
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse()
+            .map_err(|e| PyValueError::new_err(format!("invalid MiIO target IP {host:?}: {e}")))?;
+        let addr = SocketAddr::new(ip, port);
+        let buf = data.into_vec();
+        py.allow_threads(|| {
+            self.inner
+                .miio_send_raw(bus_id, addr, buf, is_broadcast, track_probe)
+        })
+        .map_err(|e| PyRuntimeError::new_err(e.to_string()))
+    }
+
+    #[pyo3(signature = (bus_id, did, plain_json, override_hdr_did = None, override_stamp = None))]
+    pub fn miio_send_rpc(
+        &self,
+        py: Python<'_>,
+        bus_id: u64,
+        did: String,
+        plain_json: BytesLike,
+        #[pyo3(from_py_with = "crate::py_util::extract_opt_int_strict::<u64>")]
+        override_hdr_did: Option<u64>,
+        #[pyo3(from_py_with = "crate::py_util::extract_opt_int_strict::<u32>")]
+        override_stamp: Option<u32>,
+    ) -> PyResult<()> {
+        let buf = plain_json.into_vec();
+        py.allow_threads(|| {
+            self.inner
+                .miio_send_rpc(bus_id, did, buf, override_hdr_did, override_stamp)
+        })
+        .map_err(|e| PyRuntimeError::new_err(e.to_string()))
+    }
+
+    pub fn miio_invalidate_prop(
+        &self,
+        py: Python<'_>,
+        bus_id: u64,
+        did: &str,
+        siid: i32,
+        piid: i32,
+    ) {
+        py.allow_threads(|| self.inner.miio_invalidate_prop(bus_id, did, siid, piid));
+    }
+
+    pub fn miio_clear_prop_diff(&self, py: Python<'_>, bus_id: u64) {
+        py.allow_threads(|| self.inner.miio_clear_prop_diff(bus_id));
+    }
+
+    pub fn miio_peer_rtt_ms(&self, py: Python<'_>, bus_id: u64, did: &str) -> Option<f64> {
+        py.allow_threads(|| self.inner.miio_peer_rtt_ms(bus_id, did))
+    }
+
     pub fn metrics<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let m = py.allow_threads(|| self.inner.metrics());
         let d = PyDict::new_bound(py);
@@ -673,6 +815,7 @@ impl PySmartCoreIoHub {
         dict_set!(py, d, "udp_conns", m.udp_conns);
         dict_set!(py, d, "ws_conns", m.ws_conns);
         dict_set!(py, d, "link_conns", m.link_conns);
+        dict_set!(py, d, "miio_buses", m.miio_buses);
         dict_set!(py, d, "ble_rx_total", m.ble_rx_total);
         dict_set!(py, d, "ble_dropped_filter", m.ble_dropped_filter);
         dict_set!(py, d, "ble_dropped_dedup", m.ble_dropped_dedup);

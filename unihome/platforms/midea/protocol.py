@@ -1,6 +1,8 @@
 """Clean-room Midea 0xAA UART frame codec for 0xAC residential and 0xCC central/VRF AC."""
 from __future__ import annotations
 
+from unihome.core.native import get_native_core
+
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import IntEnum
@@ -237,9 +239,9 @@ _CC_LEGACY_TAIL = b"\x00" * 12
 
 
 def build_ac_query(*, msg_id: int | None = None) -> bytes:
-    """Build an 0xAC 0x41 state query frame."""
+    """Build an 0xAC 0x41 state query frame via Rust."""
     mid = _next_msg_id() if msg_id is None else (msg_id & 0xFF)
-    return build_uart_frame(DeviceType.AIR_CONDITIONER, FrameType.QUERY, _AC_QUERY_PREFIX + bytes([mid]))
+    return get_native_core().midea_build_ac_query(mid)
 
 
 def build_ac_set(
@@ -264,113 +266,37 @@ def build_ac_set(
     beep_on: bool = True,
     msg_id: int | None = None,
 ) -> bytes:
-    """Build an 0xAC 0x40 state control frame with 0.5 C precision and 13-43 C range."""
+    """Build an 0xAC 0x40 state control frame with 0.5 C precision and 13-43 C range via Rust."""
     mid = _next_msg_id() if msg_id is None else (msg_id & 0xFF)
-    beep = 0x40 if beep_on else 0
-    pwr = 0x01 if power_on else 0
-
-    rounded = round(float(target_temperature) * 2.0) / 2.0
-    rounded = max(13.0, min(43.5, rounded))
-    integral = int(rounded)
-    has_half = (rounded - integral) >= 0.5
-
-    if 16 <= integral <= 30:
-        temp_byte = (integral - 16) & 0x0F
-        temp_alt = 0
-    else:
-        temp_byte = 0
-        temp_alt = (integral - 12) & 0x1F
-    if has_half:
-        temp_byte |= 0x10
-
-    mode_bits = (int(mode) & 0x07) << 5
-
-    if swing_mode is None:
-        swing_bits = (0x0C if swing_vertical else 0) | (0x03 if swing_horizontal else 0)
-    else:
-        swing_bits = int(swing_mode) & 0x3F
-
-    payload = bytes(
-        [
-            0x40,
-            0x02 | beep | pwr,
-            temp_byte | mode_bits,
-            int(fan_speed) & 0x7F,
-            0x7F,
-            0x7F,
-            0x00,
-            0x30 | swing_bits,
-            (0x80 if follow_me else 0) | (0x20 if turbo else 0),
-            (0x80 if eco else 0) | (0x20 if purifier else 0) | (0x08 if aux_heat else 0),
-            (0x01 if sleep else 0) | (0x02 if turbo else 0) | (0x04 if fahrenheit else 0),
-            0x00,
-            0x00,
-            0x00,
-            0x00,
-            0x00,
-            0x00,
-            0x00,
-            temp_alt,
-            int(target_humidity) & 0x7F,
-            0x00,
-            0x80 if freeze_protection else 0,
-            0x08 if independent_aux_heat else 0,
-            0x00,
-            mid,
-        ]
+    return get_native_core().midea_build_ac_set(
+        bool(power_on),
+        int(mode) & 0xFF,
+        float(target_temperature),
+        int(fan_speed) & 0xFF,
+        bool(swing_vertical),
+        bool(swing_horizontal),
+        None if swing_mode is None else (int(swing_mode) & 0xFF),
+        bool(eco),
+        bool(turbo),
+        bool(sleep),
+        bool(aux_heat),
+        bool(independent_aux_heat),
+        bool(purifier),
+        bool(follow_me),
+        bool(fahrenheit),
+        bool(freeze_protection),
+        int(target_humidity) & 0xFF,
+        bool(beep_on),
+        mid,
     )
-    return build_uart_frame(DeviceType.AIR_CONDITIONER, FrameType.CONTROL, payload)
 
 
 def decode_ac_state(frame: bytes) -> ACState:
-    """Decode an 0xAC 0xAA UART frame (or raw 0xC0 payload) into :class:`ACState`."""
-    if frame and frame[0] == 0xAA:
-        _, _, body = validate_uart_frame(frame, expected_device_type=DeviceType.AIR_CONDITIONER)
-        if len(body) < 18:
-            raise MideaProtocolError(f"AC body too short: {len(body)} bytes")
-        if body[0] != 0xC0:
-            raise MideaProtocolError(f"Expected 0xC0 AC state response, got 0x{body[0]:02X}")
-        rx_crc = body[-1]
-        payload = body[:-1]
-        if crc8_calculate(payload) != rx_crc and frame_checksum(payload) != rx_crc:
-            raise MideaProtocolError("AC payload CRC8/checksum mismatch")
-    else:
-        payload = bytes(frame)
-        if len(payload) < 17 or payload[0] != 0xC0:
-            raise MideaProtocolError("Invalid raw 0xC0 AC state payload")
-
-    target_temp = (payload[2] & 0x0F) + 16.0 + (0.5 if (payload[2] & 0x10) else 0.0)
-    target_alt = payload[13] & 0x1F
-    if target_alt != 0:
-        target_temp = target_alt + 12.0 + (0.5 if (payload[2] & 0x10) else 0.0)
-
-    swing_mode = payload[7] & 0x0F
-    fahrenheit = bool(payload[10] & 0x04)
-
-    return ACState(
-        power_on=bool(payload[1] & 0x01),
-        mode=(payload[2] >> 5) & 0x07,
-        target_temperature=target_temp,
-        fan_speed=payload[3] & 0x7F,
-        swing_vertical=bool(swing_mode & 0x0C),
-        swing_horizontal=bool(swing_mode & 0x03),
-        swing_mode=swing_mode,
-        eco=bool(payload[9] & 0x10),
-        turbo=bool(payload[8] & 0x20) or bool(payload[10] & 0x02),
-        sleep=bool(payload[10] & 0x01),
-        aux_heat=bool(payload[9] & 0x08),
-        independent_aux_heat=bool(payload[8] & 0x40),
-        purifier=bool(payload[9] & 0x20),
-        follow_me=bool(payload[8] & 0x80),
-        fahrenheit=fahrenheit,
-        freeze_protection=bool(payload[21] & 0x80) if len(payload) >= 22 else False,
-        display_on=payload[14] != 0x70,
-        filter_alert=bool(payload[13] & 0x20),
-        indoor_temperature=_decode_ac_temp(payload[11], payload[15] & 0x0F),
-        outdoor_temperature=_decode_ac_temp(payload[12], payload[15] >> 4),
-        target_humidity=(payload[19] & 0x7F) if len(payload) >= 20 else None,
-        error_code=payload[16],
-    )
+    """Decode an 0xAC 0xAA UART frame (or raw 0xC0 payload) into :class:`ACState` via Rust."""
+    try:
+        return ACState(**get_native_core().midea_decode_ac_state(frame))
+    except ValueError as exc:
+        raise MideaProtocolError(str(exc)) from exc
 
 
 # --------------------------------------------------------------------------- 0xCC Commercial / VRF Panel
@@ -473,39 +399,19 @@ def build_cc_legacy_set(
     ventilation: bool = False,
     aux_heat_status: int = 0,
 ) -> bytes:
-    """Build a legacy 0xCC 0xC3 bitmask control frame."""
-    pwr_bit = 0x80 if power else 0
-    mode_bit = 1 << (max(1, min(5, int(mode))) - 1)
-    temp_int = int(target_temperature) & 0xFF
-    temp_dot = round((float(target_temperature) - int(target_temperature)) * 10) & 0xFF
-
-    eco_bit = 0x01 if eco else 0
-    swing_bit = 0x04 if swing else 0
-    vent_bit = 0x08 if ventilation else 0
-    aux_bit = 0x10 if aux_heat_status == 1 else (0x20 if aux_heat_status == 2 else 0)
-    sleep_bit = 0x10 if sleep else 0
-    night_bit = 0x08 if night_light else 0
-
-    body = (
-        bytes(
-            [
-                0xC3,
-                pwr_bit | mode_bit,
-                int(fan_speed) & 0xFF,
-                temp_int,
-                0x00,
-                0x00,
-                eco_bit | vent_bit | swing_bit | aux_bit,
-                0xFF,
-                sleep_bit | night_bit,
-                0x00,
-                0x00,
-                temp_dot,
-            ]
-        )
-        + _CC_LEGACY_TAIL
+    """Build a legacy 0xCC 0xC3 bitmask control frame via Rust."""
+    return get_native_core().midea_build_cc_legacy_set(
+        bool(power),
+        int(mode) & 0xFF,
+        int(fan_speed) & 0xFF,
+        float(target_temperature),
+        bool(eco),
+        bool(sleep),
+        bool(swing),
+        bool(night_light),
+        bool(ventilation),
+        int(aux_heat_status) & 0xFF,
     )
-    return build_uart_frame(DeviceType.COMMERCIAL_AC, FrameType.CONTROL, body)
 
 
 def build_cc_fe_set(
@@ -513,77 +419,17 @@ def build_cc_fe_set(
     *,
     msg_id: int | None = None,
 ) -> bytes:
-    """Build an 0xCC 0xFE VRF panel TLV control frame."""
+    """Build an 0xCC 0xFE VRF panel TLV control frame via Rust."""
     mid = _next_msg_id() if msg_id is None else (msg_id & 0xFF)
-    payload = bytearray()
-    for cid, val in controls:
-        payload += int(cid).to_bytes(2, "big")
-        payload.append(1)
-        payload.append(int(val) & 0xFF)
-        payload.append(0xFF)
-    payload.append(mid)
-    payload.append(crc8_calculate(payload))
-    return build_uart_frame(
-        DeviceType.COMMERCIAL_AC,
-        FrameType.CONTROL,
-        payload,
-        append_crc8=False,
+    return get_native_core().midea_build_cc_fe_set(
+        [(int(cid) & 0xFFFF, int(val)) for cid, val in controls],
+        mid,
     )
 
 
 def decode_cc_state(frame: bytes) -> CCState:
-    """Decode an 0xCC 0xAA UART frame (or raw body), auto-detecting 0xFE vs legacy 0xC3."""
-    if frame and frame[0] == 0xAA:
-        _, _, raw_body = validate_uart_frame(frame, expected_device_type=DeviceType.COMMERCIAL_AC)
-        if len(raw_body) > 21 and crc8_calculate(raw_body[:-1]) == raw_body[-1]:
-            body = raw_body[:-1]
-        else:
-            body = raw_body
-    else:
-        body = bytes(frame)
-
-    if len(body) > 1 and body[1] == FE_FORMAT_BYTE:
-        if len(body) <= 34:
-            raise MideaProtocolError(f"CC 0xFE body too short: {len(body)} bytes")
-        indoor_raw = ((body[12] << 8) | body[13]) / 10.0
-        indoor = indoor_raw if 0 < indoor_raw < MAX_VALID_INDOOR_TEMP else None
-        fan = body[34]
-        return CCState(
-            is_fe_format=True,
-            power=bool(body[8]),
-            target_temperature=(body[11] / 2.0) - 40.0,
-            indoor_temperature=indoor,
-            mode=FE_MODE_TO_INDEX.get(body[31], CCMode.AUTO),
-            fan_speed=fan,
-            fan_level=fan if 1 <= fan <= 8 else 8,
-            eco=bool(body[56]) if len(body) > 56 else False,
-            sleep=bool(body[60]) if len(body) > 60 else False,
-            swing=(body[41] == FE_SWING_AUTO) if len(body) > 41 else False,
-            fahrenheit=bool(body[21]) if len(body) > 21 else False,
-            temperature_precision=0.5,
-        )
-
-    if len(body) < 20:
-        raise MideaProtocolError(f"CC legacy body too short: {len(body)} bytes")
-    mode = (body[1] & 0x1F).bit_length() or CCMode.AUTO
-    fan_raw = body[2]
-    indoor_legacy: float | None = None if body[4] == 0xFF else (body[4] - 40) / 2.0
-    return CCState(
-        is_fe_format=False,
-        power=(body[1] & 0x80) > 0,
-        mode=mode,
-        fan_speed=fan_raw,
-        fan_level=cc_legacy_to_fan_level(fan_raw),
-        target_temperature=body[3] + body[19] / 10.0,
-        indoor_temperature=indoor_legacy,
-        eco=(body[13] & 0x01) > 0,
-        auto_aux_heat_running=(body[13] & 0x02) > 0,
-        swing=(body[13] & 0x04) > 0,
-        ventilation=(body[13] & 0x08) > 0,
-        fan_speed_level=(body[13] & 0x40) > 0,
-        sleep=(body[14] & 0x10) > 0,
-        night_light=(body[14] & 0x08) > 0,
-        aux_heat_status=(body[14] & 0x60) >> 5,
-        temperature_precision=1.0 if (body[14] & 0x80) > 0 else 0.5,
-        fahrenheit=(body[20] & 0x80) > 0 if len(body) > 20 else False,
-    )
+    """Decode an 0xCC 0xAA UART frame (or raw body), auto-detecting 0xFE vs legacy 0xC3 via Rust."""
+    try:
+        return CCState(**get_native_core().midea_decode_cc_state(frame))
+    except ValueError as exc:
+        raise MideaProtocolError(str(exc)) from exc

@@ -32,12 +32,14 @@ def is_sleepy_or_passive_device(info: Any, spec: Any = None, hints: Any = None) 
     if info is None:
         return False
     did = str(getattr(info, "did", "") or "")
-    if did.startswith("blt."):
+    model = str(getattr(info, "model", "") or "").strip()
+    proto = str(getattr(info, "protocol", "") or "").strip().lower()
+    mains_occ = is_mains_occupancy_model(model)
+    if did.startswith("blt.") and not (mains_occ and proto in ("mesh", "ble_mesh")):
         return True
     extra = getattr(info, "extra", None)
     if isinstance(extra, Mapping) and (extra.get("sleepy") or extra.get("battery_powered") or extra.get("passive")):
         return True
-    model = str(getattr(info, "model", "") or "").strip()
     if hints is None and model:
         with contextlib.suppress(Exception):
             spec_arg = spec if (spec is not None and hasattr(spec, "services")) else None
@@ -52,9 +54,19 @@ def is_sleepy_or_passive_device(info: Any, spec: Any = None, hints: Any = None) 
     )
     if svc_names & _MAINS_ACTUATOR_SERVICES:
         return False
-    proto = str(getattr(info, "protocol", "") or "").strip().lower()
     if proto in _SLEEPY_PROTOCOLS:
         return True
+    has_battery = "battery" in svc_names or (
+        spec is not None
+        and callable(getattr(spec, "iter_props", None))
+        and any(
+            str(getattr(getattr(p, "urn", None), "name", "") or getattr(p, "name", "") or "").lower()
+            == "battery-level"
+            for p in spec.iter_props()
+        )
+    )
+    if mains_occ or ("occupancy-sensor" in svc_names and not has_battery):
+        return False
     model_low = model.lower()
     urn_low = str(
         getattr(info, "urn", "") or getattr(getattr(spec, "urn", None), "raw", "") or ""

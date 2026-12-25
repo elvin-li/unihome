@@ -18,6 +18,7 @@ import logging
 import secrets
 import time
 from typing import Any
+from unihome.core.native import get_native_core
 from urllib.parse import urlsplit
 import asyncio
 import base64

@@ -134,6 +134,14 @@ class _LinkEntry:
     connected: bool = False
 
 
+@dataclass(slots=True)
+class _MiioBusEntry:
+    on_hello: Callable[[tuple[str, int], int, int, bool, float | None, bytes], Any]
+    on_msg: Callable[[str, tuple[str, int], int, int, bool, bytes], Any]
+    on_raw: Callable[[tuple[str, int], bytes], Any]
+    on_closed: Callable[[str], Any]
+
+
 _load_split_part('_io_hub_asynciohub_1_1', globals())
 _load_split_part('_io_hub_asynciohub_2_2', globals())
 class AsyncIoHub(_AsyncIoHubSplitMixin1, _AsyncIoHubSplitMixin2):
@@ -157,6 +165,7 @@ class AsyncIoHub(_AsyncIoHubSplitMixin1, _AsyncIoHubSplitMixin2):
         self._udps: dict[int, _UdpEntry] = {}
         self._wss: dict[int, _WsEntry] = {}
         self._links: dict[int, _LinkEntry] = {}
+        self._miios: dict[int, _MiioBusEntry] = {}
         self._tracked_providers: dict[tuple[str, int], TrackedProvider] = {}
         self._last_tracked_macs: frozenset[int] | None = None
         self._last_allow_untracked: bool | None = None

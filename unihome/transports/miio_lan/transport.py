@@ -247,14 +247,14 @@ class _Dev:
         if self.native_session is None:
             from unihome.core.native import get_native_core
             self.native_session = get_native_core().NativeMiioSession(
-                int(self.did_int or 0) & 0xFFFFFFFF,
+                int(self.did_int or 0) & 0xFFFFFFFFFFFFFFFF,
                 int(self.batch_size or 14),
             )
 
     def stamp(self, now: float) -> int:
         if self.native_session is not None and self.stamp_base > 0.0:
             self.native_session.calibrate_hello(
-                int(self.hdr_did or 0) & 0xFFFFFFFF,
+                int(self.hdr_did or 0) & 0xFFFFFFFFFFFFFFFF,
                 int(self.dev_stamp) & 0xFFFFFFFF,
                 int(self.stamp_base * 1000.0),
             )
@@ -305,6 +305,47 @@ def _legacy_map(info: DeviceInfo) -> dict[tuple[int, int], str]:
             s, _, p = str(k).partition(".")
         out[(int(s), int(p))] = str(name)
     return out
+
+
+class _IoHubMiioDatagramTransport(asyncio.DatagramTransport):
+    """DatagramTransport adapter delegating MiIO UDP :54321 I/O to Tokio ``SmartCoreIoHub``."""
+
+    __slots__ = ("_bus_id", "_closing", "_hub", "_sockname")
+
+    def __init__(self, hub: Any, bus_id: int, sockname: tuple[str, int]) -> None:
+        super().__init__()
+        self._hub = hub
+        self._bus_id = bus_id
+        self._sockname = sockname
+        self._closing = False
+
+    def sendto(self, data: bytes | bytearray | memoryview, addr: tuple[str, int] | None = None) -> None:
+        if self._closing or addr is None:
+            return
+        host, port = str(addr[0]), int(addr[1])
+        is_bcast = host == "255.255.255.255" or host.endswith(".255")
+        raw = data if type(data) is bytes else bytes(data)
+        try:
+            self._hub.miio_send_raw(self._bus_id, host, port, raw, is_broadcast=is_bcast)
+        except Exception as exc:
+            raise OSError(str(exc)) from exc
+
+    def is_closing(self) -> bool:
+        return self._closing
+
+    def close(self) -> None:
+        if self._closing:
+            return
+        self._closing = True
+        self._hub.close_miio_bus(self._bus_id)
+
+    def abort(self) -> None:
+        self.close()
+
+    def get_extra_info(self, name: str, default: Any = None) -> Any:
+        if name == "sockname":
+            return self._sockname
+        return default
 
 
 class _Proto(asyncio.DatagramProtocol):
@@ -367,6 +408,8 @@ class MiioLanTransport(_MiioLanTransportSplitMixin1, _MiioLanTransportSplitMixin
         self._hello_wait: dict[tuple[tuple[str, int], str], asyncio.Future] = {}
         self._rehome_probes: dict[tuple[str, int], tuple[str, int, float]] = {}
         self._udp: asyncio.DatagramTransport | None = None
+        self._native_hub: Any = None
+        self._native_bus_id: int | None = None
         self._configured = list(devices)
         # LAN push subscriber id uses the persistent install id when given so devices recognise us across restarts.
         self.subscribe = bool(subscribe)

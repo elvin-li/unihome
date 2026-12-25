@@ -485,8 +485,131 @@ pub fn remux_ts_segments_to_mp4_py<'py>(
     Ok(PyBytes::new_bound(py, &mp4_bytes))
 }
 
+#[pyfunction]
+pub fn parse_h265_sps_dims_py(sps: BytesLike) -> (u16, u16) {
+    media_core::parse_h265_sps_dims(&sps)
+}
+
+#[pyfunction]
+pub fn decrypt_aes128_cbc_lenient_py<'py>(
+    py: Python<'py>,
+    enc: BytesLike,
+    key: BytesLike,
+    iv: BytesLike,
+) -> PyResult<Bound<'py, PyBytes>> {
+    let k: &[u8; 16] = key
+        .as_slice()
+        .try_into()
+        .map_err(|_| PyValueError::new_err("AES-128 key must be 16 bytes"))?;
+    let v: &[u8; 16] = iv
+        .as_slice()
+        .try_into()
+        .map_err(|_| PyValueError::new_err("AES-128 IV must be 16 bytes"))?;
+    let plain = maybe_allow_threads!(
+        py,
+        enc.len(),
+        media_core::decrypt_aes128_cbc_lenient(&enc, k, v)
+    )
+    .map_err(PyValueError::new_err)?;
+    Ok(PyBytes::new_bound(py, &plain))
+}
+
+#[pyclass(name = "HlsArchiveRemuxer")]
+pub struct PyHlsArchiveRemuxer {
+    inner: Mutex<media_core::HlsArchiveRemuxer>,
+}
+
+#[pymethods]
+impl PyHlsArchiveRemuxer {
+    #[new]
+    #[pyo3(signature = (work_dir, allow_disk_fallback = true))]
+    pub fn new(work_dir: &str, allow_disk_fallback: bool) -> Self {
+        Self {
+            inner: Mutex::new(media_core::HlsArchiveRemuxer::new(
+                std::path::PathBuf::from(work_dir),
+                allow_disk_fallback,
+            )),
+        }
+    }
+
+    pub fn segments_ingested(&self) -> usize {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .segments_ingested()
+    }
+
+    #[pyo3(signature = (raw_seg, key = None, iv = None))]
+    pub fn push_segment(
+        &self,
+        py: Python<'_>,
+        raw_seg: BytesLike,
+        key: Option<BytesLike>,
+        iv: Option<BytesLike>,
+    ) -> PyResult<()> {
+        let key_iv_owned: Option<([u8; 16], [u8; 16])> = match (key, iv) {
+            (Some(kb), Some(ib)) => {
+                let k: [u8; 16] = kb
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| PyValueError::new_err("AES-128 key must be 16 bytes"))?;
+                let v: [u8; 16] = ib
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| PyValueError::new_err("AES-128 IV must be 16 bytes"))?;
+                Some((k, v))
+            }
+            (None, None) => None,
+            _ => {
+                return Err(PyValueError::new_err(
+                    "key and iv must both be provided or both be None",
+                ))
+            }
+        };
+        py.allow_threads(|| {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let pair_ref = key_iv_owned.as_ref().map(|(k, v)| (k, v));
+            guard.push_segment(&raw_seg, pair_ref)
+        })
+        .map_err(PyValueError::new_err)
+    }
+
+    pub fn finish_to_path<'py>(
+        &self,
+        py: Python<'py>,
+        out_mp4_path: &str,
+    ) -> PyResult<PyObject> {
+        let out_path = std::path::PathBuf::from(out_mp4_path);
+        let outcome = py
+            .allow_threads(|| {
+                let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                guard.finish_to_path(&out_path)
+            })
+            .map_err(PyValueError::new_err)?;
+        match outcome {
+            media_core::HlsArchiveFinishOutcome::NativeMp4 {
+                bytes_written,
+                width,
+                height,
+            } => Ok(("native_mp4", bytes_written, width, height).into_py(py)),
+            media_core::HlsArchiveFinishOutcome::FallbackSegments {
+                is_ts,
+                part_paths,
+                reason,
+            } => {
+                let path_strs: Vec<String> = part_paths
+                    .into_iter()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .collect();
+                Ok(("fallback", is_ts, path_strs, reason).into_py(py))
+            }
+        }
+    }
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<AnnexBFramer>()?;
+    m.add_class::<PyHlsArchiveRemuxer>()?;
     m.add_function(wrap_pyfunction!(split_annexb_nalus, m)?)?;
     m.add_function(wrap_pyfunction!(packetize_h264_rtp, m)?)?;
     m.add_function(wrap_pyfunction!(decrypt_smartcamera_image, m)?)?;
@@ -519,5 +642,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(recommend_valley_window_py, m)?)?;
     m.add_function(wrap_pyfunction!(evaluate_consumable_life_py, m)?)?;
     m.add_function(wrap_pyfunction!(remux_ts_segments_to_mp4_py, m)?)?;
+    m.add_function(wrap_pyfunction!(parse_h265_sps_dims_py, m)?)?;
+    m.add_function(wrap_pyfunction!(decrypt_aes128_cbc_lenient_py, m)?)?;
     Ok(())
 }

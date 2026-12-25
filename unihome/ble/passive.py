@@ -4,9 +4,25 @@ from __future__ import annotations
 import struct
 from dataclasses import dataclass
 
+from unihome.core.native import NativeKernelUnavailableError, get_native_core
+
 from .ad import ATC_PVVX_UUID16, MFR_SWITCHBOT, QINGPING_UUID16, SWITCHBOT_UUID16, Advertisement
 from .mibeacon import mac_str_from_be, mac_str_from_le, try_normalize_mac
 from .objects import Reading
+
+try:
+    _nc_passive = get_native_core()
+    _NATIVE_DECODE_QINGPING = getattr(_nc_passive, "decode_qingping_py", None)
+    _NATIVE_DECODE_ATC_PVVX = getattr(_nc_passive, "decode_atc_pvvx_py", None)
+    _NATIVE_DECODE_SWITCHBOT = getattr(_nc_passive, "decode_switchbot_py", None)
+    _NATIVE_DECODE_PASSIVE_ADV = getattr(_nc_passive, "decode_passive_ble_adv_py", None)
+    _NATIVE_DECODE_PASSIVE_RAW_AD = getattr(_nc_passive, "decode_passive_ble_raw_ad_py", None)
+except NativeKernelUnavailableError:
+    _NATIVE_DECODE_QINGPING = None
+    _NATIVE_DECODE_ATC_PVVX = None
+    _NATIVE_DECODE_SWITCHBOT = None
+    _NATIVE_DECODE_PASSIVE_ADV = None
+    _NATIVE_DECODE_PASSIVE_RAW_AD = None
 
 _ST_TEMP_HUM = struct.Struct("<hH")
 _ST_U16_LE = struct.Struct("<H")
@@ -67,10 +83,26 @@ def _decode_switchbot_th(th_buf: bytes, out: list[Reading]) -> None:
     _emit_hum(out, float(th_buf[2] & 0x7F), ndigits=0)
 
 
+def _native_tuple_to_frame(tup: tuple) -> PassiveBleFrame:
+    mac, brand, model, protocol, frame_cnt, readings_raw, encrypted = tup
+    return PassiveBleFrame(
+        mac=mac,
+        brand=brand,
+        model=model,
+        protocol=protocol,
+        frame_cnt=frame_cnt,
+        readings=tuple(Reading(k, v) for k, v in readings_raw),
+        encrypted=encrypted,
+    )
+
+
 def decode_qingping(raw: bytes, fallback_mac: str = "") -> PassiveBleFrame | None:
     """Decode Qingping (``0xFDCD``) passive BLE service data."""
     if not raw or len(raw) < 8:
         return None
+    if _NATIVE_DECODE_QINGPING is not None:
+        hit = _NATIVE_DECODE_QINGPING(raw, fallback_mac or "")
+        return _native_tuple_to_frame(hit) if hit is not None else None
     fctrl = raw[0]
     pid = raw[1]
     mac_bytes = raw[2:8]
@@ -154,6 +186,9 @@ def decode_atc_pvvx(raw: bytes, fallback_mac: str = "") -> PassiveBleFrame | Non
     """Decode ATC1441 (13B) and PVVX (15-18B) custom thermometer (``0x181A``) payloads."""
     if not raw:
         return None
+    if _NATIVE_DECODE_ATC_PVVX is not None:
+        hit = _NATIVE_DECODE_ATC_PVVX(raw, fallback_mac or "")
+        return _native_tuple_to_frame(hit) if hit is not None else None
     n = len(raw)
     out: list[Reading] = []
     if n == 13:
@@ -210,7 +245,12 @@ def decode_switchbot(
     mac: str = "",
 ) -> PassiveBleFrame | None:
     """Decode SwitchBot (``0xFD3D`` / manufacturer ``0x0969``) advertisements."""
-    norm_mac = try_normalize_mac(mac) if mac else ""
+    if not mac:
+        return None
+    if _NATIVE_DECODE_SWITCHBOT is not None:
+        hit = _NATIVE_DECODE_SWITCHBOT(service_data, manufacturer_data, mac)
+        return _native_tuple_to_frame(hit) if hit is not None else None
+    norm_mac = try_normalize_mac(mac)
     if not norm_mac:
         return None
     svc = service_data or b""
@@ -263,19 +303,38 @@ def decode_switchbot(
     )
 
 
+def decode_passive_raw_ad(mac: str, raw_ad: bytes) -> list[PassiveBleFrame]:
+    """Single-pass LTV scan + multi-brand passive BLE decode from raw BLE AD bytes."""
+    if not raw_ad:
+        return []
+    if _NATIVE_DECODE_PASSIVE_RAW_AD is not None:
+        return [_native_tuple_to_frame(t) for t in _NATIVE_DECODE_PASSIVE_RAW_AD(mac or "", raw_ad)]
+    from .ad import parse_ad
+
+    return decode_passive_adv(parse_ad(raw_ad, mac=mac))
+
+
 def decode_passive_adv(adv: Advertisement) -> list[PassiveBleFrame]:
     """Decode passive non-MiBeacon multi-brand payloads present in *adv*."""
     svc = adv.service_data
-    out: list[PassiveBleFrame] = []
-    if (qp := svc.get(QINGPING_UUID16)) is not None:
-        if (frame := decode_qingping(qp, fallback_mac=adv.mac)) is not None:
-            out.append(frame)
-    if (atc := svc.get(ATC_PVVX_UUID16)) is not None:
-        if (frame := decode_atc_pvvx(atc, fallback_mac=adv.mac)) is not None:
-            out.append(frame)
+    qp = svc.get(QINGPING_UUID16)
+    atc = svc.get(ATC_PVVX_UUID16)
     sb_svc = svc.get(SWITCHBOT_UUID16)
     sb_mfr = adv.manufacturer_data.get(MFR_SWITCHBOT)
-    if sb_svc is not None or sb_mfr is not None:
-        if (frame := decode_switchbot(sb_svc, sb_mfr, mac=adv.mac)) is not None:
-            out.append(frame)
+    if qp is None and atc is None and sb_svc is None and sb_mfr is None:
+        return []
+    if _NATIVE_DECODE_PASSIVE_ADV is not None:
+        return [
+            _native_tuple_to_frame(t)
+            for t in _NATIVE_DECODE_PASSIVE_ADV(adv.mac or "", qp, atc, sb_svc, sb_mfr)
+        ]
+    out: list[PassiveBleFrame] = []
+    if qp is not None and (frame := decode_qingping(qp, fallback_mac=adv.mac)) is not None:
+        out.append(frame)
+    if atc is not None and (frame := decode_atc_pvvx(atc, fallback_mac=adv.mac)) is not None:
+        out.append(frame)
+    if (sb_svc is not None or sb_mfr is not None) and (
+        frame := decode_switchbot(sb_svc, sb_mfr, mac=adv.mac)
+    ) is not None:
+        out.append(frame)
     return out

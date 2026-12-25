@@ -3,7 +3,9 @@
 
 use std::sync::{Mutex, MutexGuard};
 
-use protocols_core::miio_session::MiioSessionCore;
+use protocols_core::miio_session::{
+    build_miio_probe, parse_miio_hello_reply, sanitize_miio_json_bytes, MiioSessionCore,
+};
 use protocols_core::mqtt_state::{mqtt_topic_matches, MqttSessionStateCore};
 use crate::py_util::{dict_set, maybe_allow_threads, serde_val_to_py, BytesLike};
 use protocols_core::route_arbiter::{rank_route_candidates, RouteOrderCore};
@@ -12,7 +14,7 @@ use protocols_core::zigbee_lumi::{
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList};
+use pyo3::types::{PyBytes, PyDict, PyList};
 
 #[inline]
 fn lock_inner<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -29,7 +31,7 @@ impl PyNativeMiioSession {
     #[new]
     #[pyo3(signature = (did=0, max_batch_props=14, stamp_max_age_ms=120_000, base_backoff_ms=500, max_backoff_ms=30_000))]
     fn new(
-        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] did: u32,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] did: u64,
         #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<usize>")] max_batch_props: usize,
         #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] stamp_max_age_ms: u64,
         #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] base_backoff_ms: u64,
@@ -46,7 +48,7 @@ impl PyNativeMiioSession {
         }
     }
 
-    fn did(&self) -> u32 {
+    fn did(&self) -> u64 {
         lock_inner(&self.inner).did()
     }
 
@@ -60,7 +62,7 @@ impl PyNativeMiioSession {
 
     fn calibrate_hello(
         &self,
-        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] did: u32,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] did: u64,
         #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] device_stamp: u32,
         #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] now_mono_ms: u64,
     ) {
@@ -339,6 +341,37 @@ impl PyNativeZigbeeTelemetryGate {
     }
 }
 
+#[pyfunction]
+#[pyo3(signature = (subscriber = None))]
+pub fn build_miio_probe_py<'py>(
+    py: Python<'py>,
+    #[pyo3(from_py_with = "crate::py_util::extract_opt_int_strict::<u64>")] subscriber: Option<u64>,
+) -> Bound<'py, PyBytes> {
+    let pkt = build_miio_probe(subscriber);
+    PyBytes::new_bound(py, &pkt)
+}
+
+#[pyfunction]
+pub fn parse_miio_hello_reply_py<'py>(
+    py: Python<'py>,
+    data: BytesLike,
+) -> PyResult<Option<(u64, u32, bool, Option<(u32, u8, bool)>)>> {
+    let _ = py;
+    Ok(parse_miio_hello_reply(&data).map(|r| {
+        let sub = r.sub_status.map(|s| (s.update_ts, s.state, s.wildcard));
+        (r.did, r.stamp, r.token_present, sub)
+    }))
+}
+
+#[pyfunction]
+pub fn sanitize_miio_json_py<'py>(
+    py: Python<'py>,
+    plain: BytesLike,
+) -> Bound<'py, PyBytes> {
+    let cleaned = sanitize_miio_json_bytes(&plain);
+    PyBytes::new_bound(py, &cleaned)
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyNativeMiioSession>()?;
     m.add_class::<PyNativeMqttSessionState>()?;
@@ -349,5 +382,8 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(parse_lumi_res_key_py, m)?)?;
     m.add_function(wrap_pyfunction!(format_lumi_res_name_py, m)?)?;
     m.add_function(wrap_pyfunction!(parse_zigbee_report_py, m)?)?;
+    m.add_function(wrap_pyfunction!(build_miio_probe_py, m)?)?;
+    m.add_function(wrap_pyfunction!(parse_miio_hello_reply_py, m)?)?;
+    m.add_function(wrap_pyfunction!(sanitize_miio_json_py, m)?)?;
     Ok(())
 }

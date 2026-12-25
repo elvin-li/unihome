@@ -17,7 +17,14 @@ from typing import Any
 from aiohttp import ClientError, ClientSession, ClientTimeout, DummyCookieJar
 from yarl import URL
 
+from unihome.core.native import NativeKernelUnavailableError, get_native_core
+
 from .._util import run_blocking
+
+try:
+    _NATIVE_DECODE_VACUUM_MAP = getattr(get_native_core(), "decode_vacuum_map_py", None)
+except NativeKernelUnavailableError:
+    _NATIVE_DECODE_VACUUM_MAP = None
 
 _LOG = logging.getLogger(__name__)
 
@@ -98,6 +105,17 @@ def _retry_after(value: str | None) -> float | None:
 
 
 def _decode_map(data: bytearray | bytes) -> dict[str, Any]:
+    if _NATIVE_DECODE_VACUUM_MAP is not None:
+        try:
+            res = _NATIVE_DECODE_VACUUM_MAP(data, int(_MAX_JSON_BYTES))
+        except (ValueError, TypeError) as exc:
+            msg = str(exc)
+            if msg.startswith("Vacuum map decode:"):
+                raise VacuumMapError(msg) from None
+            raise VacuumMapError("Vacuum map decode: invalid payload") from None
+        if not isinstance(res, dict):
+            raise VacuumMapError("Vacuum map decode: expected a JSON object")
+        return res
     try:
         compressed = base64.b64decode(bytes(data).strip(), validate=True)
         inflater = zlib.decompressobj()
