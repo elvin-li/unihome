@@ -813,7 +813,7 @@ def prune_archive_sync(
             drop = True
         if drop:
             if not _drop_idx(idx):
-                continue
+                break
 
     if affected_out is not None and dropped_sdids:
         for sd in dropped_sdids:

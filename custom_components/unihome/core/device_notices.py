@@ -101,6 +101,7 @@ class DeviceNotices:
         "_flush_lock",
         "_flush_task",
         "_handle",
+        "_load_lock",
         "_persisted_sig",
         "_seed_until",
         "_stopped",
@@ -114,6 +115,7 @@ class DeviceNotices:
         "max_wait_s",
         "notified",
         "removed",
+        "reported_kinds",
         "rt",
         "seed_s",
     )
@@ -130,6 +132,7 @@ class DeviceNotices:
         self.seed_s = seed_s
         self._clock = clock
         self.known: dict[str, dict[str, Any]] = {}     # did -> {name, model, sources}
+        self.reported_kinds: set[str] = set()
         self.loaded = False
         self._seed_until: float | None = None          # first run: silent until then
         self._buffer: list[Any] = []
@@ -138,6 +141,7 @@ class DeviceNotices:
         self._dirty = False
         self._persisted_sig: str | None = None
         self._first_change: float | None = None
+        self._load_lock = asyncio.Lock()
         self._flush_lock = asyncio.Lock()
         self._flush_task: asyncio.Task[None] | None = None
         self._handle: asyncio.TimerHandle | None = None
@@ -154,38 +158,48 @@ class DeviceNotices:
             )
         return self._store
 
-    async def async_start(self) -> None:
-        try:
-            data = await self._get_store().async_load()
-        except Exception:
-            _LOG.debug("known-device list could not be loaded")
-            data = None
-        if self._stopped:
-            self._buffer.clear()
+    async def async_ensure_loaded(self) -> None:
+        if self.loaded or self._stopped:
             return
-        devs = data.get("devices") if isinstance(data, dict) else None
-        if isinstance(devs, dict):
-            for did, rec in devs.items():
-                if isinstance(did, str) and isinstance(rec, dict):
-                    self.known[did] = {"name": rec.get("name"), "model": rec.get("model"),
-                                       "sources": [s for s in rec.get("sources") or []
-                                                   if isinstance(s, str)]}
-            self._persisted_sig = _known_sig(self.known)
-        else:
-            self._seed_until = self._clock() + self.seed_s
-            self._persisted_sig = _known_sig({})
-        self.loaded = True
-        # Replay events buffered during store load, then sync devices already in the hub.
-        hub = getattr(self.rt, "hub", None)
-        if hub is not None:
-            for did, info in list(hub.devices.items()):
-                for k in hub.sources(did) or ():
-                    self._listed(kind_str(k), did, info)
-        buf, self._buffer = self._buffer, []
-        for payload in buf:
-            self.on_devices(payload)
-        if self._dirty:
-            self._schedule()
+        await self.async_start()
+
+    async def async_start(self) -> None:
+        if self.loaded or self._stopped:
+            return
+        async with self._load_lock:
+            if self.loaded or self._stopped:
+                return
+            try:
+                data = await self._get_store().async_load()
+            except Exception:
+                _LOG.debug("known-device list could not be loaded")
+                data = None
+            if self._stopped:
+                self._buffer.clear()
+                return
+            devs = data.get("devices") if isinstance(data, dict) else None
+            if isinstance(devs, dict):
+                for did, rec in devs.items():
+                    if isinstance(did, str) and isinstance(rec, dict):
+                        self.known[did] = {"name": rec.get("name"), "model": rec.get("model"),
+                                           "sources": [s for s in rec.get("sources") or []
+                                                       if isinstance(s, str)]}
+                self._persisted_sig = _known_sig(self.known)
+            else:
+                self._seed_until = self._clock() + self.seed_s
+                self._persisted_sig = _known_sig({})
+            self.loaded = True
+            # Replay events buffered during store load, then sync devices already in the hub.
+            hub = getattr(self.rt, "hub", None)
+            if hub is not None:
+                for did, info in list(hub.devices.items()):
+                    for k in hub.sources(did) or ():
+                        self._listed(kind_str(k), did, info)
+            buf, self._buffer = self._buffer, []
+            for payload in buf:
+                self.on_devices(payload)
+            if self._dirty:
+                self._schedule()
 
     async def async_stop(self) -> None:
         self._stopped = True
@@ -221,6 +235,8 @@ class DeviceNotices:
         origin = getattr(payload, "origin", None)
         origin_eco = _is_ecosystem_transport(origin)
         if listed:
+            if k != "miio_lan" or not origin_eco:
+                self.reported_kinds.add(k)
             try:
                 transports = self.rt._router_transports()
             except Exception:

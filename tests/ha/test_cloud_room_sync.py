@@ -490,3 +490,318 @@ async def test_reconcile_cloud_deleted_devices_and_blocklist_reannouncement(
     added_repaired = await rt.async_add_device("1089505014")
     assert added_repaired == 1
     assert "1089505014" in rt.manager.added
+
+
+def _make_issue138_runtime(hass, *, cloud_devices: list[dict] | None = None, logged_in: bool = True):
+    from unittest.mock import AsyncMock
+
+    from unihome.core.bus import EventBus
+    from unihome.core.hub import Hub
+
+    bus = EventBus()
+    router = SimpleNamespace(
+        transports=[],
+        forget_device=lambda _d: None,
+        get_props=AsyncMock(return_value=[]),
+        set_props=AsyncMock(return_value=[]),
+        call_action=AsyncMock(return_value={"code": 0}),
+    )
+    hub = Hub(bus, router, validate=False)
+    hub.start()
+
+    rt = object.__new__(UniHomeRuntime)
+    rt.hass = hass
+    rt.bus = bus
+    rt.entry = SimpleNamespace(entry_id="entry_138", options={})
+    rt._stopped = False
+    rt._started_at = 0.0
+    rt.excluded = set()
+    rt._refreshed = set()
+    rt._refreshing = set()
+    rt._refresh_failed_at = {}
+    rt._panel_subs = None
+    rt._drop_vrf_device = lambda _did: None
+    rt._invalidate_reg_cache = lambda: None
+    rt._judge = lambda _did: False
+    rt.async_register_device = MagicMock()
+    rt.account = (
+        None
+        if cloud_devices is None and not logged_in
+        else SimpleNamespace(
+            logged_in=logged_in,
+            api=None,
+            data={"devices": list(cloud_devices or [])},
+        )
+    )
+    added_dids: list[str] = []
+    rt.manager = SimpleNamespace(
+        descs={},
+        forget=lambda _did: [],
+        async_add_device=AsyncMock(side_effect=lambda d: (added_dids.append(d) or 1)),
+        added=added_dids,
+    )
+    rt.stack = SimpleNamespace(router=router, transports=[])
+    rt.hub = hub
+    rt.panel_push = MagicMock()
+    return rt, hub, bus, router
+
+
+async def test_issue138_1_local_only_central_mips_numeric_did_preserved(
+    hass,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from unihome.core.types import DeviceInfo, TransportKind
+
+    monkeypatch.setattr(dr, "async_entries_for_config_entry", lambda _reg, _eid: [], raising=False)
+    rt, hub, _bus, _router = _make_issue138_runtime(hass, cloud_devices=[{"did": "103"}])
+    hub.merge_devices(
+        TransportKind.CENTRAL_MIPS,
+        [DeviceInfo(did="100", model="yeelink.light.ceil26", name="客厅灯", online=True)],
+    )
+    drop_mock = AsyncMock(return_value=1)
+    rt.async_drop_device = drop_mock
+
+    removed = await rt.async_reconcile_cloud_deleted_devices()
+    assert removed == 0
+    drop_mock.assert_not_awaited()
+    assert "100" not in (rt._cloud_deleted_dids or set())
+    assert hub.device("100") is not None
+
+
+async def test_issue138_2_mixed_cloud_and_local_source_leaves_cloud_scope_preserved(
+    hass,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from unihome.core.types import DeviceInfo, TransportKind
+
+    monkeypatch.setattr(dr, "async_entries_for_config_entry", lambda _reg, _eid: [], raising=False)
+    rt, hub, _bus, _router = _make_issue138_runtime(hass, cloud_devices=[{"did": "103"}])
+    hub.merge_devices(
+        TransportKind.CLOUD_HTTP,
+        [DeviceInfo(did="100", model="dmaker.fan.p33", name="风扇", online=True)],
+    )
+    hub.merge_devices(
+        TransportKind.CENTRAL_MIPS,
+        [DeviceInfo(did="100", model="dmaker.fan.p33", name="风扇", online=True)],
+    )
+    drop_mock = AsyncMock(return_value=1)
+    rt.async_drop_device = drop_mock
+
+    removed = await rt.async_reconcile_cloud_deleted_devices()
+    assert removed == 0
+    drop_mock.assert_not_awaited()
+    assert "100" not in (rt._cloud_deleted_dids or set())
+    assert hub.sources("100") == {TransportKind.CENTRAL_MIPS}
+
+
+async def test_issue138_3_pure_cloud_only_did_missing_from_snapshot_pruned(
+    hass,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from unihome.core.types import DeviceInfo, TransportKind
+
+    monkeypatch.setattr(dr, "async_entries_for_config_entry", lambda _reg, _eid: [], raising=False)
+    rt, hub, _bus, _router = _make_issue138_runtime(hass, cloud_devices=[{"did": "103"}])
+    hub.merge_devices(
+        TransportKind.CENTRAL_MIPS,
+        [DeviceInfo(did="100", model="yeelink.light.ceil26", name="本地灯", online=True)],
+    )
+    hub.merge_devices(
+        TransportKind.CLOUD_HTTP,
+        [
+            DeviceInfo(did="103", model="chuangmi.plug.212a01", name="在云插座", online=True),
+            DeviceInfo(did="104", model="chuangmi.plug.212a01", name="已删纯云插座", online=True),
+        ],
+    )
+    drop_mock = AsyncMock(side_effect=lambda did, *, keep_hub_device=True: (hub.forget_device(did, keep_device=keep_hub_device) or 1))
+    rt.async_drop_device = drop_mock
+
+    removed = await rt.async_reconcile_cloud_deleted_devices()
+    assert removed == 1
+    drop_mock.assert_awaited_once_with("104", keep_hub_device=False)
+    assert rt._cloud_deleted_dids == {"104"}
+    assert hub.device("100") is not None
+    assert hub.device("103") is not None
+    assert hub.device("104") is None
+
+
+async def test_issue138_4_explicit_removed_dids_distinguishes_cloud_unbind_from_local_availability(
+    hass,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from unihome.core.types import DeviceInfo, TransportKind
+
+    rt, hub, _bus, _router = _make_issue138_runtime(hass, cloud_devices=[{"did": "103"}])
+    # "100": unbound from cloud account, but still actively online on central_mips -> preserved
+    hub.merge_devices(
+        TransportKind.CLOUD_HTTP,
+        [DeviceInfo(did="100", model="yeelink.light.ceil26", name="跨范围灯", online=True)],
+    )
+    hub.merge_devices(
+        TransportKind.CENTRAL_MIPS,
+        [DeviceInfo(did="100", model="yeelink.light.ceil26", name="跨范围灯", online=True)],
+    )
+    # "104": pure cloud device removed -> dropped
+    hub.merge_devices(
+        TransportKind.CLOUD_HTTP,
+        [DeviceInfo(did="104", model="chuangmi.plug.212a01", name="纯云插座", online=True)],
+    )
+    # "105": local source already offline (powered off / factory reset) when unbound -> dropped
+    hub.merge_devices(
+        TransportKind.CENTRAL_MIPS,
+        [DeviceInfo(did="105", model="yeelink.light.lamp4", name="退役台灯", online=False)],
+    )
+    dropped_calls: list[tuple[str, bool]] = []
+
+    async def _fake_drop(did: str, *, keep_hub_device: bool = True) -> int:
+        dropped_calls.append((did, keep_hub_device))
+        hub.forget_device(did, keep_device=keep_hub_device)
+        return 1
+
+    rt.async_drop_device = AsyncMock(side_effect=_fake_drop)
+
+    removed = await rt.async_sync_cloud_removed_devices(["100", "104", "105"])
+    assert removed == 2
+    assert dropped_calls == [("104", False), ("105", False)]
+    assert "100" not in (rt._cloud_deleted_dids or set())
+    assert rt._cloud_deleted_dids == {"104", "105"}
+    assert hub.device("100") is not None
+    assert hub.sources("100") == {TransportKind.CENTRAL_MIPS}
+
+
+async def test_issue138_5_boot_order_race_waits_for_known_local_sources_without_blocking_retirement(
+    hass,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import time
+    from unittest.mock import AsyncMock
+
+    from custom_components.unihome.core.device_notices import DeviceNotices
+    from unihome.core.bus import DEVICES, DevicesEvent
+    from unihome.core.types import DeviceInfo, TransportKind
+
+    fake_reg_entries = [
+        SimpleNamespace(id="reg_100", identifiers={("unihome", "100")}),
+        SimpleNamespace(id="reg_103", identifiers={("unihome", "103")}),
+    ]
+    monkeypatch.setattr(
+        dr,
+        "async_entries_for_config_entry",
+        lambda _reg, _eid: list(fake_reg_entries),
+        raising=False,
+    )
+    rt, _hub, bus, router = _make_issue138_runtime(hass, cloud_devices=[{"did": "103"}])
+    rt._started_at = time.monotonic()
+
+    fake_central = SimpleNamespace(
+        kind=TransportKind.CENTRAL_MIPS,
+        _stopped=False,
+        _stopping=False,
+        _devlist_known=False,
+        _devices={},
+    )
+    router.transports = [fake_central]
+    rt.stack.transports = [fake_central]
+
+    store = _MemStore("known_devices")
+    store.data = {
+        "devices": {
+            "100": {"name": "中枢灯", "model": "yeelink.light.ceil26", "sources": ["central_mips"]},
+        }
+    }
+    rt.notices = DeviceNotices(rt, store=store)
+    bus.subscribe(DEVICES, rt.notices.on_devices)
+    # Deliberately do NOT await rt.notices.async_start() beforehand: reconcile must await loading!
+    drop_mock = AsyncMock(return_value=1)
+    rt.async_drop_device = drop_mock
+
+    # 5a: Reconcile runs before central_mips discovers "100" -> protected by notices.known!
+    removed_boot = await rt.async_reconcile_cloud_deleted_devices()
+    assert rt.notices.loaded is True
+    assert removed_boot == 0
+    drop_mock.assert_not_awaited()
+    assert "100" not in (rt._cloud_deleted_dids or set())
+
+    # 5b: central_mips connects and publishes a non-empty device list WITHOUT "100" (genuinely retired).
+    fake_central._devlist_known = True
+    fake_central._devices = {"200": DeviceInfo(did="200", model="yeelink.light.ceil26", name="其他灯")}
+    bus.publish(
+        DEVICES,
+        DevicesEvent(
+            TransportKind.CENTRAL_MIPS,
+            [fake_central._devices["200"]],
+            origin=fake_central,
+        ),
+    )
+    removed_after_settle = await rt.async_reconcile_cloud_deleted_devices()
+    assert removed_after_settle == 1
+    drop_mock.assert_awaited_once_with("100", keep_hub_device=False)
+    assert "100" in rt._cloud_deleted_dids
+
+
+async def test_issue138_6_rediscovery_clears_stale_deleted_mark_and_readds_local_device(
+    hass,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from unihome.core.types import DeviceInfo, TransportKind
+
+    rt, hub, _bus, _router = _make_issue138_runtime(hass, cloud_devices=[{"did": "103"}])
+    rt._cloud_deleted_dids = {"100"}
+    drop_mock = AsyncMock(return_value=1)
+    rt.async_drop_device = drop_mock
+
+    # Local central_mips discovers "100" while cloud list remains [{"did": "103"}].
+    hub.merge_devices(
+        TransportKind.CENTRAL_MIPS,
+        [DeviceInfo(did="100", model="yeelink.light.ceil26", name="客厅灯", online=True)],
+    )
+    added = await rt.async_add_device("100")
+    assert added == 1
+    assert "100" not in rt._cloud_deleted_dids
+    drop_mock.assert_not_awaited()
+    rt.async_register_device.assert_called_once()
+    assert rt.manager.added == ["100"]
+
+
+async def test_issue138_7_missing_or_empty_cloud_snapshot_is_noop(
+    hass,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from unihome.core.types import DeviceInfo, TransportKind
+
+    fake_reg_entries = [SimpleNamespace(id="reg_104", identifiers={("unihome", "104")})]
+    monkeypatch.setattr(
+        dr,
+        "async_entries_for_config_entry",
+        lambda _reg, _eid: list(fake_reg_entries),
+        raising=False,
+    )
+    rt, hub, _bus, _router = _make_issue138_runtime(hass, cloud_devices=[])
+    hub.merge_devices(
+        TransportKind.CLOUD_HTTP,
+        [DeviceInfo(did="104", model="chuangmi.plug.212a01", name="插座", online=True)],
+    )
+    drop_mock = AsyncMock(return_value=1)
+    rt.async_drop_device = drop_mock
+
+    # Empty snapshot while logged in -> no-op
+    assert await rt.async_reconcile_cloud_deleted_devices() == 0
+    # Logged out -> no-op
+    rt.account.logged_in = False
+    rt.account.data = {"devices": [{"did": "103"}]}
+    assert await rt.async_reconcile_cloud_deleted_devices() == 0
+    # Missing account -> no-op
+    rt.account = None
+    assert await rt.async_reconcile_cloud_deleted_devices() == 0
+    drop_mock.assert_not_awaited()
+

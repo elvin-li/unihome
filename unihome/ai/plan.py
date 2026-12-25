@@ -26,8 +26,10 @@ REASON_LEN = 200
 TOP_KEYS = frozenset({"actions", "reply", "reason"})
 SET_KEYS = frozenset({"device", "prop", "value"})
 ACTION_KEYS = frozenset({"device", "action", "args"})
-_LOCKING = ("lock", "上锁", "反锁", "落锁", "锁门")
-_UNLOCKING = tuple({*_LOCK_OPEN_WORDS, "unlock", "unlatch", "release", "disarm", "解锁", "开锁", "开门"})
+_LOCKING = ("lock",)
+_UNLOCKING = _LOCK_OPEN_WORDS
+_LOCKING_ALL = (*_LOCKING, "上锁", "反锁", "落锁", "锁门")
+_UNLOCKING_ALL = (*_UNLOCKING, "解锁", "开锁", "开门")
 
 
 class PlanError(ValueError):
@@ -140,10 +142,10 @@ def _lock_safe(d: AiDevice, kind: str, target: str, shown: Any, args: tuple[Any,
     """On a lock only clearly locking steps survive; everything else could unlock it."""
     t = target.lower().split(".")[-1]
     if kind == "action":
-        return any(w in t for w in _LOCKING) and not any(w in t for w in _UNLOCKING) and not args
+        return any(w in t for w in _LOCKING_ALL) and not any(w in t for w in _UNLOCKING_ALL) and not args
     if isinstance(shown, str):
         s = shown.lower()
-        return any(w in s for w in _LOCKING) and not any(w in s for w in _UNLOCKING)
+        return any(w in s for w in _LOCKING_ALL) and not any(w in s for w in _UNLOCKING_ALL)
     return False
 
 

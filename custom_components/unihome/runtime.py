@@ -1228,6 +1228,219 @@ class UniHomeRuntime(PollingVrfMixin, BleMeshOpsMixin, CatalogFiltersBusMixin, P
             if isinstance(r, Mapping) and r.get("did") and str(r["did"]).strip()
         }
         return cloud_dids or None
+    _BOOT_RECONCILE_PROTECT_S: float = 180.0
+
+    def _local_sources_of(self, did: str) -> set[str]:
+        """Return non-cloud local transport kind names currently recorded for ``did`` in ``hub``."""
+        hub = getattr(self, "hub", None)
+        if hub is None or not did:
+            return set()
+        raw: Any = None
+        sv_fn = getattr(hub, "sources_view", None)
+        if callable(sv_fn):
+            with contextlib.suppress(Exception):
+                raw = sv_fn(did)
+        if not raw:
+            s_fn = getattr(hub, "sources", None)
+            if callable(s_fn):
+                with contextlib.suppress(Exception):
+                    raw = s_fn(did)
+        if not raw:
+            dev_fn = getattr(hub, "device", None)
+            info = dev_fn(did) if callable(dev_fn) else None
+            raw = getattr(info, "sources", None) if info is not None else None
+        if not raw or not isinstance(raw, Iterable) or isinstance(raw, (str, bytes)):
+            return set()
+        return {k for item in raw if (k := sa.kind_str(item)) in LOCAL_KINDS}
+
+    def _has_active_local_source(
+        self,
+        did: str,
+        *,
+        require_live_for_explicit_remove: bool = False,
+    ) -> bool:
+        """Return True when ``did`` is currently backed by an active non-cloud local transport."""
+        if not did:
+            return False
+        local_srcs = self._local_sources_of(did)
+        hub = getattr(self, "hub", None)
+        dev_fn = getattr(hub, "device", None) if hub is not None else None
+        info = dev_fn(did) if callable(dev_fn) else None
+        if require_live_for_explicit_remove and info is not None and getattr(info, "online", None) is False:
+            return False
+        try:
+            transports = list(self._router_transports())
+        except Exception:
+            transports = []
+        from .core.device_notices import _is_ecosystem_transport
+
+        if not local_srcs:
+            for _, t in transports:
+                if getattr(t, "_stopped", False) or getattr(t, "_stopping", False):
+                    continue
+                k = sa.kind_str(getattr(t, "kind", ""))
+                if k not in LOCAL_KINDS or (k == "miio_lan" and _is_ecosystem_transport(t)):
+                    continue
+                can_reach = getattr(t, "can_reach", None)
+                if callable(can_reach):
+                    with contextlib.suppress(Exception):
+                        if can_reach(did):
+                            return True
+            return False
+
+        for k in local_srcs:
+            trs_k = [
+                t
+                for _, t in transports
+                if sa.kind_str(getattr(t, "kind", "")) == k
+                and not getattr(t, "_stopped", False)
+                and not getattr(t, "_stopping", False)
+                and (k != "miio_lan" or not _is_ecosystem_transport(t))
+            ]
+            if not trs_k:
+                return True
+            for t in trs_k:
+                if k == "central_mips":
+                    t_devs = getattr(t, "_devices", None)
+                    if isinstance(t_devs, Mapping):
+                        if did in t_devs and (
+                            getattr(t, "_devlist_known", True) or not require_live_for_explicit_remove
+                        ):
+                            return True
+                        continue
+                elif k == "xiaomihub":
+                    t_devs = getattr(t, "_devs", None)
+                    if t_devs is None:
+                        t_devs = getattr(t, "_devices", None)
+                    if isinstance(t_devs, Mapping):
+                        if did in t_devs:
+                            if require_live_for_explicit_remove:
+                                conf = getattr(t, "is_device_confirmed_online", None)
+                                cr = getattr(t, "can_reach", None)
+                                if callable(conf) and not conf(did) and not (callable(cr) and cr(did)):
+                                    continue
+                            return True
+                        continue
+                elif k == "gateway_root":
+                    b_devs = getattr(getattr(t, "bridge", None), "devices", None)
+                    if isinstance(b_devs, Mapping):
+                        if did in b_devs:
+                            return True
+                        continue
+                elif k == "miio_lan":
+                    m_devs = getattr(t, "_devs", None)
+                    m_children = getattr(t, "_children", None)
+                    if isinstance(m_devs, Mapping) or isinstance(m_children, Mapping):
+                        if (isinstance(m_devs, Mapping) and did in m_devs) or (
+                            isinstance(m_children, Mapping) and did in m_children
+                        ):
+                            return True
+                        continue
+                elif k == "esphome_mesh":
+                    st_devs = getattr(getattr(t, "state", None), "devices", None)
+                    if isinstance(st_devs, Mapping):
+                        if (
+                            did in st_devs
+                            and did not in (getattr(t, "_reset_dids", None) or ())
+                            and did not in (getattr(t, "_unreachable_dids", None) or ())
+                        ):
+                            if require_live_for_explicit_remove:
+                                conf = getattr(t, "is_device_confirmed_online", None)
+                                if callable(conf) and not conf(did):
+                                    continue
+                            return True
+                        continue
+                can_reach = getattr(t, "can_reach", None)
+                has_push = getattr(t, "has_push", None)
+                if callable(can_reach):
+                    with contextlib.suppress(Exception):
+                        if can_reach(did):
+                            return True
+                if callable(has_push):
+                    with contextlib.suppress(Exception):
+                        if has_push(did):
+                            return True
+                if not callable(can_reach) and not callable(has_push):
+                    return True
+        return False
+
+    def _is_boot_protected_local_did(self, did: str) -> bool:
+        """Return True during the bounded startup window while known local sources are still loading."""
+        pending_boot_fn = getattr(self, "_has_pending_local_boot", None)
+        if callable(pending_boot_fn):
+            with contextlib.suppress(Exception):
+                if pending_boot_fn(did):
+                    return True
+        started_at = float(getattr(self, "_started_at", 0.0) or 0.0)
+        protect_s = float(getattr(self, "_BOOT_RECONCILE_PROTECT_S", 180.0) or 180.0)
+        if started_at > 0.0 and (time.monotonic() - started_at) >= protect_s:
+            return False
+        notices = getattr(self, "notices", None)
+        known = getattr(notices, "known", None) if notices is not None else None
+        rec = known.get(did) if isinstance(known, Mapping) else None
+        if not isinstance(rec, Mapping):
+            return False
+        hist_local = {
+            k
+            for s in (rec.get("sources") or ())
+            if isinstance(s, str) and (k := sa.kind_str(s)) in LOCAL_KINDS
+        }
+        if not hist_local:
+            return False
+        reported = getattr(notices, "reported_kinds", None) or ()
+        pending = hist_local - {sa.kind_str(r) for r in reported}
+        if not pending:
+            return False
+        try:
+            transports = list(self._router_transports())
+        except Exception:
+            transports = []
+        if not transports:
+            return True
+        from .core.device_notices import _is_ecosystem_transport
+
+        for k in pending:
+            if k == "ble":
+                if getattr(getattr(self, "stack", None), "ble", None) is not None:
+                    return True
+                continue
+            trs_k = [
+                t
+                for _, t in transports
+                if sa.kind_str(getattr(t, "kind", "")) == k
+                and not getattr(t, "_stopped", False)
+                and not getattr(t, "_stopping", False)
+                and (k != "miio_lan" or not _is_ecosystem_transport(t))
+            ]
+            if not trs_k:
+                if (
+                    k == "esphome_mesh"
+                    and callable(getattr(self, "is_esphome_enabled", None))
+                    and self.is_esphome_enabled()
+                ):
+                    return True
+                continue
+            for t in trs_k:
+                if (
+                    k == "central_mips"
+                    and getattr(t, "_devlist_known", False)
+                    and isinstance(getattr(t, "_devices", None), Mapping)
+                    and did not in t._devices
+                ):
+                    continue
+                return True
+        return False
+
+    def _detach_cloud_sources(self, did: str) -> None:
+        """Strip cloud transport sources from ``hub`` when a locally backed device leaves cloud scope."""
+        hub = getattr(self, "hub", None)
+        detach_fn = getattr(hub, "detach_sources", None) if hub is not None else None
+        if callable(detach_fn):
+            with contextlib.suppress(Exception):
+                from unihome.core.types import TransportKind
+
+                detach_fn(did, (TransportKind.CLOUD_HTTP, TransportKind.CLOUD_MQTT))
+
     async def async_reconcile_cloud_deleted_devices(self) -> int:
         """Prune Xiaomi Cloud DIDs present in hub/HA registry but missing from the cloud snapshot."""
         if getattr(self, "_stopped", False) or getattr(self, "hass", None) is None:
@@ -1235,6 +1448,11 @@ class UniHomeRuntime(PollingVrfMixin, BleMeshOpsMixin, CatalogFiltersBusMixin, P
         cloud_dids = self._authoritative_cloud_dids()
         if cloud_dids is None:
             return 0
+        notices = getattr(self, "notices", None)
+        ensure_notices = getattr(notices, "async_ensure_loaded", None) if notices is not None else None
+        if callable(ensure_notices):
+            with contextlib.suppress(Exception):
+                await ensure_notices()
         deleted_set = getattr(self, "_cloud_deleted_dids", None)
         if deleted_set is None:
             deleted_set = set()
@@ -1242,11 +1460,22 @@ class UniHomeRuntime(PollingVrfMixin, BleMeshOpsMixin, CatalogFiltersBusMixin, P
         deleted_set.difference_update(cloud_dids)
         candidates: list[str] = []
         seen: set[str] = set()
-        for raw_did in list(getattr(self.hub, "devices", None) or ()):
+
+        def _consider(raw_did: Any) -> None:
             did = str(raw_did or "").strip()
-            if did and did not in seen and _is_xiaomi_cloud_did(did) and did not in cloud_dids:
-                seen.add(did)
-                candidates.append(did)
+            if not did or did in seen or not _is_xiaomi_cloud_did(did) or did in cloud_dids:
+                return
+            seen.add(did)
+            if self._has_active_local_source(did):
+                deleted_set.discard(did)
+                self._detach_cloud_sources(did)
+                return
+            if self._is_boot_protected_local_did(did):
+                return
+            candidates.append(did)
+
+        for raw_did in list(getattr(self.hub, "devices", None) or ()):
+            _consider(raw_did)
         entry = getattr(self, "entry", None)
         entry_id = getattr(entry, "entry_id", None) if entry is not None else None
         if entry_id:
@@ -1258,17 +1487,16 @@ class UniHomeRuntime(PollingVrfMixin, BleMeshOpsMixin, CatalogFiltersBusMixin, P
                 for dev in entries_fn(dev_reg, entry_id):
                     for ident in getattr(dev, "identifiers", None) or ():
                         if len(ident) == 2 and ident[0] == DOMAIN:
-                            did = str(ident[1] or "").strip()
-                            if did and did not in seen and _is_xiaomi_cloud_did(did) and did not in cloud_dids:
-                                seen.add(did)
-                                candidates.append(did)
+                            _consider(ident[1])
         if not candidates:
             return 0
-        deleted_set.update(candidates)
-        return await self.async_sync_cloud_removed_devices(candidates)
+        return await self.async_sync_cloud_removed_devices(candidates, explicit_cloud_remove=False)
+
     async def async_sync_cloud_removed_devices(
         self,
         removed_dids: Iterable[str] | None = None,
+        *,
+        explicit_cloud_remove: bool = True,
     ) -> int:
         """Remove Mi Home cloud-deleted devices from HA registry, entities, router, and hub."""
         if not removed_dids or getattr(self, "_stopped", False) or getattr(self, "hass", None) is None:
@@ -1297,6 +1525,15 @@ class UniHomeRuntime(PollingVrfMixin, BleMeshOpsMixin, CatalogFiltersBusMixin, P
                 continue
             if did in still_present:
                 deleted_set.discard(did)
+                continue
+            if self._has_active_local_source(
+                did,
+                require_live_for_explicit_remove=explicit_cloud_remove,
+            ):
+                deleted_set.discard(did)
+                self._detach_cloud_sources(did)
+                continue
+            if not explicit_cloud_remove and self._is_boot_protected_local_did(did):
                 continue
             deleted_set.add(did)
             had_hub_dev = self.hub.device(did) is not None

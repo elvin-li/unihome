@@ -755,7 +755,10 @@ class CatalogFiltersBusMixin:
         deleted_set = getattr(self, "_cloud_deleted_dids", None)
         if deleted_set and did in deleted_set:
             cloud_dids = self._authoritative_cloud_dids()
-            if cloud_dids is not None and did in cloud_dids:
+            has_local_fn = getattr(self, "_has_active_local_source", None)
+            if (cloud_dids is not None and did in cloud_dids) or (
+                callable(has_local_fn) and has_local_fn(did)
+            ):
                 deleted_set.discard(did)
             else:
                 await self.async_drop_device(did, keep_hub_device=False)

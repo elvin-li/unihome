@@ -7,6 +7,15 @@ that matches the tag as the GitHub release notes.
 
 ## [Unreleased]
 
+## [1.2.4] - 2026-12-25
+
+### Fixed
+- **Local Hub Scope & Boot-Order Protection During Cloud Deleted-Device Sync (`Fixes #138`)**:
+  - Preserved devices actively backed by local non-cloud transports (`central_mips`, `xiaomihub`, `gateway_root`, `miio_lan`, `esphome_mesh`, `ble`) during `async_reconcile_cloud_deleted_devices()` and `async_sync_cloud_removed_devices()` when the logged-in Xiaomi Cloud account's device list does not cover the local hub's device scope (`custom_components/unihome/runtime.py`, `unihome/core/hub.py`).
+  - Awaited `DeviceNotices.async_ensure_loaded()` prior to cloud deletion reconciliation and applied a bounded startup protection window (`180 s` until known local transports report their initial non-empty device lists) so startup discovery ordering never moves `central_mips` entities into Home Assistant `deleted_entities` (`custom_components/unihome/core/device_notices.py`, `runtime.py`).
+  - Cleared stale `_cloud_deleted_dids` entries upon valid local transport re-discovery in `async_add_device()` so affected devices automatically re-register and restore their original `entity_id` and `unique_id` from Home Assistant's `deleted_entities`, while continuing to prune genuinely retired pure-cloud devices (`custom_components/unihome/runtime_domains/catalog_filters.py`, `tests/ha/test_cloud_room_sync.py`).
+- **CI Lint & Contract Alignment**: Added missing module-level `time` / `asyncio` imports in `unihome/net/io_hub.py` and `unihome/platforms/homeconnect/cloud.py` (`F821`), preserved golden `_LOCKING` / `_UNLOCKING` tuple constants in `unihome/ai/plan.py` while keeping Chinese lock/unlock safety matching via `_LOCKING_ALL` / `_UNLOCKING_ALL`, and restored immediate eviction-stop (`break`) on MP4 unlink errors in `custom_components/unihome/video/archive.py`.
+
 ## [1.2.3] - 2026-12-25
 
 ### Performance & Security

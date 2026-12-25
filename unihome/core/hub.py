@@ -579,6 +579,32 @@ class Hub:
         if frozen is None or len(frozen) != len(r.sources):
             frozen = r._sources_frozen = frozenset(r.sources)
         return frozen
+    def detach_sources(self, did: str, sources: Iterable[TransportKind]) -> bool:
+        """Detach specific transport *sources* from *did* while keeping remaining sources intact."""
+        r = self._devices.get(did)
+        if r is None:
+            return False
+        drop = set(sources)
+        if not drop:
+            return False
+        changed = False
+        if r.sources & drop:
+            r.sources.difference_update(drop)
+            r._sources_frozen = None
+            changed = True
+        for ak in [
+            k for k in r.availability
+            if k in drop or (isinstance(k, tuple) and len(k) >= 1 and k[0] in drop)
+        ]:
+            r.availability.pop(ak, None)
+            changed = True
+        src_seen = getattr(r.availability_state, "source_last_seen", None)
+        if isinstance(src_seen, dict):
+            for s in drop:
+                src_seen.pop(s, None)
+        if changed:
+            r.control.recompute_roles(r.availability)
+        return changed
     def children(self, parent_did: str) -> list[DeviceInfo]:
         idx = self._children_idx
         if idx is None:
