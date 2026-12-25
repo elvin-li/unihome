@@ -6,7 +6,10 @@
 //! - Panasonic ECHONET Lite, TaiSEIA 101 & Daikin LAN wire codecs (`protocols_core::lan_frames`)
 //! - Single-buffer wire JSON encoder/decoder (`serde_json`)
 
-use crate::py_util::{extract_u8_strict, maybe_allow_threads, serde_map_to_py_dict, serde_val_to_py, BytesLike};
+use crate::py_util::{
+    dict_set, extract_u8_strict, maybe_allow_threads, serde_map_to_py_dict, serde_val_to_py,
+    BytesLike,
+};
 use mesh_core::filter_engine::{category_code, CompiledDeviceFilter};
 use mesh_core::mibeacon_obj::{decode_mibeacon_object as rust_decode_mibeacon, DecodedReadingVal, EventArgVal};
 use protocols_core::breaker::CircuitBreakerCore;
@@ -750,6 +753,62 @@ pub fn json_loads_object_opt<'py>(
     }
 }
 
+#[pyfunction]
+#[pyo3(signature = (data, polynomial = 0xA001, init_val = 0xFFFF))]
+pub fn crc16_ansi_py(data: BytesLike, polynomial: u16, init_val: u16) -> u16 {
+    protocols_core::lan_frames::crc16_ansi(&data, polynomial, init_val)
+}
+
+#[pyfunction]
+pub fn parse_cloud_device_list_json_py<'py>(
+    py: Python<'py>,
+    raw_json: BytesLike,
+) -> PyResult<Bound<'py, PyList>> {
+    let bytes = raw_json.as_slice();
+    let parsed = py
+        .allow_threads(|| protocols_core::cloud_inventory::parse_cloud_device_list_json(bytes))
+        .map_err(PyValueError::new_err)?;
+    let out = PyList::empty_bound(py);
+    for d in parsed {
+        let row = PyDict::new_bound(py);
+        dict_set!(py, row, "did", d.did);
+        dict_set!(py, row, "model", d.model);
+        dict_set!(py, row, "name", d.name);
+        dict_set!(py, row, "mac", d.mac);
+        dict_set!(py, row, "ip", d.ip);
+        dict_set!(py, row, "token", d.token);
+        dict_set!(py, row, "online", d.online);
+        dict_set!(py, row, "parent_did", d.parent_did);
+        dict_set!(py, row, "fw_version", d.fw_version);
+        dict_set!(py, row, "bssid", d.bssid);
+        dict_set!(py, row, "ssid", d.ssid);
+        dict_set!(py, row, "pid", d.pid);
+        dict_set!(py, row, "rssi", d.rssi);
+        dict_set!(py, row, "pdid", d.pdid);
+        dict_set!(py, row, "beaconkey", d.beaconkey);
+        dict_set!(py, row, "voice_ctrl", d.voice_ctrl);
+        out.append(row)?;
+    }
+    Ok(out)
+}
+
+#[pyfunction]
+pub fn parse_cloud_prop_rows_json_py<'py>(
+    py: Python<'py>,
+    raw_json: BytesLike,
+) -> PyResult<Bound<'py, PyDict>> {
+    let bytes = raw_json.as_slice();
+    let parsed = py
+        .allow_threads(|| protocols_core::cloud_inventory::parse_cloud_prop_rows_json(bytes))
+        .map_err(PyValueError::new_err)?;
+    let by_key = PyDict::new_bound(py);
+    for r in parsed {
+        let py_val = serde_val_to_py(py, &r.value)?;
+        by_key.set_item((r.did, r.siid, r.piid), (py_val, r.code, r.update_time))?;
+    }
+    Ok(by_key)
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyNativeCompiledFilter>()?;
     m.add_class::<PyNativeCircuitBreaker>()?;
@@ -776,5 +835,8 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(json_dumps_bytes_opt, m)?)?;
     m.add_function(wrap_pyfunction!(json_loads_any, m)?)?;
     m.add_function(wrap_pyfunction!(json_loads_object_opt, m)?)?;
+    m.add_function(wrap_pyfunction!(crc16_ansi_py, m)?)?;
+    m.add_function(wrap_pyfunction!(parse_cloud_device_list_json_py, m)?)?;
+    m.add_function(wrap_pyfunction!(parse_cloud_prop_rows_json_py, m)?)?;
     Ok(())
 }

@@ -1923,7 +1923,7 @@ class EspHomeProxyPool:
         *,
         now_ms: int | None = None,
     ) -> list[dict[str, Any]]:
-        """Coalesce and stagger a burst of `(target_id, attr, val, lane, gw_key)` commands via Rust."""
+        """Coalesce and stagger a burst of `(target_id, attr, val, lane, gw_key)` commands via zero-JSON Rust FFI."""
         stagger: Any = getattr(self, "_stagger_q", None)
         if stagger is None:
             try:
@@ -1937,6 +1937,13 @@ class EspHomeProxyPool:
             except Exception:
                 return []
         ts = int(now_ms if now_ms is not None else time.time() * 1000)
+        batch_fn = getattr(stagger, "coalesce_batch_py", None)
+        if callable(batch_fn):
+            norm_items = [
+                (str(tid), str(attr), val, str(lane), str(gw_key))
+                for tid, attr, val, lane, gw_key in items
+            ]
+            return list(batch_fn(norm_items, ts, len(norm_items) + 16))
         for target_id, attr, value, lane, gw_key in items:
             stagger.enqueue(str(target_id), str(attr), json.dumps(value), str(lane), str(gw_key), ts)
         return json.loads(stagger.pop_ready_json(ts, len(items) + 16))
@@ -2274,6 +2281,16 @@ class EspHomeProxyPool:
         else:
             prev.ema_rssi = (1.0 - _RSSI_EWMA_ALPHA) * prev.ema_rssi + _RSSI_EWMA_ALPHA * float(rssi)
             prev.last_seen = t
+        npool = self._get_native_proxy_pool()
+        if npool is not None:
+            npool.observe_rssi(dkey, pkey, int(rssi), float(t))
+            synced: set[tuple[str, str]] | None = getattr(self, "_npool_rssi_synced", None)
+            if synced is None:
+                synced = set()
+                self._npool_rssi_synced = synced
+            elif len(synced) >= 4096:
+                synced.clear()
+            synced.add((dkey.upper(), pkey))
     def ingest_advertisement(
         self,
         adv: Advertisement,
@@ -3180,6 +3197,41 @@ class EspHomeProxyPool:
             }
             for akey, aff in self._device_affinity.items()
         }
+    def _get_native_proxy_pool(self) -> Any:
+        pool = getattr(self, "_native_proxy_pool", False)
+        if pool is False:
+            try:
+                from unihome.core.native import get_native_core
+
+                cls = getattr(get_native_core(), "NativeEspHomeProxyPool", None)
+                pool = cls(_DEVICE_RSSI_TTL_S, _RSSI_EWMA_ALPHA) if callable(cls) else None
+            except Exception:
+                pool = None
+            self._native_proxy_pool = pool
+        return pool
+
+    def _resolve_device_rssi_key_and_map(
+        self,
+        *,
+        target_did: str = "",
+        target_mac: str = "",
+    ) -> tuple[str, dict[str, _DeviceProxyRssiSample] | None]:
+        tdid = target_did.strip()
+        if tdid:
+            pmap = self._device_proxy_rssi.get(tdid)
+            if pmap:
+                return tdid, pmap
+        tmac = target_mac.strip().upper()
+        if not tmac and tdid:
+            dev = self.state.devices.get(tdid)
+            if dev is not None and dev.mac:
+                tmac = dev.mac.strip().upper()
+        if tmac:
+            pmap = self._device_proxy_rssi.get(tmac)
+            if pmap:
+                return tmac, pmap
+        return "", None
+
     def _select_ordered_gatt_sessions(
         self,
         *,
@@ -3198,6 +3250,39 @@ class EspHomeProxyPool:
         owner_proxy, _backup = self.resolve_device_proxy_assignment(target_did=target_did, target_mac=norm_mac)
         dev_rssi_map = self._resolve_device_rssi_map(target_did=target_did, target_mac=norm_mac)
         now = time.monotonic()
+        npool = self._get_native_proxy_pool()
+        if npool is not None and len(sessions) > 1:
+            live_pairs: list[tuple[ActiveGattSession, Any]] = []
+            cand_tuples: list[tuple[int, str, str, float]] = []
+            seen_px: set[str] = set()
+            for sess in sessions:
+                cl = self._clients.get(sess.proxy_key)
+                if cl is None or not getattr(cl, "connected", False):
+                    continue
+                if sess.proxy_key not in seen_px:
+                    seen_px.add(sess.proxy_key)
+                    sr, link_pen = self._proxy_link_penalty(sess.proxy_key, cl)
+                    npool.upsert_proxy(
+                        sess.proxy_key,
+                        True,
+                        bool(getattr(cl, "supports_adv_tx", False)),
+                        3,
+                        3,
+                        float(sr),
+                        float(link_pen),
+                    )
+                target_rssi = sess.ema_rssi if sess.ema_rssi is not None else float(sess.rssi)
+                if dev_rssi_map is not None:
+                    sample = dev_rssi_map.get(sess.proxy_key)
+                    if sample is not None and (now - sample.last_seen) <= _DEVICE_RSSI_TTL_S:
+                        target_rssi = float(sample.ema_rssi)
+                idx = len(live_pairs)
+                live_pairs.append((sess, cl))
+                cand_tuples.append((idx, sess.proxy_key, sess.ble_mac, float(target_rssi)))
+            if len(live_pairs) <= 1:
+                return live_pairs
+            order = npool.rank_gatt_sessions(norm_mac, cand_tuples, now, owner_proxy or None)
+            return [live_pairs[i] for i in order if 0 <= i < len(live_pairs)]
         ranked: list[tuple[int, int, float, ActiveGattSession, Any]] = []
         for sess in sessions:
             cl = self._clients.get(sess.proxy_key)
@@ -3215,6 +3300,7 @@ class EspHomeProxyPool:
             ranked.append((direct_hit, owner_hit, score, sess, cl))
         ranked.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
         return [(s, cl) for _d, _o, _sc, s, cl in ranked]
+
     def _select_adv_tx_clients(
         self,
         *,
@@ -3223,12 +3309,71 @@ class EspHomeProxyPool:
         retry_attempt: int = 0,
     ) -> list[tuple[str, Any]]:
         now = time.monotonic()
-        cluster_pri, cluster_sec = self.elect_cluster_roles(now=now)
-        dev_rssi_map = self._resolve_device_rssi_map(target_did=target_did, target_mac=target_mac)
+        rssi_key, dev_rssi_map = self._resolve_device_rssi_key_and_map(
+            target_did=target_did, target_mac=target_mac
+        )
         owner_proxy, backup_proxy = self.resolve_device_proxy_assignment(
             target_did=target_did, target_mac=target_mac, require_adv_tx=True, now=now
         )
         untargeted = (not target_did and not target_mac) or dev_rssi_map is None
+        npool = self._get_native_proxy_pool()
+        if not untargeted and npool is not None and rssi_key and dev_rssi_map is not None:
+            adv_clients: dict[str, Any] = {}
+            for key, client in list(self._clients.items()):
+                if getattr(client, "connected", False) and getattr(client, "supports_adv_tx", False):
+                    adv_clients[key] = client
+            prev_adv_keys: set[str] | None = getattr(self, "_npool_adv_keys", None)
+            if prev_adv_keys:
+                for stale_k in prev_adv_keys - adv_clients.keys():
+                    npool.remove_proxy(stale_k)
+            self._npool_adv_keys = set(adv_clients)
+            if len(adv_clients) <= 1:
+                out_single: list[tuple[str, Any]] = []
+                for key, client in adv_clients.items():
+                    br = self._breakers.get(key)
+                    if br is not None and br.state is BreakerState.OPEN and retry_attempt <= 0:
+                        continue
+                    out_single.append((key, client))
+                return out_single
+            synced_rssi: set[tuple[str, str]] | None = getattr(self, "_npool_rssi_synced", None)
+            if synced_rssi is None:
+                synced_rssi = set()
+                self._npool_rssi_synced = synced_rssi
+            upper_rkey = rssi_key.upper()
+            for key, client in adv_clients.items():
+                sr, link_pen = self._proxy_link_penalty(key, client)
+                npool.upsert_proxy(key, True, True, 3, 3, float(sr), float(link_pen))
+                br = self._breakers.get(key)
+                st = br.state if br is not None else BreakerState.CLOSED
+                if st is BreakerState.CLOSED:
+                    npool.record_tx_success(key)
+                elif st is BreakerState.OPEN:
+                    npool.trip_breaker(key, float(now), 30.0, "open")
+                else:
+                    npool.record_tx_success(key)
+                    npool.trip_breaker(key, -10.0, 1.0, "half_open")
+                sample = dev_rssi_map.get(key)
+                if (
+                    sample is not None
+                    and (now - sample.last_seen) <= _DEVICE_RSSI_TTL_S
+                    and (upper_rkey, key) not in synced_rssi
+                ):
+                    npool.observe_rssi(rssi_key, key, int(round(sample.ema_rssi)), float(sample.last_seen))
+                    synced_rssi.add((upper_rkey, key))
+            ordered = npool.rank_adv_tx_proxies(
+                rssi_key,
+                max(0, int(retry_attempt)),
+                float(now),
+                owner_proxy or None,
+                backup_proxy or None,
+            )
+            return [
+                (k, adv_clients[k])
+                for k in ordered[:_MAX_CONCURRENT_ADV_PROXIES]
+                if k in adv_clients
+            ]
+
+        cluster_pri, cluster_sec = self.elect_cluster_roles(now=now)
         ranked: list[tuple[int, float, str, Any]] = []
         for key, client in list(self._clients.items()):
             if not (getattr(client, "connected", False) and getattr(client, "supports_adv_tx", False)):

@@ -412,6 +412,13 @@ class Hub:
         self._devices_view: Mapping[str, DeviceInfo] | None = None
         self._children_idx: dict[str, list[DeviceInfo]] | None = None
         self._did_values: dict[str, dict[tuple[int, int], PropValue]] = {}
+        try:
+            from unihome.core.native import get_native_core
+
+            _ps_cls = getattr(get_native_core(), "NativeMiotPropStore", None)
+            self._native_prop_store: Any = _ps_cls(131072) if callable(_ps_cls) else None
+        except Exception:
+            self._native_prop_store = None
         self._write_ts: dict[PropKey, float] = {}
         self._write_seq: int = 0
         self._last_write_seq: dict[PropKey, int] = {}
@@ -479,8 +486,11 @@ class Hub:
         did_set = {d for d in dids if d}
         if not did_set:
             return
+        nps = getattr(self, "_native_prop_store", None)
         for did in did_set:
             self._did_values.pop(did, None)
+            if nps is not None:
+                nps.forget_device(did)
             self._write_fail_count.pop(did, None)
             self._recovery_dirty.pop(did, None)
             self.spec_errors.pop(did, None)
@@ -1464,6 +1474,9 @@ class Hub:
         spec = (self._dev_specs.get(did) if self._dev_specs else None) if _spec is _UNSET else _spec
         if spec is not None:
             pv, _ = _decode_pv_with_spec(spec, key, pv, val)
+        nps = getattr(self, "_native_prop_store", None)
+        if nps is not None:
+            nps.ingest(did, key.siid, key.piid, pv.value, float(ts))
         if dmap is None:
             did_values[did] = {sp_key: pv}
         else:

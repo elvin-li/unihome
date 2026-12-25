@@ -473,6 +473,7 @@ class MqttBridge:
         if changed:
             self._gw_did_dirty = True
             if self.connected:
+                self._sync_native_prop_diff()
                 self._emit_devices()
         return added
     def record_mesh_group_members(self, group_did: str, member_dids: Iterable[Any]) -> None:
@@ -556,11 +557,36 @@ class MqttBridge:
             DEVICES,
             DevicesEvent(TransportKind.GATEWAY_ROOT, list(self.devices.values()), origin=self._origin),
         )
+    def _native_mqtt_sess(self) -> Any:
+        return getattr(self.client, "session", None) or getattr(self.client, "_s", None)
+
+    def _sync_native_prop_diff(self) -> None:
+        sess = self._native_mqtt_sess()
+        setter = getattr(sess, "set_prop_diff", None)
+        if not callable(setter):
+            return
+        if _LOG.isEnabledFor(logging.DEBUG) or self._force_pair_until > self.clock():
+            setter("off", eligible_dids=(), excluded_dids=self._excluded)
+            return
+        from unihome.transports._common import is_presence_model
+
+        eligible = [
+            did
+            for did, dev in self.devices.items()
+            if did not in self._excluded
+            and not is_presence_model(getattr(dev, "model", "") or "")
+        ]
+        setter("gateway_root", eligible_dids=eligible, excluded_dids=self._excluded)
+
     def _on_bus_prop(self, pv: Any) -> None:
         if isinstance(pv, PropValue) and pv.code == 0 and pv.origin != self.instance_id:
             self._prop_diff.invalidate_key(pv.key.did, pv.key.siid, pv.key.piid)
             if self._zigbee_gate is not None:
                 self._zigbee_gate.invalidate_device(pv.key.did)
+            sess = self._native_mqtt_sess()
+            inv = getattr(sess, "invalidate_prop", None)
+            if callable(inv):
+                inv(pv.key.did, pv.key.siid, pv.key.piid)
     async def start(self) -> None:
         self._stopping = False
         if self._unsub_prop is None:
@@ -611,6 +637,7 @@ class MqttBridge:
                 await self.client.disconnect()
             raise
         self._set_connected(True)
+        self._sync_native_prop_diff()
     async def stop(self) -> None:
         self._stopping = True
         if self._unsub_prop is not None:
@@ -626,11 +653,17 @@ class MqttBridge:
         task, self._reconnect_task = self._reconnect_task, None
         await cancel_tasks((task,), exclude_current=False)
         self._set_connected(False)
+        sess = self._native_mqtt_sess()
+        clear_fn = getattr(sess, "clear_prop_diff", None)
+        if callable(clear_fn):
+            clear_fn()
         await self.client.disconnect()
     def set_excluded(self, excluded: Iterable[str]) -> None:
         """Skip excluded DIDs during push decoding."""
         self._excluded = normalize_excluded(excluded)
         self._gw_did_dirty = True
+        if self.connected:
+            self._sync_native_prop_diff()
     def fresh(self, tup: tuple[str, int, int]) -> bool:
         """True when a cached value exists and is younger than ``cache_ttl``."""
         ts = self.cache_ts.get(tup)
@@ -816,8 +849,12 @@ class MqttBridge:
     def arm_force_pair(self, seconds: int = 60) -> None:
         """Accept joining Zigbee devices locally (8.0.2110 -> 8.0.2111) for ``seconds``."""
         self._force_pair_until = self.clock() + max(1, min(int(seconds), 254))
+        if self.connected:
+            self._sync_native_prop_diff()
     def disarm_force_pair(self) -> None:
         self._force_pair_until = 0.0
+        if self.connected:
+            self._sync_native_prop_diff()
     # -- inbound -----------------------------------------------------------
     def _on_message(self, topic: str, payload: bytes) -> None:
         try:

@@ -368,6 +368,7 @@ impl PySmartCoreIoHub {
         let parsed_mode = match mode {
             "off" => MqttPropDiffMode::Off,
             "cloud_mqtt" => MqttPropDiffMode::CloudMqtt,
+            "gateway_root" => MqttPropDiffMode::GatewayRoot,
             "central_mips" => MqttPropDiffMode::CentralMips {
                 client_id: client_id.to_string(),
                 local_bus,

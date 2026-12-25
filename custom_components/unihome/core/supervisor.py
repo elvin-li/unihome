@@ -271,6 +271,13 @@ class ReadScheduler:
         self._stagger_handles: set[asyncio.TimerHandle] = set()
         self._deadlines: dict[str, tuple[float, int]] = {}  # did -> (due_at, priority: 0=urgent, 1=staggered)
         self._armed_due: float | None = None
+        try:
+            from ..native import get_native_core
+
+            _ps_cls = getattr(get_native_core(), "NativePollScheduler", None)
+            self._native_sched: Any = _ps_cls(_MAX_TRACKED_DIDS) if callable(_ps_cls) else None
+        except Exception:
+            self._native_sched = None
         self._urgent_q: collections.deque[str] = collections.deque()
         self._stagger_q: collections.deque[str] = collections.deque()
         self._queued_ready: set[str] = set()
@@ -307,6 +314,8 @@ class ReadScheduler:
         self._pending.discard(did)
         self._pending_boot.discard(did)
         self._deadlines.pop(did, None)
+        if self._native_sched is not None:
+            self._native_sched.forget(did)
         self.boot_read.pop(did, None)
         self._remove_from_ready(did)
         self._bump_gen(did)
@@ -368,15 +377,24 @@ class ReadScheduler:
             return False
         return True
 
+    @staticmethod
+    def _to_sched_ms(ts_s: float) -> int:
+        return max(0, round(float(ts_s) * 1000.0))
+
     def _reconcile_direct_mutations(self, now: float) -> None:
         """Sync direct external test mutations on ``_pending`` / ``_pending_boot`` into ``_deadlines``."""
         active = self._pending | self._pending_boot
+        ns = self._native_sched
         for did in list(self._deadlines):
             if did not in active:
                 self._deadlines.pop(did, None)
+                if ns is not None:
+                    ns.forget(did)
         for did in active:
             if did not in self._deadlines:
                 self._deadlines[did] = (now, 0)
+                if ns is not None:
+                    ns.reschedule_exact(did, self._to_sched_ms(now), 0)
 
     def _arm_timer(self, now: float) -> None:
         loop = getattr(getattr(self.rt, "hass", None), "loop", None)
@@ -388,8 +406,10 @@ class ReadScheduler:
                 self._handle = None
             self._armed_due = None
             return
-        earliest = min(meta[0] for meta in self._deadlines.values())
-        if self._handle is not None and self._armed_due is not None and self._armed_due <= earliest + 1e-6:
+        ns = self._native_sched
+        nxt_ms = ns.next_due_ms() if ns is not None and len(ns) == len(self._deadlines) else None
+        earliest = (nxt_ms / 1000.0) if nxt_ms is not None else min(meta[0] for meta in self._deadlines.values())
+        if self._handle is not None and self._armed_due is not None and self._armed_due <= earliest + 1e-3:
             return
         if self._handle is not None:
             self._handle.cancel()
@@ -405,11 +425,16 @@ class ReadScheduler:
         now = self.clock()
         self._reconcile_direct_mutations(now)
         due_at = now + max(0.0, float(delay))
+        due_ms = self._to_sched_ms(due_at)
+        ns = self._native_sched
         target = self._pending_boot if boot else self._pending
         for did in dids:
             target.add(did)
             prev = self._deadlines.get(did)
-            self._deadlines[did] = (min(prev[0], due_at) if prev is not None else due_at, 0)
+            eff = min(prev[0], due_at) if prev is not None else due_at
+            self._deadlines[did] = (eff, 0)
+            if ns is not None:
+                ns.schedule(did, min(self._to_sched_ms(eff), due_ms), 0)
         self._arm_timer(now)
 
     def request_many(self, dids: Iterable[str], delay: float = RECONNECT_READ_DELAY_S, *,
@@ -425,7 +450,9 @@ class ReadScheduler:
         self._reconcile_direct_mutations(now)
         base = now + max(0.0, float(delay))
         target = self._pending_boot if boot else self._pending
+        ns = self._native_sched
         seen: set[str] = set()
+        eligible_batch: list[str] = []
         idx = 0
         for did in dids:
             if did in seen:
@@ -436,11 +463,14 @@ class ReadScheduler:
             when_at = base + idx * 0.05
             idx += 1
             target.add(did)
+            eligible_batch.append(did)
             prev = self._deadlines.get(did)
             if prev is not None:
                 self._deadlines[did] = (min(prev[0], when_at), min(prev[1], 1))
             else:
                 self._deadlines[did] = (when_at, 1)
+        if ns is not None and eligible_batch:
+            ns.schedule_staggered(eligible_batch, self._to_sched_ms(base), 50, 1)
         if self._deadlines:
             self._arm_timer(now)
 
@@ -554,6 +584,22 @@ class ReadScheduler:
         self._reconcile_direct_mutations(now)
         if not self._deadlines:
             return []
+        ns = self._native_sched
+        if not force_all and ns is not None and len(ns) == len(self._deadlines):
+            popped = ns.pop_due(self._to_sched_ms(now) + 1, len(self._deadlines) + 8)
+            if not popped:
+                return []
+            todo_native: list[tuple[str, int]] = []
+            for did, prio in popped:
+                self._deadlines.pop(did, None)
+                is_boot = (did in self._pending_boot) and (did not in self._pending)
+                self._pending.discard(did)
+                self._pending_boot.discard(did)
+                if not self._eligible(did, boot=is_boot, now=now, count_skip=True):
+                    continue
+                self.last_read[did] = now
+                todo_native.append((did, int(prio)))
+            return todo_native
         due_items = [
             (meta[1], meta[0], did)
             for did, meta in self._deadlines.items()
@@ -565,6 +611,8 @@ class ReadScheduler:
         todo: list[tuple[str, int]] = []
         for prio, _due_at, did in due_items:
             self._deadlines.pop(did, None)
+            if ns is not None:
+                ns.forget(did)
             is_boot = (did in self._pending_boot) and (did not in self._pending)
             self._pending.discard(did)
             self._pending_boot.discard(did)

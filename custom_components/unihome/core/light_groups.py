@@ -36,9 +36,12 @@ from .light_group_state import GroupMemberStore
 from .primary_label import apply_primary_label, feature_enabled
 
 try:
-    _NATIVE_AGG_LIGHT_GROUP = getattr(get_native_core(), "aggregate_light_group_py", None)
+    _NC = get_native_core()
+    _NATIVE_AGG_LIGHT_GROUP = getattr(_NC, "aggregate_light_group_py", None)
+    _NATIVE_BUCKET_TURN_ON = getattr(_NC, "bucket_light_group_turn_on_py", None)
 except NativeKernelUnavailableError:
     _NATIVE_AGG_LIGHT_GROUP = None
+    _NATIVE_BUCKET_TURN_ON = None
 
 _LOG = logging.getLogger(__name__)
 
@@ -1366,28 +1369,32 @@ class _UniHomeLightGroupBase(LightEntity):
         if rebound:
             self._observe_member_states(self._member_states())
         states = getattr(hass, "states", None)
-        buckets: dict[tuple[tuple[str, Any], ...], tuple[dict[str, Any], list[str]]] = {}
-        for le in self._entity_ids:
-            if not le.startswith("light."):
-                continue
-            st = states.get(le) if states is not None else None
-            attrs = getattr(st, "attributes", None) or {}
-            st_low = str(getattr(st, "state", "") or "").lower()
-            is_online = st is not None and st_low in ("on", "off")
-            learned = self._members.member_caps(le)
-            ms = _member_mode_strs(attrs)
-            has_live_modes = is_online and bool(ms)
-            if not ms and learned is not None and learned.raw_mode_strs:
-                ms = set(learned.raw_mode_strs)
-            sf = int(attrs.get("supported_features") or 0)
-            if sf <= 0 and not has_live_modes and learned is not None and learned.supported_features > 0:
-                sf = learned.supported_features
-            params: dict[str, Any] = {}
-            if attr_t in kwargs and (sf & int(LightEntityFeature.TRANSITION)):
-                params[attr_t] = kwargs[attr_t]
-            if ATTR_BRIGHTNESS in kwargs and (not ms or (ms & _BRIGHT_CAPABLE_MODES)):
-                params[ATTR_BRIGHTNESS] = kwargs[ATTR_BRIGHTNESS]
-            if ATTR_COLOR_TEMP_KELVIN in kwargs and (not ms or "color_temp" in ms):
+        if callable(_NATIVE_BUCKET_TURN_ON):
+            has_trans = attr_t in kwargs
+            req_bright = int(kwargs[ATTR_BRIGHTNESS]) if ATTR_BRIGHTNESS in kwargs else None
+            req_kelvin = max(1, round(float(kwargs[ATTR_COLOR_TEMP_KELVIN]))) if ATTR_COLOR_TEMP_KELVIN in kwargs else None
+            req_rgb = (
+                (int(kwargs[ATTR_RGB_COLOR][0]) & 0xFF, int(kwargs[ATTR_RGB_COLOR][1]) & 0xFF, int(kwargs[ATTR_RGB_COLOR][2]) & 0xFF)
+                if ATTR_RGB_COLOR in kwargs
+                else None
+            )
+            has_fx = ATTR_EFFECT in kwargs
+            cap_specs: list[tuple[str, bool, bool, bool, bool, int, int, bool]] = []
+            for le in self._entity_ids:
+                if not le.startswith("light."):
+                    continue
+                st = states.get(le) if states is not None else None
+                attrs = getattr(st, "attributes", None) or {}
+                st_low = str(getattr(st, "state", "") or "").lower()
+                is_online = st is not None and st_low in ("on", "off")
+                learned = self._members.member_caps(le)
+                ms = _member_mode_strs(attrs)
+                has_live_modes = is_online and bool(ms)
+                if not ms and learned is not None and learned.raw_mode_strs:
+                    ms = set(learned.raw_mode_strs)
+                sf = int(attrs.get("supported_features") or 0)
+                if sf <= 0 and not has_live_modes and learned is not None and learned.supported_features > 0:
+                    sf = learned.supported_features
                 lo_k = (
                     _safe_int_attr(attrs, "min_color_temp_kelvin")
                     or (None if has_live_modes else (learned.min_color_temp_kelvin if learned is not None else None))
@@ -1398,38 +1405,116 @@ class _UniHomeLightGroupBase(LightEntity):
                     or (None if has_live_modes else (learned.max_color_temp_kelvin if learned is not None else None))
                     or 6500
                 )
-                req_k = round(float(kwargs[ATTR_COLOR_TEMP_KELVIN]))
-                params[ATTR_COLOR_TEMP_KELVIN] = max(lo_k, min(hi_k, req_k))
-            if ATTR_RGB_COLOR in kwargs and (ms & _COLOR_CAPABLE_MODES):
-                params[ATTR_RGB_COLOR] = tuple(kwargs[ATTR_RGB_COLOR])
-            if ATTR_EFFECT in kwargs:
-                live_fx = attrs.get("effect_list")
-                if isinstance(live_fx, (list, tuple)) and live_fx:
-                    fx_list = live_fx
-                elif not has_live_modes and learned is not None and learned.effect_list:
-                    fx_list = learned.effect_list
-                else:
-                    fx_list = ()
-                if kwargs[ATTR_EFFECT] in fx_list:
+                sup_fx = False
+                if has_fx:
+                    live_fx = attrs.get("effect_list")
+                    if isinstance(live_fx, (list, tuple)) and live_fx:
+                        fx_list: Any = live_fx
+                    elif not has_live_modes and learned is not None and learned.effect_list:
+                        fx_list = learned.effect_list
+                    else:
+                        fx_list = ()
+                    sup_fx = kwargs[ATTR_EFFECT] in fx_list
+                self._members.mark_command(le)
+                cap_specs.append((
+                    le,
+                    bool(sf & int(LightEntityFeature.TRANSITION)),
+                    bool(not ms or (ms & _BRIGHT_CAPABLE_MODES)),
+                    bool(not ms or "color_temp" in ms),
+                    bool(ms & _COLOR_CAPABLE_MODES),
+                    int(lo_k),
+                    int(hi_k),
+                    sup_fx,
+                ))
+            for eids, use_t, b_val, ct_val, rgb_val, use_fx in _NATIVE_BUCKET_TURN_ON(
+                cap_specs, has_trans, req_bright, req_kelvin, req_rgb, has_fx
+            ):
+                params: dict[str, Any] = {}
+                if use_t:
+                    params[attr_t] = kwargs[attr_t]
+                if b_val is not None:
+                    params[ATTR_BRIGHTNESS] = kwargs[ATTR_BRIGHTNESS]
+                if ct_val is not None:
+                    params[ATTR_COLOR_TEMP_KELVIN] = int(ct_val)
+                if rgb_val is not None:
+                    params[ATTR_RGB_COLOR] = tuple(kwargs[ATTR_RGB_COLOR])
+                if use_fx:
                     params[ATTR_EFFECT] = kwargs[ATTR_EFFECT]
-            self._members.mark_command(le)
-            bkey = tuple(sorted(params.items()))
-            bucket = buckets.get(bkey)
-            if bucket is None:
-                buckets[bkey] = (params, [le])
-            else:
-                bucket[1].append(le)
-        for params, eids in buckets.values():
-            target: str | list[str] = eids[0] if len(eids) == 1 else eids
-            tasks.append(
-                hass.services.async_call(
-                    "light",
-                    "turn_on",
-                    {"entity_id": target, **params},
-                    blocking=True,
-                    context=ctx,
+                target: str | list[str] = eids[0] if len(eids) == 1 else eids
+                tasks.append(
+                    hass.services.async_call(
+                        "light",
+                        "turn_on",
+                        {"entity_id": target, **params},
+                        blocking=True,
+                        context=ctx,
+                    )
                 )
-            )
+        else:
+            buckets: dict[tuple[tuple[str, Any], ...], tuple[dict[str, Any], list[str]]] = {}
+            for le in self._entity_ids:
+                if not le.startswith("light."):
+                    continue
+                st = states.get(le) if states is not None else None
+                attrs = getattr(st, "attributes", None) or {}
+                st_low = str(getattr(st, "state", "") or "").lower()
+                is_online = st is not None and st_low in ("on", "off")
+                learned = self._members.member_caps(le)
+                ms = _member_mode_strs(attrs)
+                has_live_modes = is_online and bool(ms)
+                if not ms and learned is not None and learned.raw_mode_strs:
+                    ms = set(learned.raw_mode_strs)
+                sf = int(attrs.get("supported_features") or 0)
+                if sf <= 0 and not has_live_modes and learned is not None and learned.supported_features > 0:
+                    sf = learned.supported_features
+                params = {}
+                if attr_t in kwargs and (sf & int(LightEntityFeature.TRANSITION)):
+                    params[attr_t] = kwargs[attr_t]
+                if ATTR_BRIGHTNESS in kwargs and (not ms or (ms & _BRIGHT_CAPABLE_MODES)):
+                    params[ATTR_BRIGHTNESS] = kwargs[ATTR_BRIGHTNESS]
+                if ATTR_COLOR_TEMP_KELVIN in kwargs and (not ms or "color_temp" in ms):
+                    lo_k = (
+                        _safe_int_attr(attrs, "min_color_temp_kelvin")
+                        or (None if has_live_modes else (learned.min_color_temp_kelvin if learned is not None else None))
+                        or 2000
+                    )
+                    hi_k = (
+                        _safe_int_attr(attrs, "max_color_temp_kelvin")
+                        or (None if has_live_modes else (learned.max_color_temp_kelvin if learned is not None else None))
+                        or 6500
+                    )
+                    req_k = round(float(kwargs[ATTR_COLOR_TEMP_KELVIN]))
+                    params[ATTR_COLOR_TEMP_KELVIN] = max(lo_k, min(hi_k, req_k))
+                if ATTR_RGB_COLOR in kwargs and (ms & _COLOR_CAPABLE_MODES):
+                    params[ATTR_RGB_COLOR] = tuple(kwargs[ATTR_RGB_COLOR])
+                if ATTR_EFFECT in kwargs:
+                    live_fx = attrs.get("effect_list")
+                    if isinstance(live_fx, (list, tuple)) and live_fx:
+                        fx_list = live_fx
+                    elif not has_live_modes and learned is not None and learned.effect_list:
+                        fx_list = learned.effect_list
+                    else:
+                        fx_list = ()
+                    if kwargs[ATTR_EFFECT] in fx_list:
+                        params[ATTR_EFFECT] = kwargs[ATTR_EFFECT]
+                self._members.mark_command(le)
+                bkey = tuple(sorted(params.items()))
+                bucket = buckets.get(bkey)
+                if bucket is None:
+                    buckets[bkey] = (params, [le])
+                else:
+                    bucket[1].append(le)
+            for params, eids in buckets.values():
+                target = eids[0] if len(eids) == 1 else eids
+                tasks.append(
+                    hass.services.async_call(
+                        "light",
+                        "turn_on",
+                        {"entity_id": target, **params},
+                        blocking=True,
+                        context=ctx,
+                    )
+                )
         errors: list[BaseException] = []
         self._group_cmd_count += 1
         self._group_cmd_inflight = True

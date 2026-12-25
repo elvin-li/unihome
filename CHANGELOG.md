@@ -7,6 +7,22 @@ that matches the tag as the GitHub release notes.
 
 ## [Unreleased]
 
+## [1.2.6] - 2026-12-25
+
+### Performance & Architecture
+- **Sharded Native `MiotPropStore` & O(1) `PropDirtyCoalescer` (`smartcore-omni::prop_store`)**:
+  - Replaced Python nested property dicts on the MIoT hub hot path with an 8-way FNV-1a sharded typed Rust property store (`NativeMiotPropStore`) featuring float epsilon deadband suppression, per-device revision counters, and monotonic timestamps, paired with an O(1) `NativePropDirtyCoalescer` micro-batcher in Home Assistant runtime (`unihome/core/hub.py`, `custom_components/unihome/runtime_domains/catalog_filters.py`).
+- **Rooted Gateway `:1883` Tokio-Thread Property Deduplication (`MqttPropDiffMode::GatewayRoot`)**:
+  - Extended `IoHub` (`smartcore-omni::io_mqtt`) with `GatewayRoot` diffing so steady-state Zigbee/MIoT `zigbee/send` `report` heartbeats are deduplicated inside the Rust Tokio MQTT I/O thread before acquiring the Python GIL, with force-pair bypass and cross-transport key invalidation (`unihome/transports/gateway_root/mqtt_bridge.py`).
+- **Zero-JSON `BatchStaggerQueue` FFI & Incremental `devices_delta` Panel Pushes**:
+  - Added `BatchStaggerQueue.coalesce_batch_py()` for single-FFI-call MIoT Mesh command coalescing without JSON serialization overhead (`unihome/transports/esphome_mesh/pool.py`) and switched ESPHome shadow reconciliation to O(K) incremental `_push_devices_delta_or_full` panel pushes (`custom_components/unihome/runtime.py`).
+- **Shared Cross-Repo `EspHomeProxyPoolCore` (`mesh-core::proxy_pool`)**:
+  - Unified multi-proxy RSSI EWMA time-decay, circuit-breaker state machine (`closed -> open -> half_open`), GATT session ranking, and targeted ADV-TX proxy selection into `smarthome-core` (`NativeEspHomeProxyPool`), shared across `unihome` and `esphome-xiaomi-mesh` (`unihome/transports/esphome_mesh/pool.py`).
+- **Single-Pass ESPHome `:6053` `EsphomeEntityStateGate` & GIL-Free Xiaomi Cloud JSON Parsers**:
+  - Added `NativeEsphomeEntityStateGate` (`protocols-core::esphome_proto`) for single-pass Protobuf decode + float deadband / hash state deduplication with outbound command invalidation (`unihome/platforms/esphome/native_client.py`), plus GIL-free `py.allow_threads` batch parsers (`parse_cloud_prop_rows_json_py`, `parse_cloud_device_list_json_py`) for Xiaomi Cloud property & inventory responses (`unihome/transports/cloud/api.py`).
+- **Native `PollSchedulerCore`, Reflected `crc16_ansi` & Light-Group Capability Bucketing**:
+  - Down-sunk generation-tombstoned binary min-heap poll scheduling (`NativePollScheduler` in `custom_components/unihome/core/supervisor.py`), reflected `crc16_ansi_py` (`unihome/platforms/_lan_common.py`), and single-pass light-group capability adaptation, kelvin clamping, and service-call bucketing (`bucket_light_group_turn_on_py` in `custom_components/unihome/core/light_groups.py`).
+
 ## [1.2.5] - 2026-12-25
 
 ### Fixed

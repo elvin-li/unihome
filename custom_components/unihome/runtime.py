@@ -1002,6 +1002,7 @@ class UniHomeRuntime(PollingVrfMixin, BleMeshOpsMixin, CatalogFiltersBusMixin, P
             return 0
 
         cleaned = 0
+        deduped_dids: list[str] = []
         descs = getattr(getattr(self, "manager", None), "descs", None) or {}
         for shadow_did, (info, owner_did) in sorted(candidates.items()):
             if getattr(self, "_stopped", False):
@@ -1030,6 +1031,7 @@ class UniHomeRuntime(PollingVrfMixin, BleMeshOpsMixin, CatalogFiltersBusMixin, P
                 dropped = await self.async_drop_device(shadow_did, keep_hub_device=True)
                 if dropped > 0 or shadow_dev is not None:
                     cleaned += 1
+                    deduped_dids.append(shadow_did)
                     _LOG.info(
                         "Auto-deduplicated Mijia BLE/Cloud shadow device %s in favor of local ESPHome %s",
                         shadow_did,
@@ -1037,13 +1039,14 @@ class UniHomeRuntime(PollingVrfMixin, BleMeshOpsMixin, CatalogFiltersBusMixin, P
                     )
             elif not was_excluded:
                 cleaned += 1
+                deduped_dids.append(shadow_did)
 
         if cleaned > 0 and not getattr(self, "_stopped", False):
             with contextlib.suppress(Exception):
                 await self._async_sync_transport_exclusions()
             if self._has_panel_subs():
                 with contextlib.suppress(Exception):
-                    self.panel_push("devices", self.devices_payload())
+                    self._push_devices_delta_or_full(deduped_dids)
                 with contextlib.suppress(Exception):
                     rows = self.transport_rows()
                     self.panel_push("status", {

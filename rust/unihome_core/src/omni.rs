@@ -347,6 +347,53 @@ impl BatchStaggerQueue {
         res.map_err(|e| PyValueError::new_err(e.to_string()))
     }
 
+    /// Single-FFI-call zero-JSON-roundtrip batch enqueue + pop_ready for `(target_id, attr, val, lane, gw_key)`.
+    #[pyo3(signature = (items, now_ms=None, max_items=None))]
+    pub fn coalesce_batch_py<'py>(
+        &self,
+        py: Python<'py>,
+        items: &Bound<'py, PyAny>,
+        now_ms: Option<u64>,
+        max_items: Option<usize>,
+    ) -> PyResult<Bound<'py, PyList>> {
+        let ts = now_ms.unwrap_or_else(current_epoch_ms);
+        let mut parsed_batch: Vec<(String, String, Value, GatewayLane, String)> = Vec::new();
+        for elem in items.iter()? {
+            let tup = elem?;
+            let target_id: String = tup.get_item(0)?.extract()?;
+            let attr: String = tup.get_item(1)?.extract()?;
+            let val = crate::py_util::py_any_to_serde_val(&tup.get_item(2)?, 0)?;
+            let lane_s: String = tup.get_item(3)?.extract()?;
+            let gw_key: String = tup.get_item(4)?.extract()?;
+            parsed_batch.push((target_id, attr, val, GatewayLane::parse(&lane_s), gw_key));
+        }
+        let cap = max_items.unwrap_or_else(|| parsed_batch.len().saturating_add(16));
+        let ready = py.allow_threads(|| {
+            for (tid, attr, val, lane, gw) in parsed_batch {
+                self.inner.enqueue(&tid, &attr, val, lane, &gw, ts);
+            }
+            self.inner.pop_ready(ts, cap)
+        });
+        let out = PyList::empty_bound(py);
+        for it in ready {
+            let d = PyDict::new_bound(py);
+            dict_set!(py, d, "target_id", it.target_id.as_str());
+            dict_set!(py, d, "attr", it.attr.as_str());
+            let py_v = crate::py_util::serde_val_to_py(py, &it.value)?;
+            d.set_item(pyo3::intern!(py, "value"), py_v)?;
+            let lane_str = match it.lane {
+                GatewayLane::BleMesh => "ble_mesh",
+                GatewayLane::Rs485 => "rs485",
+                GatewayLane::Lan => "lan",
+            };
+            dict_set!(py, d, "lane", lane_str);
+            dict_set!(py, d, "gateway_key", it.gateway_key.as_str());
+            dict_set!(py, d, "ready_at_ms", it.ready_at_ms);
+            out.append(d)?;
+        }
+        Ok(out)
+    }
+
     pub fn peek_next_ready_ms(&self, py: Python<'_>) -> Option<u64> {
         py.allow_threads(|| self.inner.peek_next_ready_ms())
     }
@@ -495,12 +542,150 @@ pub fn aggregate_light_group_py(
     )
 }
 
+#[pyclass(name = "NativePollScheduler")]
+pub struct PyNativePollScheduler {
+    inner: smartcore_omni::PollSchedulerCore,
+}
+
+#[pymethods]
+impl PyNativePollScheduler {
+    #[new]
+    #[pyo3(signature = (max_dids = 16384))]
+    pub fn new(max_dids: usize) -> Self {
+        Self {
+            inner: smartcore_omni::PollSchedulerCore::new(max_dids),
+        }
+    }
+
+    #[pyo3(signature = (did, due_ms, prio = 1))]
+    pub fn schedule(&self, did: &str, due_ms: u64, prio: u8) -> bool {
+        self.inner.schedule(did, due_ms, prio)
+    }
+
+    #[pyo3(signature = (did, due_ms, prio = 1))]
+    pub fn reschedule_exact(&self, did: &str, due_ms: u64, prio: u8) -> bool {
+        self.inner.reschedule_exact(did, due_ms, prio)
+    }
+
+    #[pyo3(signature = (dids, base_due_ms, step_ms = 50, prio = 1))]
+    pub fn schedule_staggered(
+        &self,
+        dids: Vec<String>,
+        base_due_ms: u64,
+        step_ms: u64,
+        prio: u8,
+    ) -> usize {
+        self.inner.schedule_staggered(dids, base_due_ms, step_ms, prio)
+    }
+
+    #[pyo3(signature = (did, now_ms, base_ms = 5000, max_ms = 300000, prio = 2))]
+    pub fn record_failure_backoff(
+        &self,
+        did: &str,
+        now_ms: u64,
+        base_ms: u64,
+        max_ms: u64,
+        prio: u8,
+    ) -> u64 {
+        self.inner.record_failure_backoff(did, now_ms, base_ms, max_ms, prio)
+    }
+
+    pub fn record_success(&self, did: &str) {
+        self.inner.record_success(did);
+    }
+
+    pub fn forget(&self, did: &str) -> bool {
+        self.inner.forget(did)
+    }
+
+    pub fn contains(&self, did: &str) -> bool {
+        self.inner.contains(did)
+    }
+
+    pub fn get_entry(&self, did: &str) -> Option<(u64, u8, u32)> {
+        self.inner.get_entry(did)
+    }
+
+    pub fn next_due_ms(&self) -> Option<u64> {
+        self.inner.next_due_ms()
+    }
+
+    #[pyo3(signature = (now_ms, max_items = 64))]
+    pub fn pop_due(&self, py: Python<'_>, now_ms: u64, max_items: usize) -> Vec<(String, u8)> {
+        py.allow_threads(|| self.inner.pop_due(now_ms, max_items))
+    }
+
+    pub fn clear(&self) {
+        self.inner.clear();
+    }
+
+    pub fn __len__(&self) -> usize {
+        self.inner.len()
+    }
+}
+
+#[pyfunction]
+#[pyo3(signature = (members, has_transition = false, brightness = None, color_temp_kelvin = None, rgb_color = None, has_effect = false))]
+pub fn bucket_light_group_turn_on_py(
+    members: Vec<(String, bool, bool, bool, bool, u32, u32, bool)>,
+    has_transition: bool,
+    brightness: Option<u16>,
+    color_temp_kelvin: Option<u32>,
+    rgb_color: Option<(u8, u8, u8)>,
+    has_effect: bool,
+) -> Vec<(Vec<String>, bool, Option<u16>, Option<u32>, Option<(u8, u8, u8)>, bool)> {
+    let specs: Vec<smartcore_omni::LightMemberCapSpec<'_>> = members
+        .iter()
+        .map(
+            |(
+                eid,
+                sup_trans,
+                sup_bright,
+                sup_ct,
+                sup_rgb,
+                min_k,
+                max_k,
+                sup_fx,
+            )| smartcore_omni::LightMemberCapSpec {
+                entity_id: eid.as_str(),
+                supports_transition: *sup_trans,
+                supports_brightness: *sup_bright,
+                supports_color_temp: *sup_ct,
+                supports_rgb: *sup_rgb,
+                min_kelvin: *min_k,
+                max_kelvin: *max_k,
+                supports_requested_effect: *sup_fx,
+            },
+        )
+        .collect();
+    let req = smartcore_omni::LightTurnOnRequest {
+        transition_ms: if has_transition { Some(1) } else { None },
+        brightness,
+        color_temp_kelvin,
+        rgb_color,
+        effect: if has_effect { Some("_") } else { None },
+    };
+    smartcore_omni::bucket_light_group_turn_on(&specs, &req)
+        .into_iter()
+        .map(|b| (
+            b.entity_ids,
+            b.use_transition,
+            b.brightness,
+            b.color_temp_kelvin,
+            b.rgb_color,
+            b.use_effect,
+        ))
+        .collect()
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<OmniSwitchboard>()?;
     m.add_class::<BatchStaggerQueue>()?;
+    m.add_class::<PyNativePollScheduler>()?;
     m.add_class::<LanDiscoveryEngine>()?;
     m.add_class::<MdnsAdvertiser>()?;
     m.add_function(wrap_pyfunction!(mdns_encode_announcement_py, m)?)?;
     m.add_function(wrap_pyfunction!(aggregate_light_group_py, m)?)?;
+    m.add_function(wrap_pyfunction!(bucket_light_group_turn_on_py, m)?)?;
     Ok(())
 }

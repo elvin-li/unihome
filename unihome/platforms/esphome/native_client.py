@@ -614,6 +614,11 @@ class EspHomeNativeClient(EspHomeProxyClient):
         self._exec_call_seq = 0
         self._api_major = 1
         self._api_minor = 10
+        try:
+            _gate_cls = getattr(get_native_core(), "NativeEsphomeEntityStateGate", None)
+        except Exception:
+            _gate_cls = None
+        self._state_gate: Any = _gate_cls(1e-5, 2048) if callable(_gate_cls) else None
     def subscribe_bluetooth_le_raw_advertisements(
         self, cb: Callable[[Any], None]
     ) -> Callable[[], None]:
@@ -646,9 +651,15 @@ class EspHomeNativeClient(EspHomeProxyClient):
             return
 
         if msg_type in _STATE_MSG_TYPES:
+            if not self._state_listeners:
+                return
             raw_bytes = payload if isinstance(payload, bytes) else bytes(payload)
+            gate = getattr(self, "_state_gate", None)
             try:
-                decoded = _DECODE_ENTITY_STATE(msg_type, raw_bytes)
+                if gate is not None:
+                    decoded = gate.decode_and_filter(msg_type, raw_bytes)
+                else:
+                    decoded = _DECODE_ENTITY_STATE(msg_type, raw_bytes)
             except ValueError:
                 return
             if decoded is not None:
@@ -734,6 +745,9 @@ class EspHomeNativeClient(EspHomeProxyClient):
         self._states_subscribed = False
         self._ble_adv_subscribed = False
         self._conn_free_subscribed = False
+        gate = getattr(self, "_state_gate", None)
+        if gate is not None:
+            gate.clear()
         await super()._close_impl(caller=caller)
 
     @property
@@ -855,16 +869,30 @@ class EspHomeNativeClient(EspHomeProxyClient):
         return _unsub
     # ---- synchronous non-blocking entity commands --------------------------
 
+    def _invalidate_state_gate(self, key: int) -> None:
+        gate = getattr(self, "_state_gate", None)
+        if gate is not None:
+            gate.invalidate_key(int(key) & 0xFFFFFFFF)
+
     def switch_command(self, key: int, state: bool) -> None:
+        self._invalidate_state_gate(key)
         self._send_packet(MSG_SWITCH_COMMAND_REQ, _ENCODE_SWITCH_CMD(int(key), bool(state)))
+
     def number_command(self, key: int, state: float) -> None:
+        self._invalidate_state_gate(key)
         self._send_packet(MSG_NUMBER_COMMAND_REQ, _ENCODE_NUMBER_CMD(int(key), float(state)))
+
     def button_command(self, key: int) -> None:
         self._send_packet(MSG_BUTTON_COMMAND_REQ, _ENCODE_BUTTON_CMD(int(key)))
+
     def select_command(self, key: int, state: str) -> None:
+        self._invalidate_state_gate(key)
         self._send_packet(MSG_SELECT_COMMAND_REQ, _ENCODE_SELECT_CMD(int(key), str(state)))
+
     def text_command(self, key: int, state: str) -> None:
+        self._invalidate_state_gate(key)
         self._send_packet(MSG_TEXT_COMMAND_REQ, _ENCODE_TEXT_CMD(int(key), str(state)))
+
     def light_command(
         self,
         key: int,
@@ -883,6 +911,7 @@ class EspHomeNativeClient(EspHomeProxyClient):
         effect: str | None = None,
         device_id: int | None = None,
     ) -> None:
+        self._invalidate_state_gate(key)
         params: dict[str, Any] = {}
         if state is not None:
             params["state"] = bool(state)
@@ -917,6 +946,7 @@ class EspHomeNativeClient(EspHomeProxyClient):
         if device_id is not None:
             params["device_id"] = int(device_id)
         self._send_packet(MSG_LIGHT_COMMAND_REQ, _ENCODE_LIGHT_CMD(int(key), params))
+
     def climate_command(
         self,
         key: int,
@@ -933,6 +963,7 @@ class EspHomeNativeClient(EspHomeProxyClient):
         target_humidity: float | None = None,
         device_id: int | None = None,
     ) -> None:
+        self._invalidate_state_gate(key)
         params: dict[str, Any] = {}
         for name, val in (
             ("mode", mode),
@@ -956,6 +987,7 @@ class EspHomeNativeClient(EspHomeProxyClient):
         if custom_preset is not None:
             params["custom_preset"] = str(custom_preset)
         self._send_packet(MSG_CLIMATE_COMMAND_REQ, _ENCODE_CLIMATE_CMD(int(key), params))
+
     def cover_command(
         self,
         key: int,
@@ -968,6 +1000,7 @@ class EspHomeNativeClient(EspHomeProxyClient):
         toggle: bool = False,
         device_id: int | None = None,
     ) -> None:
+        self._invalidate_state_gate(key)
         params: dict[str, Any] = {
             "stop": bool(stop),
             "stop_tilt": bool(stop_tilt),
@@ -982,6 +1015,7 @@ class EspHomeNativeClient(EspHomeProxyClient):
         if device_id is not None:
             params["device_id"] = int(device_id)
         self._send_packet(MSG_COVER_COMMAND_REQ, _ENCODE_COVER_CMD(int(key), params))
+
     def fan_command(
         self,
         key: int,
@@ -994,6 +1028,7 @@ class EspHomeNativeClient(EspHomeProxyClient):
         preset_mode: str | None = None,
         device_id: int | None = None,
     ) -> None:
+        self._invalidate_state_gate(key)
         params: dict[str, Any] = {}
         if state is not None:
             params["state"] = bool(state)
@@ -1010,6 +1045,7 @@ class EspHomeNativeClient(EspHomeProxyClient):
         if preset_mode is not None:
             params["preset_mode"] = str(preset_mode)
         self._send_packet(MSG_FAN_COMMAND_REQ, _ENCODE_FAN_CMD(int(key), params))
+
     def lock_command(
         self,
         key: int,
@@ -1018,6 +1054,7 @@ class EspHomeNativeClient(EspHomeProxyClient):
         code: str | None = None,
         device_id: int | None = None,
     ) -> None:
+        self._invalidate_state_gate(key)
         payload = _ENCODE_LOCK_CMD(
             int(key),
             int(command),
@@ -1025,6 +1062,7 @@ class EspHomeNativeClient(EspHomeProxyClient):
             int(device_id) if device_id is not None else None,
         )
         self._send_packet(MSG_LOCK_COMMAND_REQ, payload)
+
     def water_heater_command(
         self,
         key: int,
@@ -1037,6 +1075,7 @@ class EspHomeNativeClient(EspHomeProxyClient):
         away: bool | None = None,
         device_id: int | None = None,
     ) -> None:
+        self._invalidate_state_gate(key)
         params: dict[str, Any] = {}
         if mode is not None:
             params["mode"] = int(mode)
@@ -1054,6 +1093,7 @@ class EspHomeNativeClient(EspHomeProxyClient):
         if away is not None:
             params["away"] = bool(away)
         self._send_packet(MSG_WATER_HEATER_COMMAND_REQ, _ENCODE_WATER_HEATER_CMD(int(key), params))
+
     async def execute_service(
         self,
         service: UserService | Any | str,

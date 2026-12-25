@@ -1029,6 +1029,142 @@ pub fn classify_and_tally_device_py<'py>(
     Ok((PyString::new_bound(py, summary.category), grp))
 }
 
+fn py_to_prop_scalar(val: &Bound<'_, PyAny>) -> smartcore_omni::PropScalar {
+    use pyo3::types::{PyBool, PyFloat, PyInt};
+    use smartcore_omni::PropScalar;
+
+    if val.is_none() {
+        PropScalar::Null
+    } else if val.is_instance_of::<PyBool>() {
+        PropScalar::Bool(val.extract::<bool>().unwrap_or(false))
+    } else if val.is_instance_of::<PyInt>() {
+        if let Ok(i) = val.extract::<i64>() {
+            PropScalar::Int(i)
+        } else if let Ok(f) = val.extract::<f64>() {
+            PropScalar::Float(f)
+        } else {
+            PropScalar::ComplexHash(0)
+        }
+    } else if val.is_instance_of::<PyFloat>() {
+        PropScalar::Float(val.extract::<f64>().unwrap_or(f64::NAN))
+    } else if let Ok(s) = val.downcast::<PyString>() {
+        if let Ok(rs) = s.to_str() {
+            PropScalar::Str(rs.into())
+        } else {
+            PropScalar::ComplexHash(0)
+        }
+    } else if let Ok(repr_s) = val.repr() {
+        let mut h: u64 = 0xcbf29ce484222325;
+        if let Ok(rs) = repr_s.to_str() {
+            for &b in rs.as_bytes() {
+                h ^= u64::from(b);
+                h = h.wrapping_mul(0x100000001b3);
+            }
+        }
+        PropScalar::ComplexHash(h)
+    } else {
+        PropScalar::ComplexHash(0)
+    }
+}
+
+#[pyclass(name = "NativeMiotPropStore")]
+pub struct PyNativeMiotPropStore {
+    inner: smartcore_omni::MiotPropStore,
+}
+
+#[pymethods]
+impl PyNativeMiotPropStore {
+    #[new]
+    #[pyo3(signature = (max_total_slots = 131072))]
+    pub fn new(max_total_slots: usize) -> Self {
+        Self {
+            inner: smartcore_omni::MiotPropStore::new(max_total_slots),
+        }
+    }
+
+    #[pyo3(signature = (did, siid, piid, val, ts, source_tag = 0, float_eps = 0.0))]
+    pub fn ingest(
+        &self,
+        did: &str,
+        siid: i32,
+        piid: i32,
+        val: &Bound<'_, PyAny>,
+        ts: f64,
+        source_tag: u8,
+        float_eps: f64,
+    ) -> u8 {
+        let scalar = py_to_prop_scalar(val);
+        self.inner.ingest(did, siid, piid, scalar, ts, source_tag, float_eps)
+    }
+
+    pub fn invalidate_key(&self, did: &str, siid: i32, piid: i32) -> bool {
+        self.inner.invalidate_key(did, siid, piid)
+    }
+
+    pub fn forget_device(&self, did: &str) -> usize {
+        self.inner.forget_device(did)
+    }
+
+    pub fn clear(&self) {
+        self.inner.clear();
+    }
+
+    pub fn stats<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let (changed, unchanged, stale) = self.inner.stats();
+        let d = PyDict::new_bound(py);
+        dict_set!(py, d, "changed", changed);
+        dict_set!(py, d, "unchanged", unchanged);
+        dict_set!(py, d, "stale", stale);
+        dict_set!(py, d, "slots", self.inner.len());
+        Ok(d)
+    }
+
+    pub fn __len__(&self) -> usize {
+        self.inner.len()
+    }
+}
+
+#[pyclass(name = "NativePropDirtyCoalescer")]
+pub struct PyNativePropDirtyCoalescer {
+    inner: smartcore_omni::PropDirtyCoalescer,
+}
+
+#[pymethods]
+impl PyNativePropDirtyCoalescer {
+    #[new]
+    pub fn new() -> Self {
+        Self {
+            inner: smartcore_omni::PropDirtyCoalescer::new(),
+        }
+    }
+
+    pub fn mark_dirty(&self, did: &str, siid: i32, piid: i32) -> (bool, usize) {
+        self.inner.mark_dirty(did, siid, piid)
+    }
+
+    pub fn forget_device(&self, did: &str) -> bool {
+        self.inner.forget_device(did)
+    }
+
+    pub fn pending_devices(&self) -> usize {
+        self.inner.pending_devices()
+    }
+
+    pub fn drain<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
+        let batch = py.allow_threads(|| self.inner.drain());
+        let out = PyList::empty_bound(py);
+        for (did, pairs) in batch {
+            let pair_list = PyList::new_bound(py, pairs);
+            out.append((PyString::new_bound(py, &did), pair_list))?;
+        }
+        Ok(out)
+    }
+
+    pub fn clear(&self) {
+        self.inner.clear();
+    }
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("INGEST_NOOP", INGEST_NOOP)?;
     m.add("INGEST_PUSHED", INGEST_PUSHED)?;
@@ -1036,8 +1172,13 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("INGEST_NEED_META", INGEST_NEED_META)?;
     m.add("INGEST_ADMITTED_HAP", INGEST_ADMITTED_HAP)?;
     m.add("INGEST_ADMITTED_MATTER", INGEST_ADMITTED_MATTER)?;
+    m.add("PROP_INGEST_STALE", smartcore_omni::PROP_INGEST_STALE)?;
+    m.add("PROP_INGEST_UNCHANGED", smartcore_omni::PROP_INGEST_UNCHANGED)?;
+    m.add("PROP_INGEST_CHANGED", smartcore_omni::PROP_INGEST_CHANGED)?;
     m.add_class::<PyCompiledEntityFilter>()?;
     m.add_class::<PyOmniStateEngine>()?;
+    m.add_class::<PyNativeMiotPropStore>()?;
+    m.add_class::<PyNativePropDirtyCoalescer>()?;
     m.add_function(wrap_pyfunction!(curator_assign_clusters_py, m)?)?;
     m.add_function(wrap_pyfunction!(sanitize_ha_attrs_py, m)?)?;
     m.add_function(wrap_pyfunction!(classify_and_tally_device_py, m)?)?;

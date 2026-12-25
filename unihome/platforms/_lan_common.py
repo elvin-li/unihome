@@ -1610,8 +1610,21 @@ def _crc16_table(polynomial: int) -> tuple[int, ...]:
     return tuple(tbl)
 
 
+_NATIVE_CRC16_FN: Any = False
+
+
 def crc16_ansi(data: bytes | Sequence[int], polynomial: int = 0xA001, init_val: int = 0xFFFF) -> int:
-    """Standard table-driven CRC-16 used by Modbus/Broadlink/AUX frames."""
+    """Standard reflected CRC-16 used by Modbus/Broadlink/AUX frames (Rust-accelerated)."""
+    global _NATIVE_CRC16_FN
+    if _NATIVE_CRC16_FN is False:
+        try:
+            from unihome.core.native import get_native_core
+
+            _NATIVE_CRC16_FN = getattr(get_native_core(), "crc16_ansi_py", None)
+        except Exception:
+            _NATIVE_CRC16_FN = None
+    if _NATIVE_CRC16_FN is not None and isinstance(data, (bytes, bytearray, memoryview)):
+        return int(_NATIVE_CRC16_FN(data, polynomial & 0xFFFF, init_val & 0xFFFF))
     tbl = _crc16_table(polynomial)
     crc = init_val & 0xFFFF
     for b in data:

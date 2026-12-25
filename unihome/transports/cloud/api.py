@@ -480,6 +480,53 @@ class CloudApi(abc.ABC):
             raise
     @abc.abstractmethod
     async def device_list(self) -> list[DeviceInfo]: ...
+
+    @staticmethod
+    def parse_device_list_bytes(raw_json: bytes | bytearray | memoryview) -> list[DeviceInfo]:
+        """Parse a raw Xiaomi Cloud ``device_list`` JSON payload off the GIL in Rust."""
+        try:
+            from unihome.core.native import get_native_core
+
+            fn = getattr(get_native_core(), "parse_cloud_device_list_json_py", None)
+        except Exception:
+            fn = None
+        if callable(fn):
+            rows = fn(raw_json)
+            devs: list[DeviceInfo] = []
+            for r in rows:
+                did_s = str(r.get("did") or "")
+                model_s = str(r.get("model") or "")
+                if not did_s or not model_s:
+                    continue
+                ip_val = _opt_str(r.get("ip"))
+                pid_val = r.get("pid")
+                extra: dict[str, Any] = {}
+                for ek in ("pid", "pdid", "fw_version", "bssid", "ssid", "rssi", "beaconkey", "voice_ctrl"):
+                    ev = r.get(ek)
+                    if ev is not None and ev != "":
+                        extra[ek] = ev
+                devs.append(
+                    DeviceInfo(
+                        did=did_s,
+                        model=model_s,
+                        name=str(r.get("name") or ""),
+                        urn="",
+                        token=_opt_str(r.get("token")),
+                        ip=ip_val,
+                        mac=_opt_str(r.get("mac")),
+                        parent_did=_opt_str(r.get("parent_did")),
+                        protocol=infer_device_protocol(did_s, "", model_s, ip=ip_val, pid=pid_val),
+                        online=r.get("online"),
+                        extra=extra,
+                    )
+                )
+            return fold_split_devices(devs)
+        from unihome.net import jsonwire
+
+        body = jsonwire.loads(bytes(raw_json))
+        res = _result(body, "device_list") if isinstance(body, dict) and "result" in body else body
+        return fold_split_devices([d for d in (parse_device(x) for x in device_rows(res, "device_list")) if d])
+
     async def get_interim_file_url(self, obj_name: str) -> Any:
         """Sign a temporary Xiaomi FDS download URL for a vacuum map object."""
         return await self._call("/v2/home/get_interim_file_url_pro", {"obj_name": obj_name})
@@ -491,6 +538,15 @@ class CloudApi(abc.ABC):
     @staticmethod
     def _parse_prop_rows(res: Any) -> dict[tuple[str, int, int], tuple[Any, int, float | None]]:
         """Index valid property rows from a ``prop/get`` result while preserving falsy values."""
+        if isinstance(res, (bytes, bytearray, memoryview)):
+            try:
+                from unihome.core.native import get_native_core
+
+                fn = getattr(get_native_core(), "parse_cloud_prop_rows_json_py", None)
+                if callable(fn):
+                    return dict(fn(res))
+            except Exception:
+                pass
         by_key: dict[tuple[str, int, int], tuple[Any, int, float | None]] = {}
         for r in _rows(res):
             try:

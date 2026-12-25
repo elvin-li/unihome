@@ -671,6 +671,12 @@ class CatalogFiltersBusMixin:
                     await remove(force_remove=True)
             except Exception:
                 _base.rt._LOG.debug("entity removal failed for one excluded device")
+        coal = getattr(self, "_native_prop_coalescer", None)
+        if coal is not None:
+            coal.forget_device(did)
+        pprops = getattr(self, "_pending_props", None)
+        if isinstance(pprops, dict):
+            pprops.pop(did, None)
         self._refreshed.discard(did)
         self._refreshing.discard(did)
         self._refresh_failed_at.pop(did, None)
@@ -1063,6 +1069,22 @@ class CatalogFiltersBusMixin:
             for stale in [k for k in self.last_seen if k not in devs]:
                 self.last_seen.pop(stale, None)
         # call_soon: the core Hub may be subscribed after us; let it store first
+        coal = getattr(self, "_native_prop_coalescer", False)
+        if coal is False:
+            try:
+                from unihome.core.native import get_native_core
+
+                _c_cls = getattr(get_native_core(), "NativePropDirtyCoalescer", None)
+                coal = _c_cls() if callable(_c_cls) else None
+            except Exception:
+                coal = None
+            self._native_prop_coalescer = coal
+        if coal is not None:
+            coal.mark_dirty(did, int(key.siid), int(key.piid))
+            if not self._prop_notify_scheduled:
+                self._prop_notify_scheduled = True
+                self.hass.loop.call_soon(self._drain_prop_notifies)
+            return
         pprops = self._pending_props
         if pprops is None:
             pprops = self._pending_props = {}
@@ -1081,6 +1103,22 @@ class CatalogFiltersBusMixin:
     @callback
     def _drain_prop_notifies(self) -> None:
         self._prop_notify_scheduled = False
+        coal = getattr(self, "_native_prop_coalescer", None)
+        if coal is not None:
+            pprops_fb = getattr(self, "_pending_props", None)
+            if self._stopped:
+                coal.clear()
+                if pprops_fb:
+                    pprops_fb.clear()
+                return
+            batch = coal.drain()
+            for did, pairs in batch:
+                if len(pairs) == 1:
+                    self._notify(did, "prop", pairs[0])
+                else:
+                    self._notify_props_batch(did, pairs)
+            if not pprops_fb:
+                return
         pprops = getattr(self, "_pending_props", None)
         if not pprops:
             return

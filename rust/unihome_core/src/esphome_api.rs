@@ -348,17 +348,10 @@ pub fn esphome_decode_list_entity<'py>(
     Ok(Some(d))
 }
 
-#[pyfunction]
-pub fn esphome_decode_entity_state<'py>(
+fn entity_state_to_py_dict<'py>(
     py: Python<'py>,
-    msg_type: u32,
-    payload: BytesLike,
-) -> PyResult<Option<Bound<'py, PyDict>>> {
-    let Some(st) =
-        rust_decode_state(msg_type, &payload).map_err(|e| PyValueError::new_err(e.to_string()))?
-    else {
-        return Ok(None);
-    };
+    st: EspHomeEntityState,
+) -> PyResult<Bound<'py, PyDict>> {
     let d = PyDict::new_bound(py);
     match st {
         EspHomeEntityState::BinarySensor(s) => {
@@ -486,7 +479,216 @@ pub fn esphome_decode_entity_state<'py>(
             dict_set!(py, d, "missing_state", s.missing_state);
         }
     }
-    Ok(Some(d))
+    Ok(d)
+}
+
+#[pyfunction]
+pub fn esphome_decode_entity_state<'py>(
+    py: Python<'py>,
+    msg_type: u32,
+    payload: BytesLike,
+) -> PyResult<Option<Bound<'py, PyDict>>> {
+    let Some(st) =
+        rust_decode_state(msg_type, &payload).map_err(|e| PyValueError::new_err(e.to_string()))?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(entity_state_to_py_dict(py, st)?))
+}
+
+#[pyclass(name = "NativeEsphomeEntityStateGate")]
+pub struct PyNativeEsphomeEntityStateGate {
+    inner: std::sync::Mutex<protocols_core::esphome_proto::EsphomeEntityStateGate>,
+}
+
+#[pymethods]
+impl PyNativeEsphomeEntityStateGate {
+    #[new]
+    #[pyo3(signature = (float_eps = 1e-5, max_entries = 2048))]
+    pub fn new(float_eps: f32, max_entries: usize) -> Self {
+        Self {
+            inner: std::sync::Mutex::new(protocols_core::esphome_proto::EsphomeEntityStateGate::new(
+                float_eps,
+                max_entries,
+            )),
+        }
+    }
+
+    pub fn decode_and_filter<'py>(
+        &self,
+        py: Python<'py>,
+        msg_type: u32,
+        payload: BytesLike,
+    ) -> PyResult<Option<Bound<'py, PyDict>>> {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let st = g
+            .decode_and_filter(msg_type, &payload)
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        drop(g);
+        st.map(|s| entity_state_to_py_dict(py, s)).transpose()
+    }
+
+    pub fn invalidate_key(&self, key: u32) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .invalidate_key(key);
+    }
+
+    pub fn clear(&self) {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+
+    pub fn stats(&self) -> (u64, u64, usize) {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).stats()
+    }
+}
+
+#[pyclass(name = "NativeEspHomeProxyPool")]
+pub struct PyNativeEspHomeProxyPool {
+    inner: std::sync::Mutex<mesh_core::EspHomeProxyPoolCore>,
+}
+
+#[pymethods]
+impl PyNativeEspHomeProxyPool {
+    #[new]
+    #[pyo3(signature = (rssi_ttl_s = 180.0, ema_alpha = 0.30, breaker_threshold = 3, breaker_base_cooldown_s = 15.0, breaker_max_cooldown_s = 120.0))]
+    pub fn new(
+        rssi_ttl_s: f64,
+        ema_alpha: f64,
+        breaker_threshold: u32,
+        breaker_base_cooldown_s: f64,
+        breaker_max_cooldown_s: f64,
+    ) -> Self {
+        Self {
+            inner: std::sync::Mutex::new(mesh_core::EspHomeProxyPoolCore::new(
+                rssi_ttl_s,
+                ema_alpha,
+                breaker_threshold,
+                breaker_base_cooldown_s,
+                breaker_max_cooldown_s,
+            )),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[pyo3(signature = (proxy_key, connected, supports_adv_tx, free_slots = 3, max_slots = 3, success_rate = 1.0, link_penalty = 0.0))]
+    pub fn upsert_proxy(
+        &self,
+        proxy_key: &str,
+        connected: bool,
+        supports_adv_tx: bool,
+        free_slots: u8,
+        max_slots: u8,
+        success_rate: f64,
+        link_penalty: f64,
+    ) {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).upsert_proxy(
+            proxy_key,
+            connected,
+            supports_adv_tx,
+            free_slots,
+            max_slots,
+            success_rate,
+            link_penalty,
+        );
+    }
+
+    pub fn remove_proxy(&self, proxy_key: &str) {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).remove_proxy(proxy_key);
+    }
+
+    pub fn observe_rssi(&self, mac: &str, proxy_key: &str, rssi: i32, now: f64) -> f64 {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .observe_rssi(mac, proxy_key, rssi, now)
+    }
+
+    pub fn record_tx_success(&self, proxy_key: &str) {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).record_tx_success(proxy_key);
+    }
+
+    #[pyo3(signature = (proxy_key, now, reason = "tx_failed"))]
+    pub fn record_tx_failure(&self, proxy_key: &str, now: f64, reason: &str) -> &'static str {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .record_tx_failure(proxy_key, now, reason)
+            .as_str()
+    }
+
+    #[pyo3(signature = (proxy_key, now, cooldown_s = 30.0, reason = "tripped"))]
+    pub fn trip_breaker(&self, proxy_key: &str, now: f64, cooldown_s: f64, reason: &str) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .trip_breaker(proxy_key, now, cooldown_s, reason);
+    }
+
+    pub fn breaker_state(&self, proxy_key: &str, now: f64) -> &'static str {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .breaker_state(proxy_key, now)
+            .as_str()
+    }
+
+    pub fn elect_cluster_roles(&self, now: f64) -> (Option<String>, Option<String>) {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).elect_cluster_roles(now)
+    }
+
+    #[pyo3(signature = (mac, require_adv_tx = false, require_free_slot = false, now = 0.0))]
+    pub fn resolve_device_assignment(
+        &self,
+        mac: &str,
+        require_adv_tx: bool,
+        require_free_slot: bool,
+        now: f64,
+    ) -> (Option<String>, Option<String>) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .resolve_device_assignment(mac, require_adv_tx, require_free_slot, now)
+    }
+
+    #[pyo3(signature = (target_mac, sessions, now, owner_override = None))]
+    pub fn rank_gatt_sessions(
+        &self,
+        target_mac: &str,
+        sessions: Vec<(usize, String, String, f64)>,
+        now: f64,
+        owner_override: Option<&str>,
+    ) -> Vec<usize> {
+        let cands: Vec<mesh_core::GattSessionCandidate<'_>> = sessions
+            .iter()
+            .map(|(idx, pk, bmac, rssi)| mesh_core::GattSessionCandidate {
+                index: *idx,
+                proxy_key: pk.as_str(),
+                ble_mac: bmac.as_str(),
+                session_rssi: *rssi,
+            })
+            .collect();
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .rank_gatt_sessions(target_mac, owner_override, &cands, now)
+    }
+
+    #[pyo3(signature = (target_mac, retry_attempt, now, owner_override = None, backup_override = None))]
+    pub fn rank_adv_tx_proxies(
+        &self,
+        target_mac: &str,
+        retry_attempt: u32,
+        now: f64,
+        owner_override: Option<&str>,
+        backup_override: Option<&str>,
+    ) -> Vec<String> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .rank_adv_tx_proxies(target_mac, retry_attempt, owner_override, backup_override, now)
+    }
 }
 
 #[pyfunction]
@@ -721,6 +923,8 @@ pub fn esphome_encode_water_heater_cmd<'py>(
 fn _unused_any_check(_: &Bound<'_, PyAny>) {}
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<PyNativeEsphomeEntityStateGate>()?;
+    m.add_class::<PyNativeEspHomeProxyPool>()?;
     m.add_function(wrap_pyfunction!(esphome_decode_hello, m)?)?;
     m.add_function(wrap_pyfunction!(esphome_decode_auth, m)?)?;
     m.add_function(wrap_pyfunction!(esphome_decode_device_info, m)?)?;
