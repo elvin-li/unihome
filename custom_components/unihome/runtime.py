@@ -860,7 +860,202 @@ class UniHomeRuntime(PollingVrfMixin, BleMeshOpsMixin, CatalogFiltersBusMixin, P
     _bulk_adding: bool = False
     _cloud_deleted_dids: set[str] | None = None
 
+    def _esphome_mac_owner_map(self) -> dict[str, str]:
+        """Return ``{norm_colon_mac: esphome_did}`` for all local ESPHome nodes (Wi-Fi, BT, and +2 derived)."""
+        owners: dict[str, str] = {}
+
+        def _record(owner_did: str, wifi_raw: Any = "", bt_raw: Any = "") -> None:
+            w_col = _util.norm_mac_colon(wifi_raw)
+            b_col = _util.norm_mac_colon(bt_raw)
+            eff_owner = owner_did or (f"esphome:{w_col.upper()}" if w_col else "")
+            if not eff_owner:
+                return
+            if w_col:
+                owners.setdefault(w_col, eff_owner)
+                d_bt = _util.esp32_derived_bt_mac(w_col)
+                if d_bt:
+                    owners.setdefault(d_bt, eff_owner)
+            if b_col:
+                owners.setdefault(b_col, eff_owner)
+
+        is_esp_on = (
+            self.is_esphome_enabled()
+            if callable(getattr(self, "is_esphome_enabled", None))
+            else esphome_enabled(getattr(getattr(self, "entry", None), "options", None))
+        )
+        if is_esp_on:
+            esp = getattr(self, "_esphome", None)
+            if esp is not None and callable(getattr(esp, "node_ids", None)):
+                for nid in esp.node_ids():
+                    spec = esp.get_spec(nid) if callable(getattr(esp, "get_spec", None)) else None
+                    dinfo = esp.device_info(nid) if callable(getattr(esp, "device_info", None)) else {}
+                    w_raw = (dinfo or {}).get("mac_address") or getattr(spec, "mac", "") or ""
+                    b_raw = (dinfo or {}).get("bluetooth_mac_address") or getattr(spec, "bt_mac", "") or ""
+                    w_col = _util.norm_mac_colon(w_raw)
+                    owner = f"esphome:{w_col.upper()}" if w_col else f"esphome:{nid}"
+                    _record(owner, w_raw, b_raw)
+
+        hass = getattr(self, "hass", None)
+        if hass is not None:
+            active_official_cids: set[str] = set()
+            ce = getattr(hass, "config_entries", None)
+            entries_fn = getattr(ce, "async_entries", None) if ce is not None else None
+            if callable(entries_fn):
+                with contextlib.suppress(Exception):
+                    for e in entries_fn("esphome") or ():
+                        eid_s = str(getattr(e, "entry_id", "") or "").strip()
+                        if eid_s and getattr(e, "disabled_by", None) is None and getattr(e, "source", None) != "ignore":
+                            active_official_cids.add(eid_s)
+            dev_reg, _ = self._reg_lookups() if callable(getattr(self, "_reg_lookups", None)) else (None, None)
+            if dev_reg is not None:
+                entry_id = str(getattr(getattr(self, "entry", None), "entry_id", "") or "").strip()
+                for dev in _util.iter_device_entries(dev_reg):
+                    if getattr(dev, "disabled_by", None) is not None:
+                        continue
+                    owner_did = ""
+                    is_official_dev = False
+                    for ns, ident in _util.iter_pairs(getattr(dev, "identifiers", None)):
+                        if ns == DOMAIN and ident.lower().startswith("esphome:"):
+                            if is_esp_on and (not entry_id or entry_id in _util.device_config_entry_ids(dev)):
+                                owner_did = ident
+                                raw_tail = ident.split(":", 1)[1]
+                                _record(owner_did, raw_tail, "")
+                        elif ns == "esphome":
+                            if not active_official_cids or (set(_util.device_config_entry_ids(dev)) & active_official_cids):
+                                is_official_dev = True
+                                w_c = _util.norm_mac_colon(ident)
+                                owner_did = owner_did or (f"esphome:{w_c.upper()}" if w_c else f"esphome:{ident}")
+                                _record(owner_did, ident, "")
+                    if not owner_did and not is_official_dev:
+                        continue
+                    for ckind, cval in _util.iter_pairs(getattr(dev, "connections", None)):
+                        ck = ckind.lower()
+                        if ck == "mac":
+                            _record(owner_did, cval, "")
+                        elif ck == "bluetooth":
+                            _record(owner_did, "", cval)
+        return owners
+
+    def _esphome_owned_macs(self) -> frozenset[str]:
+        """Return normalized lowercase colon MACs owned by local ESPHome nodes."""
+        return frozenset(self._esphome_mac_owner_map())
+
+    def _esphome_shadow_owner(self, did: str, info: Any = None) -> str | None:
+        """Return owning ``esphome:*`` DID when ``did`` is a duplicate Mijia BLE/Cloud shadow of a local ESPHome node."""
+        s_did = str(did or "").strip()
+        if not s_did or s_did.lower().startswith("esphome:"):
+            return None
+        if info is None:
+            hub = getattr(self, "hub", None)
+            dev_fn = getattr(hub, "device", None) if hub is not None else None
+            info = dev_fn(s_did) if callable(dev_fn) else None
+            if info is None:
+                acct = getattr(self, "account", None)
+                devs_fn = getattr(acct, "devices", None) if acct is not None else None
+                if callable(devs_fn):
+                    info = next((d for d in (devs_fn() or ()) if str(getattr(d, "did", "")) == s_did), None)
+        proto = str(getattr(info, "protocol", "") or "").strip().lower() if info is not None else ""
+        is_ble_shadow = s_did.startswith(("blt.", "ble_")) or proto in ("ble", "bt", "mesh", "ble_mesh")
+        if not is_ble_shadow:
+            return None
+        mac = _util.norm_mac_colon(getattr(info, "mac", "") if info is not None else "")
+        if not mac and s_did.startswith("ble_"):
+            mac = _util.norm_mac_colon(s_did[4:])
+        if not mac:
+            return None
+        return self._esphome_mac_owner_map().get(mac)
+
+    def _is_esphome_shadow_device(self, did: str, info: Any = None) -> bool:
+        """Return True when ``did`` is an auto-deduplicated Mijia BLE/Cloud shadow of a local ESPHome node."""
+        return self._esphome_shadow_owner(did, info) is not None
+
+    def schedule_reconcile_esphome_shadows(self) -> None:
+        """Schedule background cleanup of any duplicate Mijia BLE/Cloud shadow devices."""
+        if getattr(self, "_stopped", False) or getattr(self, "hass", None) is None:
+            return
+        with contextlib.suppress(RuntimeError):
+            asyncio.get_running_loop()
+            self._spawn(self.async_reconcile_esphome_shadow_devices(), name="unihome_dedup_esphome_shadows")
+
+    async def async_reconcile_esphome_shadow_devices(self) -> int:
+        """Suppress and remove duplicate Mijia BLE/Cloud shadow devices matching local ESPHome nodes."""
+        if getattr(self, "_stopped", False) or getattr(self, "hass", None) is None:
+            return 0
+        owner_map = self._esphome_mac_owner_map()
+        if not owner_map:
+            return 0
+        dev_reg, area_reg = self._reg_lookups() if callable(getattr(self, "_reg_lookups", None)) else (None, None)
+        candidates: dict[str, tuple[Any, str]] = {}
+        for did, info in list((getattr(getattr(self, "hub", None), "devices", None) or {}).items()):
+            owner = self._esphome_shadow_owner(did, info)
+            if owner:
+                candidates[did] = (info, owner)
+        if dev_reg is not None:
+            entry_id = str(getattr(getattr(self, "entry", None), "entry_id", "") or "").strip()
+            for dev in (list(_util.entries_for_config_entry(dev_reg, entry_id)) if entry_id else list(_util.iter_device_entries(dev_reg))):
+                for ns, ident in _util.iter_pairs(getattr(dev, "identifiers", None)):
+                    if ns == DOMAIN and ident not in candidates and not ident.lower().startswith("esphome:"):
+                        owner = self._esphome_shadow_owner(ident)
+                        if owner:
+                            candidates[ident] = (self.hub.device(ident) if getattr(self, "hub", None) is not None else None, owner)
+        if not candidates:
+            return 0
+
+        cleaned = 0
+        descs = getattr(getattr(self, "manager", None), "descs", None) or {}
+        for shadow_did, (info, owner_did) in sorted(candidates.items()):
+            if getattr(self, "_stopped", False):
+                break
+            was_excluded = shadow_did in self.excluded
+            self.excluded.add(shadow_did)
+            if getattr(self, "bridge_only", None) is not None:
+                self.bridge_only.discard(shadow_did)
+            if getattr(self, "bridge_only_eids", None) is not None:
+                self.bridge_only_eids.pop(shadow_did, None)
+
+            shadow_dev = self._lookup_ha_device(dev_reg, shadow_did) if dev_reg is not None else None
+            if dev_reg is not None and owner_did:
+                esp_dev = self._lookup_ha_device(dev_reg, owner_did)
+                if esp_dev is not None and not getattr(esp_dev, "area_id", None):
+                    inherit_area_id = getattr(shadow_dev, "area_id", None) if shadow_dev is not None else None
+                    if not inherit_area_id and area_reg is not None and info is not None:
+                        s_room = room_of(info)
+                        if s_room and callable(getattr(area_reg, "async_get_or_create", None)):
+                            inherit_area_id = getattr(area_reg.async_get_or_create(s_room), "id", None)
+                    if inherit_area_id and callable(getattr(dev_reg, "async_update_device", None)):
+                        with contextlib.suppress(Exception):
+                            dev_reg.async_update_device(esp_dev.id, area_id=inherit_area_id)
+
+            if shadow_did in descs or shadow_dev is not None:
+                dropped = await self.async_drop_device(shadow_did, keep_hub_device=True)
+                if dropped > 0 or shadow_dev is not None:
+                    cleaned += 1
+                    _LOG.info(
+                        "Auto-deduplicated Mijia BLE/Cloud shadow device %s in favor of local ESPHome %s",
+                        shadow_did,
+                        owner_did,
+                    )
+            elif not was_excluded:
+                cleaned += 1
+
+        if cleaned > 0 and not getattr(self, "_stopped", False):
+            with contextlib.suppress(Exception):
+                await self._async_sync_transport_exclusions()
+            if self._has_panel_subs():
+                with contextlib.suppress(Exception):
+                    self.panel_push("devices", self.devices_payload())
+                with contextlib.suppress(Exception):
+                    rows = self.transport_rows()
+                    self.panel_push("status", {
+                        "counts": self.counts(),
+                        "transports": rows,
+                        "hubs": self.hubs_payload(rows),
+                        "excluded": len(self.excluded),
+                    })
+        return cleaned
+
     def _tracked_ble_macs(self) -> frozenset[str]:
+        esp_owned = {m.upper() for m in self._esphome_owned_macs()}
         macs: set[str] = set()
         pool = getattr(self, "mesh_pool", None)
         if pool is not None and callable(getattr(pool, "_tracked_macs", None)):
@@ -869,7 +1064,10 @@ class UniHomeRuntime(PollingVrfMixin, BleMeshOpsMixin, CatalogFiltersBusMixin, P
         for d in getattr(getattr(self, "hub", None), "devices", {}).values():
             mac = getattr(d, "mac", None)
             if mac:
-                macs.add(str(mac).strip().upper())
+                m_up = str(mac).strip().upper()
+                if m_up not in esp_owned:
+                    macs.add(m_up)
+        macs.difference_update(esp_owned)
         return frozenset(macs)
     @property
     def router_ble(self) -> RouterBleProxyManager:
@@ -1432,14 +1630,45 @@ class UniHomeRuntime(PollingVrfMixin, BleMeshOpsMixin, CatalogFiltersBusMixin, P
         return False
 
     def _detach_cloud_sources(self, did: str) -> None:
-        """Strip cloud transport sources from ``hub`` when a locally backed device leaves cloud scope."""
+        """Strip cloud transport sources from ``hub`` and active cloud transports when a local device leaves cloud scope."""
+        from unihome.core.types import TransportKind
+
         hub = getattr(self, "hub", None)
         detach_fn = getattr(hub, "detach_sources", None) if hub is not None else None
         if callable(detach_fn):
             with contextlib.suppress(Exception):
-                from unihome.core.types import TransportKind
-
                 detach_fn(did, (TransportKind.CLOUD_HTTP, TransportKind.CLOUD_MQTT))
+        for t in getattr(getattr(self, "stack", None), "transports", None) or ():
+            kind = getattr(t, "kind", None)
+            if kind is TransportKind.CLOUD_HTTP:
+                devs = getattr(t, "_devices", None)
+                if isinstance(devs, dict):
+                    devs.pop(did, None)
+                seeded = getattr(t, "_seeded_dids", None)
+                if isinstance(seeded, set):
+                    seeded.discard(did)
+                conf = getattr(t, "_confirmed_online_dids", None)
+                if isinstance(conf, dict):
+                    conf.pop(did, None)
+            elif kind is TransportKind.CLOUD_MQTT:
+                unwatch_fn = getattr(t, "unwatch", None)
+                known = getattr(t, "_known_dids", ()) or ()
+                watched = getattr(t, "_watched", ()) or ()
+                pending = getattr(t, "_pending_watch", ()) or ()
+                if (
+                    not getattr(self, "_stopped", False)
+                    and callable(unwatch_fn)
+                    and (did in known or did in watched or did in pending)
+                ):
+                    if getattr(self, "_tasks", None) is not None and callable(getattr(self, "_spawn", None)):
+                        self._spawn(unwatch_fn(did), name="unihome_unwatch_cloud_did")
+                    else:
+                        try:
+                            loop = asyncio.get_running_loop()
+                        except RuntimeError:
+                            pass
+                        else:
+                            loop.create_task(unwatch_fn(did))
 
     async def async_reconcile_cloud_deleted_devices(self) -> int:
         """Prune Xiaomi Cloud DIDs present in hub/HA registry but missing from the cloud snapshot."""
@@ -1952,6 +2181,8 @@ class UniHomeRuntime(PollingVrfMixin, BleMeshOpsMixin, CatalogFiltersBusMixin, P
                 await self.esphome.start_persistent()
             if getattr(self, "_stopped", False):
                 return
+            with contextlib.suppress(Exception):
+                await self.async_reconcile_esphome_shadow_devices()
             if nids:
                 self._spawn(self.esphome_bridge.async_refresh_versions())
                 self._schedule_esphome_room_warmup()
@@ -2511,6 +2742,8 @@ class UniHomeRuntime(PollingVrfMixin, BleMeshOpsMixin, CatalogFiltersBusMixin, P
             self._deferred_add_task = None
     async def async_add_all(self, *, background_threshold: int = 0) -> int:
         await self._async_ensure_seeds()
+        with contextlib.suppress(Exception):
+            await self.async_reconcile_esphome_shadow_devices()
         await self._async_sync_transport_exclusions()
         with contextlib.suppress(Exception):
             await self.async_reconcile_cloud_deleted_devices()

@@ -308,6 +308,7 @@ class EspHomeNodeSpec:
     yaml_path: str = ""
     ha_entry_id: str = ""
     mac: str = ""
+    bt_mac: str = ""
     official_active: bool = False
 def _info_to_meta(ikey: int, info: Any) -> dict[str, Any]:
     return {
@@ -896,6 +897,8 @@ class EspHomeManager:
                     }
                     if not rt.spec.mac and rt.device_info["mac_address"]:
                         rt.spec.mac = rt.device_info["mac_address"].upper()
+                    if rt.device_info["bluetooth_mac_address"]:
+                        rt.spec.bt_mac = rt.device_info["bluetooth_mac_address"].upper()
             except Exception as err:
                 _LOG.debug("device_info failed for %s: %s", node_id, err)
 
@@ -1627,6 +1630,7 @@ class EspHomeManager:
             "host": rt.spec.host,
             "port": rt.spec.port,
             "mac": rt.spec.mac or str(dinfo.get("mac_address") or "").upper(),
+            "bt_mac": rt.spec.bt_mac or str(dinfo.get("bluetooth_mac_address") or "").upper(),
             "esphome_version": str(dinfo.get("esphome_version") or ""),
             "model": str(dinfo.get("model") or ""),
             "manufacturer": str(dinfo.get("manufacturer") or ""),
@@ -1734,6 +1738,7 @@ def merge_esphome_specs(
         yaml_path = str(cfg.get("yaml_path") or (ys.yaml_path if ys else ""))
         ha_entry_id = str(cfg.get("ha_entry_id") or (ys.ha_entry_id if ys else ""))
         mac = str(cfg.get("mac") or (ys.mac if ys else "")).strip().upper()
+        bt_mac = str(cfg.get("bt_mac") or (ys.bt_mac if ys else "")).strip().upper()
 
         merged.append(
             EspHomeNodeSpec(
@@ -1748,6 +1753,7 @@ def merge_esphome_specs(
                 yaml_path=yaml_path,
                 ha_entry_id=ha_entry_id,
                 mac=mac,
+                bt_mac=bt_mac,
             )
         )
 

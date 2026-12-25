@@ -349,7 +349,14 @@ class CatalogFiltersBusMixin:
         self, dids: Sequence[str], state_only: set[str] | frozenset[str] = frozenset()
     ) -> list[dict[str, Any]]:
         hub_dev = self.hub.device
-        live_map = {d: True for d in dids if hub_dev(d) is not None and d not in self.excluded}
+        is_shadow_fn = getattr(self, "_is_esphome_shadow_device", None)
+        live_map = {
+            d: True
+            for d in dids
+            if (d_info := hub_dev(d)) is not None
+            and d not in self.excluded
+            and not (callable(is_shadow_fn) and is_shadow_fn(d, d_info))
+        }
         live = list(live_map)
         routes = self._routes_batch(live) if live else {}
         transports = self._router_transports() if live else []
@@ -533,6 +540,11 @@ class CatalogFiltersBusMixin:
         self._compiled_filters_src = self.filters
         self._compiled_filters = _base.rt._compile_filter_obj(self.filters)
         self.excluded = set(self.hub.devices) - flt.included(self.hub.devices.values(), self.filters)
+        is_shadow_fn = getattr(self, "_is_esphome_shadow_device", None)
+        if callable(is_shadow_fn):
+            for did, info in list(self.hub.devices.items()):
+                if is_shadow_fn(did, info):
+                    self.excluded.add(did)
         bo: set[str] = set()
         raw_f = self.entry.options.get("filters")
         for src in (
@@ -573,6 +585,10 @@ class CatalogFiltersBusMixin:
         info = self.hub.device(did)
         if info is None:
             return False
+        is_shadow_fn = getattr(self, "_is_esphome_shadow_device", None)
+        if callable(is_shadow_fn) and is_shadow_fn(did, info):
+            self.excluded.add(did)
+            return True
         cf = getattr(self, "_compiled_filters", None)
         if cf is None or getattr(self, "_compiled_filters_src", None) is not self.filters:
             self._compiled_filters_src = self.filters

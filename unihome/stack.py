@@ -913,22 +913,27 @@ class Stack:
                 )
             )
             new_oauth = eff_session.get("oauth") if isinstance(eff_session, Mapping) else None
+            tokens = self.providers.tokens
+            cloud_devs = list(tokens.devices() or ()) if tokens is not None else []
             for t in self.transports:
+                if t.kind is TransportKind.CLOUD_HTTP and cloud_devs and callable(getattr(t, "sync_account_devices", None)):
+                    t.sync_account_devices(cloud_devs)
                 if t.kind is TransportKind.CLOUD_MQTT and callable(getattr(t, "update_oauth", None)):
                     await t.update_oauth(new_oauth)
                     if new_oauth is not None and self.started and getattr(t, "_stopped", False):
                         await t.start()
+                    if new_oauth is not None and cloud_devs and callable(getattr(t, "sync_cloud_devices", None)):
+                        await t.sync_cloud_devices(cloud_devs)
             if self.started:
                 self._seed_devices()
             # running miio LAN transports learn new tokens / ips in place
-            tokens = self.providers.tokens
             if tokens is not None:
                 miio_transports = [
                     t for t in self.transports
                     if t.kind is TransportKind.MIIO_LAN and callable(getattr(t, "add_device", None))
                 ]
-                if miio_transports:
-                    fresh, subs = await _collect_miio_lan_devices(tokens.devices() or ())
+                if miio_transports and cloud_devs:
+                    fresh, subs = await _collect_miio_lan_devices(cloud_devs)
                     for t in miio_transports:
                         add = t.add_device
                         for d in fresh:

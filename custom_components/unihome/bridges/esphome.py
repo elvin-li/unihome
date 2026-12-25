@@ -3186,6 +3186,9 @@ class EspHomeHaBridge(ManagedBridge):
                 if hasattr(ent, "_cached_device_info"):
                     ent._cached_device_info = None
             self.sync_node_entities(node_id)
+            sched_reconcile = getattr(self._rt, "schedule_reconcile_esphome_shadows", None)
+            if callable(sched_reconcile):
+                sched_reconcile()
         for ent in list(self._entities_by_node.get(node_id, ())):
             if hasattr(ent, "notify_state"):
                 ent.notify_state()
@@ -3316,9 +3319,11 @@ class EspHomeHaBridge(ManagedBridge):
             nid = spec.node_id
             dinfo = _mgr_device_info(self._manager, nid)
             mac = (spec.mac or str(dinfo.get("mac_address") or "")).strip().upper()
+            bt_mac = (getattr(spec, "bt_mac", "") or str(dinfo.get("bluetooth_mac_address") or "")).strip().upper()
             hex_mac = _clean_hex_mac(mac)
+            hex_bt_mac = _clean_hex_mac(bt_mac) or _clean_hex_mac(_util.esp32_derived_bt_mac(mac))
             did = f"esphome:{mac or nid}"
-            if did in seen_dids or (hex_mac and hex_mac in seen_macs):
+            if did in seen_dids or (hex_mac and hex_mac in seen_macs) or (hex_bt_mac and hex_bt_mac in seen_macs):
                 continue
 
             ha_dev = None
@@ -3504,6 +3509,8 @@ class EspHomeHaBridge(ManagedBridge):
             seen_dids.add(did)
             if hex_mac:
                 seen_macs.add(hex_mac)
+            if hex_bt_mac:
+                seen_macs.add(hex_bt_mac)
             seen_eids |= node_eids
             rows.append(
                 {

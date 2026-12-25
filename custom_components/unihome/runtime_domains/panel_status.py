@@ -818,7 +818,11 @@ class PanelStatusMixin:
         from ..core.ha_entity_cards import collect_panel_device_rows as collect_ha_entity_card_rows
         from ..ecosystems.appliances import collect_bridged_ha_devices
 
-        dids = list(self.hub.devices)
+        is_shadow_fn = getattr(self, "_is_esphome_shadow_device", None)
+        if callable(is_shadow_fn):
+            dids = [d for d, info in self.hub.devices.items() if not is_shadow_fn(d, info)]
+        else:
+            dids = list(self.hub.devices)
         home_overrides = self._home_overrides()
         if dids:
             routes = self._routes_batch(dids)

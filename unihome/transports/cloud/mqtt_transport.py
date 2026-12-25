@@ -46,6 +46,10 @@ _NON_CLOUD_DID_PREFIXES = (
     "homeconnect:", "zhonghong:", "tuya:", "gree:", "daikin:", "broadlink:",
     "midea:", "shelly:", "tplink:", "wiz:", "yeelight:", "hue:",
 )
+_CLOUD_DEVICE_SOURCES = frozenset({"cloud_http", "cloud_mqtt"})
+_ALWAYS_LOCAL_DEVICE_SOURCES = frozenset(
+    {"central_mips", "xiaomihub", "gateway_root", "esphome_mesh", "ble"}
+)
 _RC_SESSION_TAKEN_OVER = 0x8E
 _REFUSED_RETRY_S = 60.0
 _MAX_UNWATCHED_DIDS = 4096
@@ -91,6 +95,8 @@ def device_topics(did: str) -> list[str]:
 
 class CloudMqttTransport(Transport):
     kind = TransportKind.CLOUD_MQTT
+    _cloud_scoped: bool = False
+
     def __init__(
         self,
         bus: EventBus,
@@ -133,6 +139,7 @@ class CloudMqttTransport(Transport):
         self._pending_watch: set[str] = set()
         self._intent_ver: dict[str, int] = {}
         self._known_dids: set[str] = set(self._initial_dids)
+        self._cloud_scoped = bool(self._initial_dids) or device_source is not None
         self._online_dids: set[str] = set()
         self._explicit_offline_dids: set[str] = set()
         self._disconnect_offline_dids: set[str] = set()
@@ -513,11 +520,22 @@ class CloudMqttTransport(Transport):
         if parsed is None:
             return
         _src, infos = parsed
+        src_kind = str(getattr(_src, "value", _src) or "").strip().lower()
+        is_cloud_src = src_kind in _CLOUD_DEVICE_SOURCES
+        if is_cloud_src:
+            self._cloud_scoped = True
+        require_known = not is_cloud_src and (
+            src_kind in _ALWAYS_LOCAL_DEVICE_SOURCES
+            or getattr(self, "_cloud_scoped", False)
+            or bool(self._known_dids)
+        )
         dids: list[str] = []
         seen: set[str] = set()
         for d in infos:
             did = getattr(d, "did", None)
             if not did or not isinstance(did, str) or not _is_cloud_watchable_did(did):
+                continue
+            if require_known and did not in self._known_dids:
                 continue
             model = getattr(d, "model", None)
             if isinstance(model, str) and model:
@@ -600,8 +618,11 @@ class CloudMqttTransport(Transport):
             self._unsub_devices = self.bus.subscribe(topics.DEVICES, self._on_bus_devices)
         if self._unsub_prop is None:
             self._unsub_prop = self.bus.subscribe(topics.PROP, self._on_bus_prop)
-        if self._initial_dids:
-            await self.watch(self._initial_dids)
+        initial_watch = list(
+            dict.fromkeys((*self._initial_dids, *(d for d in sorted(self._known_dids) if d not in self._excluded)))
+        )
+        if initial_watch:
+            await self.watch(initial_watch)
         self.health.state = "connecting"
         await self.client.start()
         if self.device_source is not None:
@@ -717,12 +738,60 @@ class CloudMqttTransport(Transport):
                 subs.pop(t, None)
     async def watch(self, dids: Iterable[str]) -> None:
         raw_dids = [did for did in dids if _is_cloud_watchable_did(did)]
+        if raw_dids:
+            self._cloud_scoped = True
         expected_versions: dict[str, int] = {}
         for did in dict.fromkeys(raw_dids):
             self._known_dids.add(did)
             self._unwatched_dids.discard(did)
             expected_versions[did] = self._bump_intent(did)
         await self._watch_impl(raw_dids, expected_versions=expected_versions)
+
+    async def sync_cloud_devices(self, devices: Iterable[Any]) -> None:
+        """Reconcile watched cloud DIDs against an authoritative non-empty cloud account snapshot."""
+        ordered_new: list[str] = []
+        new_set: set[str] = set()
+        for item in devices:
+            if isinstance(item, str):
+                did: Any = item
+                model: Any = None
+            elif isinstance(item, Mapping):
+                did = item.get("did")
+                model = item.get("model")
+            else:
+                did = getattr(item, "did", None)
+                model = getattr(item, "model", None)
+            if not isinstance(did, str) or not _is_cloud_watchable_did(did):
+                continue
+            if isinstance(model, str) and model:
+                self._device_models[did] = model
+            if did not in new_set:
+                new_set.add(did)
+                ordered_new.append(did)
+        if not new_set:
+            return
+        self._cloud_scoped = True
+        stale_dids = sorted(self._known_dids - new_set)
+        for stale_did in stale_dids:
+            await self.unwatch(stale_did)
+        for did in ordered_new:
+            if did not in self._known_dids:
+                self._bump_intent(did)
+            self._known_dids.add(did)
+            self._unwatched_dids.discard(did)
+        if not self._stopped:
+            now_mono = time.monotonic()
+            to_watch = [
+                did
+                for did in ordered_new
+                if did not in self._excluded
+                and did not in self._watched
+                and did not in self._pending_watch
+                and now_mono >= self._refused_retry_at.get(did, 0.0)
+            ]
+            if to_watch:
+                await self.watch(to_watch)
+        self._sync_native_prop_diff()
 
     async def _watch_impl(
         self,

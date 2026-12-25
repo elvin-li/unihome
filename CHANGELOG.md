@@ -7,6 +7,15 @@ that matches the tag as the GitHub release notes.
 
 ## [Unreleased]
 
+## [1.2.5] - 2026-12-25
+
+### Fixed
+- **Cloud MQTT Subscription Scope Isolation & Account Lifecycle Sync (`Fixes #139`)**:
+  - Restricted `CloudMqttTransport._on_bus_devices()` so non-cloud discovery events (`central_mips`, `xiaomihub`, `gateway_root`, `esphome_mesh`, `ble`, and `miio_lan` when cloud scope is active) never expand `_known_dids` or trigger `_schedule_watch` for local-only DIDs outside the logged-in Xiaomi Cloud account, preventing broker `SUBACK` rejections (`unihome/transports/cloud/mqtt_transport.py`).
+  - Added `CloudMqttTransport.sync_cloud_devices()` and `CloudHttpTransport.sync_account_devices()` wired into `Stack.apply_account()`, and extended `runtime._detach_cloud_sources()` to actively pop unbound cloud DIDs from `cloud_http` and `unwatch()` them on `cloud_mqtt` — cleanly handling devices discovered locally before cloud binding, shared cloud + central hub devices, and devices unbound from Xiaomi Cloud while remaining active on a local hub (`unihome/transports/cloud/{mqtt_transport,http_transport}.py`, `unihome/stack.py`, `custom_components/unihome/runtime.py`).
+- **Automatic Deduplication of Dual-Mode ESPHome + Mijia BLE/Cloud Shadow Devices**:
+  - Derived ESP32 universal Bluetooth MACs (`Wi-Fi MAC + 2`) alongside explicit `bluetooth_mac_address` and official Home Assistant ESPHome registry connections so dual-mode ESPHome nodes also bound to Mijia (`blt.*` / `ble_*` shadow entries) are automatically suppressed across panel cards, entity creation, passive BLE tracking, and unknown BLE candidate discovery, while inheriting room assignments and cleaning up pre-existing duplicate shadow HA devices/entities (`custom_components/unihome/{_util,runtime}.py`, `runtime_domains/{ble_mesh,catalog_filters,panel_status}.py`, `bridges/esphome.py`, `unihome/platforms/esphome/manager.py`).
+
 ## [1.2.4] - 2026-12-25
 
 ### Fixed

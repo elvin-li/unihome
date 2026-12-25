@@ -107,6 +107,15 @@ def norm_mac_colon(raw: str) -> str:
     return ":".join(h[i : i + 2] for i in range(0, 12, 2))
 
 
+def esp32_derived_bt_mac(raw: Any) -> str:
+    """Return Espressif universal BLE MAC (``WIFI_STA_MAC + 2`` on last octet) in lowercase colon form."""
+    col = norm_mac_colon(raw)
+    if not col:
+        return ""
+    last = (int(col[-2:], 16) + 2) & 0xFF
+    return f"{col[:-2]}{last:02x}"
+
+
 def name_variants(*raws: Any, sep: str = "-", include_compact: bool = False) -> set[str]:
     """Return separator-normalized name variants (including parenthesized slugs) for matching."""
     out: set[str] = set()

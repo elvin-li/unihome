@@ -278,6 +278,29 @@ class CloudHttpTransport(Transport):
         """Skip excluded DIDs in reachability checks."""
         self._excluded = normalize_excluded(excluded)
 
+    def sync_account_devices(self, devices: Iterable[DeviceInfo]) -> None:
+        """Reconcile cached cloud device inventory against a non-empty account snapshot."""
+        incoming = [d for d in devices if getattr(d, "did", None)]
+        if not incoming:
+            return
+        new_dids = {d.did for d in incoming}
+        for stale_did in list(self._devices):
+            if stale_did not in new_dids:
+                self._devices.pop(stale_did, None)
+                self._confirmed_online_dids.pop(stale_did, None)
+        self._seeded_dids = set(new_dids)
+        added: list[DeviceInfo] = []
+        for d in incoming:
+            if d.did not in self._devices:
+                self._devices[d.did] = d
+                added.append(d)
+        reg = getattr(self.api, "register_device_models", None)
+        if callable(reg) and incoming:
+            reg(incoming)
+            self._models_registered = True
+        if added and not self._stopping:
+            self.bus.publish(topics.DEVICES, topics.DevicesEvent(self.kind, list(self._devices.values()), origin=self))
+
     async def list_devices(self) -> list[DeviceInfo]:
         async def _fetch_devices() -> list[DeviceInfo]:
             res = await self.api.device_list()

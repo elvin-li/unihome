@@ -527,3 +527,132 @@ async def test_short_suback_and_unwatch_message_filtering() -> None:
     finally:
         await t.stop()
 
+
+def test_issue139_on_bus_devices_ignores_local_only_central_mips_dids() -> None:
+    """Issue #139: central_mips-only DIDs must not enter _known_dids or schedule cloud MQTT watches."""
+    from types import SimpleNamespace
+
+    bus = EventBus()
+    t = CloudMqttTransport(bus, _DummyOAuth(), initial_dids=["1234"], client_factory=_FakeBatchClient)
+    t._stopped = False
+    scheduled: list[list[str]] = []
+    t._schedule_watch = lambda dids, **kw: scheduled.append(list(dids))  # type: ignore[method-assign]
+
+    # 1) central_mips-only DID '7777' is ignored completely.
+    t._on_bus_devices(topics.DevicesEvent(TransportKind.CENTRAL_MIPS, [SimpleNamespace(did="7777", model="test.unit")]))
+    assert "7777" not in t._known_dids
+    assert scheduled == []
+
+    # Even when _known_dids starts empty, local hub discovery never seeds cloud MQTT subscriptions.
+    t_empty = CloudMqttTransport(bus, _DummyOAuth(), client_factory=_FakeBatchClient)
+    t_empty._stopped = False
+    empty_sched: list[list[str]] = []
+    t_empty._schedule_watch = lambda dids, **kw: empty_sched.append(list(dids))  # type: ignore[method-assign]
+    t_empty._on_bus_devices(
+        topics.DevicesEvent(TransportKind.CENTRAL_MIPS, [SimpleNamespace(did="7777", model="test.unit")])
+    )
+    assert t_empty._known_dids == set()
+    assert empty_sched == []
+
+    # 2) Local hub discovers '8888' first, then CLOUD_HTTP confirms '8888': watch schedules once.
+    t._on_bus_devices(topics.DevicesEvent(TransportKind.CENTRAL_MIPS, [SimpleNamespace(did="8888", model="test.unit")]))
+    assert "8888" not in t._known_dids
+    assert scheduled == []
+    t._on_bus_devices(topics.DevicesEvent(TransportKind.CLOUD_HTTP, [SimpleNamespace(did="8888", model="test.unit")]))
+    assert "8888" in t._known_dids
+    assert scheduled == [["8888"]]
+
+    # 3) Known cloud DID '1234' reported by CENTRAL_MIPS still schedules watch once, honoring _excluded & dedup.
+    t._excluded = {"9999"}
+    t._known_dids.add("9999")
+    t._on_bus_devices(
+        topics.DevicesEvent(
+            TransportKind.CENTRAL_MIPS,
+            [
+                SimpleNamespace(did="1234", model="shared.unit"),
+                SimpleNamespace(did="1234", model="shared.unit"),
+                SimpleNamespace(did="9999", model="excl.unit"),
+                SimpleNamespace(did="7777", model="local.only"),
+            ],
+        )
+    )
+    assert scheduled == [["8888"], ["1234"]]
+    assert t._device_models.get("1234") == "shared.unit"
+    assert "7777" not in t._device_models
+
+
+async def test_issue139_sync_cloud_devices_and_stack_apply_account_lifecycle() -> None:
+    """Issue #139: sync_cloud_devices & Stack.apply_account add newly bound cloud DIDs and unwatch unbound ones."""
+    from types import SimpleNamespace
+
+    from unihome.core.types import DeviceInfo
+    from unihome.stack import Providers, Stack, StackParts, normalize_options
+    from unihome.transports.cloud.http_transport import CloudHttpTransport
+
+    class _FakeApi:
+        max_batch = 50
+
+        def __init__(self) -> None:
+            self.models: list[str] = []
+
+        async def open(self) -> None:
+            return None
+
+        async def close(self) -> None:
+            return None
+
+        def register_device_models(self, devs: Any) -> None:
+            self.models = [d.model for d in devs]
+
+    class _FakeTokens:
+        def __init__(self, devs: list[DeviceInfo], oauth: Any) -> None:
+            self._devs = list(devs)
+            self._oauth = oauth
+
+        def update(self, snapshot: Any, session: Any = None) -> None:
+            if isinstance(snapshot, list):
+                self._devs = list(snapshot)
+
+        def cloud(self) -> dict[str, Any]:
+            return {"oauth": self._oauth}
+
+        def devices(self) -> list[DeviceInfo]:
+            return list(self._devs)
+
+    bus = EventBus()
+    oauth = _DummyOAuth()
+    d_shared = DeviceInfo(did="1234", model="lumi.light.shared", name="Shared")
+    d_unbound = DeviceInfo(did="5555", model="lumi.plug.old", name="OldCloud")
+    d_new = DeviceInfo(did="8888", model="lumi.switch.new", name="LaterBound")
+
+    tokens = _FakeTokens([d_shared, d_unbound], oauth)
+    opts, _ = normalize_options({})
+    stack = Stack(options=opts, bus=bus, providers=Providers(tokens=tokens), parts=StackParts())
+    http_t = CloudHttpTransport(bus, _FakeApi(), list_on_start=False, initial_devices=[d_shared, d_unbound])  # type: ignore[arg-type]
+    mqtt_t = CloudMqttTransport(bus, oauth, initial_dids=["1234", "5555"], client_factory=_FakeBatchClient)
+    stack.transports = [http_t, mqtt_t]
+    stack.started = True
+    await mqtt_t.start()
+    try:
+        assert mqtt_t.watched == frozenset({"1234", "5555"})
+        assert http_t.can_reach("5555")
+
+        # Cloud account refreshes: '5555' was unbound from cloud (though still on central_mips),
+        # while '8888' (previously local-only) was newly bound to Xiaomi Cloud.
+        await stack.apply_account([d_shared, d_new], {"oauth": oauth})
+
+        assert mqtt_t.watched == frozenset({"1234", "8888"})
+        assert "5555" not in mqtt_t._known_dids
+        assert "5555" in mqtt_t._unwatched_dids
+        assert not http_t.can_reach("5555")
+        assert http_t.can_reach("8888")
+
+        # Subsequent CENTRAL_MIPS advertisements for unbound '5555' must not re-subscribe it on cloud_mqtt.
+        mqtt_t._on_bus_devices(
+            topics.DevicesEvent(TransportKind.CENTRAL_MIPS, [SimpleNamespace(did="5555", model="lumi.plug.old")])
+        )
+        assert "5555" not in mqtt_t._known_dids
+        assert "5555" not in mqtt_t.watched
+    finally:
+        await mqtt_t.stop()
+

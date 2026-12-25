@@ -805,3 +805,58 @@ async def test_issue138_7_missing_or_empty_cloud_snapshot_is_noop(
     assert await rt.async_reconcile_cloud_deleted_devices() == 0
     drop_mock.assert_not_awaited()
 
+
+async def test_issue139_detach_cloud_sources_unwatches_cloud_mqtt_and_prunes_cloud_http(
+    hass,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue #139: when a dual-source device leaves cloud scope, _detach_cloud_sources unwatches cloud_mqtt."""
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from unihome.core.types import DeviceInfo, TransportKind
+
+    monkeypatch.setattr(
+        dr,
+        "async_entries_for_config_entry",
+        lambda _reg, _eid: [SimpleNamespace(id="reg_105", identifiers={("unihome", "105")})],
+        raising=False,
+    )
+    rt, hub, _bus, _router = _make_issue138_runtime(hass, cloud_devices=[{"did": "103"}])
+    dev105 = DeviceInfo(did="105", model="lumi.switch.dual", name="双源开关", online=True)
+    hub.merge_devices(TransportKind.CLOUD_HTTP, [dev105])
+    hub.merge_devices(TransportKind.CENTRAL_MIPS, [dev105])
+
+    unwatched: list[str] = []
+
+    async def _unwatch(d: str) -> None:
+        unwatched.append(d)
+        fake_mqtt._known_dids.discard(d)
+        fake_mqtt._watched.discard(d)
+
+    fake_http = SimpleNamespace(
+        kind=TransportKind.CLOUD_HTTP,
+        _devices={"105": dev105, "103": DeviceInfo(did="103", model="m", name="n")},
+        _seeded_dids={"105", "103"},
+        _confirmed_online_dids={"105": 1.0},
+    )
+    fake_mqtt = SimpleNamespace(
+        kind=TransportKind.CLOUD_MQTT,
+        _known_dids={"105", "103"},
+        _watched={"105", "103"},
+        _pending_watch=set(),
+        unwatch=_unwatch,
+    )
+    rt.stack.transports = [fake_http, fake_mqtt]
+    rt.async_drop_device = AsyncMock(return_value=1)
+
+    assert await rt.async_reconcile_cloud_deleted_devices() == 0
+    await asyncio.sleep(0)
+
+    rt.async_drop_device.assert_not_awaited()
+    assert hub.sources("105") == {TransportKind.CENTRAL_MIPS}
+    assert unwatched == ["105"]
+    assert "105" not in fake_http._devices
+    assert "105" not in fake_http._seeded_dids
+    assert "105" not in fake_mqtt._known_dids
+

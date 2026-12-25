@@ -545,6 +545,10 @@ class BleMeshOpsMixin:
     def _on_unknown_ble_device(self, rec: Mapping[str, Any]) -> None:
         if getattr(self, "_stopped", False) or getattr(self, "entry", None) is None:
             return
+        rec_mac = _util.norm_mac_colon(rec.get("mac") or "")
+        owned_fn = getattr(self, "_esphome_owned_macs", None)
+        if rec_mac and callable(owned_fn) and rec_mac in owned_fn():
+            return
         acct = getattr(self, "account", None)
         if rec.get("unprovisioned"):
             if self.option("ble_mesh_reset_self_heal", True) and acct is not None and getattr(acct, "api", None) is not None:
@@ -612,6 +616,8 @@ class BleMeshOpsMixin:
         fn = getattr(ble, "unknown_candidates", None) if ble is not None else None
         if not callable(fn):
             return []
+        owned_fn = getattr(self, "_esphome_owned_macs", None)
+        esp_macs = owned_fn() if callable(owned_fn) else frozenset()
         known_by_mac = {
             norm: info
             for info in self.hub.devices.values()
@@ -630,7 +636,7 @@ class BleMeshOpsMixin:
             unprov = bool(raw.get("unprovisioned"))
             is_mesh = bool(raw.get("is_mesh"))
             known_info = known_by_mac.get(mac)
-            if not mac or (known_info is not None and not unprov):
+            if not mac or mac in esp_macs or (known_info is not None and not unprov):
                 continue
             rssi_val = raw.get("rssi_ewma", raw.get("rssi"))
             if known_info is None and not unprov and not is_mesh and rssi_val is not None:
@@ -746,8 +752,17 @@ class BleMeshOpsMixin:
                 if missing_infos:
                     with contextlib.suppress(Exception):
                         self.hub.merge_devices(None, missing_infos)
+            reconcile_esp_fn = getattr(self, "async_reconcile_esphome_shadow_devices", None)
+            if callable(reconcile_esp_fn):
+                with contextlib.suppress(Exception):
+                    removed_count += await reconcile_esp_fn()
+            is_shadow_fn = getattr(self, "_is_esphome_shadow_device", None)
             joined_dids = sorted(
-                d for d in cand_dids if self.hub.device(d) is not None and d not in self.excluded
+                d
+                for d in cand_dids
+                if (d_info := self.hub.device(d)) is not None
+                and d not in self.excluded
+                and not (callable(is_shadow_fn) and is_shadow_fn(d, d_info))
             )
             for did in joined_dids:
                 with contextlib.suppress(Exception):
