@@ -163,6 +163,9 @@ async def test_zhimeng_c01_cloud_ds2_fallback_while_mains_plug_stays_strict():
         async def close(self) -> None:
             pass
 
+        async def device_list(self) -> list[DeviceInfo]:
+            return []
+
         async def _call(self, path: str, payload: dict):
             ds = payload.get("datasource", 1)
             params = payload.get("params", [])

@@ -5,7 +5,6 @@ import ast
 import asyncio
 import base64
 import builtins
-from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import re
@@ -29,7 +28,6 @@ from custom_components.unihome.spatial.discovery import (  # noqa: E402
 from custom_components.unihome.ws import async_register_commands  # noqa: E402
 import scripts.build_release_zip as brz  # noqa: E402
 from tests.ha.conftest import FakeConnection, FakeTransport, harness, hass, light_info, spec_loader  # noqa: E402,F401
-from unihome._split_loader import _CODE_CACHE, _load_code  # noqa: E402
 from unihome.ai.client import AiConfigError, normalize_base_url  # noqa: E402
 from unihome.ble.adapter import BleAdapter, BleKeyInfo  # noqa: E402
 from unihome.ble.router_ssh_proxy import RouterBleProxyClient, RouterBleProxyConfig  # noqa: E402
@@ -232,53 +230,39 @@ def _collect_unbound_runtime_loads(tree: ast.AST, global_defs: set[str]) -> list
 
 
 def test_split_modules_have_zero_f821_unbound_runtime_symbols() -> None:
-    """UH-R3-15: Static AST verification across all _split_loader parent + part modules (no F821 hidden by noqa)."""
-    checked_groups = 0
-    checked_parts = 0
+    """UH-R3-15: Static AST verification across all cohesive modules (zero hard splits & zero F821 unbound symbols)."""
+    checked_modules = 0
     failures: list[str] = []
     for pkg_dir in (ROOT / "unihome", ROOT / "custom_components" / "unihome"):
         for py_file in sorted(pkg_dir.rglob("*.py")):
-            src = py_file.read_text(encoding="utf-8")
-            parts = _SPLIT_CALL_RE.findall(src)
-            if not parts:
+            if "_lib" in py_file.parts or "__pycache__" in py_file.parts:
                 continue
-            checked_groups += 1
-            parent_tree = ast.parse(src, filename=str(py_file))
-            combined_defs = _collect_top_level_defs(parent_tree)
-            part_trees: list[tuple[Path, ast.Module]] = [(py_file, parent_tree)]
-            for part_name in parts:
-                part_path = py_file.parent / f"{part_name}.py"
-                assert part_path.is_file(), f"Missing split part {part_path} referenced by {py_file}"
-                checked_parts += 1
-                ptree = ast.parse(part_path.read_text(encoding="utf-8"), filename=str(part_path))
-                combined_defs |= _collect_top_level_defs(ptree)
-                part_trees.append((part_path, ptree))
-            for mod_path, mtree in part_trees:
-                for lineno, sym in _collect_unbound_runtime_loads(mtree, combined_defs):
-                    failures.append(f"{mod_path.relative_to(ROOT)}:{lineno}: undefined name '{sym}'")
-    assert checked_groups >= 40 and checked_parts >= 120
-    assert not failures, "Unbound symbols in split modules:\n" + "\n".join(failures)
+            assert py_file.name != "_split_loader.py", f"Legacy split loader remained at {py_file}"
+            src = py_file.read_text(encoding="utf-8")
+            assert not _SPLIT_CALL_RE.findall(src), f"Residual _load_split_part call in {py_file}"
+            assert "SplitMixin" not in src, f"Residual SplitMixin in {py_file}"
+            checked_modules += 1
+            tree = ast.parse(src, filename=str(py_file))
+            defs = _collect_top_level_defs(tree)
+            for lineno, sym in _collect_unbound_runtime_loads(tree, defs):
+                failures.append(f"{py_file.relative_to(ROOT)}:{lineno}: undefined name '{sym}'")
+    assert checked_modules >= 150
+    assert not failures, "Unbound symbols in cohesive modules:\n" + "\n".join(failures)
 
 
-def test_split_loader_threadsafe_pyc_generation(tmp_path: Path) -> None:
-    """HA-R3-04: Concurrent _load_code compilation uses per-thread temp paths without leaving .tmp files."""
-    part = tmp_path / "_sample_part.py"
-    part.write_text("VALUE = 42\ndef compute(x):\n    return VALUE + x\n", encoding="utf-8")
-
-    def _worker(_idx: int) -> int:
-        _CODE_CACHE.pop(str(part), None)
-        code = _load_code(part)
-        ns: dict[str, Any] = {}
-        exec(code, ns)
-        return int(ns["compute"](8))
-
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        results = list(pool.map(_worker, range(24)))
-    assert results == [50] * 24
-    pyc_dir = tmp_path / "__pycache__"
-    if pyc_dir.is_dir():
-        leftover_tmps = list(pyc_dir.glob("*.tmp"))
-        assert leftover_tmps == []
+def test_split_loader_retired_and_zero_blanket_noqa_headers() -> None:
+    """Verify _split_loader is retired and zero blanket '# ruff: noqa: E402, F401...' headers remain."""
+    assert not (ROOT / "unihome" / "_split_loader.py").exists()
+    assert not (ROOT / "custom_components" / "unihome" / "_split_loader.py").exists()
+    bad_noqa: list[str] = []
+    for pkg_dir in (ROOT / "unihome", ROOT / "custom_components" / "unihome", ROOT / "scripts"):
+        for py_file in sorted(pkg_dir.rglob("*.py")):
+            if "_lib" in py_file.parts:
+                continue
+            first_lines = "\n".join(py_file.read_text(encoding="utf-8").splitlines()[:5])
+            if "E402, F401, F811, F821, F822" in first_lines:
+                bad_noqa.append(str(py_file.relative_to(ROOT)))
+    assert not bad_noqa, f"Blanket ruff noqa remained in: {bad_noqa}"
 
 
 def test_svg_sanitizer_blocks_xss_xxe_and_allows_blueprint(tmp_path: Path) -> None:

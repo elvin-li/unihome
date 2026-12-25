@@ -24,7 +24,6 @@ import pytest
 from custom_components.unihome import runtime as rt_mod
 from custom_components.unihome.core import display as disp_mod, stack_adapter as sa
 from custom_components.unihome.video import archive as arc_mod
-from unihome._split_loader import load_split_part
 from unihome.core.bus import EVENT, PROP, EventBus
 from unihome.core.customizes import miio2miot as m2m, spec_patch, store as cust_store
 from unihome.core.native import get_native_core
@@ -486,14 +485,18 @@ async def test_wave_e_pure_rust_ts_to_mp4_remux_without_ffmpeg(tmp_path: Path, m
     assert saved_bytes == mp4_raw
 
 
-def test_shared_split_loader_roundtrip(tmp_path: Path) -> None:
-    """Verify extracted _split_loader executes split parts cleanly and restores __load_split_active__."""
-    part = tmp_path / "_demo_part.py"
-    part.write_text("ADDED_VALUE = BASE_VALUE + 41\n", encoding="utf-8")
-    ns: dict[str, Any] = {"__file__": str(tmp_path / "parent.py"), "BASE_VALUE": 1}
-    load_split_part("_demo_part", ns)
-    assert ns["ADDED_VALUE"] == 42
-    assert "__load_split_active__" not in ns
+def test_zero_hard_split_modules_remain() -> None:
+    """Verify legacy _split_loader and _part_ fragments have been consolidated into cohesive modules."""
+    repo_root = Path(__file__).resolve().parents[1]
+    assert not (repo_root / "unihome" / "_split_loader.py").exists()
+    assert not (repo_root / "custom_components" / "unihome" / "_split_loader.py").exists()
+    leftovers = [
+        p for p in (repo_root / "unihome").rglob("_*_part_*.py")
+    ] + [
+        p for p in (repo_root / "custom_components" / "unihome").rglob("_*_part_*.py")
+        if "_lib" not in p.parts
+    ]
+    assert leftovers == []
 
 
 def test_esphome_ble_proxies_payload_includes_3_esp32_and_skips_wifi_strips() -> None:

@@ -1,4 +1,3 @@
-# ruff: noqa: E402, F401, F811, F821, F822
 """HA glue for UniHome AI control (core in ``unihome/ai``).
 
 ``AiManager`` lives on the runtime (``rt.ai``) and wires:
@@ -15,7 +14,6 @@ Prompts and replies are never stored or logged; the audit keeps actions and shor
 """
 from __future__ import annotations
 
-from .._split_loader import load_split_part as _load_split_part
 
 
 import asyncio
@@ -108,9 +106,7 @@ def _ai_cfg_from_rt(rt: Any) -> dict[str, Any]:
     return ai_options(entry_opts if isinstance(entry_opts, Mapping) else None)
 
 
-_load_split_part('_control_aimanager_1_1', globals())
-_load_split_part('_control_aimanager_2_2', globals())
-class AiManager(_AiManagerSplitMixin1, _AiManagerSplitMixin2):
+class AiManager:
     __slots__ = (
         "__dict__",
         "_allowed",
@@ -182,6 +178,847 @@ class AiManager(_AiManagerSplitMixin1, _AiManagerSplitMixin2):
         self._stt_cfg: SttConfig | None = None
         self._tts_cfg: TtsConfig | None = None
         self._task_cfg: TaskConfig | None = None
+
+    def _sync_allowed(self) -> None:
+        a = self.cfg.get("allowed")
+        vals = tuple(d for d in a if isinstance(d, str)) if isinstance(a, list) else ()
+        self._allowed = vals
+        self._allowed_set = frozenset(vals)
+    @property
+    def executor(self) -> Executor:
+        if self._executor is None:
+            from unihome.ai.executor import RATE_PER_MIN, Executor
+
+            max_act = max(1, int(self.cfg.get("plan_max_actions") or 64))
+            ex = Executor(self.hub, rate_per_min=max(RATE_PER_MIN, max_act * 2))
+            ex.enabled = self.enabled and bool(self.cfg.get("actions_enabled", True))
+            ex.listeners.append(self._on_audit)
+            self._executor = ex
+        return self._executor
+    @property
+    def service(self) -> AiService:
+        if self._service is None:
+            from unihome.ai.service import AiService
+
+            ht = self.cfg.get("history_turns")
+            max_act = max(1, int(self.cfg.get("plan_max_actions") or 64))
+            self._service = AiService(
+                client=self.client,
+                catalog=self.catalog,
+                executor=self.executor,
+                history_turns=int(6 if ht is None else ht),
+                strip_emoji_flag=bool(self.cfg.get("strip_emoji", False)),
+                max_actions=max_act,
+            )
+        return self._service
+    @property
+    def engine(self) -> RuleEngine:
+        if self._engine is None:
+            from unihome.ai.rules import RuleEngine
+
+            self._engine = RuleEngine(self.executor, self.catalog, read=self._read,
+                                      now_local=now_local, spawn=self._spawn)
+        return self._engine
+    @property
+    def book(self) -> RuleBook:
+        if self._book is None:
+            from unihome.ai.rules import RuleBook
+
+            self._book = RuleBook(self.engine, self.catalog, device_pending=self._device_pending)
+        return self._book
+    @property
+    def steward(self) -> Steward:
+        if self._steward is None:
+            from unihome.ai.steward import Steward
+
+            st = Steward(self.service, lang=self._lang())
+            st.configure(enabled=self.enabled and bool(self.cfg.get("steward")),
+                         interval_s=int(self.cfg.get("steward_interval_s") or 900))
+            self._steward = st
+        return self._steward
+    @property
+    def voice(self) -> AiVoice:
+        if self._voice is None:
+            from .voice import AiVoice
+
+            self._voice = AiVoice(self.hass, self)
+        return self._voice
+    @property
+    def pipeline(self) -> AiPipeline:
+        if self._pipeline is None:
+            from .pipeline import AiPipeline
+
+            self._pipeline = AiPipeline(self.hass, self)
+        return self._pipeline
+    # ----------------------------------------------------------- lifecycle
+
+    def _sync_subscriptions(self) -> None:
+        need_spec = self.enabled and not self._stopped and bool(self._allowed_set)
+        need_prop = need_spec and (
+            (self._steward is not None and self._steward.enabled)
+            or (self._engine is not None and bool(self._engine._watch))
+        )
+        if need_prop:
+            if self._unsub is None:
+                self._unsub = self.rt.bus.subscribe(topics.PROP, self._on_prop)
+        elif self._unsub is not None:
+            self._unsub()
+            self._unsub = None
+        if need_spec:
+            if self._spec_unsub is None:
+                on_spec = getattr(self.hub, "on_spec", None)
+                if callable(on_spec):
+                    self._spec_unsub = on_spec(self._on_spec_ready)
+        elif self._spec_unsub is not None:
+            self._spec_unsub()
+            self._spec_unsub = None
+    def start(self) -> None:
+        self.apply_options()
+    async def async_stop(self) -> None:
+        self._stopped = True
+        self._sync_subscriptions()
+        if self._tick_handle is not None:
+            self._tick_handle.cancel()
+            self._tick_handle = None
+        if self._engine is not None:
+            self._engine.cancel()
+        for t in tuple(self._tasks):
+            t.cancel()
+        if self._tasks:
+            await asyncio.gather(*self._tasks, return_exceptions=True)
+        self._tasks.clear()
+        if self._service is not None:
+            self._service.memory.clear()
+    def _spawn(self, coro: Any) -> None:
+        if self._stopped:
+            coro.close()
+            return
+        create_bg = getattr(self.hass, "async_create_background_task", None)
+        if callable(create_bg):
+            task = create_bg(coro, name="unihome_ai")
+        else:
+            create_task = getattr(self.hass, "async_create_task", None)
+            task = create_task(coro) if callable(create_task) else self.hass.loop.create_task(coro)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+    def apply_options(self) -> None:
+        """Re-read the AI settings and stored rules (called on every options change)."""
+        self.cfg = _ai_cfg_from_rt(self.rt)
+        self._sync_allowed()
+        self._cat = None
+        self._cat_dirty = True
+        self._risk_cache.clear()
+        self._stt_cfg = None
+        self._tts_cfg = None
+        self._task_cfg = None
+        max_act = max(1, int(self.cfg.get("plan_max_actions") or 64))
+        if self._service is not None:
+            ht = self.cfg.get("history_turns")
+            self._service.memory.max_turns = max(0, int(6 if ht is None else ht))
+            self._service.strip_emoji = bool(self.cfg.get("strip_emoji", False))
+            self._service.max_actions = max_act
+            if not self.enabled:
+                self._service.memory.clear()
+        if self._executor is not None:
+            from unihome.ai.executor import RATE_PER_MIN
+
+            self._executor.enabled = self.enabled and bool(self.cfg.get("actions_enabled", True))
+            self._executor.rate_per_min = max(RATE_PER_MIN, max_act * 2)
+        steward_on = self.enabled and bool(self.cfg.get("steward"))
+        if self._steward is not None or steward_on:
+            self.steward.lang = self._lang()
+            self.steward.configure(enabled=steward_on,
+                                   interval_s=int(self.cfg.get("steward_interval_s") or 900))
+        raw_rules = (getattr(self.rt.entry, "options", None) or {}).get("ai_rules")
+        stored = fast_copy(raw_rules) if raw_rules else list(DEFAULT_OPTIONS["ai_rules"])
+        if stored:
+            if stored != self.book.to_store():
+                self.book.load(stored)
+        elif self._book is not None and self._book.rules:
+            self._book.load([])
+        self._sync_subscriptions()
+        self._schedule_tick()
+    @property
+    def enabled(self) -> bool:
+        return bool(self.cfg.get("enabled"))
+    def _lang(self) -> str:
+        return "zh" if str(getattr(self.rt, "language", "en")).lower().startswith("zh") else "en"
+    def _needs_tick(self) -> bool:
+        if not self.enabled or self._stopped:
+            return False
+        if self._steward is not None and self._steward.enabled:
+            return True
+        if self._engine is not None:
+            return self._engine.has_timed_triggers
+        return False
+    def _schedule_tick(self) -> None:
+        if self._tick_handle is not None:
+            self._tick_handle.cancel()
+            self._tick_handle = None
+        if self._needs_tick():
+            self._tick_handle = self.hass.loop.call_later(TICK_S, self._tick)
+    def _tick(self) -> None:
+        self._tick_handle = None
+        if not self._needs_tick():
+            return
+        if self._engine is not None:
+            try:
+                self._engine.tick()
+            except Exception:
+                _LOG.exception("AI rule tick failed")
+        if self._steward is not None and self._steward.due():
+            self._spawn(self._steward_run())
+        self._tick_handle = self.hass.loop.call_later(TICK_S, self._tick)
+    def _device_pending(self, did: str) -> bool:
+        return did in self._allowed_set and self.hub.spec_for(did) is None
+    def _on_spec_ready(self, did: str, _spec: Any) -> None:
+        self._risk_cache.pop(did, None)
+        if not self.enabled or did not in self._allowed_set:
+            return
+        self._cat = None
+        self._cat_dirty = True
+        if self._book is not None:
+            self._book.reindex()
+            self._sync_subscriptions()
+        self._schedule_tick()
+    async def _steward_run(self) -> None:
+        try:
+            from unihome.ai.voice import alert_text
+
+            await self.ensure_ready()
+            res = await self.steward.run_once()
+            await self.voice.speak_alert(alert_text(res))
+        except Exception as e:
+            _LOG.debug("AI steward run failed: %s", type(e).__name__)   # not in the HA log
+    # ------------------------------------------------------------- inputs
+
+    def _on_prop(self, pv: Any) -> None:
+        if not self.enabled or not isinstance(pv, PropValue) or pv.code != 0:
+            return
+        did = pv.key.did
+        if did not in self._allowed_set:
+            return
+        self._cat_dirty = True
+        eng = self._engine
+        st = self._steward
+        watch = eng is not None and eng.watches(did, pv.key.siid, pv.key.piid)
+        st_on = st is not None and st.enabled
+        if not watch and not st_on:
+            return
+        if watch:
+            cur = self.hub.cached(pv.key)
+            value = cur.value if cur is not None else pv.value
+            eng.on_prop(did, pv.key.siid, pv.key.piid, value)
+        if st_on:
+            st.note_event()
+    def _read(self, did: str, siid: int, piid: int) -> Any:
+        pv = self.hub.cached(PropKey(did, siid, piid))
+        return pv.value if pv is not None and pv.code == 0 else None
+    def _on_audit(self, row: dict[str, Any]) -> None:
+        try:
+            self.rt.panel_push("ai_audit", row)
+        except Exception:
+            _LOG.debug("AI audit push failed")
+    # ------------------------------------------------------------ catalog
+
+    @property
+    def allowed(self) -> list[str]:
+        return list(self._allowed)
+    def _features(self) -> dict[str, bool]:
+        opt_fn = getattr(self.rt, "option", None)
+        if callable(opt_fn):
+            raw = opt_fn("features")
+            if isinstance(raw, Mapping):
+                return {**DEFAULT_FEATURES, **{k: bool(v) for k, v in raw.items() if k in DEFAULT_FEATURES}}
+        raw = (getattr(getattr(self.rt, "entry", None), "options", None) or {}).get("features")
+        if isinstance(raw, Mapping):
+            return {**DEFAULT_FEATURES, **{k: bool(v) for k, v in raw.items() if k in DEFAULT_FEATURES}}
+        return dict(DEFAULT_FEATURES)
+    def _catalog_budgets(self) -> dict[str, Any]:
+        out = dict(DEFAULT_AI_CATALOG_BUDGETS)
+        for key in DEFAULT_AI_CATALOG_BUDGETS:
+            val = self.cfg.get(key)
+            if val is not None:
+                out[key] = val
+        return out
+    def _device_has_ai_direct_label(self, did: str, *, _dev_reg: Any = None) -> bool:
+        if not self._features().get("ai_direct_label", False):
+            return False
+        dev_reg = _dev_reg
+        if dev_reg is None:
+            reg_lookups = getattr(self.rt, "_reg_lookups", None)
+            if callable(reg_lookups):
+                dev_reg, _ = reg_lookups()
+        if dev_reg is None:
+            return False
+        lookup = getattr(self.rt, "_lookup_ha_device", None)
+        ha_dev = lookup(dev_reg, did) if callable(lookup) else None
+        if ha_dev is None:
+            return False
+        labels = getattr(ha_dev, "labels", None) or ()
+        return AI_DIRECT_LABEL in labels
+    def should_skip_risk_confirm(self, did: str, *, _dev_reg: Any = None) -> bool:
+        """Return True only when ``features.ai_direct_label`` is on AND device carries ``ai_direct``."""
+        return self._device_has_ai_direct_label(did, _dev_reg=_dev_reg)
+    def catalog(self) -> Catalog:
+        from unihome.ai.catalog import Catalog, build_catalog, device_from_spec
+
+        if not self.enabled:
+            return Catalog()
+        now = time.monotonic()
+        if self._cat is not None and not self._cat_dirty and now - self._cat_at < CATALOG_TTL_S:
+            return self._cat
+        budgets = self._catalog_budgets()
+        max_devices = int(budgets["catalog_max_devices"])
+        max_chars = int(budgets["catalog_max_chars"])
+        max_chars_per_device = int(budgets["catalog_max_chars_per_device"])
+        max_props_per_device = int(budgets["catalog_max_props_per_device"])
+        sensors_first = bool(budgets["catalog_sensors_first"])
+        devices = []
+        if self._allowed:
+            dev_reg, area_reg = self.rt._reg_lookups()
+            raw_excluded = getattr(self.rt, "excluded", ())
+            excluded = (
+                raw_excluded
+                if isinstance(raw_excluded, (set, frozenset))
+                else frozenset(raw_excluded)
+            )
+            device_fn = self.hub.device
+            spec_for = self.hub.spec_for
+            state_fn = self.hub.state
+            name_and_room = self.rt._reg_name_and_room
+            for did in self._allowed:
+                if did in excluded:
+                    continue
+                info = device_fn(did)
+                spec = spec_for(did)
+                if info is None or spec is None:
+                    continue
+                name, room = name_and_room(did, info, _dev_reg=dev_reg, _area_reg=area_reg)
+                devices.append(
+                    device_from_spec(
+                        did,
+                        name,
+                        spec,
+                        room=room or "",
+                        state=state_fn(did),
+                        max_props=max_props_per_device,
+                        sensors_first=sensors_first,
+                    )
+                )
+        self._cat = build_catalog(
+            devices,
+            max_devices=max_devices,
+            max_chars=max_chars,
+            max_chars_per_device=max_chars_per_device,
+            max_props_per_device=max_props_per_device,
+            sensors_first=sensors_first,
+        )
+        self._cat_at = now
+        self._cat_dirty = False
+        if self._unsub is None:
+            self._sync_subscriptions()
+        return self._cat
+    # ------------------------------------------------------------- client
+
+    def _session(self) -> Any:
+        s = self.hass.data.get(DOMAIN, {}).get(INJECT_SESSION)
+        if s is not None:
+            return s
+        from homeassistant.helpers.aiohttp_client import async_get_clientsession
+
+        return async_get_clientsession(self.hass)
+    def endpoint(self) -> tuple[str, str]:
+        base = (
+            str(self.cfg.get("base_url") or "")
+            or str((self.detected or {}).get("base_url") or "")
+        )
+        model = str(self.cfg.get("model") or "")
+        if not model and self.detected and self.detected.get("models"):
+            model = str(self.detected["models"][0])
+        return base, model
+    def _make_chat_client(
+        self,
+        base: str,
+        model: str,
+        *,
+        api_key: str,
+        protocol: str,
+        temperature: Any = None,
+        max_tokens: int = 0,
+    ) -> ChatClient | None:
+        from unihome.ai.client import AiConfigError, ChatClient
+
+        try:
+            return ChatClient(
+                self._session(),
+                base,
+                api_key=api_key,
+                model=model,
+                protocol=protocol,
+                temperature=temperature,
+                max_tokens=max_tokens,
+            )
+        except AiConfigError:
+            return None
+    def client(self) -> ChatClient | None:
+        if not self.enabled:
+            return None
+        base, model = self.endpoint()
+        if not base:
+            return None
+        proto = str(self.cfg.get("protocol") or "auto")
+        temp = self.cfg.get("temperature")
+        mtok = int(self.cfg.get("max_tokens") or 0)
+        key = (base, model, str(self.cfg.get("api_key") or ""), proto, temp, mtok)
+        if self._client is None or self._client_key != key:
+            created = self._make_chat_client(
+                base,
+                model,
+                api_key=key[2],
+                protocol=proto,
+                temperature=temp,
+                max_tokens=mtok,
+            )
+            if created is None:
+                return None
+            self._client = created
+            self._client_key = key
+        return self._client
+    @property
+    def stt_cfg(self) -> SttConfig:
+        if self._stt_cfg is None:
+            from unihome.ai.speech import parse_stt
+
+            self._stt_cfg = parse_stt(self.cfg.get("stt"))
+        return self._stt_cfg
+    @property
+    def tts_cfg(self) -> TtsConfig:
+        if self._tts_cfg is None:
+            from unihome.ai.speech import parse_tts
+
+            self._tts_cfg = parse_tts(self.cfg.get("tts"))
+        return self._tts_cfg
+    @property
+    def task_cfg(self) -> TaskConfig:
+        if self._task_cfg is None:
+            from unihome.ai.speech import parse_task
+
+            self._task_cfg = parse_task(self.cfg.get("task"))
+        return self._task_cfg
+    def _build_speech_client(
+        self, cfg: Any, factory: Callable[..., Any], **kwargs: Any,
+    ) -> Any:
+        if not self.enabled or not cfg.enabled:
+            return None
+        base = cfg.base_url or self.endpoint()[0]
+        if not base:
+            return None
+        key = cfg.api_key or str(self.cfg.get("api_key") or "")
+        from unihome.ai.client import AiConfigError
+
+        try:
+            return factory(self._session(), base, api_key=key, **kwargs)
+        except AiConfigError:
+            return None
+    def stt_client(self) -> SttClient | None:
+        from unihome.ai.speech import SttClient
+
+        cfg = self.stt_cfg
+        return self._build_speech_client(
+            cfg,
+            SttClient,
+            model=cfg.model or "whisper-1",
+            language=cfg.language,
+            prompt=cfg.prompt,
+        )
+    def tts_client(self) -> TtsClient | None:
+        from unihome.ai.speech import TtsClient
+
+        cfg = self.tts_cfg
+        eff_base = (cfg.base_url or self.endpoint()[0] or "").lower()
+        default_model = "gpt-realtime-2.1-mini" if "api.openai.com" in eff_base else "tts-1"
+        return self._build_speech_client(
+            cfg,
+            TtsClient,
+            model=cfg.model or default_model,
+            voice=cfg.voice or "alloy",
+            response_format=cfg.response_format,
+            speed=cfg.speed,
+            strip_emoji_flag=cfg.strip_emoji,
+        )
+    def task_client(self) -> ChatClient | None:
+        if not self.enabled or not self.task_cfg.enabled:
+            return None
+        cfg = self.task_cfg
+        main_base, main_model = self.endpoint()
+        base = cfg.base_url or main_base
+        model = cfg.model or main_model
+        if not base or not model:
+            return None
+        key = cfg.api_key or str(self.cfg.get("api_key") or "")
+        return self._make_chat_client(
+            base,
+            model,
+            api_key=key,
+            protocol=cfg.protocol,
+            temperature=cfg.temperature,
+            max_tokens=cfg.max_tokens,
+        )
+    def image_client(self) -> ChatClient | None:
+        if not self.enabled or not self.task_cfg.enabled:
+            return None
+        cfg = self.task_cfg
+        model = cfg.image_model
+        if not model:
+            return None
+        main_base, _main_model = self.endpoint()
+        base = cfg.image_base_url or cfg.base_url or main_base
+        if not base:
+            return None
+        key = cfg.image_api_key or cfg.api_key or str(self.cfg.get("api_key") or "")
+        return self._make_chat_client(base, model, api_key=key, protocol="openai")
+    async def transcribe_audio(
+        self,
+        audio: bytes | bytearray,
+        *,
+        sample_rate: int = 16000,
+        channels: int = 1,
+        sample_width: int = 2,
+        language: str | None = None,
+    ) -> str:
+        from unihome.ai.client import AiConfigError
+
+        await self.ensure_ready()
+        client = self.stt_client()
+        if client is None:
+            raise AiConfigError("UniHome STT is not configured")
+        return await client.transcribe(
+            audio,
+            sample_rate=sample_rate,
+            channels=channels,
+            sample_width=sample_width,
+            language=language,
+        )
+    async def synthesize_speech(
+        self,
+        text: str,
+        *,
+        voice: str | None = None,
+        language: str | None = None,
+    ) -> tuple[str, bytes]:
+        from unihome.ai.client import AiConfigError
+
+        await self.ensure_ready()
+        client = self.tts_client()
+        if client is None:
+            raise AiConfigError("UniHome TTS is not configured")
+        return await client.synthesize(text, voice=voice, language=language)
+    def _update_ai_options(self, **updates: Any) -> bool:
+        if not updates:
+            return False
+        raw_ai = (getattr(self.rt.entry, "options", None) or {}).get("ai")
+        cur_ai = fast_copy(dict(raw_ai)) if isinstance(raw_ai, Mapping) else {}
+        next_ai = {**cur_ai, **updates}
+        self.cfg.update(updates)
+        if next_ai == cur_ai:
+            return False
+        update_entry_options(self.hass, self.rt.entry, ai=next_ai)
+        return True
+    def set_stt(self, raw: Any) -> SttConfig:
+        from unihome.ai.speech import parse_stt
+
+        prev = parse_stt(self.cfg.get("stt"))
+        cfg = parse_stt(raw, strict=True, prev_key=prev.api_key)
+        self._update_ai_options(stt=cfg.to_store())
+        self._stt_cfg = cfg
+        return cfg
+    def set_tts(self, raw: Any) -> TtsConfig:
+        from unihome.ai.speech import parse_tts
+
+        prev = parse_tts(self.cfg.get("tts"))
+        cfg = parse_tts(raw, strict=True, prev_key=prev.api_key)
+        self._update_ai_options(tts=cfg.to_store())
+        self._tts_cfg = cfg
+        return cfg
+    def set_task(self, raw: Any) -> TaskConfig:
+        from unihome.ai.speech import parse_task
+
+        prev = parse_task(self.cfg.get("task"))
+        cfg = parse_task(raw, strict=True, prev_key=prev.api_key, prev_image_key=prev.image_api_key)
+        self._update_ai_options(task=cfg.to_store())
+        self._task_cfg = cfg
+        return cfg
+    async def async_detect(self, *, force: bool = False) -> dict[str, Any] | None:
+        """Browse loopback only for an OpenAI-compatible endpoint (never a LAN or cloud host)."""
+        if self._detect_lock is None:
+            self._detect_lock = asyncio.Lock()
+        async with self._detect_lock:
+            if self.detected is not None and not force:
+                return self.detected
+            from unihome.ai.client import DETECT_CANDIDATES, detect_endpoint
+
+            cands = self.hass.data.get(DOMAIN, {}).get(INJECT_DETECT) or DETECT_CANDIDATES
+            self.detected = await detect_endpoint(self._session(), cands)
+            return self.detected
+    async def ensure_ready(self) -> None:
+        if self.enabled and not self.cfg.get("base_url") and self.detected is None:
+            await self.async_detect()
+    async def async_models(self) -> list[str]:
+        await self.ensure_ready()
+        c = self.client()
+        if c is None:
+            return list((self.detected or {}).get("models") or [])
+        return await c.models()
+
+    async def command(
+        self,
+        text: str,
+        *,
+        lang: str | None,
+        source: str,
+        dry_run: bool = False,
+        conversation_id: str | None = None,
+        context_note: str = "",
+    ) -> dict[str, Any]:
+        if not self.enabled:
+            zh = str(lang or "").lower().startswith("zh")
+            return {
+                "plan_id": None, "plan": None, "done": [], "skipped": [],
+                "pending_confirm": [], "batch": None, "error": "ai_disabled", "fast": False,
+                "answer": "AI 控制未开启。" if zh else "AI control is off.",
+            }
+        from .voice import SPEAK_SOURCES
+
+        fast = self.service.try_fast(text, source=source)
+        if fast is None:
+            await self.ensure_ready()          # a simple command needs no endpoint lookup
+        out = await self.service.command(
+            text,
+            lang=lang,
+            source=source,
+            dry_run=dry_run,
+            conversation_id=conversation_id,
+            context_note=context_note,
+            fast=fast,
+        )
+        if not dry_run and out.get("plan_id") and out.get("pending_confirm"):
+            await self._apply_ai_direct(out, lang=lang, source=source)
+        if out.get("done"):
+            self._cat_dirty = True
+        if not dry_run and source in SPEAK_SOURCES:
+            self.voice.spawn_answer(str(out.get("answer") or ""), lang)
+        return out
+    async def _apply_ai_direct(self, out: dict[str, Any], *, lang: str | None, source: str) -> None:
+        if not self._features().get("ai_direct_label", False):
+            return
+        plan_id = out.get("plan_id")
+        pending = self.service._pending.get(plan_id) if isinstance(plan_id, str) else None
+        if pending is None or not pending.steps:
+            return
+        from unihome.ai.catalog import RISK_LOCK
+        from unihome.ai.client import strip_emoji
+        from unihome.ai.plan import _lock_safe
+        from unihome.ai.service import compose_answer
+
+        reg_lookups = getattr(self.rt, "_reg_lookups", None)
+        dev_reg = reg_lookups()[0] if callable(reg_lookups) else None
+        if dev_reg is None:
+            return
+        direct_steps = []
+        remaining_steps = []
+        for step in pending.steps:
+            is_direct = self._device_has_ai_direct_label(step.did, _dev_reg=dev_reg)
+            if is_direct and step.risk == RISK_LOCK and not _lock_safe(
+                None, step.kind, step.target, step.shown, step.args  # type: ignore[arg-type]
+            ):
+                is_direct = False
+            if is_direct:
+                # Keep step.risk intact so audit logs and undo lock protections remain enforced.
+                direct_steps.append(dataclasses.replace(step, needs_confirm=False))
+            else:
+                remaining_steps.append(step)
+        if not direct_steps:
+            return
+        if remaining_steps:
+            pending.steps = remaining_steps
+            out["pending_confirm"] = [s.to_dict() for s in remaining_steps]
+        else:
+            self.service._pending.pop(plan_id, None)
+            out["plan_id"] = None
+            out["pending_confirm"] = []
+        res = await self.executor.run(
+            direct_steps,
+            source=source,
+            reason=pending.reason,
+            cooldown=not out.get("fast"),
+        )
+        out["done"] = [*out.get("done", ()), *res.done]
+        out["skipped"] = [*out.get("skipped", ()), *res.skipped]
+        if out.get("batch") is None:
+            out["batch"] = res.batch
+        rejected = len((out.get("plan") or {}).get("rejected") or ())
+        reply = str((out.get("plan") or {}).get("reply") or "")
+        ans = compose_answer(
+            lang,
+            done=out["done"],
+            pending=out["pending_confirm"],
+            skipped=out["skipped"],
+            reply=reply,
+            rejected=rejected,
+        )
+        if self.service.strip_emoji and ans:
+            ans = strip_emoji(ans)
+        out["answer"] = ans
+    async def compile_rule(self, text: str, lang: str | None) -> dict[str, Any]:
+        from unihome.ai.rules import compile_rule
+
+        await self.ensure_ready()
+        rule = await compile_rule(self.service, text, lang)
+        self.book.add(rule)
+        self._save_rules()
+        return rule
+    def _ensure_book_loaded(self) -> RuleBook:
+        if self._book is None:
+            raw = (getattr(self.rt.entry, "options", None) or {}).get("ai_rules")
+            stored = fast_copy(raw) if raw else list(DEFAULT_OPTIONS["ai_rules"])
+            if stored:
+                self.book.load(stored)
+        return self.book
+    def approve_rule(self, rid: str) -> dict[str, Any]:
+        r = self._ensure_book_loaded().approve(rid)
+        self._save_rules()
+        return r
+    def disable_rule(self, rid: str) -> dict[str, Any]:
+        r = self._ensure_book_loaded().disable(rid)
+        self._save_rules()
+        return r
+    def delete_rule(self, rid: str) -> None:
+        self._ensure_book_loaded().delete(rid)
+        self._save_rules()
+    def _save_rules(self) -> None:
+        rules_store = self.book.to_store()
+        if isinstance(getattr(self.rt, "applied_options", None), dict):
+            self.rt.applied_options["ai_rules"] = fast_copy(rules_store)
+        update_entry_options(self.hass, self.rt.entry, ai_rules=rules_store)
+        self._sync_subscriptions()
+        self._schedule_tick()
+    def set_allowed_many(self, dids: list[str], allowed: bool) -> list[str]:
+        target = set(dids)
+        if not target:
+            return list(self._allowed)
+        if allowed and target <= self._allowed_set:
+            return list(self._allowed)
+        if not allowed and target.isdisjoint(self._allowed_set):
+            return list(self._allowed)
+        cur = [d for d in self._allowed if d not in target]
+        if allowed:
+            seen = set(cur)
+            for d in dids:
+                if d not in seen:
+                    cur.append(d)
+                    seen.add(d)
+        self._update_ai_options(allowed=cur)
+        self._sync_allowed()
+        self._cat = None
+        self._cat_dirty = True
+        if self._book is not None:
+            self._book.reindex()
+        self._sync_subscriptions()
+        return cur
+    def set_allowed(self, did: str, allowed: bool) -> list[str]:
+        return self.set_allowed_many([did], allowed)
+    def stop_all(self) -> None:
+        """The one switch: AI actions off (rules and steward included), persisted."""
+        if self.cfg.get("actions_enabled", True) is False and (
+            self._executor is None or not self._executor.enabled
+        ):
+            return
+        self._update_ai_options(actions_enabled=False)
+        if self._executor is not None:
+            self._executor.enabled = False
+    def rule_rows(self) -> list[dict[str, Any]]:
+        """Return rule summary rows without instantiating RuleBook when AI is off."""
+        if self._book is not None:
+            return self._book.rows()
+        raw = (getattr(self.rt.entry, "options", None) or {}).get("ai_rules")
+        return [dict(r) for r in raw if isinstance(r, Mapping)] if isinstance(raw, list) else []
+    def pending_rows(self) -> list[dict[str, Any]]:
+        """Return pending confirm plans without instantiating AiService."""
+        return self._service.pending() if self._service is not None else []
+    def audit_rows(self, limit: int = 100) -> list[dict[str, Any]]:
+        """Return audit log rows without instantiating Executor."""
+        return self._executor.audit(limit) if self._executor is not None else []
+    # ------------------------------------------------------------ payload
+
+    def status(self) -> dict[str, Any]:
+        base, model = self.endpoint()
+        actions_on = self._executor.enabled if self._executor is not None else (
+            self.enabled and bool(self.cfg.get("actions_enabled", True))
+        )
+        if self._steward is not None:
+            steward_st = self._steward.status()
+        else:
+            from unihome.ai.steward import STEWARD_PROMPT
+
+            steward_st = {
+                "enabled": self.enabled and bool(self.cfg.get("steward")),
+                "interval_s": max(300, int(self.cfg.get("steward_interval_s") or 900)),
+                "last": None,
+                "prompt": STEWARD_PROMPT,
+            }
+        from unihome.ai.presets import preset_payload, resolve_protocol
+
+        proto = resolve_protocol(str(self.cfg.get("protocol") or "auto"), base)
+        return {
+            "enabled": self.enabled,
+            "actions_enabled": actions_on,
+            "endpoint": base, "model": model, "protocol": proto,
+            "presets": preset_payload(),
+            "detected": bool(self.detected) and not self.cfg.get("base_url"),
+            "key_set": bool(self.cfg.get("api_key")),
+            "allowed": self.allowed,
+            "steward": steward_st,
+            "rules": len(self.rule_rows()),
+            "pending": len(self._service.pending()) if self._service is not None else 0,
+            "privacy": dict(PRIVACY),
+        }
+    def devices(self) -> list[dict[str, Any]]:
+        devs = self.hub.devices
+        if not devs:
+            return []
+        from unihome.ai.catalog import _slug, risk_of
+
+        allowed = self._allowed_set
+        spec_for = self.hub.spec_for
+        cache = self._risk_cache
+        dev_reg, area_reg = self.rt._reg_lookups()
+        name_and_room = self.rt._reg_name_and_room
+        out = []
+        for did, info in devs.items():
+            reg_name, _room = name_and_room(did, info, _dev_reg=dev_reg, _area_reg=area_reg)
+            display_name = reg_name or info.name or info.model or did
+            spec = spec_for(did)
+            risk = None
+            if spec is not None:
+                cached = cache.get(did)
+                if cached is not None and cached[0] is spec and cached[1] == display_name:
+                    risk = cached[2]
+                else:
+                    risk = risk_of(
+                        _slug(spec.urn.name),
+                        (svc.name for svc in spec.services.values()),
+                        display_name,
+                    )
+                    cache[did] = (spec, display_name, risk)
+            out.append({
+                "did": did,
+                "name": display_name,
+                "allowed": did in allowed,
+                "risk": risk,
+                "has_spec": spec is not None,
+            })
+        return out
 
 
 def attach(hass: HomeAssistant, rt: Any) -> AiManager:

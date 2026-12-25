@@ -1,4 +1,5 @@
-"""Regression tests for Issue #135 zero-blocking _split_loader and fast camera WebRTC startup."""
+# ruff: noqa: E402
+"""Regression tests for Issue #135 zero-blocking cohesive module imports and fast camera WebRTC startup."""
 from __future__ import annotations
 
 import asyncio
@@ -17,7 +18,6 @@ if importlib.util.find_spec("homeassistant") is None:
     sys.path.insert(0, str(Path(__file__).resolve().parent / "stubs"))
 
 import custom_components.unihome as ha_pkg
-import custom_components.unihome._split_loader as ha_split_loader
 from custom_components.unihome.video._still_cache import StillImageCache
 import custom_components.unihome.video.go2rtc as go2rtc_mod
 from custom_components.unihome.video.go2rtc import (
@@ -38,7 +38,6 @@ from custom_components.unihome.video.manager import (
     _effective_supervisor_idle_ttl,
 )
 from custom_components.unihome.video.xiaomi import XiaomiVideoAuth
-import unihome._split_loader as core_split_loader
 from unihome.core import entities as core_entities_mod
 
 
@@ -64,8 +63,8 @@ def _make_runtime(video_opts: dict[str, Any] | None = None) -> tuple[Any, Any, A
 
 def test_issue_135_prewarm_all_splits_and_zero_event_loop_io(monkeypatch: Any) -> None:
     repo_root = os.path.abspath(str(Path(__file__).resolve().parents[2]))
-    ha_go2rtc_file = os.path.abspath(str(Path(repo_root) / "custom_components" / "unihome" / "video" / "go2rtc.py"))
-    core_entities_file = os.path.abspath(str(core_entities_mod.__file__))
+    assert not (Path(repo_root) / "custom_components" / "unihome" / "_split_loader.py").exists()
+    assert not (Path(repo_root) / "unihome" / "_split_loader.py").exists()
 
     ha_pkg._preload_entry_imports(
         need_lan_brands=False,
@@ -75,10 +74,6 @@ def test_issue_135_prewarm_all_splits_and_zero_event_loop_io(monkeypatch: Any) -
         need_macos_ble=False,
         need_cid=False,
     )
-    warmed = ha_split_loader.prewarm_all_splits(force=True)
-    assert warmed >= 220
-    assert len(ha_split_loader._CODE_CACHE) >= 115
-    assert len(core_split_loader._CODE_CACHE) >= 113
 
     async def _exercise_inside_event_loop() -> None:
         loop_tid = threading.get_ident()
@@ -119,45 +114,14 @@ def test_issue_135_prewarm_all_splits_and_zero_event_loop_io(monkeypatch: Any) -
             mp.setattr(io, "open", _guarded_io_open)
             mp.setattr(os, "stat", _guarded_stat)
 
-            # 1. Warm cache hits execute with zero open() AND zero os.stat() on event loop
-            ha_ns: dict[str, Any] = {
-                "__file__": ha_go2rtc_file,
-                "__name__": "custom_components.unihome.video._warm_check",
-            }
-            ha_ns.update(go2rtc_mod.__dict__)
-            ha_split_loader.load_split_part("_go2rtc_part_2", ha_ns)
-            assert callable(ha_ns.get("_filter_go2rtc_ice_servers"))
+            assert callable(getattr(go2rtc_mod, "_filter_go2rtc_ice_servers", None))
+            assert hasattr(core_entities_mod, "Platform")
 
-            core_ns: dict[str, Any] = {
-                "__file__": core_entities_file,
-                "__name__": "unihome.core._warm_check",
-            }
-            core_ns.update(core_entities_mod.__dict__)
-            core_split_loader.load_split_part("_entities_part_3", core_ns)
-            assert "Platform" in core_ns
-
-            # Preloaded entity/converter imports inside event loop perform zero disk syscalls
+            # Preloaded cohesive entity/converter imports inside event loop perform zero disk syscalls
             from unihome.ble import catalog as _ble_cat  # noqa: F401
             from unihome.core.entities import build_entities as _be  # noqa: F401
             from unihome.transports.gateway_root.converters import mgl03 as _mgl  # noqa: F401
             from unihome.transports.gateway_root.converters import zigbee as _zg  # noqa: F401
-
-            # 2. Simulated cold cache miss inside event loop offloads I/O to worker thread (0 loop open/stat)
-            ha_split_loader._CODE_CACHE.clear()
-            core_split_loader._CODE_CACHE.clear()
-            ha_split_loader._PREWARMED_ROOTS.clear()
-            core_split_loader._PREWARMED_ROOTS.clear()
-
-            cold_ns: dict[str, Any] = dict(ha_ns)
-            ha_split_loader.load_split_part("_go2rtc_part_2", cold_ns)
-            assert callable(cold_ns.get("_filter_go2rtc_ice_servers"))
-
-            cold_core_ns: dict[str, Any] = dict(core_ns)
-            core_split_loader.load_split_part("_entities_part_3", cold_core_ns)
-            assert "Platform" in cold_core_ns
-
-            rewarmed = ha_split_loader.prewarm_all_splits(force=True)
-            assert rewarmed >= 220
 
     asyncio.run(_exercise_inside_event_loop())
 
