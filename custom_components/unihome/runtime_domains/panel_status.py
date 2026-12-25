@@ -366,9 +366,10 @@ class PanelStatusMixin:
                 )
                 can_reach_ble = getattr(ble, "can_reach", None)
                 ble_devs = 0
+                sources_fn = getattr(self.hub, "sources_view", None) or self.hub.sources
                 for did in dids:
                     if (callable(can_reach_ble) and can_reach_ble(did)) or any(
-                        sa.kind_str(s) == "ble" for s in self.hub.sources(did)
+                        sa.kind_str(s) == "ble" for s in sources_fn(did)
                     ):
                         ble_devs += 1
                 if getattr(ble_src, "active", False) or esp_ble or ble_frames > 0 or ble_devs > 0:
@@ -1003,7 +1004,8 @@ class PanelStatusMixin:
                 "available": bool(getattr(h, "connected", False)) and not is_open,
             })
         pinned = route.get("pinned", self.pins.get(did))
-        sources = sorted(sa.kind_str(s) for s in self.hub.sources(did))
+        sources_fn = getattr(self.hub, "sources_view", None) or self.hub.sources
+        sources = sorted(sa.kind_str(s) for s in sources_fn(did))
         chosen_path = route.get("path") or (paths[0]["name"] if paths else None)
         chosen_kind = route.get("kind") or (paths[0]["kind"] if paths else None)
         chosen_p50 = route.get("p50_ms")

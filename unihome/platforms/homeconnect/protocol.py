@@ -5,7 +5,7 @@ import contextlib
 import functools
 import hmac
 import io
-import json
+from unihome.net import jsonwire
 import os
 import re
 import socket
@@ -130,15 +130,15 @@ class HCMessage:
             payload["data"] = self.data if isinstance(self.data, list) else [self.data]
         if self.code is not None:
             payload["code"] = self.code
-        return json.dumps(payload, separators=(",", ":"))
+        return jsonwire.dumps_compact(payload)
 
 
 def parse_hc_message(raw: str | Mapping[str, Any]) -> HCMessage:
     """Parse a JSON text message into :class:`HCMessage`."""
     if isinstance(raw, str):
         try:
-            obj = json.loads(raw)
-        except json.JSONDecodeError as exc:
+            obj = jsonwire.loads(raw)
+        except ValueError as exc:
             raise HomeConnectProtocolError(f"invalid HC message JSON: {exc}") from exc
     else:
         obj = raw
@@ -442,8 +442,8 @@ def parse_profile_upload(raw_bytes: bytes, filename: str = "") -> list[dict[str,
     # 1) Try JSON profile (.json or hcpy list)
     if filename.lower().endswith(".json") or raw_bytes[:1] in (b"{", b"["):
         try:
-            doc = json.loads(raw_bytes.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            doc = jsonwire.loads(raw_bytes)
+        except (UnicodeDecodeError, ValueError) as exc:
             raise HomeConnectProtocolError(f"invalid profile JSON: {exc}") from exc
         items = doc if isinstance(doc, list) else [doc]
         out: list[dict[str, Any]] = []
@@ -490,8 +490,8 @@ def parse_profile_upload(raw_bytes: bytes, filename: str = "") -> list[dict[str,
                     continue
                 if base.endswith(".json"):
                     raw_entry = zf.read(info).decode("utf-8", errors="replace")
-                    with contextlib.suppress(json.JSONDecodeError):
-                        obj = json.loads(raw_entry)
+                    with contextlib.suppress(ValueError):
+                        obj = jsonwire.loads(raw_entry)
                         if isinstance(obj, Mapping):
                             hid = str(obj.get("haId") or base.removesuffix(".json")).strip()
                             json_profiles[hid] = dict(obj)

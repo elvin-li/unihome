@@ -40,6 +40,7 @@ _PROP_GET_CHUNK_CONCURRENCY = 4
 _MESH_URN_RE = re.compile(r":0000[cC]8[0-9a-fA-F]{2}$")
 _WIFI_OVERRIDE_MODELS = WIFI_OVERRIDE_MODELS
 _SPLIT_DID_RE = re.compile(r"^(.+)\.s([0-9]{1,6})$")
+_NONZERO_CODE_RE = re.compile(rb'"code"\s*:\s*(?!0(?=[,\s}\]])|null(?=[,\s}\]]))')
 _PID_PROTOCOLS = {"6": "ble", "16": "mesh", "21": "mesh", "3": "zigbee", "0": "wifi", "14": "cloud"}
 _KEEP_CLOUD_EXTRA_KEYS = frozenset({
     "pid", "pdid", "uid", "owner", "fw_version", "split_names", "extra",
@@ -371,6 +372,14 @@ class CloudApi(abc.ABC):
     def _should_record_http_rtt(self, path: str, body: Any) -> bool:
         if path == getattr(self, "path_statistics", ""):
             return False
+        if isinstance(body, (bytes, bytearray, memoryview)):
+            raw = bytes(body)
+            if _NONZERO_CODE_RE.search(raw) is None:
+                return True
+            from unihome.net import jsonwire
+
+            with contextlib.suppress(ValueError):
+                body = jsonwire.loads(raw)
         if not isinstance(body, dict):
             return True
         if body.get("code", 0) not in (0, None):
@@ -478,7 +487,6 @@ class CloudApi(abc.ABC):
                     t.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             raise
-    @abc.abstractmethod
     async def _call_raw_json_bytes(self, path: str, payload: dict[str, Any]) -> bytes | None:
         """Optional raw UTF-8 JSON bytes fast-path; returns ``None`` when overridden or unsupported."""
         return None
@@ -501,6 +509,91 @@ class CloudApi(abc.ABC):
     async def device_list(self) -> list[DeviceInfo]: ...
 
     @staticmethod
+    def _parsed_rows_to_devices(rows: Iterable[Mapping[str, Any]]) -> list[DeviceInfo]:
+        devs: list[DeviceInfo] = []
+        for r in rows:
+            did_s = str(r.get("did") or "")
+            model_s = str(r.get("model") or "")
+            if not did_s or not model_s:
+                continue
+            urn_s = str(r.get("urn") or "")
+            proto_s = str(r.get("protocol") or "")
+            ip_val = _opt_str(r.get("ip"))
+            pid_val = r.get("pid")
+            extra: dict[str, Any] = {}
+            for ek in ("pid", "pdid", "uid", "subclass_id", "fw_version", "bssid", "ssid", "rssi", "beaconkey", "voice_ctrl"):
+                ev = r.get(ek)
+                if ev is not None and ev != "":
+                    extra[ek] = ev
+            inner_extra = {
+                ik: extra[ik]
+                for ik in ("fw_version", "pdid", "pid")
+                if ik in extra
+            }
+            pt = r.get("extra_passthrough")
+            if isinstance(pt, Mapping):
+                for pk, pv in pt.items():
+                    if pk == "extra_groups":
+                        if isinstance(pv, Mapping):
+                            inner_extra.update(pv)
+                    else:
+                        extra[pk] = pv
+            if inner_extra:
+                extra["extra"] = inner_extra
+            devs.append(
+                DeviceInfo(
+                    did=did_s,
+                    model=model_s,
+                    name=str(r.get("name") or ""),
+                    urn=urn_s,
+                    token=_opt_str(r.get("token")),
+                    ip=ip_val,
+                    mac=_opt_str(r.get("mac")),
+                    parent_did=_opt_str(r.get("parent_did")),
+                    protocol=infer_device_protocol(did_s, urn_s, model_s, proto_s, ip=ip_val, pid=pid_val),
+                    online=r.get("online"),
+                    extra=extra,
+                )
+            )
+        return devs
+
+    @staticmethod
+    def parse_device_list_page_bytes(
+        raw_json: bytes | bytearray | memoryview,
+        *,
+        fold: bool = False,
+    ) -> tuple[list[DeviceInfo], bool, str | None]:
+        """Parse a paginated Xiaomi Cloud device-list JSON payload off the GIL in Rust."""
+        try:
+            from unihome.core.native import get_native_core
+
+            fn = getattr(get_native_core(), "parse_cloud_device_list_page_json_py", None)
+        except Exception:
+            fn = None
+        if callable(fn):
+            try:
+                rows, has_more, next_cursor = fn(raw_json)
+            except ValueError as exc:
+                msg = str(exc)
+                if msg == "empty_result":
+                    raise CloudError("device_list: empty result (null)") from None
+                if msg == "unexpected_result_type":
+                    raise CloudError("device_list: unexpected result type") from None
+                CloudApi._raise_if_rust_cloud_error(exc, "device_list")
+                raise
+            devs = CloudApi._parsed_rows_to_devices(rows)
+            return (fold_split_devices(devs) if fold else devs), bool(has_more), next_cursor
+        from unihome.net import jsonwire
+
+        body = jsonwire.loads(bytes(raw_json))
+        res = _result(body, "device_list") if isinstance(body, dict) and ("result" in body or "code" in body) else body
+        parsed = [d for d in (parse_device(x) for x in device_rows(res, "device_list")) if d]
+        has_more = bool(res.get("has_more")) if isinstance(res, dict) else False
+        nxt_raw = (res.get("next_start_did") or res.get("max_did")) if isinstance(res, dict) else None
+        nxt = str(nxt_raw).strip() if nxt_raw is not None and str(nxt_raw).strip() else None
+        return (fold_split_devices(parsed) if fold else parsed), has_more, nxt
+
+    @staticmethod
     def parse_device_list_bytes(
         raw_json: bytes | bytearray | memoryview,
         *,
@@ -519,50 +612,10 @@ class CloudApi(abc.ABC):
             except ValueError as exc:
                 CloudApi._raise_if_rust_cloud_error(exc, "device_list")
                 raise
-            devs: list[DeviceInfo] = []
-            for r in rows:
-                did_s = str(r.get("did") or "")
-                model_s = str(r.get("model") or "")
-                if not did_s or not model_s:
-                    continue
-                urn_s = str(r.get("urn") or "")
-                proto_s = str(r.get("protocol") or "")
-                ip_val = _opt_str(r.get("ip"))
-                pid_val = r.get("pid")
-                extra: dict[str, Any] = {}
-                for ek in ("pid", "pdid", "uid", "subclass_id", "fw_version", "bssid", "ssid", "rssi", "beaconkey", "voice_ctrl"):
-                    ev = r.get(ek)
-                    if ev is not None and ev != "":
-                        extra[ek] = ev
-                inner_extra = {
-                    ik: extra[ik]
-                    for ik in ("fw_version", "pdid", "pid")
-                    if ik in extra
-                }
-                if inner_extra:
-                    extra["extra"] = inner_extra
-                devs.append(
-                    DeviceInfo(
-                        did=did_s,
-                        model=model_s,
-                        name=str(r.get("name") or ""),
-                        urn=urn_s,
-                        token=_opt_str(r.get("token")),
-                        ip=ip_val,
-                        mac=_opt_str(r.get("mac")),
-                        parent_did=_opt_str(r.get("parent_did")),
-                        protocol=infer_device_protocol(did_s, urn_s, model_s, proto_s, ip=ip_val, pid=pid_val),
-                        online=r.get("online"),
-                        extra=extra,
-                    )
-                )
+            devs = CloudApi._parsed_rows_to_devices(rows)
             return fold_split_devices(devs) if fold else devs
-        from unihome.net import jsonwire
-
-        body = jsonwire.loads(bytes(raw_json))
-        res = _result(body, "device_list") if isinstance(body, dict) and "result" in body else body
-        parsed = [d for d in (parse_device(x) for x in device_rows(res, "device_list")) if d]
-        return fold_split_devices(parsed) if fold else parsed
+        devs, _, _ = CloudApi.parse_device_list_page_bytes(raw_json, fold=fold)
+        return devs
 
     async def get_interim_file_url(self, obj_name: str) -> Any:
         """Sign a temporary Xiaomi FDS download URL for a vacuum map object."""
@@ -657,9 +710,12 @@ class CloudApi(abc.ABC):
                 if sleepy_chunk:
                     retry_params = [{"did": k.did, "siid": k.siid, "piid": k.piid} for k in sleepy_chunk]
                     try:
-                        res2 = _result(
-                            await self._call(self.path_prop_get, {"datasource": 2, "params": retry_params}),
-                            "prop/get",
+                        req2 = {"datasource": 2, "params": retry_params}
+                        raw_b2 = await self._call_raw_json_bytes(self.path_prop_get, req2)
+                        res2: Any = (
+                            raw_b2
+                            if raw_b2 is not None
+                            else _result(await self._call(self.path_prop_get, req2), "prop/get")
                         )
                     except asyncio.CancelledError:
                         raise
@@ -696,9 +752,12 @@ class CloudApi(abc.ABC):
             if retry_keys:
                 retry_params = [{"did": k.did, "siid": k.siid, "piid": k.piid} for k in retry_keys]
                 try:
-                    res2 = _result(
-                        await self._call(self.path_prop_get, {"datasource": 2, "params": retry_params}),
-                        "prop/get",
+                    req2 = {"datasource": 2, "params": retry_params}
+                    raw_b2 = await self._call_raw_json_bytes(self.path_prop_get, req2)
+                    res2 = (
+                        raw_b2
+                        if raw_b2 is not None
+                        else _result(await self._call(self.path_prop_get, req2), "prop/get")
                     )
                 except asyncio.CancelledError:
                     raise

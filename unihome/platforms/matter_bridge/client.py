@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from dataclasses import dataclass, field
-import json
+from unihome.net import jsonwire
 import time
 from typing import Any
 from urllib.parse import quote, urlsplit
@@ -226,7 +226,7 @@ class MatterBridgeClient:
         url = self.base_url + path
         to = float(timeout_s or self.timeout_s)
         hdrs = self._headers(has_body=payload is not None)
-        body_bytes = json.dumps(payload).encode("utf-8") if payload is not None else None
+        body_bytes = jsonwire.dumps_bytes(payload) if payload is not None else None
 
         if self._session is not None:
             try:
@@ -237,10 +237,11 @@ class MatterBridgeClient:
                     method, url, data=body_bytes, headers=hdrs, timeout=client_to
                 ) as resp:
                     text = await resp.text()
-                    data = json.loads(text) if text.strip() else None
+                    try:
+                        data = jsonwire.loads(text) if text.strip() else None
+                    except ValueError:
+                        data = text
                     return int(resp.status), data
-            except json.JSONDecodeError:
-                return int(resp.status), text
             except Exception as exc:
                 raise MatterBridgeClientError(str(exc)) from exc
 
@@ -257,8 +258,8 @@ class MatterBridgeClient:
             ) as resp:
                 text = await resp.text()
                 try:
-                    data = json.loads(text) if text.strip() else None
-                except json.JSONDecodeError:
+                    data = jsonwire.loads(text) if text.strip() else None
+                except ValueError:
                     data = text
                 return int(resp.status), data
         except ImportError:
@@ -272,8 +273,8 @@ class MatterBridgeClient:
                 with urlopen(req, timeout=to) as resp:
                     raw = resp.read().decode("utf-8", errors="replace")
                     try:
-                        return int(resp.status), json.loads(raw) if raw.strip() else None
-                    except json.JSONDecodeError:
+                        return int(resp.status), jsonwire.loads(raw) if raw.strip() else None
+                    except ValueError:
                         return int(resp.status), raw
             except Exception as exc:
                 try:
@@ -283,7 +284,7 @@ class MatterBridgeClient:
                         with contextlib.suppress(Exception):
                             raw = exc.read().decode("utf-8", errors="replace")
                         try:
-                            return int(code), json.loads(raw) if raw.strip() else raw
+                            return int(code), jsonwire.loads(raw) if raw.strip() else raw
                         except Exception:
                             return int(code), raw
                     raise MatterBridgeClientError(str(exc)) from exc
@@ -322,7 +323,7 @@ class MatterBridgeClient:
                     "version" in data
                     or "bridges" in data
                     or "matter" in data
-                    or "matter" in json.dumps(data).lower()
+                    or b"matter" in jsonwire.dumps_bytes(data).lower()
                 ):
                     tried_bridges = True
                     st2, bdata = await self._request("GET", "/api/matter/bridges", timeout_s=1.5)

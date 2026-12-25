@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import copy
 import datetime as dt
 import functools
 import inspect
@@ -41,6 +42,20 @@ def safe_int(val: Any, default: int = 0) -> int:
         return int(val)
     except (TypeError, ValueError):
         return default
+
+
+def clone_json(val: Any) -> Any:
+    """Fast structural clone for JSON-compatible trees without ``copy.deepcopy`` overhead."""
+    t = type(val)
+    if t is dict:
+        return {k: clone_json(v) for k, v in val.items()}
+    if t is list:
+        return [clone_json(x) for x in val]
+    if t in (str, int, float, bool) or val is None:
+        return val
+    if t is tuple:
+        return tuple(clone_json(x) for x in val)
+    return copy.deepcopy(val)
 
 
 def ha_config_dir(hass_or_dir: Any) -> Path | None:

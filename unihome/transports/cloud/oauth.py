@@ -333,6 +333,58 @@ class OAuthApi(CloudApi):
                 raise CloudError(f"{path}: HTTP {r.status}", status=r.status)
             return 200, await _json_body(r, path)
 
+    async def _post_raw_bytes(
+        self,
+        path: str,
+        payload: dict[str, Any],
+        token: str,
+    ) -> tuple[int, bytes | None]:
+        cached = self._auth_headers
+        if cached is None or cached[0] != token:
+            headers = {**self._base_headers, "Authorization": f"Bearer{token}"}
+            self._auth_headers = (token, headers)
+        else:
+            headers = cached[1]
+        url = self.auth.endpoints.oauth_api_base + path
+        async with self.auth.session().post(url, json=payload, headers=headers) as r:
+            if r.status == 401:
+                return 401, None
+            if r.status != 200:
+                raise CloudError(f"{path}: HTTP {r.status}", status=r.status)
+            if type(r).__module__.startswith("aiohttp"):
+                raw = await read_bounded_response(r, _MAX_RESPONSE_BYTES)
+                if raw is None or len(raw) > _MAX_RESPONSE_BYTES:
+                    raise CloudError(f"{path}: reply exceeded {_MAX_RESPONSE_BYTES} bytes")
+                return 200, raw
+            body = await _json_body(r, path)
+            try:
+                return 200, jsonwire.dumps_bytes(body)
+            except (TypeError, ValueError) as e:
+                raise CloudError(f"{path}: reply is not JSON") from e
+
+    async def _call_raw_json_bytes(self, path: str, payload: dict[str, Any]) -> bytes | None:
+        if (
+            "_call" in self.__dict__
+            or "_post" in self.__dict__
+            or type(self)._call is not OAuthApi._call
+            or type(self)._post is not OAuthApi._post
+        ):
+            return None
+
+        def _refresh(tok: str) -> Any:
+            if isinstance(self.auth, OAuthClient):
+                return self.auth.access_token(force_refresh=True, failed_token=tok)
+            return self.auth.access_token(force_refresh=True)
+
+        raw = await self._call_with_refresh(
+            path,
+            lambda tok: self._post_raw_bytes(path, payload, tok),
+            self.auth.access_token,
+            _refresh,
+            rejected_msg="token rejected after refresh",
+        )
+        return bytes(raw) if isinstance(raw, (bytes, bytearray, memoryview)) else None
+
     async def _call(self, path: str, payload: dict[str, Any]) -> Any:
         def _refresh(tok: str) -> Any:
             if isinstance(self.auth, OAuthClient):
@@ -369,6 +421,14 @@ class OAuthApi(CloudApi):
                 payload.update(extra_payload)
             if start:
                 payload["start_did"] = start
+            raw_b = await self._call_raw_json_bytes(self.path_devices, payload)
+            if raw_b is not None:
+                page_devs, has_more, nxt = self.parse_device_list_page_bytes(raw_b, fold=False)
+                out.extend(page_devs)
+                if not has_more or not nxt or nxt == start:
+                    break
+                start = nxt
+                continue
             res = _result(await self._call(self.path_devices, payload), "device_list")
             for d in device_rows(res, "device_list"):
                 dev = parse_device(d)

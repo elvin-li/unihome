@@ -6,7 +6,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
-import json
+from unihome.net import jsonwire
 import logging
 import os
 import re
@@ -478,7 +478,7 @@ def _apply_sidecar_meta(
         return clip
     meta: dict[str, Any] = {}
     with contextlib.suppress(OSError, ValueError):
-        parsed = json.loads(json_path.read_text(encoding="utf-8"))
+        parsed = jsonwire.loads(json_path.read_bytes())
         if isinstance(parsed, dict):
             meta = parsed
     if not meta:
@@ -690,7 +690,7 @@ def _read_disk_clip_state_sync(
     ):
         return None
     try:
-        meta = json.loads(json_path.read_text(encoding="utf-8"))
+        meta = jsonwire.loads(json_path.read_bytes())
     except (OSError, ValueError, TypeError):
         return None
     if not isinstance(meta, dict) or str(meta.get("file_id") or "") != fid:
@@ -872,7 +872,7 @@ def _delete_clip_with_meta_sync(
     if json_path.is_file() and not json_path.is_symlink():
         with contextlib.suppress(OSError, ValueError):
             if json_path.stat().st_size <= _MAX_SIDECAR_BYTES:
-                meta = json.loads(json_path.read_text(encoding="utf-8"))
+                meta = jsonwire.loads(json_path.read_bytes())
                 if isinstance(meta, dict) and meta.get("file_id"):
                     fid = str(meta["file_id"])
 
@@ -943,7 +943,7 @@ def _replace_clip_outputs_sync(
             _write_bytes_atomic(dst_thumb, thumb_bytes)
             wrote_thumb = True
             total += len(thumb_bytes)
-        side_bytes = json.dumps(sidecar, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        side_bytes = jsonwire.dumps_bytes(sidecar, ensure_ascii=False)
         _write_bytes_atomic(dst_json, side_bytes)
         wrote_json = True
         total += len(side_bytes)

@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Mapping
-import copy
-import json
 import logging
 import time
 from typing import Any
@@ -13,6 +11,9 @@ import uuid
 
 from homeassistant.helpers.storage import Store
 
+from unihome.net import jsonwire
+
+from ..._util import clone_json as _clone_json
 from ...const import DOMAIN
 
 _LOG = logging.getLogger(__name__)
@@ -25,6 +26,10 @@ MAX_SNAPSHOTS = 20
 HOT_SAVE_DELAY_S = 1.5
 
 _VALID_PREFIX_POLICIES = frozenset({"strip_for_hk_keep_for_voice", "keep", "strip"})
+
+
+def _clone_room_mapping(rm: Mapping[str, Mapping[str, str]]) -> dict[str, dict[str, str]]:
+    return {k: dict(v) for k, v in rm.items()}
 
 
 def _default_data() -> dict[str, Any]:
@@ -55,7 +60,7 @@ def _normalize_snapshots(raw_snaps: Any) -> list[dict[str, Any]]:
     snaps: list[dict[str, Any]] = []
     for item in raw_snaps[-MAX_SNAPSHOTS:]:
         if isinstance(item, Mapping) and item.get("snapshot_id"):
-            snaps.append(copy.deepcopy(dict(item)))
+            snaps.append(_clone_json(dict(item)))
     return snaps
 
 
@@ -73,7 +78,7 @@ def _normalize_store_data(raw: Any) -> dict[str, Any]:
         data["room_mapping"] = clean_rm
     raw_prefs = raw.get("prefs")
     if isinstance(raw_prefs, Mapping):
-        data["prefs"] = copy.deepcopy(dict(raw_prefs))
+        data["prefs"] = _clone_json(dict(raw_prefs))
     data["snapshots"] = _normalize_snapshots(raw.get("snapshots"))
     return data
 
@@ -92,18 +97,18 @@ class CuratorStore:
 
     @staticmethod
     def _serialize(data: Mapping[str, Any]) -> str:
-        return json.dumps(data, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+        return jsonwire.dumps_compact(data, sort_keys=True, ensure_ascii=False)
 
     def _hot_payload(self) -> dict[str, Any]:
         d = self._data or _default_data()
         return {
-            "room_mapping": copy.deepcopy(d.get("room_mapping") or {}),
-            "prefs": copy.deepcopy(d.get("prefs") or {}),
+            "room_mapping": _clone_room_mapping(d.get("room_mapping") or {}),
+            "prefs": _clone_json(d.get("prefs") or {}),
         }
 
     def _snap_payload(self) -> dict[str, Any]:
         d = self._data or _default_data()
-        return {"snapshots": copy.deepcopy(d.get("snapshots") or [])}
+        return {"snapshots": _clone_json(d.get("snapshots") or [])}
 
     async def _async_ensure_loaded_locked(self) -> dict[str, Any]:
         if self._data is None:
@@ -131,7 +136,7 @@ class CuratorStore:
 
     async def async_load(self) -> dict[str, Any]:
         async with self._lock:
-            return copy.deepcopy(await self._async_ensure_loaded_locked())
+            return _clone_json(await self._async_ensure_loaded_locked())
 
     def _can_delay_save(self) -> bool:
         return (
@@ -165,8 +170,9 @@ class CuratorStore:
         self._last_saved_snap_json = serialized
 
     async def async_get_room_mapping(self) -> dict[str, dict[str, str]]:
-        data = await self.async_load()
-        return data["room_mapping"]
+        async with self._lock:
+            data = await self._async_ensure_loaded_locked()
+            return _clone_room_mapping(data.get("room_mapping") or {})
 
     async def async_set_room_mapping(
         self,
@@ -182,7 +188,7 @@ class CuratorStore:
                     clean[key] = _normalize_room_entry(row, key)
             self._data["room_mapping"] = clean
             await self._async_save_hot_locked()
-            return copy.deepcopy(clean)
+            return _clone_room_mapping(clean)
 
     async def async_merge_room_mapping(
         self,
@@ -220,7 +226,7 @@ class CuratorStore:
                 rm[key] = _normalize_room_entry(merged, key)
             self._data["room_mapping"] = rm
             await self._async_save_hot_locked()
-            return copy.deepcopy(rm)
+            return _clone_room_mapping(rm)
 
     async def async_upsert_room_entry(self, area_id: str, row: Mapping[str, Any]) -> dict[str, str]:
         """Insert or update a single *area_id* entry in persistent ``room_mapping``."""
@@ -237,7 +243,7 @@ class CuratorStore:
             rm[key] = entry
             self._data["room_mapping"] = rm
             await self._async_save_hot_locked()
-            return copy.deepcopy(entry)
+            return dict(entry)
 
     async def async_remove_room_entry(self, area_id: str) -> None:
         """Delete a single *area_id* entry from persistent ``room_mapping`` if present."""
@@ -254,8 +260,9 @@ class CuratorStore:
                 await self._async_save_hot_locked()
 
     async def async_get_prefs(self) -> dict[str, Any]:
-        data = await self.async_load()
-        return data["prefs"]
+        async with self._lock:
+            data = await self._async_ensure_loaded_locked()
+            return _clone_json(data.get("prefs") or {})
 
     async def async_set_pref(self, key: str, value: Any) -> None:
         pkey = str(key or "").strip()
@@ -265,7 +272,7 @@ class CuratorStore:
             await self._async_ensure_loaded_locked()
             assert self._data is not None
             cur = dict(self._data.get("prefs") or {})
-            cur[pkey] = copy.deepcopy(value)
+            cur[pkey] = _clone_json(value)
             self._data["prefs"] = cur
             await self._async_save_hot_locked()
 
@@ -277,7 +284,7 @@ class CuratorStore:
             await self._async_ensure_loaded_locked()
             assert self._data is not None
             cur = dict(self._data.get("prefs") or {})
-            cur[tkey] = copy.deepcopy(dict(prefs))
+            cur[tkey] = _clone_json(dict(prefs))
             self._data["prefs"] = cur
             await self._async_save_hot_locked()
 
@@ -296,8 +303,8 @@ class CuratorStore:
             "target": str(target),
             "entry_id": str(entry_id or ""),
             "mode": str(mode or ""),
-            "previous_data": copy.deepcopy(previous_data),
-            "summary": copy.deepcopy(dict(summary)) if isinstance(summary, Mapping) else {},
+            "previous_data": _clone_json(previous_data),
+            "summary": _clone_json(dict(summary)) if isinstance(summary, Mapping) else {},
         }
         async with self._lock:
             await self._async_ensure_loaded_locked()
@@ -308,27 +315,28 @@ class CuratorStore:
                 snaps = snaps[-MAX_SNAPSHOTS:]
             self._data["snapshots"] = snaps
             await self._async_save_snapshots_locked()
-        return copy.deepcopy(snap)
+        return _clone_json(snap)
 
     async def async_list_snapshots(self, target: str | None = None) -> list[dict[str, Any]]:
-        data = await self.async_load()
-        snaps = list(data.get("snapshots") or [])
-        tkey = str(target or "").strip().lower()
-        out = [
-            {k: v for k, v in item.items() if k != "previous_data"}
-            for item in reversed(snaps)
-            if not tkey or str(item.get("target") or "").lower() == tkey
-        ]
-        return out
+        async with self._lock:
+            data = await self._async_ensure_loaded_locked()
+            snaps = data.get("snapshots") or ()
+            tkey = str(target or "").strip().lower()
+            return [
+                {k: _clone_json(v) for k, v in item.items() if k != "previous_data"}
+                for item in reversed(snaps)
+                if not tkey or str(item.get("target") or "").lower() == tkey
+            ]
 
     async def async_get_snapshot(self, snapshot_id: str) -> dict[str, Any] | None:
         sid = str(snapshot_id or "").strip()
         if not sid:
             return None
-        data = await self.async_load()
-        for item in reversed(data.get("snapshots") or ()):
-            if item.get("snapshot_id") == sid:
-                return copy.deepcopy(item)
+        async with self._lock:
+            data = await self._async_ensure_loaded_locked()
+            for item in reversed(data.get("snapshots") or ()):
+                if item.get("snapshot_id") == sid:
+                    return _clone_json(item)
         return None
 
 

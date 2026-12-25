@@ -22,6 +22,7 @@ import base64
 import contextlib
 import zlib
 
+from unihome.net import jsonwire
 from unihome.net.engine import read_bounded_response
 from unihome.platforms._lan_common import norm_mac_compact
 from unihome.platforms.haier.protocol import HaierProtocolError
@@ -325,7 +326,7 @@ class HaierCloudClient:
         if len(raw) > _MAX_BODY_BYTES:
             raise HaierCloudError("haier_bad_reply", "Haier cloud reply exceeded size cap")
         try:
-            return json.loads(raw.decode("utf-8", errors="replace"))
+            return jsonwire.loads(raw.decode("utf-8", errors="replace"))
         except ValueError:
             raise HaierCloudError("haier_bad_reply", "Haier cloud reply is not valid JSON") from None
 
@@ -583,7 +584,7 @@ class HaierCloudClient:
             blob = next(iter(det.values()))
         if isinstance(blob, str):
             try:
-                parsed = json.loads(blob)
+                parsed = jsonwire.loads(blob)
             except ValueError:
                 return []
         elif isinstance(blob, Mapping):
@@ -745,7 +746,7 @@ class HaierCloudWsSession:
             cur_ws = self._ws
             if cur_ws is None or not self._connected:
                 return False
-            await cur_ws.send_str(json.dumps(payload, separators=(",", ":")))
+            await cur_ws.send_str(jsonwire.dumps_compact(payload))
         return True
 
     def _emit_raw_attrs(self, did: str, raw_attrs: list[dict[str, Any]]) -> None:
@@ -770,7 +771,7 @@ class HaierCloudWsSession:
 
     def _handle_text(self, raw_text: str) -> None:
         try:
-            msg = json.loads(raw_text)
+            msg = jsonwire.loads(raw_text)
         except ValueError:
             return
         if not isinstance(msg, Mapping) or msg.get("topic") != "GenMsgDown":
@@ -783,7 +784,7 @@ class HaierCloudWsSession:
         if not isinstance(bdata, str) or not bdata:
             return
         try:
-            inner = json.loads(base64.b64decode(bdata))
+            inner = jsonwire.loads(base64.b64decode(bdata))
         except Exception:
             return
         if not isinstance(inner, Mapping):
@@ -795,7 +796,7 @@ class HaierCloudWsSession:
                 return
             try:
                 raw_json = zlib.decompress(base64.b64decode(args_b64), 16 + zlib.MAX_WBITS)
-                dm = json.loads(raw_json.decode("utf-8"))
+                dm = jsonwire.loads(raw_json)
             except Exception:
                 return
             attrs = dm.get("attributes") if isinstance(dm, Mapping) else None
@@ -822,7 +823,7 @@ class HaierCloudWsSession:
                 }
                 async with self._send_lock:
                     if self._ws is ws:
-                        await ws.send_str(json.dumps(hb, separators=(",", ":")))
+                        await ws.send_str(jsonwire.dumps_compact(hb))
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -877,13 +878,12 @@ class HaierCloudWsSession:
                 self._ws = ws
                 self._connected = True
                 await ws.send_str(
-                    json.dumps(
+                    jsonwire.dumps_compact(
                         {
                             "agClientId": cid,
                             "topic": "BoundDevs",
                             "content": {"devs": list(self._device_ids)},
-                        },
-                        separators=(",", ":"),
+                        }
                     )
                 )
                 self._hb_task = asyncio.create_task(self._heartbeat_loop(ws, cid))

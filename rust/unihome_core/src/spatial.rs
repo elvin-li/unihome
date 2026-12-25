@@ -537,10 +537,33 @@ fn decode_vacuum_map_py(
     serde_val_to_py(py, &val)
 }
 
+#[pyfunction]
+fn parse_image_dimensions_py(py: Python<'_>, raw: BytesLike) -> Option<(u32, u32, &'static str)> {
+    crate::py_util::maybe_allow_threads!(
+        py,
+        raw.len(),
+        spatial_core::parse_image_dimensions(raw.as_slice())
+    )
+}
+
+#[pyfunction]
+fn parse_image_dimensions_and_sha256_py(
+    py: Python<'_>,
+    raw: BytesLike,
+) -> Option<(u32, u32, &'static str, String)> {
+    crate::py_util::maybe_allow_threads!(
+        py,
+        raw.len(),
+        spatial_core::parse_image_dimensions_and_sha256(raw.as_slice())
+    )
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<SpatialEnginePy>()?;
     m.add_function(wrap_pyfunction!(spatial_decode_ld2450_raw_py, m)?)?;
     m.add_function(wrap_pyfunction!(spatial_build_ld2450_area_cmd_py, m)?)?;
     m.add_function(wrap_pyfunction!(decode_vacuum_map_py, m)?)?;
+    m.add_function(wrap_pyfunction!(parse_image_dimensions_py, m)?)?;
+    m.add_function(wrap_pyfunction!(parse_image_dimensions_and_sha256_py, m)?)?;
     Ok(())
 }

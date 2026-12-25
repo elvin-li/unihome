@@ -26,7 +26,7 @@ import asyncio
 import base64
 import hashlib
 import ipaddress
-import json
+from unihome.net import jsonwire
 import logging
 import secrets
 import string
@@ -123,7 +123,7 @@ def _rand_id(n: int) -> str:
 def _strip_prefix(text: str) -> dict[str, Any]:
     text = text.removeprefix(_JSON_PREFIX)
     try:
-        v = json.loads(text)
+        v = jsonwire.loads(text)
     except ValueError as e:
         raise MinaAuthError("account server sent non-JSON reply") from e
     if not isinstance(v, dict):
@@ -331,7 +331,7 @@ class MinaClient:
             if len(raw) > MAX_REPLY_BYTES:
                 raise MinaError("XiaoAI cloud reply too large")
             try:
-                body = json.loads(raw.decode("utf-8", "replace"))
+                body = jsonwire.loads(raw.decode("utf-8", "replace"))
             except ValueError as e:
                 raise MinaError("XiaoAI cloud sent non-JSON reply") from e
             if not isinstance(body, dict):
@@ -380,7 +380,7 @@ class MinaClient:
                    message: dict[str, Any]) -> bool:
         body = await self._request("POST", f"{self.api_base}/remote/ubus", data={
             "deviceId": dev.device_id, "method": method, "path": path,
-            "message": json.dumps(message, ensure_ascii=False),
+            "message": jsonwire.dumps_compact(message, ensure_ascii=False),
             "requestId": "app_ios_" + _rand_id(30)})
         inner = _as_dict(body.get("data"))
         if inner is not None:
@@ -418,7 +418,7 @@ class MinaClient:
 def _as_dict(v: Any) -> dict[str, Any] | None:
     if isinstance(v, str):
         try:
-            v = json.loads(v)
+            v = jsonwire.loads(v)
         except ValueError:
             return None
     return v if isinstance(v, dict) else None
@@ -442,7 +442,7 @@ def parse_records(data: Any) -> list[Record]:
         if len(data) > MAX_REPLY_BYTES:
             raise MinaError("conversation reply too large")
         try:
-            data = json.loads(data)
+            data = jsonwire.loads(data)
         except ValueError as e:
             raise MinaError("conversation reply is not JSON") from e
     if data is None:

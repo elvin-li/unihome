@@ -759,15 +759,10 @@ pub fn crc16_ansi_py(data: BytesLike, polynomial: u16, init_val: u16) -> u16 {
     protocols_core::lan_frames::crc16_ansi(&data, polynomial, init_val)
 }
 
-#[pyfunction]
-pub fn parse_cloud_device_list_json_py<'py>(
+fn parsed_devices_to_py_list<'py>(
     py: Python<'py>,
-    raw_json: BytesLike,
+    parsed: Vec<protocols_core::cloud_inventory::ParsedCloudDevice>,
 ) -> PyResult<Bound<'py, PyList>> {
-    let bytes = raw_json.as_slice();
-    let parsed = py
-        .allow_threads(|| protocols_core::cloud_inventory::parse_cloud_device_list_json(bytes))
-        .map_err(PyValueError::new_err)?;
     let out = PyList::empty_bound(py);
     for d in parsed {
         let row = PyDict::new_bound(py);
@@ -779,7 +774,7 @@ pub fn parse_cloud_device_list_json_py<'py>(
         dict_set!(py, row, "mac", d.mac);
         dict_set!(py, row, "ip", d.ip);
         dict_set!(py, row, "token", d.token);
-        dict_set!(py, row, "online", d.online);
+        dict_set!(py, row, "online", d.raw_online);
         dict_set!(py, row, "parent_did", d.parent_did);
         dict_set!(py, row, "fw_version", d.fw_version);
         dict_set!(py, row, "bssid", d.bssid);
@@ -791,9 +786,37 @@ pub fn parse_cloud_device_list_json_py<'py>(
         dict_set!(py, row, "voice_ctrl", d.voice_ctrl);
         dict_set!(py, row, "uid", d.uid);
         dict_set!(py, row, "subclass_id", d.subclass_id);
+        if let Some(pt) = d.extra_passthrough {
+            dict_set!(py, row, "extra_passthrough", serde_map_to_py_dict(py, &pt)?);
+        }
         out.append(row)?;
     }
     Ok(out)
+}
+
+#[pyfunction]
+pub fn parse_cloud_device_list_json_py<'py>(
+    py: Python<'py>,
+    raw_json: BytesLike,
+) -> PyResult<Bound<'py, PyList>> {
+    let bytes = raw_json.as_slice();
+    let parsed = py
+        .allow_threads(|| protocols_core::cloud_inventory::parse_cloud_device_list_json(bytes))
+        .map_err(PyValueError::new_err)?;
+    parsed_devices_to_py_list(py, parsed)
+}
+
+#[pyfunction]
+pub fn parse_cloud_device_list_page_json_py<'py>(
+    py: Python<'py>,
+    raw_json: BytesLike,
+) -> PyResult<(Bound<'py, PyList>, bool, Option<String>)> {
+    let bytes = raw_json.as_slice();
+    let page = py
+        .allow_threads(|| protocols_core::cloud_inventory::parse_cloud_device_list_page_json(bytes))
+        .map_err(PyValueError::new_err)?;
+    let list_py = parsed_devices_to_py_list(py, page.devices)?;
+    Ok((list_py, page.has_more, page.next_start_did))
 }
 
 #[pyfunction]
@@ -841,6 +864,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(json_loads_object_opt, m)?)?;
     m.add_function(wrap_pyfunction!(crc16_ansi_py, m)?)?;
     m.add_function(wrap_pyfunction!(parse_cloud_device_list_json_py, m)?)?;
+    m.add_function(wrap_pyfunction!(parse_cloud_device_list_page_json_py, m)?)?;
     m.add_function(wrap_pyfunction!(parse_cloud_prop_rows_json_py, m)?)?;
     Ok(())
 }

@@ -1226,6 +1226,9 @@ class Hub:
                 pv.value,
                 getattr(pv.source, "value", pv.source),
             )
+        nps = getattr(self, "_native_prop_store", None)
+        if nps is not None:
+            nps.ingest(did, siid, key.piid, pv.value, float(ts))
         if dmap is None:
             did_values[did] = {sp_key: pv}
         else:
@@ -1407,6 +1410,7 @@ class Hub:
         if not dmap:
             return
         spec = self._dev_specs.get(did)
+        nps = getattr(self, "_native_prop_store", None)
         vkeys: list[tuple[PropKey, int]] = []
         for s, p in dmap:
             if s == _VIRTUAL_SENSOR_SIID:
@@ -1427,9 +1431,13 @@ class Hub:
                     if spec is not None and spec.prop(vk.siid, vk.piid) is None:
                         continue
                     dmap.pop((vk.siid, vk.piid), None)
+                    if nps is not None:
+                        nps.invalidate_key(did, vk.siid, vk.piid)
                     continue
                 if (hit[0], hit[1]) != (vk.siid, vk.piid):
                     dmap.pop((vk.siid, vk.piid), None)
+                    if nps is not None:
+                        nps.invalidate_key(did, vk.siid, vk.piid)
                 else:
                     continue
             self._bridge_virtual_prop(pv, vpiid)

@@ -23,7 +23,6 @@ import asyncio
 import base64
 import hashlib
 import hmac
-import json
 import logging
 import re
 import shlex
@@ -37,7 +36,7 @@ from typing import Literal, Protocol
 from unihome.core.device_classify import AQARA_CAMERA_HUB_MODELS
 from unihome.core.types import DeviceInfo
 from unihome.net.engine import kill_process
-from unihome.net.jsonwire import loads
+from unihome.net.jsonwire import dumps_compact, loads
 from unihome.transports._common import normalize_ip
 
 from .shell import ShellResult, ShellRunner
@@ -161,7 +160,7 @@ def _send_miio_udp_sync(ip: str, token: str, method: str, params_raw: str, timeo
         reply = decode_json(plain)
         if isinstance(reply, dict) and "error" in reply:
             return ShellResult(stdout="", stderr=str(reply["error"]), exit_code=1)
-        return ShellResult(stdout=json.dumps(reply, ensure_ascii=False), stderr="", exit_code=0)
+        return ShellResult(stdout=dumps_compact(reply, ensure_ascii=False), stderr="", exit_code=0)
     except (TimeoutError, OSError, ValueError) as exc:
         return ShellResult(stdout="", stderr=f"miio UDP 54321 failed: {exc}", exit_code=1)
     finally:
@@ -641,7 +640,7 @@ class RootManager:
                     ).strip()
                     dev_did = str(device.did or extra.get("did") or "").strip()
                     dev_mac = str(device.mac or extra.get("mac") or "").strip()
-                    ip_info_params = json.dumps({"ssid": '""', "pswd": f"1; {MGL03_TELNET_CMD}"})
+                    ip_info_params = dumps_compact({"ssid": '""', "pswd": f"1; {MGL03_TELNET_CMD}"})
                     # Probe list of (argv, force_telnet_probe_even_on_miio_err)
                     reopen_steps: list[tuple[tuple[str, ...], bool]] = []
                     if klass == "multimode_gw1":
@@ -651,7 +650,7 @@ class RootManager:
                         if len(miot_key) == 16 and dev_did.isdigit() and dev_mac:
                             for mac_cand in dict.fromkeys((dev_mac.upper(), dev_mac.lower())):
                                 pw = miio_system_command_password(dev_did, mac_cand, miot_key)
-                                sys_p = json.dumps({"password": pw, "command": MGL03_TELNET_CMD})
+                                sys_p = dumps_compact({"password": pw, "command": MGL03_TELNET_CMD})
                                 argv_sc, _ = _miio_raw(ip, tok, "system_command", sys_p)
                                 reopen_steps.append((argv_sc, True))
                     elif klass == "multimode_gw2":
@@ -661,7 +660,7 @@ class RootManager:
                         if len(miot_key) == 16 and dev_did.isdigit() and dev_mac:
                             for mac_cand in dict.fromkeys((dev_mac.upper(), dev_mac.lower())):
                                 pw = miio_system_command_password(dev_did, mac_cand, miot_key)
-                                sys_p = json.dumps({"password": pw, "command": MGL03_TELNET_CMD})
+                                sys_p = dumps_compact({"password": pw, "command": MGL03_TELNET_CMD})
                                 argv_sc, _ = _miio_raw(ip, tok, "system_command", sys_p)
                                 reopen_steps.append((argv_sc, True))
                     else:

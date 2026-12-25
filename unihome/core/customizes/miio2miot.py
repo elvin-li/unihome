@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import contextlib
 import gzip
-import json
 import math
 import re
 import threading
@@ -24,6 +23,7 @@ from typing import Any
 
 from unihome.core.customizes.spec_patch import is_finite_number as _finite_num
 from unihome.core.spec_store import get_catalog_engine, is_rodata_available
+from unihome.net import jsonwire
 
 DATA = Path(__file__).parent / "data" / "miio2miot.json"
 _DEFAULT_DATA = DATA
@@ -255,7 +255,7 @@ def _segment_params(plist: list[Any]) -> list[Any]:
         s = first.strip()
         if s.startswith("["):
             try:
-                arr = json.loads(s)
+                arr = jsonwire.loads(s)
                 if isinstance(arr, list):
                     return arr
             except ValueError:
@@ -334,12 +334,12 @@ def _load_data_raw() -> dict[str, Any]:
     try:
         try:
             with open(DATA, "rb") as fh:
-                raw = json.load(fh)
+                raw = jsonwire.loads(fh.read())
         except FileNotFoundError:
             gz_path = DATA.with_suffix(".json.gz")
             try:
                 with gzip.open(gz_path, "rb") as fh:
-                    raw = json.load(fh)
+                    raw = jsonwire.loads(fh.read())
             except FileNotFoundError:
                 return {}
         models_obj = raw.get("models") if isinstance(raw, dict) else None
@@ -393,7 +393,7 @@ def _push_overlays_to_rust() -> None:
         return
     eng = get_catalog_engine()
     if hasattr(eng, "set_miio_file_overlay"):
-        raw_file = json.dumps(_FILE_OVERLAY, separators=(",", ":")).encode("utf-8") if _FILE_OVERLAY else b"{}"
+        raw_file = jsonwire.dumps_bytes(_FILE_OVERLAY) if _FILE_OVERLAY else b"{}"
         with contextlib.suppress(Exception):
             eng.set_miio_file_overlay(raw_file)
     if hasattr(eng, "set_miio_ui_specs"):
@@ -402,7 +402,7 @@ def _push_overlays_to_rust() -> None:
             for m, v in _UI_OVERLAY.items()
             if isinstance(v, Mapping) and isinstance(v.get("miio_specs"), Mapping) and v["miio_specs"]
         }
-        raw_ui = json.dumps(ui_flat, separators=(",", ":")).encode("utf-8") if ui_flat else b"{}"
+        raw_ui = jsonwire.dumps_bytes(ui_flat) if ui_flat else b"{}"
         with contextlib.suppress(Exception):
             eng.set_miio_ui_specs(raw_ui)
 
@@ -421,7 +421,7 @@ def load_overlay_file(*paths: str | Path | None) -> int:
         if not p.is_file():
             continue
         try:
-            doc = json.loads(p.read_text(encoding="utf-8"))
+            doc = jsonwire.loads(p.read_bytes())
         except (OSError, ValueError):
             continue
         if not isinstance(doc, Mapping):

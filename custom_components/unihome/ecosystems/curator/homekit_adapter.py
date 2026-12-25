@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-import copy
-import json
+from unihome.net import jsonwire
 from typing import Any
 
 from ..bridges import HOMEKIT_MAX_ACCESSORIES, _state_needs_accessory_mode, inspect_homekit_bridges
@@ -17,7 +16,7 @@ from .engine import (
 )
 from .mapping_rules import apply_user_overrides as _apply_user_overrides
 from .room_mapping import build_room_mapping_with_prefs
-from .store import CuratorStore
+from .store import CuratorStore, _clone_json
 
 SAFE_BRIDGE_CAP = HOMEKIT_MAX_ACCESSORIES - 1  # Reserve 1 slot for the bridge accessory itself
 
@@ -91,7 +90,7 @@ def _build_homekit_yaml_snippet(
 ) -> str:
     lines = [
         "homekit:",
-        f"  - name: {json.dumps(title or 'HASS Bridge', ensure_ascii=False)}",
+        f"  - name: {jsonwire.dumps_compact(title or 'HASS Bridge', ensure_ascii=False)}",
         f"    mode: {mode or 'bridge'}",
         "    filter:",
         "      include_entities:",
@@ -108,11 +107,11 @@ def _build_homekit_yaml_snippet(
             for k in sorted(cfg):
                 v = cfg[k]
                 if isinstance(v, (list, tuple)):
-                    lines.append(f"        {k}: {json.dumps(list(v), ensure_ascii=False)}")
+                    lines.append(f"        {k}: {jsonwire.dumps_compact(list(v), ensure_ascii=False)}")
                 elif isinstance(v, bool):
                     lines.append(f"        {k}: {'true' if v else 'false'}")
                 elif isinstance(v, str):
-                    lines.append(f"        {k}: {json.dumps(v, ensure_ascii=False)}")
+                    lines.append(f"        {k}: {jsonwire.dumps_compact(v, ensure_ascii=False)}")
                 else:
                     lines.append(f"        {k}: {v}")
     return "\n".join(lines) + "\n"
@@ -137,7 +136,7 @@ def _build_entity_config_updates(
     *,
     name_prefix_policy: str = "",
 ) -> tuple[dict[str, Any], list[str]]:
-    merged = copy.deepcopy(dict(existing_entity_config))
+    merged = _clone_json(dict(existing_entity_config))
     type_changed: list[str] = []
 
     for eid in final_eids:
@@ -494,7 +493,7 @@ async def async_apply_homekit(
         plan["recommended_entity_ids"], records, overrides
     )
     current_set = set(plan["current_entity_ids"])
-    opts_map = copy.deepcopy(dict(getattr(entry, "options", None) or {})) if entry is not None else {}
+    opts_map = _clone_json(dict(getattr(entry, "options", None) or {})) if entry is not None else {}
     existing_ec = opts_map.get("entity_config") if isinstance(opts_map.get("entity_config"), Mapping) else {}
     merged_ec, type_changed = _build_entity_config_updates(
         final_eids,
@@ -625,7 +624,7 @@ async def async_rollback_homekit(
     prev = snapshot.get("previous_data")
     if not isinstance(prev, Mapping):
         return {"ok": False, "reason": "invalid_snapshot_data", "snapshot_id": snapshot.get("snapshot_id")}
-    restored_opts = copy.deepcopy(dict(prev))
+    restored_opts = _clone_json(dict(prev))
     hass.config_entries.async_update_entry(entry, options=restored_opts)
     resolved_eid = str(getattr(entry, "entry_id", "") or "")
     sc_synced = await _sync_smartcore_hap_after_entry_update(

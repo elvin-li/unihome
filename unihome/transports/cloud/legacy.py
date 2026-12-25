@@ -640,6 +640,15 @@ class LegacyApi(CloudApi):
                     "get_third_device": True,
                 }
                 try:
+                    raw_b = await self._call_raw_json_bytes(self.path_home_devices, payload)
+                    if raw_b is not None:
+                        page_devs, has_more, nxt_cur = self.parse_device_list_page_bytes(raw_b, fold=False)
+                        out.extend(page_devs)
+                        nxt_s = (nxt_cur or "").strip()
+                        if not has_more or not nxt_s or nxt_s == start_did:
+                            break
+                        start_did = nxt_s
+                        continue
                     res = _result(await self._call(self.path_home_devices, payload), "home_device_list")
                 except CloudError:
                     break
@@ -699,6 +708,14 @@ class LegacyApi(CloudApi):
                 }
                 if start:
                     payload["start_did"] = start
+                raw_b = await self._call_raw_json_bytes(self.path_device_list_page, payload)
+                if raw_b is not None:
+                    page_devs, has_more, nxt = self.parse_device_list_page_bytes(raw_b, fold=False)
+                    out.extend(page_devs)
+                    if not has_more or not nxt or nxt == start:
+                        break
+                    start = str(nxt)
+                    continue
                 res = _result(await self._call(self.path_device_list_page, payload), "device_list")
                 for row in device_rows(res, "device_list"):
                     dev = parse_device(row)

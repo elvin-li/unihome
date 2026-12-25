@@ -7,6 +7,21 @@ that matches the tag as the GitHub release notes.
 
 ## [Unreleased]
 
+## [1.2.8] - 2026-12-25
+
+### Performance & Architecture
+- **End-to-End Sharded `MiotPropStore` Live Push Ingestion & OmniBridge Duplicate-Hash Elimination (`smartcore-omni::prop_store`)**:
+  - Wired `Hub._on_prop()` live decoded property pushes directly into the 8-way FNV-1a sharded Rust `NativeMiotPropStore`, exposed `get_scalar()` and `device_len()`, invalidated evicted BLE virtual keys during `_replay_virtual_props()`, and eliminated redundant pre-drain `hass.states.get()` + `OmniSwitchboard` double-hashing inside `SmartCoreOmniManager._on_unihome_prop()` when HA bus tracking (`_ha_unsub`) is active (`unihome/core/hub.py`, `custom_components/unihome/bridges/omni_bridge.py`).
+- **Full Paginated OAuth & Legacy Xiaomi Cloud GIL-Free Byte-Stream Pipeline (`protocols-core::cloud_inventory`)**:
+  - Extended `protocols-core::cloud_inventory` with `parse_cloud_device_list_page_json` (`has_more`, `next_start_did`/`max_did`, `raw_online` parity, zero-alloc `extra_passthrough` for `owner`/`split_names`/`group_members`/`child_dids`/`member_dids`, and strict `empty_result`/`unexpected_result_type` error contracts), and wired `OAuthApi._device_list_pages()`, `LegacyApi._fetch_home_tuples()` / `devices_by_dids()`, and `CloudApi.prop_get()` `datasource=2` retry paths directly to raw UTF-8 JSON bytes with C-regex HTTP RTT error gating (`unihome/transports/cloud/{api,oauth,legacy}.py`).
+- **Single-Pass GIL-Free Image Header + SHA-256 Scanner (`spatial-core::vacuum_map`)**:
+  - Down-sunk PNG, WebP (`VP8X`/`VP8 `/`VP8L`), and JPEG SOF (`0xC0..0xCF` excluding DHT/JPG/DAC/RST, handling `0xFF` fill bytes and `0xFF 0x00` byte-stuffing) dimension extraction + hardware-accelerated SHA-256 hashing into `parse_image_dimensions_and_sha256_py` (`custom_components/unihome/spatial/vacuum_map.py`).
+- **Zero-`deepcopy` Curator Slice Reads & Codebase-Wide `jsonwire` Convergence**:
+  - Replaced recursive `copy.deepcopy` on full 20-snapshot Curator state trees with targeted slice cloning (`async_get_room_mapping`, `async_get_prefs`, `async_list_snapshots`, `async_get_snapshot`) and native `jsonwire` serialization across `ecosystems/curator/*` and `matter_bridge.py`.
+  - Unified remaining hot JSON serialization/parsing paths onto `unihome.net.jsonwire` across `catalog_filters.py`, `video/archive.py`, `system_optimizer.py`, `customizes/miio2miot.py`, `platforms/{haier,sgcc,matter_bridge,homeconnect}`, `voice/mina.py`, and `gateway_root/root.py`.
+- **`O(1)` Tokenized Optimizer Entity-Reference Scan & Zero-Copy Panel Source Iteration**:
+  - Replaced `O(E * C)` full-corpus substring scans in `system_optimizer._collect_disk_and_mem_telemetry()` with a single regex tokenization pass (`_ENTITY_ID_TOKEN_RE`) into a `referenced_eids` hash set for `O(1)` exact-token lookups, and switched `panel_status.py` (`transport_rows` & `_device_route_state`) to read-only `Hub.sources_view()` (`MappingProxyType`) without per-device `dict` cloning.
+
 ## [1.2.7] - 2026-12-25
 
 ### Fixed & Optimized

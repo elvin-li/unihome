@@ -25,8 +25,7 @@ def sanitize_map_slug(map_id: str) -> str:
     return _SAFE_MAP_ID_RE.sub("_", str(map_id or "default").strip()).strip("_")[:64] or "default"
 
 
-def parse_image_dimensions(raw: bytes) -> tuple[int, int, str] | None:
-    """Return ``(width_px, height_px, ext)`` for PNG, JPEG, or WebP bytes."""
+def _parse_image_dimensions_py_fallback(raw: bytes) -> tuple[int, int, str] | None:
     if len(raw) >= 24 and raw[:8] == b"\x89PNG\r\n\x1a\n":
         w, h = struct.unpack(">II", raw[16:24])
         if w > 0 and h > 0:
@@ -39,7 +38,9 @@ def parse_image_dimensions(raw: bytes) -> tuple[int, int, str] | None:
             return w, h, ".webp"
         if chunk == b"VP8 " and len(raw) >= 30 and raw[23:26] == b"\x9d\x01\x2a":
             w, h = struct.unpack("<HH", raw[26:30])
-            return w & 0x3FFF, h & 0x3FFF, ".webp"
+            w, h = w & 0x3FFF, h & 0x3FFF
+            if w > 0 and h > 0:
+                return w, h, ".webp"
         if chunk == b"VP8L" and len(raw) >= 25 and raw[20] == 0x2F:
             b0, b1, b2, b3 = raw[21], raw[22], raw[23], raw[24]
             w = 1 + (((b1 & 0x3F) << 8) | b0)
@@ -52,21 +53,55 @@ def parse_image_dimensions(raw: bytes) -> tuple[int, int, str] | None:
             if raw[idx] != 0xFF:
                 idx += 1
                 continue
-            marker = raw[idx + 1]
-            idx += 2
-            if marker in (0xD8, 0xD9) or 0xD0 <= marker <= 0xD7:
+            while idx < n and raw[idx] == 0xFF:
+                idx += 1
+            if idx >= n:
+                break
+            marker = raw[idx]
+            idx += 1
+            if marker == 0x00 or 0xD0 <= marker <= 0xD9:
                 continue
             if idx + 2 > n:
                 break
             seg_len = struct.unpack(">H", raw[idx:idx + 2])[0]
             if seg_len < 2 or idx + seg_len > n:
                 break
-            if marker in (0xC0, 0xC1, 0xC2, 0xC3) and seg_len >= 7:
+            if marker in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF) and seg_len >= 7:
                 h, w = struct.unpack(">HH", raw[idx + 3:idx + 7])
                 if w > 0 and h > 0:
                     return int(w), int(h), ".jpg"
             idx += seg_len
     return None
+
+
+def parse_image_dimensions(raw: bytes) -> tuple[int, int, str] | None:
+    """Return ``(width_px, height_px, ext)`` for PNG, JPEG, or WebP bytes."""
+    try:
+        from ..native import get_native_core
+
+        fn = getattr(get_native_core(), "parse_image_dimensions_py", None)
+        if callable(fn):
+            got = fn(raw)
+            return (int(got[0]), int(got[1]), str(got[2])) if got is not None else None
+    except Exception:
+        pass
+    return _parse_image_dimensions_py_fallback(raw)
+
+
+def _parse_image_dimensions_and_sha256(raw: bytes) -> tuple[int, int, str, str] | None:
+    try:
+        from ..native import get_native_core
+
+        fn = getattr(get_native_core(), "parse_image_dimensions_and_sha256_py", None)
+        if callable(fn):
+            got = fn(raw)
+            return (int(got[0]), int(got[1]), str(got[2]), str(got[3])) if got is not None else None
+    except Exception:
+        pass
+    parsed = _parse_image_dimensions_py_fallback(raw)
+    if parsed is None:
+        return None
+    return parsed[0], parsed[1], parsed[2], hashlib.sha256(raw).hexdigest()
 
 
 def _extract_rooms_attr(attrs: dict[str, Any]) -> list[dict[str, Any]]:
@@ -435,11 +470,11 @@ async def async_build_floorplan_from_vacuum(
     w_px, h_px = 1200, 900
     image_url = ""
     if img_bytes:
-        parsed = parse_image_dimensions(img_bytes)
+        parsed = _parse_image_dimensions_and_sha256(img_bytes)
         if parsed is None:
             raise ValueError("扫地机地图图像格式不受支持或数据损坏 (仅支持 PNG / JPG / WebP)")
-        w_px, h_px, ext = parsed
-        digest = hashlib.sha256(img_bytes).hexdigest()[:10]
+        w_px, h_px, ext, full_sha = parsed
+        digest = full_sha[:10]
         fname = f"{safe_map}_slam_{digest}{ext}"
         sdir = floorplan_storage_dir(hass)
 

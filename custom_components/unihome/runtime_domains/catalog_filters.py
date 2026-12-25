@@ -146,7 +146,7 @@ class CatalogFiltersBusMixin:
         if api is None or not specs:
             return 0
         import datetime as _dt
-        import json as _json
+        from unihome.net import jsonwire as _json
 
         now_dt = _dt.datetime.now().astimezone()
         month_start = now_dt.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
@@ -724,12 +724,6 @@ class CatalogFiltersBusMixin:
         ent_prop_idx = getattr(self, "_ent_prop_idx", None)
         if ent_prop_idx is not None:
             ent_prop_idx.pop(did, None)
-        coal = getattr(self, "_native_prop_coalescer", None)
-        if coal is not None:
-            coal.forget_device(did)
-        pprops = getattr(self, "_pending_props", None)
-        if pprops:
-            pprops.pop(did, None)
         cloud_stat_specs = getattr(self, "_cloud_stat_specs", None)
         if cloud_stat_specs is not None:
             cloud_stat_specs.pop(did, None)

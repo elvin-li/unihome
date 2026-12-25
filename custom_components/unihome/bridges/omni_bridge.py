@@ -1373,6 +1373,7 @@ class SmartCoreOmniManager(ManagedBridge):
             eids = self._resolve_eids_for_did(did)
             if not eids:
                 return
+            live_ha_bus = self._ha_unsub is not None
             items: list[tuple[str, str, str, Any]] = []
             for eid in eids:
                 if self._tracked_eids is not None and eid not in self._tracked_eids:
@@ -1385,6 +1386,8 @@ class SmartCoreOmniManager(ManagedBridge):
                     bo_info = hub.device(bo_did) if hub is not None and callable(getattr(hub, "device", None)) else None
                     state_str, raw_attrs = self._bridge_only_state_attrs(bo_did, bo_info, bo_desc)
                     fallback_name = ""
+                elif live_ha_bus:
+                    continue
                 else:
                     st = self.hass.states.get(eid)
                     if st is None:

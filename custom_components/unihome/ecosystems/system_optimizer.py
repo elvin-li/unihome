@@ -34,7 +34,10 @@ from .._util import (
     maybe_await,
     run_blocking,
 )
+from unihome.net import jsonwire
+
 from ..const import DEFAULT_OPTIONS, DOMAIN
+_ENTITY_ID_TOKEN_RE = re.compile(r"(?<![a-z0-9_])([a-z][a-z0-9_]*\.[a-z0-9_]+)(?![a-z0-9_])")
 _HEAVY_STACK_MODULES: tuple[str, ...] = (
     "habluetooth",
     "dbus_fast",
@@ -345,7 +348,7 @@ def _collect_disk_and_mem_telemetry(
     hacsfiles_urls: list[str] = []
     if lr_text:
         with contextlib.suppress(ValueError, TypeError):
-            parsed = json.loads(lr_text)
+            parsed = jsonwire.loads(lr_text)
             items = ((parsed.get("data") or {}).get("items") or []) if isinstance(parsed, dict) else []
             for item in items:
                 if isinstance(item, Mapping):
@@ -360,7 +363,7 @@ def _collect_disk_and_mem_telemetry(
     assist_engines: list[str] = []
     if assist_text:
         with contextlib.suppress(ValueError, TypeError):
-            parsed = json.loads(assist_text)
+            parsed = jsonwire.loads(assist_text)
             items = ((parsed.get("data") or {}).get("items") or []) if isinstance(parsed, dict) else []
             for item in items:
                 if isinstance(item, Mapping):
@@ -422,10 +425,16 @@ def _collect_disk_and_mem_telemetry(
 
     entry_entity_refs: dict[str, int] = {}
     if corpus_low:
+        referenced_eids = set(_ENTITY_ID_TOKEN_RE.findall(corpus_low))
         for eid_key, eids in candidate_entity_ids.items():
             cnt = 0
             for ent_id in eids:
-                if ent_id and ent_id.lower() in corpus_low:
+                if not ent_id:
+                    continue
+                ent_low = ent_id.lower()
+                if ent_low in referenced_eids or (
+                    _ENTITY_ID_TOKEN_RE.fullmatch(ent_low) is None and ent_low in corpus_low
+                ):
                     cnt += 1
             entry_entity_refs[eid_key] = cnt
     out["entry_entity_refs"] = entry_entity_refs
@@ -608,7 +617,7 @@ def _is_managed_stub(cc_dir: Path, domain: str) -> bool:
     if not mf_path.is_file():
         return False
     with contextlib.suppress(OSError, ValueError, TypeError):
-        data = json.loads(mf_path.read_text(encoding="utf-8"))
+        data = jsonwire.loads(mf_path.read_text(encoding="utf-8"))
         if isinstance(data, Mapping):
             name = str(data.get("name") or "")
             reqs = data.get("requirements")
@@ -771,7 +780,7 @@ def _scan_override_stubs_and_unused_cc(
                 mf = child / "manifest.json"
                 if mf.is_file():
                     with contextlib.suppress(OSError, ValueError, TypeError):
-                        parsed = json.loads(mf.read_text(encoding="utf-8"))
+                        parsed = jsonwire.loads(mf.read_text(encoding="utf-8"))
                         if isinstance(parsed, Mapping):
                             name = str(parsed.get("name") or dom)
                             version = str(parsed.get("version") or "")

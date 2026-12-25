@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Mapping, Sequence
-import copy
 import logging
 import os
 from typing import Any
@@ -36,6 +35,7 @@ from unihome.platforms.matter_bridge import (
 
 from .._util import (
     area_name_map,
+    clone_json as _clone_json,
     enum_str,
     get_entity_entry,
 )
@@ -124,7 +124,7 @@ def _area_name_map(hass: Any) -> dict[str, str]:
 
 
 def _public_config(cfg: Mapping[str, Any]) -> dict[str, Any]:
-    out = copy.deepcopy(dict(cfg))
+    out = _clone_json(dict(cfg))
     tok = str(out.pop("auth_token", "") or "")
     out["has_auth_token"] = bool(tok)
     out["masked_token"] = "••••" if tok else ""
@@ -328,22 +328,22 @@ class MatterBridgeManager(EcosystemAdapter):
     async def _load_unlocked(self) -> dict[str, Any]:
         bucket = self._bucket()
         if self._config is not None and (not bucket or self.entry_id in bucket):
-            return copy.deepcopy(self._config)
+            return _clone_json(self._config)
         if self.entry_id in bucket:
-            self._config = copy.deepcopy(bucket[self.entry_id])
-            return copy.deepcopy(self._config)
+            self._config = _clone_json(bucket[self.entry_id])
+            return _clone_json(self._config)
         raw = await self._store.async_load()
         entry_raw = raw.get(self.entry_id) if isinstance(raw, Mapping) and "base_url" not in raw else raw
         cfg = _normalize_config(entry_raw)
-        bucket[self.entry_id] = copy.deepcopy(cfg)
+        bucket[self.entry_id] = _clone_json(cfg)
         self._config = cfg
-        return copy.deepcopy(cfg)
+        return _clone_json(cfg)
     async def async_load(self) -> dict[str, Any]:
         async with self._get_lock():
             return await self._load_unlocked()
     async def _save_unlocked(self, cfg: dict[str, Any]) -> dict[str, Any]:
         norm = _normalize_config(cfg)
-        self._bucket()[self.entry_id] = copy.deepcopy(norm)
+        self._bucket()[self.entry_id] = _clone_json(norm)
         self._config = norm
         raw = await self._store.async_load()
         is_legacy = isinstance(raw, Mapping) and "base_url" in raw

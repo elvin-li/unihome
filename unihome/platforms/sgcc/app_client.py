@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 import datetime as dt
 import hashlib
-import json
+from unihome.net import jsonwire
 from pathlib import Path
 import random
 import threading
@@ -61,7 +61,7 @@ def __getattr__(name: str) -> Any:
 
 
 def _dump(obj: Any) -> str:
-    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+    return jsonwire.dumps_compact(obj, ensure_ascii=False)
 
 
 def _native_usc(dev_id: str, dev_ip: str = "127.0.0.1") -> dict[str, str]:
@@ -142,7 +142,7 @@ def _translate_app_error(code: str, msg: str) -> ApiError:
 def has_valid_app_session(state_path: Path | str, *, now: float | None = None) -> bool:
     """Return True if *state_path* holds an unexpired 95598 native App token."""
     try:
-        data = json.loads(Path(state_path).read_text(encoding="utf-8"))
+        data = jsonwire.loads(Path(state_path).read_bytes())
     except (OSError, ValueError):
         return False
     if not isinstance(data, dict):
@@ -228,7 +228,7 @@ class SGCCAppApi:
 
     def load_state(self) -> None:
         try:
-            data = json.loads(self._state_path.read_text(encoding="utf-8"))
+            data = jsonwire.loads(self._state_path.read_bytes())
         except (OSError, ValueError):
             return
         if not isinstance(data, dict):
@@ -366,7 +366,7 @@ class SGCCAppApi:
         if status >= 500 or not text or not text.lstrip().startswith("{"):
             raise ApiError(f"{path} non-JSON response (HTTP {status})", "cannot_connect")
         try:
-            outer = json.loads(text)
+            outer = jsonwire.loads(text)
         except ValueError as err:
             raise ApiError(f"{path} invalid JSON", "bad_json") from err
         if not isinstance(outer, dict):
@@ -382,7 +382,7 @@ class SGCCAppApi:
         try:
             plain_key = sm.sm2_decrypt_app(resp_key, APP_SM2_PRIVATE)
             dec_bytes = sm.sm4_ecb_decrypt_hex(enc, plain_key)
-            decoded = json.loads(dec_bytes.decode("utf-8"))
+            decoded = jsonwire.loads(dec_bytes)
         except Exception as err:
             raise ApiError(f"{path} envelope decrypt failed: {type(err).__name__}", "bad_protocol") from err
         return decoded if isinstance(decoded, dict) else {}

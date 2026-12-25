@@ -8,7 +8,7 @@ from collections.abc import Callable
 import datetime as dt
 import hashlib
 import http.cookiejar
-import json
+from unihome.net import jsonwire
 from pathlib import Path
 import random
 import sys
@@ -216,7 +216,7 @@ def password_digest(password: str) -> str:
 
 
 def _dump(obj: Any) -> str:
-    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+    return jsonwire.dumps_compact(obj, ensure_ascii=False)
 
 
 def _end_of_day_ts(now: float | None = None) -> float:
@@ -254,7 +254,7 @@ def decrypt_response(plain: dict[str, Any], key: str) -> dict[str, Any]:
         blob = plain["data"]
     if blob and key:
         try:
-            inner = json.loads(_smcrypto().sm4_decrypt_b64(str(blob), key))
+            inner = jsonwire.loads(_smcrypto().sm4_decrypt_b64(str(blob), key))
             if isinstance(inner, dict):
                 return inner
         except Exception:
@@ -295,7 +295,7 @@ def clear_bad_password_cache(state_path: Path | str) -> bool:
     """Clear any persisted ``badDigestMark`` in *state_path* so saved password changes can retry."""
     target = Path(state_path)
     try:
-        data = json.loads(target.read_text(encoding="utf-8"))
+        data = jsonwire.loads(target.read_bytes())
     except (OSError, ValueError):
         return False
     if not isinstance(data, dict) or not data.get("badDigestMark"):
@@ -326,7 +326,7 @@ def parse_imported_session(
     if raw:
         if raw.startswith("{"):
             try:
-                parsed = json.loads(raw)
+                parsed = jsonwire.loads(raw)
             except ValueError as err:
                 raise ValueError("SGCC session requires both token and keyCode (keyCode >= 16 chars)") from err
             if not isinstance(parsed, dict):
@@ -404,7 +404,7 @@ def import_session_state(
     target = Path(state_path)
     existing: dict[str, Any] = {}
     try:
-        loaded = json.loads(target.read_text(encoding="utf-8"))
+        loaded = jsonwire.loads(target.read_bytes())
         if isinstance(loaded, dict):
             existing = loaded
     except (OSError, ValueError):
@@ -440,7 +440,7 @@ def has_reusable_session(
     """Return True if *state_path* contains a reusable imported/persisted 95598 session."""
     target = Path(state_path)
     try:
-        data = json.loads(target.read_text(encoding="utf-8"))
+        data = jsonwire.loads(target.read_bytes())
     except (OSError, ValueError):
         return False
     if not isinstance(data, dict):
@@ -616,7 +616,7 @@ class SGCCApi:
         return hashlib.sha256(self._digest.encode("utf-8")).hexdigest() if self._digest else ""
     def load_state(self) -> None:
         try:
-            data = json.loads(self._state_path.read_text(encoding="utf-8"))
+            data = jsonwire.loads(self._state_path.read_bytes())
         except (OSError, ValueError):
             return
         if not isinstance(data, dict):
@@ -707,7 +707,7 @@ class SGCCApi:
         if not text or not text.lstrip().startswith("{"):
             raise ApiError(f"{api} non-JSON response (HTTP {status})", "cannot_connect")
         try:
-            plain = json.loads(text)
+            plain = jsonwire.loads(text)
         except ValueError as err:
             raise ApiError(f"{api} invalid JSON", "bad_json") from err
         return plain if isinstance(plain, dict) else {}

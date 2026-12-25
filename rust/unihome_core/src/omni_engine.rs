@@ -1109,6 +1109,30 @@ impl PyNativeMiotPropStore {
         self.inner.clear();
     }
 
+    pub fn device_len(&self, did: &str) -> usize {
+        self.inner.device_len(did)
+    }
+
+    pub fn get_scalar(
+        &self,
+        py: Python<'_>,
+        did: &str,
+        siid: i32,
+        piid: i32,
+    ) -> Option<(PyObject, f64, u8)> {
+        use smartcore_omni::PropScalar;
+
+        let (val, ts, tag) = self.inner.get(did, siid, piid)?;
+        let py_val = match val {
+            PropScalar::Null | PropScalar::ComplexHash(_) => py.None(),
+            PropScalar::Bool(b) => b.into_py(py),
+            PropScalar::Int(i) => i.into_py(py),
+            PropScalar::Float(f) => f.into_py(py),
+            PropScalar::Str(s) => (&*s).into_py(py),
+        };
+        Some((py_val, ts, tag))
+    }
+
     pub fn stats<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let (changed, unchanged, stale) = self.inner.stats();
         let d = PyDict::new_bound(py);

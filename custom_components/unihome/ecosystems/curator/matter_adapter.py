@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-import copy
 from typing import Any
 
 from unihome.platforms.matter_bridge import (
@@ -17,7 +16,7 @@ from ..matter_bridge import _collect_ha_entities, matter_bridge_manager
 from .engine import CurateOptions, EntityRecord, curate_entities
 from .mapping_rules import apply_user_overrides
 from .room_mapping import build_room_mapping_with_prefs
-from .store import CuratorStore
+from .store import CuratorStore, _clone_json
 
 
 def resolve_matter_exposed_eids(
@@ -280,7 +279,7 @@ async def async_apply_matter(
         return out
 
     mgr = matter_bridge_manager(hass, entry)
-    prev_cfg = copy.deepcopy(await mgr.async_load())
+    prev_cfg = _clone_json(await mgr.async_load())
     snap = await store.async_save_snapshot(
         "matter_bridge",
         entry_id="",

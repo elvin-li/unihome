@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-import copy
-import json
+from unihome.net import jsonwire
 import logging
 from typing import Any
 
@@ -13,7 +12,7 @@ from .engine import CurateOptions, EntityRecord, curate_entities, is_blocked_by_
 from .mapping_rules import apply_user_overrides as _apply_overrides
 from .matter_adapter import detect_three_way_overlaps, resolve_matter_exposed_eids
 from .room_mapping import build_room_mapping_with_prefs
-from .store import CuratorStore
+from .store import CuratorStore, _clone_json
 
 _LOG = logging.getLogger(__name__)
 
@@ -60,10 +59,10 @@ def _yaml_scalar(value: Any) -> str:
         return "true" if value else "false"
     text = str(value).strip()
     if not text or text.lower() in _YAML_RESERVED or any(c in _YAML_SPECIAL_CHARS for c in text):
-        return json.dumps(text, ensure_ascii=False)
+        return jsonwire.dumps_compact(text, ensure_ascii=False)
     if text[0] in "-?:@`|>!&*#%{}[]\"'":
-        return json.dumps(text, ensure_ascii=False)
-    return json.dumps(text, ensure_ascii=False) if any(ord(c) > 127 for c in text) else text
+        return jsonwire.dumps_compact(text, ensure_ascii=False)
+    return jsonwire.dumps_compact(text, ensure_ascii=False) if any(ord(c) > 127 for c in text) else text
 
 
 def _read_yaml_ga_config(hass: Any) -> dict[str, Any]:
@@ -410,7 +409,7 @@ async def async_apply_google(
 
     from homeassistant.components.homeassistant import exposed_entities as ee
 
-    prev_settings = copy.deepcopy(dict(ee.async_get_assistant_settings(hass, "cloud.google_assistant") or {}))
+    prev_settings = _clone_json(dict(ee.async_get_assistant_settings(hass, "cloud.google_assistant") or {}))
     snap = await store.async_save_snapshot(
         "google_assistant",
         entry_id="",
