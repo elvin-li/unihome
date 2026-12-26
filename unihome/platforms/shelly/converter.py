@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
-import math
 from typing import Any
 
 from unihome.core.types import ActionCall, DeviceInfo, PropKey, PropValue
+from unihome.core.values import safe_float as _float_if_present
 from unihome.platforms._lan_common import (
     BaseLanConverter,
     cached_light_spec_doc,
@@ -139,14 +139,6 @@ def _decode_rgb(container: Mapping[str, Any]) -> int | None:
     return None
 
 
-def _float_if_present(val: Any) -> float | None:
-    if val is None or isinstance(val, bool):
-        return None
-    try:
-        fval = float(val)
-    except (TypeError, ValueError, OverflowError):
-        return None
-    return fval if math.isfinite(fval) else None
 
 
 class ShellyConverter(BaseLanConverter):

@@ -624,6 +624,13 @@ def test_wave2_scales_ble_minutes_miio_rpc_did_and_lazy_exports(monkeypatch: pyt
         ("unihome.platforms.wiz", "WizConfig"),
         ("unihome.platforms.yeelight", "YeelightConfig"),
         ("unihome.platforms.zhonghong", "ZhongHongConfig"),
+        ("custom_components.unihome.video", "VideoManager"),
+        ("unihome.ble", "BleAdapter"),
+        ("unihome.transports.central_mips", "CentralMipsTransport"),
+        ("unihome.transports.cloud", "CloudApi"),
+        ("unihome.transports.gateway_root", "GatewayRootTransport"),
+        ("unihome.transports.miio_lan", "MiioLanTransport"),
+        ("unihome.transports.xiaomihub.link", "LinkedXiaomiHubTransport"),
     )
     loaded = [(importlib.import_module(pkg), sym) for pkg, sym in lazy_targets]
     for mod, sym in loaded:
@@ -641,4 +648,152 @@ def test_wave2_scales_ble_minutes_miio_rpc_did_and_lazy_exports(monkeypatch: pyt
         assert getattr(mod, sym) is not None
         if "platform" in getattr(mod, "__all__", ()):
             assert mod.platform is not None
+        with pytest.raises(AttributeError):
+            _ = mod.__nonexistent_lazy_symbol__
     assert importlib_calls == []
+
+
+def test_wave3_finite_number_overflow_safety_and_shared_helpers() -> None:
+    from custom_components.unihome import _util, binary_sensor
+    from custom_components.unihome.bridges import esphome as esp_bridge
+    from custom_components.unihome.bridges.base import ManagedBridge
+    from custom_components.unihome.bridges.smartcore_hap import SmartCoreHapManager
+    from custom_components.unihome.bridges.smartcore_matter import SmartCoreMatterManager
+    from custom_components.unihome.core import proximity_room
+    from unihome.core.values import finite_number, safe_float
+    from unihome.daemon import bridge as daemon_bridge
+    from unihome.platforms.aqara.converters import lan_attrs
+    from unihome.platforms.shelly import converter as shelly_conv
+    from unihome.transports.esphome_mesh import pool as mesh_pool
+
+    huge = 10**400
+    for fn in (
+        finite_number,
+        proximity_room._finite_rssi,
+        mesh_pool._finite_float,
+    ):
+        assert fn(huge) is None
+        assert fn(True) is None
+        assert fn(float("nan")) is None
+        assert fn(float("inf")) is None
+        assert fn("-12.5") is None
+        assert fn(-65) == -65.0
+
+    for sfn in (
+        safe_float,
+        esp_bridge._finite_float,
+        daemon_bridge._finite_float,
+        shelly_conv._float_if_present,
+    ):
+        assert sfn(huge) is None
+        assert sfn(False) is None
+        assert sfn("nan") is None
+        assert sfn("23.5") == 23.5
+
+    assert _util.has_running_loop() is False
+    assert binary_sensor._in_running_event_loop is _util.has_running_loop
+    assert esp_bridge._has_running_loop is _util.has_running_loop
+
+    # Aqara lan_attrs via jsonwire.loads_object
+    assert lan_attrs({"data": '{"status":"on","voltage":3005}'}) == {"status": "on", "voltage": 3005}
+    assert lan_attrs({"data": "{bad-json"}) == {}
+    assert lan_attrs({"data": "[1,2,3]"}) == {}
+
+    # Shared ManagedBridge.async_user_stop across HAP & Matter bridges
+    assert SmartCoreHapManager.async_user_stop is ManagedBridge.async_user_stop
+    assert SmartCoreMatterManager.async_user_stop is ManagedBridge.async_user_stop
+
+    async def _check_bridge_stop(mod_key: str) -> None:
+        events: list[str] = []
+
+        class _DummyBridge(ManagedBridge):
+            _omni_module_key = mod_key
+
+            def __init__(self) -> None:
+                self._config = {"enabled": True}
+                self.omni = SimpleNamespace(
+                    update_module_options=lambda k, v: events.append(f"omni:{k}:{v['enabled']}")
+                )
+
+            @property
+            def bridge_id(self) -> str:
+                return mod_key
+
+            @property
+            def is_bridge_running(self) -> bool:
+                return True
+
+            async def _async_load_store(self) -> None:
+                events.append("load")
+
+            async def _async_save_store(self) -> None:
+                events.append(f"save:{self._config['enabled']}")
+
+            async def async_stop(self) -> None:
+                events.append("stop")
+
+        assert _util.has_running_loop() is True
+        b = _DummyBridge()
+        await b.async_user_stop()
+        assert events == ["load", "save:False", f"omni:{mod_key}:False", "stop"]
+
+    asyncio.run(_check_bridge_stop("hap"))
+    asyncio.run(_check_bridge_stop("matter"))
+
+
+def test_wave3_router_lua51_cleanliness_and_cancel_fd_cleanup(monkeypatch: pytest.MonkeyPatch) -> None:
+    import re
+    from unihome.ble import router_ssh_proxy as rsp
+
+    assert rsp.TAP_VERSION == "3"
+    # OpenWrt uses Lua 5.1: ensure zero Lua 5.3 bitwise operators (&, |, <<, >>) exist outside comments/strings
+    for script_name, lua_src in (("_ROUTER_TAP_LUA", rsp._ROUTER_TAP_LUA), ("_ROUTER_STREAM_LUA", rsp._ROUTER_STREAM_LUA)):
+        for idx, raw_line in enumerate(lua_src.splitlines(), 1):
+            code_part = raw_line.split("--", 1)[0]
+            code_no_str = re.sub(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', '""', code_part)
+            assert not re.search(r"<<|>>|[&|]", code_no_str), f"Lua 5.3 bitwise op in {script_name}:{idx}: {raw_line}"
+
+    # Verify _run_once_lan_direct _try_connect closes writer on CancelledError during banner wait
+    async def _check_cancel_closes_writer() -> None:
+        closed_events: list[str] = []
+
+        class _SlowReader:
+            async def readline(self) -> bytes:
+                await asyncio.sleep(10.0)
+                return b""
+
+        class _TrackedWriter:
+            transport = None
+
+            def write(self, _data: bytes) -> None:
+                return None
+
+            async def drain(self) -> None:
+                return None
+
+            def close(self) -> None:
+                closed_events.append("close")
+
+            async def wait_closed(self) -> None:
+                closed_events.append("wait_closed")
+
+        async def _fake_open_conn(_h: str, _p: int):
+            return _SlowReader(), _TrackedWriter()
+
+        monkeypatch.setattr(rsp.asyncio, "open_connection", _fake_open_conn)
+        cli = rsp.RouterBleProxyClient(
+            rsp.RouterBleProxyConfig(host="192.0.2.55", mode="lan_direct"),
+            lambda _a, _p: None,
+            spawn_fn=lambda *_a: asyncio.sleep(0),
+        )
+        cli._direct_token = "tok123"
+        task = asyncio.create_task(cli._run_once_lan_direct())
+        await asyncio.sleep(0.02)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert "close" in closed_events
+        assert "wait_closed" in closed_events
+
+    asyncio.run(_check_cancel_closes_writer())
+

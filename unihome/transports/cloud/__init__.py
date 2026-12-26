@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from unihome.core._lazy import expand_exports, resolve_lazy_export
+
 if TYPE_CHECKING:
     from .account import (
         AccountSnapshot,
@@ -103,66 +105,22 @@ __all__ = [
     "sync_account",
 ]
 
-_LAZY_EXPORTS: dict[str, tuple[str, str]] = {
-    "AccountSnapshot": (".account", "AccountSnapshot"),
-    "CentralCert": (".account", "CentralCert"),
-    "CloudAccount": (".account", "CloudAccount"),
-    "CloudScene": (".account", "CloudScene"),
-    "Home": (".account", "Home"),
-    "Room": (".account", "Room"),
-    "sync_account": (".account", "sync_account"),
-    "AuthError": (".api", "AuthError"),
-    "CloudApi": (".api", "CloudApi"),
-    "CloudError": (".api", "CloudError"),
-    "TwoFactorRequired": (".api", "TwoFactorRequired"),
-    "CloudHttpTransport": (".http_transport", "CloudHttpTransport"),
-    "LegacyApi": (".legacy", "LegacyApi"),
-    "LegacyAuth": (".legacy", "LegacyAuth"),
-    "LoginManager": (".login", "LoginManager"),
-    "LoginStart": (".login", "LoginStart"),
-    "LoginStatus": (".login", "LoginStatus"),
-    "ConnectRefused": (".mqtt_client", "ConnectRefused"),
-    "MqttClient": (".mqtt_client", "MqttClient"),
-    "MqttError": (".mqtt_client", "MqttError"),
-    "CloudMqttTransport": (".mqtt_transport", "CloudMqttTransport"),
-    "OAuthApi": (".oauth", "OAuthApi"),
-    "OAuthClient": (".oauth", "OAuthClient"),
-    "REGIONS": (".regions", "REGIONS"),
-    "CloudEndpoints": (".regions", "CloudEndpoints"),
-    "JsonFileTokenStore": (".tokens", "JsonFileTokenStore"),
-    "MemoryTokenStore": (".tokens", "MemoryTokenStore"),
-    "TokenStore": (".tokens", "TokenStore"),
-}
+_LAZY_EXPORTS = expand_exports({
+    ".account": ("AccountSnapshot", "CentralCert", "CloudAccount", "CloudScene", "Home", "Room", "sync_account"),
+    ".api": ("AuthError", "CloudApi", "CloudError", "TwoFactorRequired"),
+    ".http_transport": ("CloudHttpTransport",),
+    ".legacy": ("LegacyApi", "LegacyAuth"),
+    ".login": ("LoginManager", "LoginStart", "LoginStatus"),
+    ".mqtt_client": ("ConnectRefused", "MqttClient", "MqttError"),
+    ".mqtt_transport": ("CloudMqttTransport",),
+    ".oauth": ("OAuthApi", "OAuthClient"),
+    ".regions": ("REGIONS", "CloudEndpoints"),
+    ".tokens": ("JsonFileTokenStore", "MemoryTokenStore", "TokenStore"),
+})
 
 
 def __getattr__(name: str) -> Any:
-    spec = _LAZY_EXPORTS.get(name)
-    if spec is None:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    mod_name, attr_name = spec
-    if mod_name == ".account":
-        from . import account as mod
-    elif mod_name == ".api":
-        from . import api as mod
-    elif mod_name == ".http_transport":
-        from . import http_transport as mod
-    elif mod_name == ".legacy":
-        from . import legacy as mod
-    elif mod_name == ".login":
-        from . import login as mod
-    elif mod_name == ".mqtt_client":
-        from . import mqtt_client as mod
-    elif mod_name == ".mqtt_transport":
-        from . import mqtt_transport as mod
-    elif mod_name == ".oauth":
-        from . import oauth as mod
-    elif mod_name == ".regions":
-        from . import regions as mod
-    else:
-        from . import tokens as mod
-    val = getattr(mod, attr_name)
-    globals()[name] = val
-    return val
+    return resolve_lazy_export(__name__, globals(), name, _LAZY_EXPORTS)
 
 
 def __dir__() -> list[str]:

@@ -1536,13 +1536,7 @@ class SmartCoreHapManager(ManagedBridge):
             self._server.set_camera_snapshot(entity_id, jpeg_bytes)
         for sub_srv in self._sub_servers.values():
             sub_srv.set_camera_snapshot(entity_id, jpeg_bytes)
-    async def async_user_stop(self) -> None:
-        """Stop all HAP bridges on user request and persist ``enabled = False``."""
-        await self._async_load_store()
-        self._config["enabled"] = False
-        await self._async_save_store()
-        self.omni.update_module_options("hap", {"enabled": False})
-        await self.async_stop()
+    _omni_module_key = "hap"
     async def _async_stop_primary(self) -> None:
         if self._server is not None and self._running:
             take_state = getattr(self._server, "take_state_dirty", None)

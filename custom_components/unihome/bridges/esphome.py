@@ -49,6 +49,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import Entity
 
+from unihome.core.values import safe_float as _finite_float
 from unihome.platforms.esphome import (
     EspHomeManager,
     is_fake_ip,
@@ -272,14 +273,6 @@ def _kelvin_to_mireds(kelvin: float | None) -> float | None:
     if not kelvin or kelvin <= 0:
         return None
     return round(1_000_000.0 / float(kelvin), 2)
-def _finite_float(val: Any) -> float | None:
-    if val is None or isinstance(val, bool):
-        return None
-    try:
-        f = float(val)
-    except (TypeError, ValueError):
-        return None
-    return None if math.isnan(f) or math.isinf(f) else f
 def _ratio_to_pct(val: Any) -> int | None:
     f = _finite_float(val)
     if f is None:
@@ -1409,12 +1402,7 @@ def _entry_state_str(entry: Any) -> str:
     raw = getattr(entry, "state", None)
     val = getattr(raw, "value", raw)
     return str(val or "").strip().lower()
-def _has_running_loop() -> bool:
-    try:
-        asyncio.get_running_loop()
-        return True
-    except RuntimeError:
-        return False
+_has_running_loop = _util.has_running_loop
 def _schedule_hass_task(hass: Any, coro_factory: Callable[[], Any]) -> Any:
     create_task = getattr(hass, "async_create_task", None)
     if not callable(create_task) or not _has_running_loop():

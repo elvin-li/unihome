@@ -675,11 +675,30 @@ def _lua_ad_is_relevant_sim(ad_bytes: bytes) -> bool:
         elif ad_type == 0x16:
             if ln >= 3:
                 u16 = ad_bytes[pos + 1] | (ad_bytes[pos + 2] << 8)
-                if u16 in (0xFE95, 0xFCD2, 0x1827, 0x1828, 0xFDCD, 0x181A, 0xFD3D, 0x181C, 0x181E):
+                if u16 in (
+                    0xFE95,
+                    0xFCD2,
+                    0x1827,
+                    0x1828,
+                    0xFDCD,
+                    0x181A,
+                    0xFD3D,
+                    0x181C,
+                    0x181D,
+                    0x181B,
+                    0x181E,
+                    0xFD50,
+                ):
                     return True
         elif ad_type == 0xFF:
-            if ln >= 3 and (ad_bytes[pos + 1] | (ad_bytes[pos + 2] << 8)) == 0x0969:
-                return True
+            if ln >= 3:
+                cid = ad_bytes[pos + 1] | (ad_bytes[pos + 2] << 8)
+                if cid == 0x0969:
+                    return True
+                if cid == 0x038F and ln >= 14:
+                    fc_lo, fc_hi = ad_bytes[pos + 3], ad_bytes[pos + 4]
+                    if (fc_lo % 32) >= 16 and 32 <= fc_hi < 96:
+                        return True
         elif ad_type in (0x02, 0x03):
             end = pos + ln
             for idx in range(pos + 1, end - 1, 2):
@@ -695,7 +714,8 @@ async def test_router_ssh_proxy_lua_filter_buffer_cap_and_single_ssh() -> None:
     assert "extract_hci_adv" in _ROUTER_TAP_LUA
     assert "0xFE95" in _ROUTER_TAP_LUA and "0xFCD2" in _ROUTER_TAP_LUA
     assert "0xFDCD" in _ROUTER_TAP_LUA and "0x181A" in _ROUTER_TAP_LUA and "0xFD3D" in _ROUTER_TAP_LUA
-    assert "0x0969" in _ROUTER_TAP_LUA
+    assert "0x181D" in _ROUTER_TAP_LUA and "0x181B" in _ROUTER_TAP_LUA and "0xFD50" in _ROUTER_TAP_LUA
+    assert "0x0969" in _ROUTER_TAP_LUA and "0x038F" in _ROUTER_TAP_LUA
     assert "p.poll(fds, 250)" in _ROUTER_TAP_LUA
     assert "fds[uart].events.IN = (to_pty.len < 65536)" in _ROUTER_TAP_LUA
     assert "OUT_CAP = 65536" in _ROUTER_STREAM_LUA
@@ -705,18 +725,24 @@ async def test_router_ssh_proxy_lua_filter_buffer_cap_and_single_ssh() -> None:
     assert f"TAP_VER={TAP_VERSION}" in stream_sh and "TAP_NOT_READY" in stream_sh
     assert "TAP_READY" in _build_ensure_tap_sh()
 
-    # Apple 4C00 dropped; FE95 / 2A / FCD2 / SwitchBot 0969 pass
+    # Apple 4C00 & non-MiBeacon 038F dropped; FE95 / 2A / FCD2 / SwitchBot 0969 / Xiaomi Scale 181D / ks2bb 038F pass
     apple_ad = b"\x02\x01\x06\x05\xff\x4c\x00\x02\x15"
     fe95_ad = b"\x02\x01\x06\x05\x16\x95\xfe\x10\x20"
     mesh_2a_ad = b"\x0f\x2a" + b"\x68" + b"\x01" * 13
     fcd2_ad = b"\x05\x16\xd2\xfc\x40\x02"
     sb_ff_ad = b"\x05\xff\x69\x09\x01\x02"
+    scale_181d_ad = b"\x05\x16\x1d\x18\x02\xa0"
+    ks2bb_038f_ad = b"\x11\xff\x8f\x03\x58\x58\x8c\x18\x07\x11\x22\x33\x44\x55\x66\x01\x10\x01\x01"
+    short_038f_ad = b"\x06\xff\x8f\x03\x00\x00\x01"
 
     assert _lua_ad_is_relevant_sim(apple_ad) is False
+    assert _lua_ad_is_relevant_sim(short_038f_ad) is False
     assert _lua_ad_is_relevant_sim(fe95_ad) is True
     assert _lua_ad_is_relevant_sim(mesh_2a_ad) is True
     assert _lua_ad_is_relevant_sim(fcd2_ad) is True
     assert _lua_ad_is_relevant_sim(sb_ff_ad) is True
+    assert _lua_ad_is_relevant_sim(scale_181d_ad) is True
+    assert _lua_ad_is_relevant_sim(ks2bb_038f_ad) is True
 
     # Single SSH spawn_fn (no separate _ensure_tap_oneshot) and cancelled err_task is awaited cleanly
     spawns: list[list[str]] = []

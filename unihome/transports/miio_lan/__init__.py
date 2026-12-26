@@ -9,34 +9,18 @@ if TYPE_CHECKING:
     from .protocol import Codec, FrameError, HelloReply
     from .transport import BATCH, MiioError, MiioLanTransport
 
-_LAZY_EXPORTS: dict[str, tuple[str, str]] = {
-    "BATCH": (".transport", "BATCH"),
-    "AdaptivePoller": (".polling", "AdaptivePoller"),
-    "Codec": (".protocol", "Codec"),
-    "Found": (".discovery", "Found"),
-    "FrameError": (".protocol", "FrameError"),
-    "HelloReply": (".protocol", "HelloReply"),
-    "MiioError": (".transport", "MiioError"),
-    "MiioLanTransport": (".transport", "MiioLanTransport"),
-    "discover": (".discovery", "discover"),
-}
+from unihome.core._lazy import expand_exports, resolve_lazy_export
+
+_LAZY_EXPORTS = expand_exports({
+    ".discovery": ("Found", "discover"),
+    ".polling": ("AdaptivePoller",),
+    ".protocol": ("Codec", "FrameError", "HelloReply"),
+    ".transport": ("BATCH", "MiioError", "MiioLanTransport"),
+})
+
 
 def __getattr__(name: str) -> Any:
-    spec = _LAZY_EXPORTS.get(name)
-    if spec is None:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    mod_name, attr_name = spec
-    if mod_name == ".transport":
-        from . import transport as mod
-    elif mod_name == ".polling":
-        from . import polling as mod
-    elif mod_name == ".protocol":
-        from . import protocol as mod
-    else:
-        from . import discovery as mod
-    val = getattr(mod, attr_name)
-    globals()[name] = val
-    return val
+    return resolve_lazy_export(__name__, globals(), name, _LAZY_EXPORTS)
 
 
 def __dir__() -> list[str]:

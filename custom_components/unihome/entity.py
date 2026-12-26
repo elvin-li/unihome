@@ -1540,7 +1540,8 @@ class EntityManager:
                         )
                         frozen = tuple(_freeze_desc(d) for d in localized)
                         self._model_desc_cache[key] = (spec, overrides, frozen)
-                        fut.set_result(frozen)
+                        if not fut.done():
+                            fut.set_result(frozen)
                         descs = list(frozen)
                     except BaseException:
                         if not fut.done():

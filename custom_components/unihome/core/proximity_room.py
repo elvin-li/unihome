@@ -4,7 +4,6 @@ from __future__ import annotations
 
 
 import contextlib
-import math
 import re
 import time
 from collections.abc import Mapping
@@ -12,6 +11,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from unihome.core.native import NativeKernelUnavailableError, get_native_core
+from unihome.core.values import finite_number as _finite_rssi
 
 from .. import _util
 from ..const import DOMAIN
@@ -33,12 +33,6 @@ def _norm_proxy_key(raw: Any) -> str:
         return _NATIVE_NORM_PROXY_KEY(s)
     norm = _util.norm_mac_colon(s)
     return norm if norm else s.lower()
-def _finite_rssi(raw: Any) -> float | None:
-    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
-        fval = float(raw)
-        if math.isfinite(fval):
-            return fval
-    return None
 _NON_BLE_MESH_PROTOCOLS = frozenset({
     "mesh_group", "wifi", "lan", "zigbee", "matter", "thread", "homekit", "esphome", "haier", "sgcc", "csg",
 })

@@ -732,13 +732,7 @@ class SmartCoreMatterManager(ManagedBridge):
                 with suppress(Exception):
                     await self._async_sync_operational_mdns(port, fabrics)
         return {"ok": True, "fabrics": fabrics}
-    async def async_user_stop(self) -> None:
-        """Stop Matter bridge on user request and persist ``enabled = False``."""
-        await self._async_load_store()
-        self._config["enabled"] = False
-        await self._async_save_store()
-        self.omni.update_module_options("matter", {"enabled": False})
-        await self.async_stop()
+    _omni_module_key = "matter"
     async def async_stop(self) -> None:
         await self._async_stop_mdns_watcher()
         await self._async_unregister_mdns()

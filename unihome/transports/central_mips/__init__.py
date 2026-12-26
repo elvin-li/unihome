@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from unihome.core._lazy import expand_exports, resolve_lazy_export
+
 if TYPE_CHECKING:
     from .certs import CertBundle, CertProvider, CertSlot, CertsUnavailable, StaticCertProvider
     from .ssh_bridge import CentralSshBridge, CentralSshConfig, CentralSshError, CentralSshProbe, probe_central_ssh
@@ -85,36 +87,21 @@ __all__ = [
     "probe_central_ssh",
 ]
 
-_LAZY_EXPORTS: dict[str, tuple[str, str]] = {
-    "CertBundle": (".certs", "CertBundle"),
-    "CertProvider": (".certs", "CertProvider"),
-    "CertSlot": (".certs", "CertSlot"),
-    "CertsUnavailable": (".certs", "CertsUnavailable"),
-    "StaticCertProvider": (".certs", "StaticCertProvider"),
-    "CentralSshBridge": (".ssh_bridge", "CentralSshBridge"),
-    "CentralSshConfig": (".ssh_bridge", "CentralSshConfig"),
-    "CentralSshError": (".ssh_bridge", "CentralSshError"),
-    "CentralSshProbe": (".ssh_bridge", "CentralSshProbe"),
-    "probe_central_ssh": (".ssh_bridge", "probe_central_ssh"),
-    "CentralMipsConfig": (".transport", "CentralMipsConfig"),
-    "CentralMipsTransport": (".transport", "CentralMipsTransport"),
-}
+_LAZY_EXPORTS = expand_exports({
+    ".certs": ("CertBundle", "CertProvider", "CertSlot", "CertsUnavailable", "StaticCertProvider"),
+    ".ssh_bridge": (
+        "CentralSshBridge",
+        "CentralSshConfig",
+        "CentralSshError",
+        "CentralSshProbe",
+        "probe_central_ssh",
+    ),
+    ".transport": ("CentralMipsConfig", "CentralMipsTransport"),
+})
 
 
 def __getattr__(name: str) -> Any:
-    spec = _LAZY_EXPORTS.get(name)
-    if spec is None:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    mod_name, attr_name = spec
-    if mod_name == ".certs":
-        from . import certs as mod
-    elif mod_name == ".ssh_bridge":
-        from . import ssh_bridge as mod
-    else:
-        from . import transport as mod
-    val = getattr(mod, attr_name)
-    globals()[name] = val
-    return val
+    return resolve_lazy_export(__name__, globals(), name, _LAZY_EXPORTS)
 
 
 def __dir__() -> list[str]:

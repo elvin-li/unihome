@@ -48,7 +48,7 @@ from unihome.transports.central_mips.ssh_bridge import (
     validate_user,
 )
 _LOG = logging.getLogger(__name__)
-TAP_VERSION = "2"
+TAP_VERSION = "3"
 TAP_MAGIC = b"UH"
 _MAX_TAP_PAYLOAD = 1024
 _HEARTBEAT_TIMEOUT_S = 75.0
@@ -277,14 +277,22 @@ local function ad_is_relevant(buf, pos, ad_len)
         local u16 = lo + hi * 256
         if u16 == 0xFE95 or u16 == 0xFCD2 or u16 == 0x1827 or u16 == 0x1828
            or u16 == 0xFDCD or u16 == 0x181A or u16 == 0xFD3D
-           or u16 == 0x181C or u16 == 0x181E then
+           or u16 == 0x181C or u16 == 0x181D or u16 == 0x181B
+           or u16 == 0x181E or u16 == 0xFD50 then
           return true
         end
       end
     elseif ad_type == 0xFF then
       if ln >= 3 then
         local lo, hi = buf:byte(pos + 1, pos + 2)
-        if lo + hi * 256 == 0x0969 then return true end
+        local cid = lo + hi * 256
+        if cid == 0x0969 then return true end
+        if cid == 0x038F and ln >= 14 then
+          local fc_lo, fc_hi = buf:byte(pos + 3, pos + 4)
+          if (fc_lo % 32) >= 16 and fc_hi >= 32 and fc_hi < 96 then
+            return true
+          end
+        end
       end
     elseif ad_type == 0x02 or ad_type == 0x03 then
       local end_pos = pos + ln - 1
@@ -679,6 +687,19 @@ local function ad_has_mesh(buf, pos, ad_len)
       local u16 = lo + hi * 256
       if u16 == 0x1827 or u16 == 0x1828 then
         mesh = true
+      elseif filter_on and u16 == 0xFE95 and ln >= 14 then
+        local fc_lo, fc_hi = buf:byte(pos + 3, pos + 4)
+        if (fc_lo % 32) >= 16 and fc_hi >= 32 and fc_hi < 96 and allow_macs[buf:sub(pos + 8, pos + 13)] then
+          mesh = true
+        end
+      end
+    elseif filter_on and ad_type == 0xFF and ln >= 14 then
+      local lo, hi = buf:byte(pos + 1, pos + 2)
+      if lo + hi * 256 == 0x038F then
+        local fc_lo, fc_hi = buf:byte(pos + 3, pos + 4)
+        if (fc_lo % 32) >= 16 and fc_hi >= 32 and fc_hi < 96 and allow_macs[buf:sub(pos + 8, pos + 13)] then
+          mesh = true
+        end
       end
     elseif (ad_type == 0x02 or ad_type == 0x03) and ln >= 3 then
       local end_pos = pos + ln - 1
@@ -1987,8 +2008,9 @@ class RouterBleProxyClient:
             msg = (err or out or f"direct setup exited {rc}").strip().splitlines()[-1][:240]
             raise ConnectionError(msg)
         raise ConnectionError("router BLE direct setup retries exhausted")
-    def _ingest_native_adv_tuple(self, adv_tuple: tuple[Any, ...]) -> None:
-        now = time.monotonic()
+    def _ingest_native_adv_tuple(self, adv_tuple: tuple[Any, ...], now: float | None = None) -> None:
+        if now is None:
+            now = time.monotonic()
         mac, rssi, atype, name, svc, mfr, mesh_msgs, mesh_bcns = adv_tuple
         self.last_heartbeat_ts = now
         adv = Advertisement(
@@ -2096,23 +2118,8 @@ class RouterBleProxyClient:
                 hb_tail = hb_window[-3:]
                 if adv_tuples or b"UH\x00\x00" in hb_window:
                     self.last_heartbeat_ts = now
-                for mac, rssi, atype, name, svc, mfr, mesh_msgs, mesh_bcns in adv_tuples:
-                    adv = Advertisement(
-                        mac=mac,
-                        rssi=rssi,
-                        address_type=atype,
-                        name=name,
-                        service_data=svc,
-                        manufacturer_data=mfr,
-                        mesh_messages=mesh_msgs,
-                        mesh_beacons=mesh_bcns,
-                        source_node=self.proxy_id,
-                        rx_mono=now,
-                    )
-                    self.adv_count += 1
-                    self.last_adv_ts = now
-                    self.last_rssi = rssi
-                    self._on_adv(adv, self.proxy_id)
+                for adv_tuple in adv_tuples:
+                    self._ingest_native_adv_tuple(adv_tuple, now)
     async def _run_once_lan_direct(self) -> None:
         cfg = self.config
         reached_connected = False
@@ -2146,12 +2153,12 @@ class RouterBleProxyClient:
                     if text.startswith("ERR") or text == "TAP_NOT_READY":
                         raise ConnectionError(text)
                 raise asyncio.CancelledError()
-            except Exception:
-                with contextlib.suppress(Exception):
+            except BaseException:
+                with contextlib.suppress(BaseException):
                     writer.close()
                     wc: Any = getattr(writer, "wait_closed", None)
                     if callable(wc):
-                        await asyncio.wait_for(wc(), timeout=1.0)
+                        await finish_cleanup(wc(), grace=1.0)
                 raise
 
         reader: Any = None

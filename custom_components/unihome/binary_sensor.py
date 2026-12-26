@@ -1,8 +1,8 @@
 """Binary sensor platform."""
 from __future__ import annotations
 
-from collections.abc import Mapping
 import asyncio
+from collections.abc import Mapping
 from typing import Any
 
 from homeassistant.components.binary_sensor import BinarySensorDeviceClass, BinarySensorEntity
@@ -13,17 +13,10 @@ from homeassistant.helpers.restore_state import RestoreEntity
 from unihome.core.device_classify import is_lumi_motion_model
 
 from ._platform_helpers import make_platform_setup
+from ._util import has_running_loop as _in_running_event_loop
 from .entity import UniHomeEntity, binary_invert_flag, coerce_device_class, role_ref
 
 DEFAULT_LUMI_MOTION_TIMEOUT_S = 90.0
-
-
-def _in_running_event_loop() -> bool:
-    try:
-        asyncio.get_running_loop()
-        return True
-    except RuntimeError:
-        return False
 
 
 def _motion_timeout_for(

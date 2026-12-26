@@ -1707,13 +1707,14 @@ class UniHomeRuntime(PollingVrfMixin, BleMeshOpsMixin, CatalogFiltersBusMixin, P
                 ):
                     if getattr(self, "_tasks", None) is not None and callable(getattr(self, "_spawn", None)):
                         self._spawn(unwatch_fn(did), name="unihome_unwatch_cloud_did")
-                    else:
-                        try:
-                            loop = asyncio.get_running_loop()
-                        except RuntimeError:
-                            pass
-                        else:
-                            loop.create_task(unwatch_fn(did))
+                    elif _util.has_running_loop():
+                        from unihome.net.engine import spawn_bg_task
+
+                        tasks = getattr(self, "_tasks", None)
+                        if tasks is None:
+                            tasks = set()
+                            self._tasks = tasks
+                        spawn_bg_task(tasks, unwatch_fn(did), name="unihome_unwatch_cloud_did")
 
     async def async_reconcile_cloud_deleted_devices(self) -> int:
         """Prune Xiaomi Cloud DIDs present in hub/HA registry but missing from the cloud snapshot."""

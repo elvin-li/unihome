@@ -18,36 +18,17 @@ if TYPE_CHECKING:
     from .root import MqttRecoveryResult, RootManager, RootPlan, RootResult, RootStep
     from .shell import ShellResult, ShellRunner, SshShell, TelnetShell
 
-_LAZY_EXPORTS: dict[str, tuple[str, str]] = {
-    "GatewayRootConfig": (".mqtt_bridge", "GatewayRootConfig"),
-    "GatewayRootTransport": (".mqtt_bridge", "GatewayRootTransport"),
-    "MqttBridge": (".mqtt_bridge", "MqttBridge"),
-    "MqttRecoveryResult": (".root", "MqttRecoveryResult"),
-    "RootManager": (".root", "RootManager"),
-    "RootPlan": (".root", "RootPlan"),
-    "RootResult": (".root", "RootResult"),
-    "RootStep": (".root", "RootStep"),
-    "ShellResult": (".shell", "ShellResult"),
-    "ShellRunner": (".shell", "ShellRunner"),
-    "SshShell": (".shell", "SshShell"),
-    "TelnetShell": (".shell", "TelnetShell"),
-}
+from unihome.core._lazy import expand_exports, resolve_lazy_export
+
+_LAZY_EXPORTS = expand_exports({
+    ".mqtt_bridge": ("GatewayRootConfig", "GatewayRootTransport", "MqttBridge"),
+    ".root": ("MqttRecoveryResult", "RootManager", "RootPlan", "RootResult", "RootStep"),
+    ".shell": ("ShellResult", "ShellRunner", "SshShell", "TelnetShell"),
+})
 
 
 def __getattr__(name: str) -> Any:
-    spec = _LAZY_EXPORTS.get(name)
-    if spec is None:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    mod_name, attr_name = spec
-    if mod_name == ".mqtt_bridge":
-        from . import mqtt_bridge as mod
-    elif mod_name == ".root":
-        from . import root as mod
-    else:
-        from . import shell as mod
-    val = getattr(mod, attr_name)
-    globals()[name] = val
-    return val
+    return resolve_lazy_export(__name__, globals(), name, _LAZY_EXPORTS)
 
 
 def __dir__() -> list[str]:

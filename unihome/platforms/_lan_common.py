@@ -16,6 +16,10 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, TypeVar
 
+from unihome.core._lazy import (
+    expand_exports as expand_exports,
+    resolve_lazy_export as resolve_lazy_export,
+)
 from unihome.core.bus import AVAILABILITY, DEVICES, PROP, AvailEvent, DevicesEvent, EventBus
 from unihome.core.types import ActionCall, DeviceInfo, Event, PropKey, PropValue, TransportKind
 from unihome.core.values import safe_bool
@@ -289,9 +293,6 @@ class SimpleLanPlatformMixin:
 
     def converters(self) -> dict[str, Any]:
         return dict(self._converters)
-def expand_exports(groups: Mapping[str, Sequence[str]]) -> dict[str, tuple[str, str]]:
-    """Expand ``{'.submod': ('SymA', ...)}`` into a lazy-export lookup dict."""
-    return {sym: (mod, sym) for mod, syms in groups.items() for sym in syms}
 def make_prefixed_did(prefix: str, ident: str) -> str:
     """Return ``<prefix><id>`` without duplicating *prefix*."""
     pfx = prefix if prefix.endswith(":") else f"{prefix}:"
@@ -392,31 +393,6 @@ def normalize_lan_device_entry(
             if sv:
                 entry[k] = sv
     return entry
-def resolve_lazy_export(
-    pkg_name: str,
-    pkg_globals: dict[str, Any],
-    name: str,
-    exports: Mapping[str, tuple[str, str]],
-    platform_cls_getter: Callable[[], type[Any]] | None = None,
-    import_sub: Callable[[str], Any] | None = None,
-) -> Any:
-    """Resolve package lazy attribute via CPython relative ``__import__`` (no ``importlib``)."""
-    if name == "platform" and platform_cls_getter is not None:
-        val = platform_cls_getter()()
-        pkg_globals["platform"] = val
-        return val
-    target = exports.get(name)
-    if target is None:
-        raise AttributeError(f"module {pkg_name!r} has no attribute {name!r}")
-    sub, attr = target
-    if import_sub is not None:
-        mod = import_sub(sub)
-    else:
-        sub_name = sub.lstrip(".")
-        mod = getattr(__import__("", pkg_globals, None, (sub_name,), 1), sub_name)
-    val = getattr(mod, attr)
-    pkg_globals[name] = val
-    return val
 _PKCS7_PADS = tuple(bytes([i]) * i for i in range(17))
 def pkcs7_pad(data: bytes, block_size: int = 16) -> bytes:
     pad = block_size - (len(data) % block_size)

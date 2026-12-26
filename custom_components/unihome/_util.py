@@ -44,6 +44,15 @@ def safe_int(val: Any, default: int = 0) -> int:
         return default
 
 
+def has_running_loop() -> bool:
+    """Return ``True`` when called from inside an active asyncio event loop."""
+    try:
+        asyncio.get_running_loop()
+        return True
+    except RuntimeError:
+        return False
+
+
 def clone_json(val: Any) -> Any:
     """Fast structural clone for JSON-compatible trees without ``copy.deepcopy`` overhead."""
     t = type(val)

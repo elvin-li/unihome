@@ -271,20 +271,32 @@ def _parse_finite_str(raw: str) -> float | None:
     return f if math.isfinite(f) else None
 
 
+def finite_number(v: Any) -> float | None:
+    """Return finite ``float(v)`` for non-bool ``int``/``float``, else ``None``."""
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        try:
+            f = float(v)
+        except OverflowError:
+            return None
+        return f if math.isfinite(f) else None
+    return None
+
+
 def safe_float(v: Any, default: float | None = None) -> float | None:
     """Convert *v* to a finite float, returning *default* for bools or invalid values."""
     if v is None or isinstance(v, bool):
         return default
     if isinstance(v, (int, float)):
-        try:
-            f = float(v)
-        except OverflowError:
-            return default
-        return f if math.isfinite(f) else default
+        f = finite_number(v)
+        return default if f is None else f
     if isinstance(v, str):
         f = _parse_finite_str(v)
         return default if f is None else f
-    return default
+    try:
+        f = float(v)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return f if math.isfinite(f) else default
 
 
 def safe_int(v: Any, default: int | None = None) -> int | None:

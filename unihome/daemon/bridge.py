@@ -45,6 +45,7 @@ from unihome.core.types import (
     TransportKind,
     is_write_ok,
 )
+from unihome.core.values import safe_float as _finite_float
 from unihome.net.jsonwire import dumps_bytes, dumps_compact
 
 from .config import Config, DeviceOverride
@@ -197,14 +198,6 @@ class _RichEntity:
         return keys
 
 
-def _finite_float(val: Any) -> float | None:
-    if val is None or isinstance(val, bool):
-        return None
-    try:
-        f = float(val)
-    except (TypeError, ValueError, OverflowError):
-        return None
-    return f if math.isfinite(f) else None
 
 
 def _to_hvac_mode(label: str) -> str | None:

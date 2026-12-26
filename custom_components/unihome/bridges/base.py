@@ -9,6 +9,7 @@ class ManagedBridge(ABC):
     """Polymorphic lifecycle & diagnostics contract for managed protocol bridges (`__slots__ = ()`)."""
 
     __slots__ = ()
+    _omni_module_key: str = ""
 
     @property
     @abstractmethod
@@ -26,6 +27,15 @@ class ManagedBridge(ABC):
             "bridge_id": self.bridge_id,
             "running": bool(self.is_bridge_running),
         }
+
+    async def async_user_stop(self) -> None:
+        """Stop bridge on user request and persist ``enabled = False``."""
+        await self._async_load_store()  # type: ignore[attr-defined]
+        self._config["enabled"] = False  # type: ignore[attr-defined]
+        await self._async_save_store()  # type: ignore[attr-defined]
+        if self._omni_module_key:
+            self.omni.update_module_options(self._omni_module_key, {"enabled": False})  # type: ignore[attr-defined]
+        await self.async_stop()  # type: ignore[attr-defined]
 
     async def async_bridge_shutdown(self) -> None:
         """Uniform async shutdown hook delegating to bridge-specific stop/close methods."""

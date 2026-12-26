@@ -21,6 +21,7 @@ from unihome.ble.ad import Advertisement
 from unihome.ble.adapter import BleAdapter
 from unihome.ble.mibeacon import mac_to_bytes
 from unihome.core.types import TransportKind
+from unihome.core.values import finite_number as _finite_float
 from unihome.net.backoff import Backoff, after_session
 from unihome.net.engine import finish_cleanup
 from unihome.router.breaker import BreakerState, CircuitBreaker
@@ -81,12 +82,6 @@ _STALE_BLE_CONNECT_ERR_CODES = frozenset(
         0x2A,
     }
 )
-def _finite_float(val: Any) -> float | None:
-    if isinstance(val, (int, float)) and not isinstance(val, bool):
-        fval = float(val)
-        if math.isfinite(fval):
-            return fval
-    return None
 def _put_lru(mapping: collections.OrderedDict[Any, Any], key: Any, val: Any, limit: int) -> None:
     if key in mapping:
         mapping.move_to_end(key)
@@ -3389,7 +3384,22 @@ class EspHomeProxyPool:
         if len(ranked) <= 1:
             return [(k, cl) for _, _, k, cl in ranked]
         ranked.sort(key=lambda item: (item[0], item[1]), reverse=True)
-        return [(k, cl) for _, _, k, cl in ranked[:_MAX_CONCURRENT_ADV_PROXIES]]
+        limit = _MAX_CONCURRENT_ADV_PROXIES
+        if not untargeted and retry_attempt <= 0 and dev_rssi_map is not None:
+            top_tier, _top_sc, top_k, _top_cl = ranked[0]
+            top_s = dev_rssi_map.get(top_k)
+            sec_s = dev_rssi_map.get(ranked[1][2])
+            if top_tier == 2 and top_s is not None and (now - top_s.last_seen) <= _DEVICE_RSSI_TTL_S:
+                top_rssi = float(top_s.ema_rssi)
+                sec_rssi = (
+                    float(sec_s.ema_rssi)
+                    if (sec_s is not None and (now - sec_s.last_seen) <= _DEVICE_RSSI_TTL_S)
+                    else -105.0
+                )
+                # Align Python fallback with Rust NativeEspHomeProxyPool single-best airtime pruning
+                if top_rssi >= -68.0 or (top_rssi >= -76.0 and (top_rssi - sec_rssi) >= 6.0):
+                    limit = 1
+        return [(k, cl) for _, _, k, cl in ranked[:limit]]
 
     async def _dispatch_adv_tx(
         self,

@@ -12,7 +12,6 @@ is kept in ``DeviceInfo.extra["lan_attrs"]`` by the LAN transport.
 """
 from __future__ import annotations
 
-import json
 import math
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
@@ -165,10 +164,7 @@ def lan_attrs(msg: Mapping[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {}
     data = msg.get("data")
     if isinstance(data, str):
-        try:
-            data = json.loads(data)
-        except (ValueError, RecursionError):
-            data = None
+        data = loads_object(data)
     if isinstance(data, Mapping):
         out.update(data)
     params = msg.get("params")

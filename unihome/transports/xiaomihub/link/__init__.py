@@ -18,30 +18,17 @@ __all__ = [
     "LinkedXiaomiHubTransport",
 ]
 
-_LAZY_EXPORTS: dict[str, tuple[str, str]] = {
-    "Endpoint": (".client", "Endpoint"),
-    "LinkAuthError": (".client", "LinkAuthError"),
-    "LinkClient": (".client", "LinkClient"),
-    "LinkConfig": (".config", "LinkConfig"),
-    "LinkError": (".client", "LinkError"),
-    "LinkRemoteError": (".client", "LinkRemoteError"),
-    "LinkedXiaomiHubTransport": (".transport", "LinkedXiaomiHubTransport"),
-}
+from unihome.core._lazy import expand_exports, resolve_lazy_export
+
+_LAZY_EXPORTS = expand_exports({
+    ".client": ("Endpoint", "LinkAuthError", "LinkClient", "LinkError", "LinkRemoteError"),
+    ".config": ("LinkConfig",),
+    ".transport": ("LinkedXiaomiHubTransport",),
+})
+
 
 def __getattr__(name: str) -> Any:
-    spec = _LAZY_EXPORTS.get(name)
-    if spec is None:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    mod_name, attr_name = spec
-    if mod_name == ".client":
-        from . import client as mod
-    elif mod_name == ".config":
-        from . import config as mod
-    else:
-        from . import transport as mod
-    val = getattr(mod, attr_name)
-    globals()[name] = val
-    return val
+    return resolve_lazy_export(__name__, globals(), name, _LAZY_EXPORTS)
 
 
 def __dir__() -> list[str]:
