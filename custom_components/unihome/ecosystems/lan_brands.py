@@ -16,7 +16,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from unihome.platforms._lan_common import ipv4_broadcast_addrs, norm_mac_colon
 
-from .._util import norm_mac_hex, update_entry_options, valid_port
+from .._util import norm_mac_hex, safe_int, update_entry_options, valid_port
 from ..core.redact import MASK
 from .config import _clean_host
 _MAX_SCAN_CACHE = 64
@@ -716,12 +716,13 @@ def _normalize_brand_discovery(brand: str, item: Any) -> dict[str, Any]:
     if brand == "gree":
         mid = _ga(item, "mid")
         cver_raw = _graw(item, "cipher_version", "cipher_ver", default=1)
-        cver = int(cver_raw) if isinstance(cver_raw, (int, float, str)) and str(cver_raw).strip().isdigit() else 1
+        cver_s = str(cver_raw).strip() if not isinstance(cver_raw, bool) and isinstance(cver_raw, (int, float, str)) else ""
+        cver = int(cver_s) if cver_s.isascii() and cver_s.isdigit() else 1
         return _discovery_row(
             brand, host, 7000 if port is None else port, 7000, mac=mac, device_id=raw_mac,
             name=_ga(item, "name") or f"Gree ({host})", model=_ga(item, "model") or mid,
             version=_ga(item, "version") or f"v{cver}", cipher_version=cver, mid=mid,
-            sub_cnt=int(_graw(item, "sub_cnt", default=0) or 0),
+            sub_cnt=safe_int(_graw(item, "sub_cnt", default=0), 0),
         )
     if brand == "daikin":
         return _discovery_row(
@@ -730,7 +731,7 @@ def _normalize_brand_discovery(brand: str, item: Any) -> dict[str, Any]:
             use_ssl=bool(_graw(item, "use_ssl", default=False)),
         )
     if brand == "broadlink":
-        devtype = int(_graw(item, "devtype", default=0x4E2A) or 0x4E2A)
+        devtype = safe_int(_graw(item, "devtype", default=0x4E2A), 0x4E2A) or 0x4E2A
         return _discovery_row(
             brand, host, 80 if port is None else port, 80, mac=mac, device_id=raw_mac or host,
             name=_ga(item, "name") or f"Broadlink/AUX ({host})", model=_ga(item, "model") or f"0x{devtype:04X}",
@@ -913,6 +914,8 @@ async def async_scan_lan_brands(
     errors: dict[str, str] = {}
 
     for brand, res in zip(ordered, results, strict=True):
+        if isinstance(res, asyncio.CancelledError):
+            raise res
         if isinstance(res, BaseException):
             errors[brand] = str(res) or type(res).__name__
             continue

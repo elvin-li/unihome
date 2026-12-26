@@ -470,7 +470,7 @@ class SgccHub(EcosystemAdapter):
                 cached_by_year: dict[int, set[str]] = {}
                 for mrow in snap["months"]:
                     ym = str(mrow.get("month") or "")
-                    if len(ym) >= 7 and ym[:4].isdigit():
+                    if len(ym) >= 7 and ym[:4].isascii() and ym[:4].isdigit():
                         cached_by_year.setdefault(int(ym[:4]), set()).add(ym)
                 months: list[dict[str, Any]] = []
                 for year in (today.year - 2, today.year - 1, today.year):
@@ -845,7 +845,7 @@ class SgccHub(EcosystemAdapter):
             for row in daily_costs(tariff, snap["daily"], snap["months"]):
                 if row.get("date") == latest_date:
                     cost_val = row.get("cost")
-                    if isinstance(cost_val, (int, float)) and not isinstance(cost_val, bool):
+                    if isinstance(cost_val, (int, float)) and not isinstance(cost_val, bool) and math.isfinite(float(cost_val)):
                         last_day_cost = round(float(cost_val), 2)
                         last_day_cost_estimated = bool(row.get("estimated", True))
                     break

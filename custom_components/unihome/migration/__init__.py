@@ -744,6 +744,7 @@ async def async_restore_backup(hass: Any, backup_id: str) -> dict[str, Any]:
         tgt_hid = _entity_hider(s.get("hidden_by"))
         if _enum_str(getattr(entry, "hidden_by", None)) != _enum_str(tgt_hid):
             upd["hidden_by"] = tgt_hid
+        parked_occ: tuple[str, dict[str, Any]] | None = None
         if cur_eid != orig_eid:
             occupant = get_entity_entry(ent_reg, orig_eid)
             if occupant is not None and occupant is not entry:
@@ -751,14 +752,24 @@ async def async_restore_backup(hass: Any, backup_id: str) -> dict[str, Any]:
                 if occ_ident not in snapshot_identities:
                     conflicts.append(occ_conflict_fn(s, orig_eid, occ_ident))
                     continue
+                orig_occ_disabled = getattr(occupant, "disabled_by", None)
                 parked = next_parked_fn(orig_eid, _EntityIdPresence(ent_reg))
                 occ_upd: dict[str, Any] = {"new_entity_id": parked}
+                occ_rollback: dict[str, Any] = {"new_entity_id": orig_eid}
                 if getattr(occupant, "platform", "") == target_domain:
                     occ_upd["disabled_by"] = disabler_user
+                    occ_rollback["disabled_by"] = orig_occ_disabled
                 ent_reg.async_update_entity(orig_eid, **occ_upd)
+                parked_occ = (parked, occ_rollback)
             upd["new_entity_id"] = orig_eid
         if upd:
-            ent_reg.async_update_entity(cur_eid, **upd)
+            try:
+                ent_reg.async_update_entity(cur_eid, **upd)
+            except Exception:
+                if parked_occ is not None:
+                    with contextlib.suppress(Exception):
+                        ent_reg.async_update_entity(parked_occ[0], **parked_occ[1])
+                raise
         _sync_entity_options(ent_reg, orig_eid, s.get("options") or {})
         restored_entities.append(orig_eid)
 

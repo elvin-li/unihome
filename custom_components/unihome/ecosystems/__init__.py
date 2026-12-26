@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import math
 import re
 import ssl
 import time
@@ -210,7 +211,8 @@ async def _tcp_probe(host: str, port: int, timeout: float | None = None) -> tupl
         return False, _elapsed_ms(t0), str(exc) or type(exc).__name__
     if rtt_ms is None:
         return False, _elapsed_ms(t0), "unreachable"
-    return True, round(float(rtt_ms), 1), ""
+    rtt_f = float(rtt_ms)
+    return True, (round(rtt_f, 1) if math.isfinite(rtt_f) else 0.0), ""
 
 
 async def _default_ssl_context() -> ssl.SSLContext:
@@ -263,7 +265,7 @@ def _decode_chunked_body(data: bytes) -> bytes:
 def _parse_http_headers(raw_head: bytes) -> tuple[int, dict[str, str]]:
     lines = raw_head.decode("iso-8859-1", errors="replace").split("\r\n")
     status_parts = (lines[0] if lines else "").split()
-    status = int(status_parts[1]) if len(status_parts) >= 2 and status_parts[1].isdigit() else 0
+    status = int(status_parts[1]) if len(status_parts) >= 2 and status_parts[1].isascii() and status_parts[1].isdigit() else 0
     headers: dict[str, str] = {}
     for line in lines[1:]:
         if ":" in line:

@@ -211,8 +211,10 @@ def build_http_get_request(
     port: int = DEFAULT_HTTP_PORT,
     headers: Mapping[str, str] | None = None,
 ) -> bytes:
-    """Construct a minimal HTTP/1.1 GET request with ``Connection: close``."""
-    host_hdr = host if port in (DEFAULT_HTTP_PORT, DEFAULT_HTTPS_PORT) else f"{host}:{port}"
+    clean_host = host.strip().strip("[]")
+    if ":" in clean_host:
+        clean_host = f"[{clean_host}]"
+    host_hdr = clean_host if port in (DEFAULT_HTTP_PORT, DEFAULT_HTTPS_PORT) else f"{clean_host}:{port}"
     lines = [
         f"GET {path} HTTP/1.1",
         f"Host: {host_hdr}",

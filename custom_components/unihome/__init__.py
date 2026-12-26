@@ -504,23 +504,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: UniHomeConfigEntry) -> b
                 with contextlib.suppress(Exception):
                     await ai.async_stop()
             if platforms_attempted:
-                from .const import AI_PLATFORM, AI_STT_PLATFORM, AI_TASK_PLATFORM, AI_TTS_PLATFORM
-
-                extra_ai: list[str] = []
-                for flag, plat in (
-                    ("agent_loaded", AI_PLATFORM),
-                    ("stt_loaded", AI_STT_PLATFORM),
-                    ("tts_loaded", AI_TTS_PLATFORM),
-                    ("task_loaded", AI_TASK_PLATFORM),
-                ):
-                    if ai is not None and getattr(ai, flag, False) and plat not in extra_ai:
-                        extra_ai.append(plat)
-                if getattr(rt, "_smartcore_agent_loaded", False) and AI_PLATFORM not in extra_ai:
-                    extra_ai.append(AI_PLATFORM)
-                for plat in getattr(rt, "_ai_platforms_attempted", ()) or ():
-                    if plat not in extra_ai:
-                        extra_ai.append(plat)
-                platforms = (*PLATFORMS, *extra_ai) if extra_ai else PLATFORMS
+                platforms = _platforms_for_unload(rt, ai)
                 with contextlib.suppress(Exception):
                     await hass.config_entries.async_unload_platforms(entry, platforms)
             sp_mgr = getattr(rt, "spatial", None)
@@ -585,6 +569,29 @@ def _attached_ai(rt: Any) -> Any:
         ai = getattr(rt, "_ai", None)
         return None if type(ai) is object else ai
     return getattr(rt, "ai", None)
+
+
+def _platforms_for_unload(rt: Any, ai: Any) -> tuple[str, ...]:
+    from .const import AI_PLATFORM, AI_STT_PLATFORM, AI_TASK_PLATFORM, AI_TTS_PLATFORM
+
+    extra_ai: list[str] = []
+    for flag, plat in (
+        ("agent_loaded", AI_PLATFORM),
+        ("stt_loaded", AI_STT_PLATFORM),
+        ("tts_loaded", AI_TTS_PLATFORM),
+        ("task_loaded", AI_TASK_PLATFORM),
+    ):
+        if ai is not None and getattr(ai, flag, False) and plat not in extra_ai:
+            extra_ai.append(plat)
+    if rt is not None and getattr(rt, "_smartcore_agent_loaded", False) and AI_PLATFORM not in extra_ai:
+        extra_ai.append(AI_PLATFORM)
+    if rt is not None:
+        for plat in getattr(rt, "_ai_platforms_attempted", ()) or ():
+            if plat not in extra_ai:
+                extra_ai.append(plat)
+    return (*PLATFORMS, *extra_ai) if extra_ai else PLATFORMS
+
+
 def _canonical_stack_options(options: Mapping[str, Any]) -> dict[str, Any]:
     """Compare stack options with canonical Aqara transport config to ignore Zeroconf metadata churn."""
     from .ecosystems.aqara import platform_options
@@ -840,11 +847,7 @@ async def _apply_live_options(hass: HomeAssistant, entry: UniHomeConfigEntry) ->
                 if not _live_runtime_active(entry, rt):
                     return
     if cur_opts.get("smartcore") != prev_opts.get("smartcore"):
-        sc_opt = cur_opts.get("smartcore")
-        any_sc_on = isinstance(sc_opt, Mapping) and any(
-            isinstance(sc_opt.get(k), Mapping) and sc_opt[k].get("enabled")
-            for k in ("hap", "matter", "gemini")
-        )
+        any_sc_on = _has_smartcore_enabled(cur_opts)
         sc_mgr = getattr(rt, "attached_smartcore", None)
         if sc_mgr is None and any_sc_on:
             sc_mgr = getattr(rt, "smartcore", None)
@@ -922,27 +925,9 @@ async def async_unload_entry(hass: HomeAssistant, entry: UniHomeConfigEntry) -> 
 
 
 async def _async_unload_entry_locked(hass: HomeAssistant, entry: UniHomeConfigEntry) -> bool:
-    from .const import AI_PLATFORM, AI_STT_PLATFORM, AI_TASK_PLATFORM, AI_TTS_PLATFORM
-
     rt0 = getattr(entry, "runtime_data", None)
     ai0 = _attached_ai(rt0) if rt0 is not None else None
-    extra_ai = [
-        plat
-        for flag, plat in (
-            ("agent_loaded", AI_PLATFORM),
-            ("stt_loaded", AI_STT_PLATFORM),
-            ("tts_loaded", AI_TTS_PLATFORM),
-            ("task_loaded", AI_TASK_PLATFORM),
-        )
-        if ai0 is not None and getattr(ai0, flag, False)
-    ]
-    if rt0 is not None and getattr(rt0, "_smartcore_agent_loaded", False) and AI_PLATFORM not in extra_ai:
-        extra_ai.append(AI_PLATFORM)
-    if rt0 is not None:
-        for plat in getattr(rt0, "_ai_platforms_attempted", ()) or ():
-            if plat not in extra_ai:
-                extra_ai.append(plat)
-    platforms = (*PLATFORMS, *extra_ai) if extra_ai else PLATFORMS
+    platforms = _platforms_for_unload(rt0, ai0)
     ok = await hass.config_entries.async_unload_platforms(entry, platforms)
     if not ok:
         return False

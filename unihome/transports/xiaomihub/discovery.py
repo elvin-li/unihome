@@ -43,7 +43,11 @@ class Candidate:
 
 def http_bases(cfg: XhubConfig) -> list[str]:
     hosts = [LOOPBACK] + ([cfg.host] if cfg.host and cfg.host != LOOPBACK else [])
-    return [f"http://{h}:{p}" for h in hosts for p in cfg.http_ports]
+    return [
+        f"http://[{h.strip('[]')}]:{p}" if ":" in h else f"http://{h}:{p}"
+        for h in hosts
+        for p in cfg.http_ports
+    ]
 
 
 def reported_candidate(cfg: XhubConfig, bridge: dict) -> Candidate | None:

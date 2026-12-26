@@ -238,7 +238,10 @@ class HomeConnectLanClient:
     def _ws_url(self) -> str:
         use_tls = bool(self.config.tls and not self.config.iv)
         scheme = "wss" if use_tls else "ws"
-        return f"{scheme}://{self.config.host}:{self.config.port}/homeconnect"
+        host = self.config.host.strip().strip("[]")
+        if ":" in host:
+            host = f"[{host}]"
+        return f"{scheme}://{host}:{self.config.port}/homeconnect"
 
     async def _send_raw_msg(self, msg: HCMessage) -> None:
         if msg.action != "RESPONSE" and msg.resource and msg.resource != "/ci/services":

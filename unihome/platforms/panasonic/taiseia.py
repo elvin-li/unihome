@@ -16,6 +16,7 @@ import re
 from typing import Any
 from urllib.parse import urlsplit
 
+from unihome.net.engine import safe_close_writer
 from unihome.platforms._lan_common import ipv4_broadcast_addrs, norm_mac_colon
 
 TAISEIA_PORT = 57223
@@ -374,14 +375,16 @@ class TaiseiaClient:
                         break
             return _parse_lenient_http_response(bytes(buf))
         finally:
-            writer.close()
-            with contextlib.suppress(Exception, asyncio.CancelledError):
-                await asyncio.wait_for(writer.wait_closed(), timeout=0.5)
+            await safe_close_writer(writer, timeout=0.5)
+
+    def _host_header(self) -> str:
+        clean = self.host.strip().strip("[]")
+        return f"[{clean}]:{self.port}" if ":" in clean else f"{clean}:{self.port}"
 
     async def get_device_xml(self) -> dict[str, str]:
         req = (
             f"GET {DEVICE_XML_PATH} HTTP/1.1\r\n"
-            f"Host: {self.host}:{self.port}\r\n"
+            f"Host: {self._host_header()}\r\n"
             "Connection: close\r\n\r\n"
         ).encode("ascii")
         status, body = await self._raw_http(req)
@@ -414,7 +417,7 @@ class TaiseiaClient:
         ).encode()
         req = (
             f"POST {SOAP_PATH} HTTP/1.1\r\n"
-            f"Host: {self.host}:{self.port}\r\n"
+            f"Host: {self._host_header()}\r\n"
             'Content-Type: text/xml; charset="utf-8"\r\n'
             f"SOAPACTION: {SOAP_ACTION}\r\n"
             f"Content-Length: {len(envelope)}\r\n"

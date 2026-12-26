@@ -178,32 +178,28 @@ class UniHomeClimate(UniHomeEntity, ClimateEntity):
         return self.pv_describe("preset") if self.has("preset") else None
 
     @property
-    def hvac_action(self) -> Any:
+    def hvac_action(self) -> HVACAction | None:
         mode = self.hvac_mode
         if mode is None:
             return None
-
-        def _wrap(name: str) -> Any:
-            return HVACAction(name)
-
         if mode == HVACMode.OFF:
-            return _wrap("off")
+            return HVACAction.OFF
         if mode == HVACMode.DRY:
-            return _wrap("drying")
+            return HVACAction.DRYING
         if mode == HVACMode.FAN_ONLY:
-            return _wrap("fan")
+            return HVACAction.FAN
         cur = self.native_current_temperature
         tgt = self.native_target_temperature
         if mode == HVACMode.COOL:
-            return _wrap("idle" if (cur is not None and tgt is not None and cur <= tgt) else "cooling")
+            return HVACAction.IDLE if (cur is not None and tgt is not None and cur <= tgt) else HVACAction.COOLING
         if mode == HVACMode.HEAT:
-            return _wrap("idle" if (cur is not None and tgt is not None and cur >= tgt) else "heating")
+            return HVACAction.IDLE if (cur is not None and tgt is not None and cur >= tgt) else HVACAction.HEATING
         if cur is not None and tgt is not None:
             if cur > tgt:
-                return _wrap("cooling")
+                return HVACAction.COOLING
             if cur < tgt:
-                return _wrap("heating")
-        return _wrap("idle")
+                return HVACAction.HEATING
+        return HVACAction.IDLE
 
     @property
     def native_current_temperature(self) -> float | None:

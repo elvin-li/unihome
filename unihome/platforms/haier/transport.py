@@ -12,13 +12,14 @@ import hashlib
 import inspect
 import json
 import logging
+import math
 import time
 from typing import Any
 
 from unihome.core.bus import AVAILABILITY, DEVICES, PROP, AvailEvent, DevicesEvent, EventBus
 from unihome.core.types import ActionCall, DeviceInfo, PropKey, PropValue, TransportKind
 from unihome.core.values import safe_bool
-from unihome.net.engine import clamp_rtt_spike, configure_tcp_socket, spawn_bg_task
+from unihome.net.engine import clamp_rtt_spike, configure_tcp_socket, safe_close_writer, spawn_bg_task
 from unihome.platforms._lan_common import norm_mac_compact
 from unihome.transports.base import NotSupported, Transport, TransportError
 
@@ -128,7 +129,7 @@ def _is_dual_heat_value(attr_name: str, value: Any) -> bool:
         if isinstance(value, bool):
             return value
         if isinstance(value, (int, float)):
-            return int(value) == 1
+            return math.isfinite(value) and int(value) == 1
         return str(value or "").strip().lower() in _DUAL_HEAT_VALUES
     return False
 
@@ -323,10 +324,7 @@ class HaierLanClient:
         self._reader = None
         self._recv_buf.clear()
         self._uss_fetched = False
-        if writer is not None:
-            writer.close()
-            with contextlib.suppress(Exception):
-                await asyncio.wait_for(writer.wait_closed(), timeout=1.0)
+        await safe_close_writer(writer, timeout=1.0)
 
     async def get_status(self) -> dict[str, Any]:
         """Request current appliance attribute map."""

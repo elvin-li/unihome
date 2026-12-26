@@ -6,13 +6,15 @@ from collections.abc import Mapping
 from functools import lru_cache
 from typing import Any
 
-from homeassistant.components.cover import (
-    ATTR_POSITION,
-    ATTR_TILT_POSITION,
-    CoverDeviceClass,
-    CoverEntity,
-    CoverEntityFeature,
-)
+from homeassistant.components.cover import CoverDeviceClass, CoverEntity, CoverEntityFeature
+
+try:
+    from homeassistant.components.cover import CoverServiceArgument as _CSA
+
+    ATTR_POSITION = _CSA.POSITION
+    ATTR_TILT_POSITION = _CSA.TILT_POSITION
+except ImportError:
+    from homeassistant.components.cover import ATTR_POSITION, ATTR_TILT_POSITION
 from homeassistant.core import callback
 
 from unihome.core.values import safe_float

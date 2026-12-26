@@ -3,13 +3,16 @@ from __future__ import annotations
 
 from typing import Any
 
-from homeassistant.components.siren import (
-    ATTR_DURATION,
-    ATTR_TONE,
-    ATTR_VOLUME_LEVEL,
-    SirenEntity,
-    SirenEntityFeature,
-)
+from homeassistant.components.siren import SirenEntity, SirenEntityFeature
+
+try:
+    from homeassistant.components.siren import SirenServiceArgument as _SSA
+
+    ATTR_DURATION = _SSA.DURATION
+    ATTR_TONE = _SSA.TONE
+    ATTR_VOLUME_LEVEL = _SSA.VOLUME_LEVEL
+except ImportError:
+    from homeassistant.components.siren import ATTR_DURATION, ATTR_TONE, ATTR_VOLUME_LEVEL
 from homeassistant.const import STATE_ON
 from homeassistant.helpers.restore_state import RestoreEntity
 
@@ -100,9 +103,7 @@ class UniHomeSiren(UniHomeEntity, RestoreEntity, SirenEntity):
             self.async_write_ha_state()
 
     async def async_turn_off(self, **kwargs: Any) -> None:
-        if self.has_action("turn_off") and not self.has("on"):
-            await self.async_run_action("turn_off")
-        elif self.has("on"):
+        if self.has("on"):
             await self.async_set_roles({"on": False})
         elif self.has_action("turn_off"):
             await self.async_run_action("turn_off")

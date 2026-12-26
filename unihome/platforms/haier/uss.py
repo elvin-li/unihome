@@ -21,7 +21,7 @@ from typing import Any
 import weakref
 
 from unihome.core.native import get_native_core
-from unihome.net.engine import configure_tcp_socket
+from unihome.net.engine import configure_tcp_socket, safe_close_writer
 from unihome.platforms._lan_common import norm_mac_compact, opt_int
 from unihome.transports.base import NotSupported
 
@@ -740,9 +740,7 @@ async def _uss_session(
         except Exception as err:
             _reraise_redacted(err, host)
         finally:
-            writer.close()
-            with contextlib.suppress(Exception):
-                await asyncio.wait_for(writer.wait_closed(), timeout=0.5)
+            await safe_close_writer(writer, timeout=0.5)
 async def uss_read_status(
     host: str,
     device_id: str,
@@ -990,10 +988,7 @@ class HaierUssSession:
     async def _close_writer(self) -> None:
         writer, self._writer = self._writer, None
         self._reader = None
-        if writer is not None:
-            writer.close()
-            with contextlib.suppress(Exception):
-                await asyncio.wait_for(writer.wait_closed(), timeout=0.5)
+        await safe_close_writer(writer, timeout=0.5)
     async def _send_biz_epp(self, epp_frame: bytes) -> None:
         async with self._send_lock:
             writer = self._writer
@@ -1519,9 +1514,7 @@ async def fetch_china_local_key(
             if len(buf) > _MAX_USS_BUF:
                 raise HaierProtocolError("gateway MQTT receive buffer exceeded limit")
     finally:
-        writer.close()
-        with contextlib.suppress(Exception):
-            await asyncio.wait_for(writer.wait_closed(), timeout=0.5)
+        await safe_close_writer(writer, timeout=0.5)
 
 
 __all__ = [

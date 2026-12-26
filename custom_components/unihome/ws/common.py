@@ -314,7 +314,7 @@ async def _answer(
     except Exception as err:
         for etype, code in errors:
             if isinstance(err, etype):
-                connection.send_error(msg["id"], code or err.code, scrub(str(err))[:200])
+                connection.send_error(msg["id"], code or getattr(err, "code", "failed"), scrub(str(err))[:200])
                 return
         if not catch_all:
             raise

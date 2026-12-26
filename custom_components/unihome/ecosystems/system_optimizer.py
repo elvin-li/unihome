@@ -12,6 +12,7 @@ import contextlib
 import ctypes
 from datetime import UTC, datetime
 import json
+import math
 import os
 import re
 import resource
@@ -1443,7 +1444,14 @@ async def async_apply_ha_optimization(
         after_rss = after.get("rss_mb")
         freed_mb = (
             round(max(0.0, float(before_rss) - float(after_rss)), 2)
-            if isinstance(before_rss, (int, float)) and isinstance(after_rss, (int, float))
+            if (
+                isinstance(before_rss, (int, float))
+                and isinstance(after_rss, (int, float))
+                and not isinstance(before_rss, bool)
+                and not isinstance(after_rss, bool)
+                and math.isfinite(float(before_rss))
+                and math.isfinite(float(after_rss))
+            )
             else 0.0
         )
         out["trim_memory"] = {

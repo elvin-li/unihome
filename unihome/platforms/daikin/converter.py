@@ -358,6 +358,8 @@ def _coerce_code(value: Any, name_map: Mapping[str, int], valid_codes: Iterable[
     if isinstance(value, bool):
         raise ValueError(f"invalid {label}: {value!r}")
     if isinstance(value, (int, float)):
+        if not math.isfinite(value):
+            raise ValueError(f"unsupported {label} code {value!r}")
         code = int(value)
         if code in valid_codes:
             return code

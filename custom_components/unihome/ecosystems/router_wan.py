@@ -30,7 +30,7 @@ from homeassistant.helpers.update_coordinator import (
     UpdateFailed,
 )
 
-from .._util import iter_entity_entries, norm_mac_colon
+from .._util import format_url_host, iter_entity_entries, norm_mac_colon
 from ..const import DOMAIN
 from ..native import get_native_core
 
@@ -111,7 +111,7 @@ def _default_location_url(entry: ConfigEntry, host: str) -> str:
         if loc:
             return loc
     if host:
-        host_fmt = f"[{host}]" if ":" in host and not host.startswith("[") else host
+        host_fmt = format_url_host(host)
         return f"http://{host_fmt}:5351/rootDesc.xml"
     return ""
 

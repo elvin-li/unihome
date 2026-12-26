@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
+import math
 from typing import Any
 
 from unihome.core.types import ActionCall, DeviceInfo, PropKey, PropValue
@@ -157,7 +158,10 @@ def _parse_color(value: Any) -> tuple[int, int, int]:
     if isinstance(value, bool):
         raise ValueError(f"invalid RGB color: {value!r}")
     if isinstance(value, (int, float)):
-        rgb = max(0, min(0xFFFFFF, round(float(value))))
+        fval = float(value)
+        if not math.isfinite(fval):
+            raise ValueError(f"invalid RGB color: {value!r}")
+        rgb = max(0, min(0xFFFFFF, round(fval)))
         return (rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF
     if isinstance(value, str):
         text = value.strip()
@@ -177,7 +181,10 @@ def _parse_scene(value: Any) -> int:
     if isinstance(value, bool):
         raise ValueError(f"invalid scene mode: {value!r}")
     if isinstance(value, (int, float)):
-        sid = int(value)
+        fval = float(value)
+        if not math.isfinite(fval):
+            raise ValueError(f"unsupported scene id: {value!r}")
+        sid = int(fval)
         if sid in _SCENE_IDS or sid >= 0:
             return sid
         raise ValueError(f"unsupported scene id: {value!r}")

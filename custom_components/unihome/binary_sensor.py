@@ -11,6 +11,7 @@ from homeassistant.core import callback
 from homeassistant.helpers.restore_state import RestoreEntity
 
 from unihome.core.device_classify import is_lumi_motion_model
+from unihome.core.values import safe_bool
 
 from ._platform_helpers import make_platform_setup
 from ._util import has_running_loop as _in_running_event_loop
@@ -124,9 +125,9 @@ class UniHomeBinarySensor(UniHomeEntity, RestoreEntity, BinarySensorEntity):
         if getattr(self, "_motion_timeout", None) and kind == "prop" and payload is not None:
             ref = role_ref(self.desc, "value")
             if payload == ref:
-                v = self.pv()
-                if v is not None:
-                    active = (not bool(v)) if self._invert else bool(v)
+                bv = safe_bool(self.pv())
+                if bv is not None:
+                    active = (not bv) if self._invert else bv
                     prev = getattr(self, "_motion_active", None)
                     self._motion_active = active
                     if active:
@@ -173,8 +174,8 @@ class UniHomeBinarySensor(UniHomeEntity, RestoreEntity, BinarySensorEntity):
                 if bus is not None and callable(getattr(bus, "subscribe", None)):
                     self.async_on_remove(bus.subscribe(EVENT, self._on_bus_event))
             self.async_on_remove(self._cancel_motion_timer)
-            v = self.pv()
-            if v is not None and ((not bool(v)) if self._invert else bool(v)):
+            bv = safe_bool(self.pv())
+            if bv is not None and ((not bv) if self._invert else bv):
                 self._motion_active = True
                 self._arm_motion_timer()
 
@@ -183,11 +184,11 @@ class UniHomeBinarySensor(UniHomeEntity, RestoreEntity, BinarySensorEntity):
         ma = getattr(self, "_motion_active", None)
         if ma is not None:
             return ma
-        v = self.pv()
-        if v is None:
+        bv = safe_bool(self.pv())
+        if bv is None:
             return getattr(self, "_restored", None)
         self._restored = None
-        return (not bool(v)) if self._invert else bool(v)
+        return (not bv) if self._invert else bv
 
 
 class UniHomeGatewayConnectivity(UniHomeEntity, BinarySensorEntity):

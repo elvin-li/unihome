@@ -1575,5 +1575,142 @@ def test_wave6_ipv6_urls_sgcc_ws_spatial_services_and_config_flow(monkeypatch: p
         assert "[\\x00-\\x1f\\x7f<>]" in txt
 
 
+def test_wave7_ha_entities_service_args_migration_and_platforms() -> None:
+    """Wave 7 Track A: binary_sensor safe_bool, HA 2026 ServiceArgument, pv_bool/pv_float, fan/sensor/siren/init."""
+    import custom_components.unihome as uh_init
+    from custom_components.unihome import binary_sensor as bs_mod
+    from custom_components.unihome import cover as cover_mod
+    from custom_components.unihome import entity as ent_mod
+    from custom_components.unihome import fan as fan_mod
+    from custom_components.unihome import light as light_mod
+    from custom_components.unihome import siren as siren_mod
+
+    # 1. ServiceArgument StrEnum-compatible constants
+    assert str(light_mod.ATTR_BRIGHTNESS) == "brightness"
+    assert str(cover_mod.ATTR_POSITION) == "position"
+    assert str(siren_mod.ATTR_TONE) == "tone"
+
+    # 2. UniHomeBinarySensor uses safe_bool ("false" / "0" -> False, unknown -> restored)
+    bs = object.__new__(bs_mod.UniHomeBinarySensor)
+    bs._invert = False
+    bs._restored = True
+    bs.pv = lambda *_a: "false"
+    assert bs.is_on is False
+    bs.pv = lambda *_a: "0"
+    assert bs.is_on is False
+    bs._invert = True
+    assert bs.is_on is True
+    bs._restored = False
+    bs.pv = lambda *_a: "unparseable_token"
+    assert bs.is_on is False
+
+    # 3. UniHomeEntity.pv_bool & pv_float use safe_bool / safe_float
+    base_ent = object.__new__(ent_mod.UniHomeEntity)
+    base_ent.pv = lambda _r="value": "off"
+    assert base_ent.pv_bool() is False
+    for bad_f in (True, False, float("nan"), float("inf"), "unknown"):
+        base_ent.pv = lambda _r="value", _v=bad_f: _v
+        assert base_ent.pv_float() is None
+    base_ent.pv = lambda _r="value": "23.5"
+    assert base_ent.pv_float() == pytest.approx(23.5)
+
+    # 4. fan.speed_from_pct guards NaN/Inf/bool step
+    assert fan_mod.speed_from_pct(50, 1, 5, float("nan")) == 3
+    assert fan_mod.speed_from_pct(50, 1, 5, float("inf")) == 3
+
+    # 5. _platforms_for_unload deduplicates AI platform list cleanly
+    rt_stub = SimpleNamespace(_smartcore_agent_loaded=True, _ai_platforms_attempted=("conversation",))
+    ai_stub = SimpleNamespace(agent_loaded=True, stt_loaded=True, tts_loaded=False, task_loaded=False)
+    plats = uh_init._platforms_for_unload(rt_stub, ai_stub)
+    assert plats.count("conversation") == 1
+    assert "stt" in plats
+
+
+def test_wave7_ecosystems_ws_ipv6_and_lan_converters(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Wave 7 Tracks B & C: CancelledError propagation, Unicode digit & NaN guards, IPv6 headers/URLs, opt_int."""
+    from custom_components.unihome import ecosystems as eco_init
+    from custom_components.unihome.ecosystems import aqara as eco_aqara
+    from custom_components.unihome.ecosystems import lan_brands, router_wan
+    from custom_components.unihome.ws import common as ws_common
+    from custom_components.unihome.ws import ecosystems as ws_eco
+    from unihome.platforms.daikin import converter as daikin_conv
+    from unihome.platforms.daikin import protocol as daikin_proto
+    from unihome.platforms.gree import protocol as gree_proto
+    from unihome.platforms.haier import transport as haier_tr
+    from unihome.platforms.homeconnect.client import HomeConnectLanClient
+    from unihome.platforms.hue import converter as hue_conv
+    from unihome.platforms.panasonic import converter as pana_conv
+    from unihome.platforms.panasonic.taiseia import TaiseiaClient
+    from unihome.platforms.tplink import converter as tplink_conv
+    from unihome.platforms.wiz import converter as wiz_conv
+    from unihome.transports.xiaomihub import discovery as xhub_disc
+
+    # 1. Unicode digit & bool guards in lan_brands, ecosystems.__init__, aqara
+    row_gree = lan_brands._normalize_brand_discovery(
+        "gree", {"host": "192.168.1.20", "mac": "aabbcc112233", "cipher_version": "²", "sub_cnt": True}
+    )
+    assert row_gree is not None
+    assert row_gree["cipher_version"] == 1
+    assert row_gree["sub_cnt"] == 0
+
+    st_code, _ = eco_init._parse_http_headers("HTTP/1.1 \u00b200 OK\r\nContent-Length: 0\r\n\r\n".encode("iso-8859-1"))
+    assert st_code == 0
+
+    p_opts = eco_aqara.platform_options(
+        {"haier": {"enabled": True, "devices": [{"host": "192.168.1.30", "key": "k", "localkey_version": True}]}}
+    )
+    assert "localkey_version" not in p_opts["haier"]["transports"]["lan"][0]
+
+    # 2. ws/ecosystems _answer_scrubbed aliases ws/common._answer with safe missing-.code fallback
+    assert ws_eco._answer_scrubbed is ws_common._answer
+    sent_err: list[tuple[str, str]] = []
+    conn = SimpleNamespace(
+        send_error=lambda _id, code, msg_s: sent_err.append((code, msg_s)),
+        send_result=lambda *_a: None,
+    )
+
+    async def _raise_val() -> object:
+        raise ValueError("secret token=abcd1234efgh5678")
+
+    asyncio.run(ws_common._answer(conn, {"id": 1}, _raise_val, ((ValueError, None),)))
+    assert sent_err and sent_err[-1][0] == "failed"
+    assert "abcd1234efgh5678" not in sent_err[-1][1]
+
+    # 3. IPv6 authority bracketing across router_wan, daikin, homeconnect, taiseia, xiaomihub
+    assert "[fe80::1]:5351" in router_wan._default_location_url(SimpleNamespace(options={}), "fe80::1")
+    assert b"Host: [fe80::1]:8080\r\n" in daikin_proto.build_http_get_request("fe80::1", "/aircon/get_control_info", port=8080)
+    assert b"Host: [2001:db8::1]\r\n" in daikin_proto.build_http_get_request("2001:db8::1", "/aircon/get_control_info", port=80)
+
+    hc = object.__new__(HomeConnectLanClient)
+    hc.config = SimpleNamespace(host="fe80::2", port=443, tls=True, iv=None)
+    assert "[fe80::2]:443/homeconnect" in hc._ws_url()
+
+    ts_cli = TaiseiaClient("fe80::3")
+    assert ts_cli._host_header() == "[fe80::3]:57223"
+
+    xh_bases = xhub_disc.http_bases(SimpleNamespace(host="::1", http_ports=(18088,)))
+    assert any("[::1]:18088" in b for b in xh_bases)
+
+    # 4. Non-finite float & bool guards across tplink, wiz, daikin, haier, hue, panasonic, gree
+    for bad in (float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(ValueError):
+            tplink_conv.rgb_int_to_hsv(bad)
+        with pytest.raises(ValueError):
+            wiz_conv._parse_color(bad)
+        with pytest.raises(ValueError):
+            wiz_conv._parse_scene(bad)
+        with pytest.raises(ValueError):
+            daikin_conv._coerce_code(bad, {}, {1, 2}, "mode")
+        assert haier_tr._is_dual_heat_value("mode", bad) is False
+
+    assert hue_conv._safe_int(True) is None
+    assert hue_conv._safe_int(49.6) == 50
+    assert pana_conv._safe_int(False) is None
+    assert pana_conv._safe_int("24.4") == 24
+    assert gree_proto._safe_int(True, 7) == 7
+    assert gree_proto._safe_int(float("inf"), 7) == 7
+
+
+
 
 

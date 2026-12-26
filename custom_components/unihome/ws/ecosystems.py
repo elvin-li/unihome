@@ -62,23 +62,7 @@ def __getattr__(name: str) -> Any:
 def _scrub_err_msg(err: BaseException) -> str:
     """Scrub secrets/tokens from exception messages before returning to WebSocket clients."""
     return scrub(str(err))[:200]
-async def _answer_scrubbed(
-    connection: Any,
-    msg: dict,
-    work: Any,
-    errors: tuple[tuple[type[BaseException], str | None], ...] = (),
-) -> None:
-    """Run ``await work()`` and scrub mapped exception messages before sending WS errors."""
-    try:
-        res = await work()
-    except Exception as err:
-        for etype, code in errors:
-            if isinstance(err, etype):
-                connection.send_error(msg["id"], code or getattr(err, "code", "failed"), _scrub_err_msg(err))
-                return
-        _fail(connection, msg, err)
-        return
-    connection.send_result(msg["id"], res)
+_answer_scrubbed = _answer
 def _first_callable(obj: Any, *names: str) -> Any:
     for name in names:
         if callable(fn := getattr(obj, name, None)):
@@ -595,6 +579,8 @@ async def _scan_esphome_nodes(hass: Any, rt: Any) -> list[dict[str, Any]]:
                 return_exceptions=True,
             )
             for item in resolved_mdns:
+                if isinstance(item, asyncio.CancelledError):
+                    raise item
                 if isinstance(item, BaseException):
                     continue
                 svc_name, info, loaded = item
@@ -944,7 +930,11 @@ async def _handle_esphome_proxy_or_mesh(
                 "reachable": rtt is not None,
                 "host": host,
                 "port": int(port),
-                "rtt_ms": round(float(rtt), 1) if rtt is not None else None,
+                "rtt_ms": (
+                    round(float(rtt), 1)
+                    if isinstance(rtt, (int, float)) and not isinstance(rtt, bool) and math.isfinite(float(rtt))
+                    else None
+                ),
             },
         )
         return True

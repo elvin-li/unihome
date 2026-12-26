@@ -17,8 +17,10 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 import functools
+import math
 from typing import Any
 
+from .._util import safe_int
 from ..const import fast_copy
 
 #: service types HA browses for us (also in manifest.json). ``_hap`` is left to HomeKit.
@@ -159,7 +161,11 @@ def platform_options(options: Mapping[str, Any]) -> dict[str, Any]:
                     "key": resolve_haier_local_key(mac=d.get("mac"), host=d.get("host"), fallback=d.get("key")),
                     "model": str(d.get("model") or "LHPA200-1.0HU1"),
                     "name": str(d.get("name") or ""),
-                    **({"localkey_version": int(d["localkey_version"])} if d.get("localkey_version") not in (None, "") else {}),
+                    **(
+                        {"localkey_version": lv}
+                        if (lv := safe_int(d.get("localkey_version"), -999999)) != -999999
+                        else {}
+                    ),
                 }
                 for d in (hr.get("devices") or ())
                 if isinstance(d, Mapping) and d.get("enabled", True) and d.get("host")
@@ -325,7 +331,7 @@ def zhonghong_hub_row(
         rtt_raw = snap.get("rtt_ms")
     rtt_ms = (
         round(float(rtt_raw), 2)
-        if isinstance(rtt_raw, (int, float)) and not isinstance(rtt_raw, bool)
+        if isinstance(rtt_raw, (int, float)) and not isinstance(rtt_raw, bool) and math.isfinite(float(rtt_raw))
         else None
     )
     snap_units = snap.get("units")

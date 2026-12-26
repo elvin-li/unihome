@@ -26,6 +26,7 @@ from unihome.platforms._lan_common import (
     coerce_bool,
     make_prefixed_did,
     norm_mac_colon,
+    opt_int,
     spec_prop,
 )
 DID_PREFIX = "panasonic:"
@@ -359,17 +360,7 @@ def spec_doc_for(model: str) -> dict[str, Any]:
     _SPEC_CACHE[m] = doc
     return doc
 def _safe_int(raw: Any) -> int | None:
-    if isinstance(raw, bool):
-        return None
-    if isinstance(raw, int):
-        return raw
-    val = _safe_float(raw)
-    if val is None:
-        return None
-    try:
-        return round(val)
-    except (ValueError, OverflowError):
-        return None
+    return opt_int(raw, allow_bool=False, round_float=True)
 def _safe_bool_flag(raw: Any) -> bool | None:
     if isinstance(raw, bool):
         return raw

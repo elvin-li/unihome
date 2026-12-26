@@ -25,7 +25,7 @@ from .core.primary_label import apply_primary_label, feature_enabled
 from .core.stack_adapter import kind_str
 from unihome.core.customizes.names import clean_spec_label
 from unihome.core.device_classify import is_lumi_motion_model, is_zigbee_or_lumi_device
-from unihome.core.values import coerce_value, decode_value
+from unihome.core.values import coerce_value, decode_value, safe_bool, safe_float
 
 if TYPE_CHECKING:
     from .runtime import UniHomeRuntime
@@ -814,11 +814,9 @@ class UniHomeEntity(Entity):
             return None
         return self._value(*ref)
     def pv_bool(self, role: str = "value") -> bool | None:
-        v = self.pv(role)
-        return None if v is None else bool(v)
+        return safe_bool(self.pv(role))
     def pv_float(self, role: str = "value") -> float | None:
-        v = self.pv(role)
-        return None if v is None else float(v)
+        return safe_float(self.pv(role))
     def pv_describe(self, role: str = "value") -> str | None:
         v = self.pv(role)
         return None if v is None else self.describe(role, v)
@@ -1815,10 +1813,11 @@ class EntityManager:
             shown = tuple(sorted((str(k), repr(v)) for k, v in raw.items() if str(k).startswith(prefix)))
         link_stats = bool(rt.option("link_stats"))
         extra = getattr(info, "extra", None)
+        raw_rssi = extra.get("rssi") if isinstance(extra, Mapping) else None
         rssi = (
             link_stats
-            and isinstance(extra, Mapping)
-            and isinstance(extra.get("rssi"), (int, float))
+            and isinstance(raw_rssi, (int, float))
+            and not isinstance(raw_rssi, bool)
         )
         raw_splits = extra.get("split_names") if isinstance(extra, Mapping) else None
         splits_sig = tuple(sorted(_normalize_split_names(info).items())) if isinstance(raw_splits, Mapping) and raw_splits else ()

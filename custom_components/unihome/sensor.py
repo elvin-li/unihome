@@ -15,7 +15,7 @@ from homeassistant.helpers.restore_state import RestoreEntity
 
 from unihome.core.customizes.converters import apply_value_ratio
 from unihome.core.native import NativeKernelUnavailableError, get_native_core
-from unihome.core.values import safe_bool
+from unihome.core.values import safe_bool, safe_float
 
 from ._platform_helpers import make_platform_setup
 from .entity import _PUSH_KINDS, UniHomeEntity, binary_invert_flag, coerce_device_class
@@ -540,11 +540,13 @@ class UniHomeCloudStatSensor(UniHomeEntity, RestoreEntity, SensorEntity):
         self._attr_state_class = coerce_device_class(SensorStateClass, sc)
         reg_fn = getattr(rt, "register_cloud_stat", None)
         if callable(reg_fn):
+            raw_ratio = safe_float(self.desc_opts.get("value_ratio"))
+            ratio = raw_ratio if raw_ratio is not None and raw_ratio != 0 else 0.001
             reg_fn(
                 info.did,
                 str(self.desc_opts.get("stat_key") or "prop.5.1"),
                 str(self.desc_opts.get("stat_type") or "stat_day_v3"),
-                float(self.desc_opts.get("value_ratio") or 0.001),
+                ratio,
             )
 
     async def async_added_to_hass(self) -> None:

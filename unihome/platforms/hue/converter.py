@@ -11,6 +11,7 @@ from unihome.platforms._lan_common import (
     cached_light_spec_doc,
     make_lazy_spec_getattr,
     make_prefixed_did,
+    opt_int,
     parse_prefixed_did,
 )
 
@@ -93,8 +94,7 @@ def light_device_info(
 
 
 def _safe_int(raw: Any) -> int | None:
-    fval = _safe_float(raw)
-    return None if fval is None else round(fval)
+    return opt_int(raw, allow_bool=False, round_float=True)
 
 
 def _decode_v2_props(payload: Mapping[str, Any]) -> dict[tuple[int, int], Any]:

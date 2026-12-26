@@ -4,16 +4,24 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from homeassistant.components.light import (
-    ATTR_BRIGHTNESS,
-    ATTR_COLOR_TEMP_KELVIN,
-    ATTR_EFFECT,
-    ATTR_RGB_COLOR,
-    ATTR_TRANSITION,
-    ColorMode,
-    LightEntity,
-    LightEntityFeature,
-)
+from homeassistant.components.light import ColorMode, LightEntity, LightEntityFeature
+
+try:
+    from homeassistant.components.light import LightServiceArgument as _LSA
+
+    ATTR_BRIGHTNESS = _LSA.BRIGHTNESS
+    ATTR_COLOR_TEMP_KELVIN = _LSA.COLOR_TEMP_KELVIN
+    ATTR_EFFECT = _LSA.EFFECT
+    ATTR_RGB_COLOR = _LSA.RGB_COLOR
+    ATTR_TRANSITION = _LSA.TRANSITION
+except ImportError:
+    from homeassistant.components.light import (
+        ATTR_BRIGHTNESS,
+        ATTR_COLOR_TEMP_KELVIN,
+        ATTR_EFFECT,
+        ATTR_RGB_COLOR,
+        ATTR_TRANSITION,
+    )
 from homeassistant.const import STATE_ON
 from homeassistant.helpers.restore_state import RestoreEntity
 

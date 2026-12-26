@@ -7,7 +7,7 @@ import math
 from typing import Any
 
 from unihome.net.jsonwire import dumps_bytes, loads_object
-from unihome.platforms._lan_common import norm_mac_compact
+from unihome.platforms._lan_common import norm_mac_compact, opt_int
 
 from .cipher import _DEFAULT_V1, _DEFAULT_V2, GreeCipher
 
@@ -50,12 +50,8 @@ SUB_GATEWAY_MIDS: frozenset[str] = frozenset({"6000", "6400", "80300", "80901"})
 
 
 def _safe_int(value: Any, default: int = 0) -> int:
-    if value is None or isinstance(value, bool):
-        return default
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return default
+    res = opt_int(value, default, allow_bool=False, round_float=False)
+    return default if res is None else res
 
 
 def _norm_wire_mac(raw: Any) -> str:

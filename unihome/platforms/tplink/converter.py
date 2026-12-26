@@ -163,7 +163,10 @@ def rgb_int_to_hsv(value: Any) -> tuple[int, int]:
     elif isinstance(value, bool):
         raise ValueError(f"invalid RGB color value: {value!r}")
     elif isinstance(value, (int, float)):
-        rgb = max(0, min(0xFFFFFF, int(value)))
+        fval = safe_float(value)
+        if fval is None:
+            raise ValueError(f"invalid RGB color value: {value!r}")
+        rgb = max(0, min(0xFFFFFF, int(fval)))
         r_i, g_i, b_i = (rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF
     else:
         raise ValueError(f"invalid RGB color value: {value!r}")

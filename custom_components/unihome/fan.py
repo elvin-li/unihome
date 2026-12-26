@@ -46,7 +46,8 @@ def speed_from_pct(pct: Any, lo: int, hi: int, step: int = 1) -> int:
         return lo
     fp = safe_float(pct)
     p = 0.0 if fp is None else fp
-    step = max(1, int(step))
+    step_f = safe_float(step)
+    step = max(1, round(step_f)) if step_f is not None else 1
     if step == 1:
         n = hi - lo + 1
         return max(lo, min(hi, lo - 1 + math.ceil(p * n / 100)))

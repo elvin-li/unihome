@@ -10,6 +10,7 @@ import ssl
 from typing import Any
 from urllib.parse import urlencode
 
+from unihome.net.engine import safe_close_writer
 from unihome.platforms._lan_common import (
     cached_insecure_ssl_context,
     format_http_base_url,
@@ -221,9 +222,7 @@ class DaikinLanClient:
                 timeout=self.cfg.timeout,
             )
         finally:
-            writer.close()
-            with contextlib.suppress(OSError, TimeoutError, asyncio.CancelledError):
-                await asyncio.wait_for(writer.wait_closed(), timeout=0.5)
+            await safe_close_writer(writer, timeout=0.5)
 
     async def _request(self, path: str, *, strict: bool = True) -> tuple[int, dict[str, str]]:
         status, _headers, body = await self._http_get(path)
