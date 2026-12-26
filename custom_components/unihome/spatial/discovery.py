@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import os
 import re
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -120,15 +122,35 @@ def _detect_image_ext_and_bytes(filename: str, data_b64: str) -> tuple[str, byte
     raise ValueError("Unsupported or unsafe floorplan image format (supported: PNG, JPG, WebP, safe SVG)")
 
 
+def write_floorplan_atomic(storage_dir: Path, stored_name: str, raw: bytes) -> Path:
+    """Atomically persist *raw* under *storage_dir*/*stored_name* after verifying directory containment."""
+    if "/" in stored_name or "\\" in stored_name or ".." in stored_name:
+        raise ValueError("Invalid floorplan storage destination")
+    storage_dir.mkdir(parents=True, exist_ok=True)
+    base_resolved = storage_dir.resolve()
+    target = (base_resolved / stored_name).resolve()
+    if target.parent != base_resolved:
+        raise ValueError("Invalid floorplan storage destination")
+    fd, tmp_name = tempfile.mkstemp(prefix=".fp_", dir=str(base_resolved))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(raw)
+            fh.flush()
+        os.replace(tmp_path, target)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+    return target
+
+
 def save_floorplan_upload_sync(storage_dir: Path, map_id: str, filename: str, data_b64: str) -> dict[str, Any]:
     """Validate and persist an uploaded floorplan asset under ``.storage/unihome_floorplans``."""
     ext, raw = _detect_image_ext_and_bytes(filename, data_b64)
-    storage_dir.mkdir(parents=True, exist_ok=True)
     safe_map = _SAFE_SLUG_RE.sub("_", (map_id or "default").strip()).strip("._") or "default"
     digest = hashlib.sha256(raw).hexdigest()[:10]
     stored_name = f"{safe_map}_{digest}{ext}"
-    target = storage_dir / stored_name
-    target.write_bytes(raw)
+    write_floorplan_atomic(storage_dir, stored_name, raw)
     return {
         "filename": stored_name,
         "size_bytes": len(raw),

@@ -23,6 +23,7 @@ from ..const import CLOUD_REGIONS, DOMAIN
 from .common import (
     CURATE_COMMON_SCHEMA as _CURATE_COMMON_SCHEMA,
     MAX_DID,
+    finite_positive_number,
     _LOG,
     _activate_cloud_after_login,
     _fail,
@@ -389,7 +390,7 @@ _COMMAND_SPECS: tuple[tuple[str, str, str, dict[Any, Any] | None], ...] = (
         vol.Optional("mode"): str,
         vol.Optional("lan_port"): vol.Any(int, None),
         vol.Optional("yaml_dir", default=""): str,
-        vol.Optional("idle_ttl_s"): vol.Any(int, float),
+        vol.Optional("idle_ttl_s"): finite_positive_number,
         vol.Optional("persistent"): bool,
         vol.Optional("host", default=""): str,
         vol.Optional("port"): vol.Any(int, None),
@@ -544,7 +545,7 @@ _COMMAND_SPECS: tuple[tuple[str, str, str, dict[Any, Any] | None], ...] = (
     ("xiaoai", "ws_xiaoai_settings_set", "unihome/xiaoai_settings_set", {
         vol.Optional("enabled"): bool,
         vol.Optional("triggers"): [str],
-        vol.Optional("interval_s"): vol.Any(int, float),
+        vol.Optional("interval_s"): finite_positive_number,
         vol.Optional("stop_xiaoai"): bool,
     }),
     ("xiaoai", "ws_xiaoai_speaker_set", "unihome/xiaoai_speaker_set", {

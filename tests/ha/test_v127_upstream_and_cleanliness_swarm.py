@@ -2930,6 +2930,268 @@ async def test_wave13_ha_entities_io_hub_lan_converters_and_dedup(
             SshShell("192.0.2.1", port=bad_port)  # type: ignore[arg-type]
 
 
+def test_wave14_rust_io_hub_ble_wave234_strict_ffi() -> None:
+    """Wave 14: strict PyO3 integer/finite guards across io_hub.rs, ble.rs & wave{2,3,4}_*.rs."""
+    from unihome.core.native import get_native_core
+
+    n = get_native_core()
+    assert n is not None
+    assert str(getattr(n, "SMARTHOME_CORE_VERSION", "")).startswith("0.1.0+")
+
+    # 1. SmartCoreIoHub strict integer rejections (without opening network sockets)
+    with pytest.raises(TypeError):
+        n.SmartCoreIoHub(dedup_ttl_ms=True)
+    with pytest.raises(TypeError):
+        n.SmartCoreIoHub(coalesce_ms=False)
+    hub = n.SmartCoreIoHub()
+    try:
+        with pytest.raises(TypeError):
+            hub.drain_events(True)
+        with pytest.raises(TypeError):
+            hub.rssi_snapshot(False)
+        with pytest.raises(TypeError):
+            hub.ingest_external_ble("s1", "AA:BB:CC:DD:EE:FF", True, b"\x02\x01\x06")
+        with pytest.raises(TypeError):
+            hub.open_tcp("c1", "127.0.0.1", True)
+        with pytest.raises(TypeError):
+            hub.open_udp("u1", "127.0.0.1", False)
+        with pytest.raises(TypeError):
+            hub.open_esphome("e1", "127.0.0.1", True)
+        with pytest.raises(TypeError):
+            hub.open_mqtt("m1", "127.0.0.1", True)
+        with pytest.raises(TypeError):
+            hub.open_ws("w1", "127.0.0.1", False)
+        with pytest.raises(TypeError):
+            hub.open_link("l1", False, "127.0.0.1", port=True)
+        with pytest.raises(TypeError):
+            hub.miio_upsert_peer("b1", "d1", True, "127.0.0.1", 54321, b"\x00" * 16)
+        with pytest.raises((TypeError, ValueError)):
+            hub.miio_upsert_peer("b1", "d1", 1001, "127.0.0.1", 54321, b"short")
+        with pytest.raises(TypeError):
+            hub.miio_invalidate_prop("b1", "d1", True, 1)
+        with pytest.raises(TypeError):
+            hub.mqtt_invalidate_prop("m1", "d1", 2, False)
+        with pytest.raises(TypeError):
+            hub.link_invalidate_prop("l1", True, 1)
+    finally:
+        hub.shutdown()
+
+    # 2. ble.rs strict integer & finite float rejections
+    with pytest.raises(TypeError):
+        n.BleMeshEngine(True)
+    ble = n.BleMeshEngine(64)
+    with pytest.raises(TypeError):
+        ble.observe_rssi("p1", "AA:BB:CC:DD:EE:FF", True)
+    with pytest.raises(TypeError):
+        ble.ingest_and_check_new("p1", "AA:BB:CC:DD:EE:FF", True, -60)
+    with pytest.raises(TypeError):
+        ble.register_mibeacon_key("AA:BB:CC:DD:EE:FF", b"\x11" * 16, dedup_window=True)
+    with pytest.raises(TypeError):
+        n.sar_encode(True, b"hi")
+    with pytest.raises(TypeError):
+        n.rgb_to_hsl16(True, 0, 0)
+    with pytest.raises(TypeError):
+        n.rdt_pack_frames(True, b"abc")
+    with pytest.raises(TypeError):
+        n.rdt_encode_ack(False)
+    with pytest.raises(ValueError):
+        n.mesh_health_percentile([10.0, float("nan"), 30.0], 0.5)
+    with pytest.raises(ValueError):
+        n.mesh_health_percentile([10.0, 20.0], float("nan"))
+    assert n.mesh_health_percentile([10.0, 20.0, 30.0], 0.5) == pytest.approx(20.0)
+    with pytest.raises(TypeError):
+        n.evaluate_coin_cell_health_py(True)
+    with pytest.raises(ValueError):
+        n.evaluate_coin_cell_health_py(80, ambient_temp_c=float("nan"))
+    with pytest.raises(ValueError):
+        n.MeshHealthEngine(min_silence_timeout_s=float("nan"))
+    mhe = n.MeshHealthEngine()
+    with pytest.raises(ValueError):
+        mhe.register("d1", "mains", float("nan"))
+
+    # 3. wave2_accel, wave3_accel & wave4_state_machines strict FFI rejections
+    with pytest.raises(TypeError):
+        n.mask_middle("abcdef123456", True, 4)
+    with pytest.raises(TypeError):
+        n.coerce_miot_number(True)
+    with pytest.raises(ValueError):
+        n.coerce_miot_number(float("nan"))
+    with pytest.raises(TypeError):
+        n.NativeCircuitBreaker(True, 5.0, 30.0, 0.1)
+    with pytest.raises(ValueError):
+        n.NativeCircuitBreaker(3, float("nan"), 30.0, 0.1)
+    with pytest.raises(TypeError):
+        n.backoff_capped_doubling(1.0, 10.0, True)
+    with pytest.raises(ValueError):
+        n.backoff_capped_doubling(float("nan"), 10.0, 2)
+    with pytest.raises(TypeError):
+        n.crc16_ansi_py(b"hello", polynomial=True)
+    with pytest.raises(TypeError):
+        n.NativePathStats(window=True)
+    with pytest.raises(ValueError):
+        n.NativePathStats(half_life_s=float("inf"))
+    with pytest.raises(ValueError):
+        n.tariff_tier_slice_cost([100.0], [0.5, 0.8], float("nan"), 50.0)
+    with pytest.raises(TypeError):
+        n.NativeMiioSession(did=True)
+    sess = n.NativeMiioSession(did=12345)
+    with pytest.raises(TypeError):
+        sess.batch_ranges(True)
+    with pytest.raises(TypeError):
+        n.format_lumi_res_name_py(True, 1)
+    with pytest.raises(TypeError):
+        n.NativeZigbeeTelemetryGate(True)
+    zgate = n.NativeZigbeeTelemetryGate(64)
+    with pytest.raises(TypeError):
+        zgate.should_emit_numeric("d1", True, 1, 25.0, 1000, 0.1, 60000)
+    with pytest.raises(ValueError):
+        zgate.should_emit_numeric("d1", 2, 1, float("nan"), 1000, 0.1, 60000)
 
 
+@pytest.mark.asyncio
+async def test_wave14_ha_select_entity_bridges_ws_spatial_and_lan_transports(
+    tmp_path: Path,
+) -> None:
+    """Wave 14: UniHomeSelect role_prop fix, bridge/WS/spatial guards, LoginManager leak fix & LAN options."""
+    import json
+    from types import SimpleNamespace
+
+    import voluptuous as vol
+
+    from custom_components.unihome.binary_sensor import UniHomeBinarySensor, _motion_timeout_for
+    from custom_components.unihome.bridges.hamh_migrator import _parse_hamh_storage_dir
+    from custom_components.unihome.bridges.hap_storage import resolve_ha_aid_aliases
+    from custom_components.unihome.bridges.smartcore_matter import (
+        SmartCoreMatterManager,
+        _safe_int_in_range,
+    )
+    from custom_components.unihome.select import UniHomeSelect
+    from custom_components.unihome.spatial.discovery import write_floorplan_atomic
+    from custom_components.unihome.ws.common import finite_positive_number
+    from unihome.core.bus import EventBus
+    from unihome.platforms._lan_common import coerce_finite_float, coerce_strict_port
+    from unihome.platforms.midea import MideaPlatform
+    from unihome.transports.central_mips.ssh_bridge import lan_direct_command
+    from unihome.transports.cloud.login import LoginManager
+
+    # 1. UniHomeSelect._is_speaker_loop_prop calls role_prop("value") without unpacking string into 5 args
+    sel = object.__new__(UniHomeSelect)
+    sel.did = "spk1"
+    sel._model = ""
+    sel.desc = SimpleNamespace(key="play", props={"value": SimpleNamespace(siid=3, piid=1)})
+    sel.rt = SimpleNamespace(
+        hub=SimpleNamespace(
+            devices={"spk1": SimpleNamespace(model="xiaomi.wifispeaker.lx06")},
+            spec_for=lambda _did: SimpleNamespace(
+                prop=lambda s, p: SimpleNamespace(name="loop_mode") if (s, p) == (3, 1) else None
+            ),
+        )
+    )
+    assert sel._is_speaker_loop_prop() is True
+
+    # 2. _motion_timeout_for & UniHomeBinarySensor._arm_motion_timer reject NaN/Inf/bool timeouts
+    assert _motion_timeout_for("motion", "lumi.sensor_motion.v2", {"motion_timeout": float("nan")}) is None
+    assert _motion_timeout_for("motion", "lumi.sensor_motion.v2", {"motion_timeout": float("inf")}) is None
+    assert _motion_timeout_for("motion", "lumi.sensor_motion.v2", {"motion_timeout": 45.0}) == 45.0
+    bs = object.__new__(UniHomeBinarySensor)
+    bs._motion_timeout = float("nan")
+    bs._motion_timer = None
+    bs._arm_motion_timer()
+    assert bs._motion_timer is None
+
+    # 3. SmartCoreMatterManager, HAMH path traversal containment & HAP resolve_ha_aid_aliases bool filter
+    assert _safe_int_in_range(True, 1, 65535, 5540) == 5540
+    assert _safe_int_in_range(70000, 1, 65535, 5540) == 5540
+    assert SmartCoreMatterManager._parse_operational_fabric_key(
+        {"compressed_fabric_id": "0123456789abcdef", "node_id": True}, 5540
+    ) is None
+    assert SmartCoreMatterManager._parse_operational_fabric_key(
+        {"compressed_fabric_id": "0123456789abcdef", "node_id": 1}, True  # type: ignore[arg-type]
+    ) is None
+    assert SmartCoreMatterManager._parse_operational_fabric_key(
+        {"compressed_fabric_id": "0123456789abcdef", "node_id": 42}, 5540
+    ) == ("0123456789ABCDEF", 42, 5540)
+
+    hamh_dir = tmp_path / "hamh"
+    app_dir = hamh_dir / "app"
+    app_dir.mkdir(parents=True)
+    outside_bridge = tmp_path / "bridges.evil"
+    outside_bridge.write_text(json.dumps({"id": "evil", "port": 5540}), encoding="utf-8")
+    (app_dir / "bridges.ids").write_text(
+        json.dumps(["../evil", "good1"]), encoding="utf-8"
+    )
+    (app_dir / "bridges.good1").write_text(
+        json.dumps({"id": "good1", "name": "Good", "port": True, "deviceCount": True}),
+        encoding="utf-8",
+    )
+    parsed_hamh = _parse_hamh_storage_dir(hamh_dir, {"http_port": True})
+    assert parsed_hamh is not None
+    assert parsed_hamh["http_port"] == 8482
+    assert [b["id"] for b in parsed_hamh["bridges"]] == ["good1"]
+    assert parsed_hamh["bridges"][0]["port"] == 5540
+    assert parsed_hamh["bridges"][0]["device_count"] == 0
+
+    aliases = resolve_ha_aid_aliases(
+        {"light.ok": 7, "light.bool": True},
+        records=[],
+    )
+    assert aliases == {"light.ok": 7}
+
+    # 4. WS finite_positive_number & spatial write_floorplan_atomic containment
+    assert finite_positive_number(1.5) == 1.5
+    for bad_num in (True, False, 0, -1.0, float("nan"), float("inf")):
+        with pytest.raises(vol.Invalid):
+            finite_positive_number(bad_num)
+
+    fp_dir = tmp_path / "floorplans"
+    saved_fp = write_floorplan_atomic(fp_dir, "floor1.png", b"\x89PNG\r\n\x1a\n")
+    assert saved_fp.read_bytes() == b"\x89PNG\r\n\x1a\n"
+    for bad_name in ("../escape.png", "sub/escape.png", r"sub\escape.png"):
+        with pytest.raises(ValueError, match="Invalid floorplan"):
+            write_floorplan_atomic(fp_dir, bad_name, b"x")
+
+    # 5. LoginManager OAuth client close on authorize_url error & find_oauth_flow(None)
+    closed_clients: list[bool] = []
+
+    class _FailingOAuth:
+        default_state = "st1"
+
+        def authorize_url(self, *, state: str) -> str:
+            raise RuntimeError(f"boom:{state}")
+
+        async def close(self) -> None:
+            closed_clients.append(True)
+
+    lm = LoginManager(make_oauth=_FailingOAuth)  # type: ignore[arg-type]
+    with pytest.raises(RuntimeError, match="boom:st1"):
+        await lm.start("oauth")
+    assert closed_clients == [True]
+    assert lm.find_oauth_flow(None) is None
+    assert lm.find_oauth_flow("") is None
+
+    # 6. LAN strict port / finite float helpers, MideaPlatform._make_lan & lan_direct_command bool port
+    for bad_p in (True, False, 0, 70000, 80.5, float("nan")):
+        with pytest.raises(ValueError):
+            coerce_strict_port(bad_p, 6444, "midea")
+    for bad_f in (True, float("nan"), float("inf")):
+        with pytest.raises(ValueError):
+            coerce_finite_float(bad_f, 2.5, min_value=0.1, name="timeout")
+    assert coerce_finite_float(0.01, 2.5, min_value=0.1, name="timeout") == pytest.approx(0.1)
+
+    mp = MideaPlatform()
+    bus = EventBus()
+    for bad_opts in (
+        {"host": "192.0.2.10", "port": True},
+        {"host": "192.0.2.10", "version": True},
+        {"host": "192.0.2.10", "device_id": False},
+        {"host": "192.0.2.10", "timeout": float("nan")},
+        {"host": "192.0.2.10", "poll_interval": float("inf")},
+    ):
+        with pytest.raises(ValueError):
+            mp._make_lan(bus, bad_opts, {})
+
+    with pytest.raises(ValueError, match="port cannot be bool"):
+        lan_direct_command(True, 1883)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="port cannot be bool"):
+        lan_direct_command(1884, False)  # type: ignore[arg-type]
 

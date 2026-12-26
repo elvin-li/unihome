@@ -372,8 +372,11 @@ export async function handleEcoMediaAction({ fn, el, ds, panel, WS, s, d, eco, l
         if (pr && pr.video) eco.video = pr.video;
         if (pr && pr.status === "pending") {
           if (pr.expires_in) {
-            d.xm_expires_in = pr.expires_in;
-            deadline = Math.min(maxDeadline, Date.now() + Math.max(10, Number(pr.expires_in)) * 1000);
+            const ttl = Number(pr.expires_in);
+            if (Number.isFinite(ttl) && ttl > 0) {
+              d.xm_expires_in = ttl;
+              deadline = Math.min(maxDeadline, Date.now() + Math.max(10, ttl) * 1000);
+            }
           }
           panel._render(1);
         } else if (pr && pr.status === "confirmed") {

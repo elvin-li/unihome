@@ -1377,7 +1377,7 @@ class EntityManager:
                                     str(_map_get(vlabels, v, lbl)) if isinstance(vlabels, Mapping) else str(lbl),
                                 )
                                 for v, lbl in lst[:50]
-                                if isinstance(v, (str, int, float, bool))
+                                if isinstance(v, (str, int, bool)) or (isinstance(v, float) and math.isfinite(v))
                             ]
                             choices = [{"v": v, "l": text} for v, text in _disambiguate_labels(pairs)]
                             if choices:
@@ -1388,11 +1388,11 @@ class EntityManager:
                                     prop = spec.prop(siid, piid)
                                 vr = getattr(prop, "value_range", None) if prop is not None else None
                                 if vr is not None:
-                                    static_tpl["vrange"] = [
-                                        float(vr.min),
-                                        float(vr.max),
-                                        float(vr.step) if getattr(vr, "step", None) else 1.0,
-                                    ]
+                                    vmin = float(vr.min)
+                                    vmax = float(vr.max)
+                                    vstep = float(vr.step) if getattr(vr, "step", None) else 1.0
+                                    if math.isfinite(vmin) and math.isfinite(vmax) and math.isfinite(vstep):
+                                        static_tpl["vrange"] = [vmin, vmax, vstep]
                             except Exception:
                                 pass
 
@@ -1445,7 +1445,7 @@ class EntityManager:
                     val = value_fn(did, siid, piid)
                 except Exception:
                     val = None
-                if isinstance(val, (bool, int, float)):
+                if isinstance(val, (bool, int)) or (isinstance(val, float) and math.isfinite(val)):
                     row["cur_val"] = val
             out.append(row)
         return out
@@ -1476,7 +1476,7 @@ class EntityManager:
                     val = value_fn(did, siid, piid)
                 except Exception:
                     val = None
-                if isinstance(val, (bool, int, float)):
+                if isinstance(val, (bool, int)) or (isinstance(val, float) and math.isfinite(val)):
                     vals[uid] = val
         return vals
     async def _descriptions(self, did: str) -> list[Any]:
@@ -1759,7 +1759,12 @@ class EntityManager:
                                 ))
                     if is_lumi_motion_model(model_low):
                         raw_mt = mopts.get("occupancy_timeout", mopts.get("motion_timeout"))
-                        if isinstance(raw_mt, (int, float)) and not isinstance(raw_mt, bool) and raw_mt > 0:
+                        if (
+                            isinstance(raw_mt, (int, float))
+                            and not isinstance(raw_mt, bool)
+                            and math.isfinite(raw_mt)
+                            and raw_mt > 0
+                        ):
                             mt_val = float(max(raw_mt, 90.0) if raw_mt == 60 else raw_mt)
                         else:
                             mt_val = 90.0
@@ -1820,6 +1825,7 @@ class EntityManager:
             link_stats
             and isinstance(raw_rssi, (int, float))
             and not isinstance(raw_rssi, bool)
+            and math.isfinite(raw_rssi)
         )
         raw_splits = extra.get("split_names") if isinstance(extra, Mapping) else None
         splits_sig = tuple(sorted(_normalize_split_names(info).items())) if isinstance(raw_splits, Mapping) and raw_splits else ()

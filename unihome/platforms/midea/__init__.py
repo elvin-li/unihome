@@ -7,6 +7,8 @@ from typing import Any
 from unihome.core.bus import EventBus
 from unihome.platforms._lan_common import (
     SimpleLanPlatformMixin,
+    coerce_finite_float,
+    coerce_strict_port,
     expand_exports,
     extract_spec_loader,
     normalize_lan_device_entry,
@@ -141,16 +143,18 @@ class MideaPlatform(SimpleLanPlatformMixin, Platform):
         from .client import MideaConfig
         from .transport import MideaTransport
 
-        port = int(opts.get("port") or S.DEFAULT_PORT)
-        if not 1 <= port <= 65535:
-            raise ValueError(f"midea port out of range: {port}")
+        port = coerce_strict_port(opts.get("port"), S.DEFAULT_PORT, "midea")
 
         raw_ver = opts.get("version")
+        if isinstance(raw_ver, bool):
+            raise ValueError("midea version cannot be bool")
         version = int(raw_ver) if raw_ver not in (None, "") else None
         raw_is_fe = opts.get("is_fe")
         is_fe = None if raw_is_fe is None else bool(raw_is_fe)
 
         raw_did = opts.get("device_id")
+        if isinstance(raw_did, bool):
+            raise ValueError("midea device_id cannot be bool")
         device_id = (
             int(raw_did.strip(), 0)
             if isinstance(raw_did, str) and raw_did.strip()
@@ -169,15 +173,15 @@ class MideaPlatform(SimpleLanPlatformMixin, Platform):
             sn=str(opts.get("sn") or "").strip(),
             ssid=str(opts.get("ssid") or "").strip(),
             is_fe=is_fe,
-            timeout=float(opts.get("timeout", 2.5)),
+            timeout=coerce_finite_float(opts.get("timeout"), 2.5, min_value=0.1, name="midea timeout"),
         )
         return MideaTransport(
             bus,
             [cfg],
             spec_loader=extract_spec_loader(providers),
-            poll_interval=float(opts.get("poll_interval", 4.0)),
-            readback_delay=float(opts.get("readback_delay", 0.4)),
-            confirm_window=float(opts.get("confirm_window", 6.0)),
+            poll_interval=coerce_finite_float(opts.get("poll_interval"), 4.0, min_value=0.5, name="midea poll_interval"),
+            readback_delay=coerce_finite_float(opts.get("readback_delay"), 0.4, min_value=0.0, name="midea readback_delay"),
+            confirm_window=coerce_finite_float(opts.get("confirm_window"), 6.0, min_value=0.0, name="midea confirm_window"),
         )
 
 

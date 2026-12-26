@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import math
 from collections.abc import Mapping
 from typing import Any
 
@@ -27,7 +28,7 @@ def _motion_timeout_for(
 ) -> float | None:
     if desc_opts is not None and "motion_timeout" in desc_opts:
         raw = desc_opts["motion_timeout"]
-        if isinstance(raw, (int, float)) and not isinstance(raw, bool) and raw > 0:
+        if isinstance(raw, (int, float)) and not isinstance(raw, bool) and math.isfinite(raw) and raw > 0:
             return float(raw)
         return None
     if dc not in ("motion", "occupancy"):
@@ -42,7 +43,7 @@ def _motion_timeout_for(
             return DEFAULT_LUMI_MOTION_TIMEOUT_S
         cfg = load_customizes().model_options(model) or {}
         raw = cfg.get("occupancy_timeout", cfg.get("motion_timeout"))
-        if isinstance(raw, (int, float)) and not isinstance(raw, bool) and raw > 0:
+        if isinstance(raw, (int, float)) and not isinstance(raw, bool) and math.isfinite(raw) and raw > 0:
             return float(max(raw, DEFAULT_LUMI_MOTION_TIMEOUT_S) if raw == 60 else raw)
     except Exception:
         pass
@@ -88,7 +89,7 @@ class UniHomeBinarySensor(UniHomeEntity, RestoreEntity, BinarySensorEntity):
 
     def _arm_motion_timer(self) -> None:
         timeout = getattr(self, "_motion_timeout", None)
-        if not timeout or timeout <= 0:
+        if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or not math.isfinite(timeout) or timeout <= 0:
             return
         self._cancel_motion_timer()
         try:

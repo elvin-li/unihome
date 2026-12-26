@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import math
 import random
 from collections.abc import Callable, Iterable
 
@@ -142,14 +143,23 @@ class AdaptivePoller:
         for pv in pvs:
             if pv.code != 0:
                 continue
-            if pv.key not in self._last or self._last[pv.key] != pv.value:
+            if pv.key not in self._last:
+                val_changed = True
+            else:
+                prev = self._last[pv.key]
+                cur_v = pv.value
+                if isinstance(prev, float) and isinstance(cur_v, float) and math.isnan(prev) and math.isnan(cur_v):
+                    val_changed = False
+                else:
+                    val_changed = prev != cur_v
+            if val_changed:
                 self._last[pv.key] = pv.value
                 changed = True
                 self.transport.bus.publish(PROP, pv)
         if did not in self._forced:
             cur = self._interval.get(did, self.min_interval)
-            self._interval[did] = self.min_interval if changed else min(cur * self.factor,
-                                                                          self.max_interval)
+            nxt = self.min_interval if changed else min(cur * self.factor, self.max_interval)
+            self._interval[did] = nxt if math.isfinite(nxt) and nxt >= 0 else self.max_interval
         else:
             self._interval[did] = self.min_interval
         return changed
@@ -192,9 +202,13 @@ class AdaptivePoller:
                 if wake is None:
                     return
                 delay = self._interval.get(did, self.min_interval)
+                if not math.isfinite(delay) or delay < 0:
+                    delay = self.max_interval if math.isfinite(self.max_interval) and self.max_interval >= 0 else 30.0
                 if self.min_interval >= 0.5:
                     delay = delay * (0.9 + 0.2 * random.random())
-                if delay >= 30.0:
+                if not math.isfinite(delay):
+                    delay = 30.0
+                elif delay >= 30.0:
                     delay = float(round(delay))
                 with contextlib.suppress(TimeoutError):
                     async with asyncio.timeout(delay):

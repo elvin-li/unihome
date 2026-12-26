@@ -5,6 +5,8 @@ from typing import Any
 
 from homeassistant.components.text import TextEntity
 
+from unihome.core.values import safe_int
+
 from ._platform_helpers import make_platform_setup
 from .entity import UniHomeEntity
 
@@ -28,7 +30,8 @@ class UniHomeText(UniHomeEntity, TextEntity):
         super().__init__(rt, info, desc, use_device_name)
         self._last_action_text: str | None = "" if "text" in (getattr(desc, "actions", None) or {}) else None
         self._attr_native_min = 0
-        self._attr_native_max = max(1, min(MAX_LEN, int(self.desc_opts.get("max_length") or MAX_LEN)))
+        max_len = safe_int(self.desc_opts.get("max_length"), MAX_LEN) or MAX_LEN
+        self._attr_native_max = max(1, min(MAX_LEN, max_len))
 
     def _speaker_action_mode(self) -> str | None:
         ref = (getattr(self.desc, "actions", None) or {}).get("text")

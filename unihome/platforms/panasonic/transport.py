@@ -15,6 +15,7 @@ from unihome.platforms._lan_common import (
     CODE_TIMEOUT,
     BaseLanPlatformTransport,
     ManagedLanDevice,
+    coerce_finite_float,
     register_platform_spec,
 )
 from unihome.transports.base import NotSupported, Transport, TransportError
@@ -456,7 +457,7 @@ class PanasonicChinaCloudTransport(Transport):
         self._session_provider = session_provider
         self._static_session = session
         self._spec_loader = spec_loader
-        self._poll_interval = max(5.0, float(poll_interval))
+        self._poll_interval = coerce_finite_float(poll_interval, 30.0, min_value=5.0, name="panasonic poll_interval")
         self._started = False
         self._poll_task: asyncio.Task[Any] | None = None
         self._devs: dict[str, _ManagedCloudDev] = {}

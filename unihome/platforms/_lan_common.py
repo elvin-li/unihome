@@ -258,11 +258,43 @@ def coerce_port(val: Any, default: int) -> int:
     return p if 1 <= p <= 65535 else default
 def coerce_strict_port(raw_port: Any, default_port: int, name: str) -> int:
     """Validate optional explicit port in ``1..65535`` (raising ``ValueError``), else ``default_port``."""
-    if raw_port not in (None, "") and not isinstance(raw_port, bool):
+    if raw_port in (None, ""):
+        return default_port
+    if isinstance(raw_port, bool):
+        raise ValueError(f"{name} port cannot be bool: {raw_port!r}")
+    if isinstance(raw_port, float):
+        if not math.isfinite(raw_port) or not raw_port.is_integer():
+            raise ValueError(f"{name} port must be an integer: {raw_port!r}")
         p_check = int(raw_port)
-        if not 1 <= p_check <= 65535:
-            raise ValueError(f"{name} port out of range: {p_check}")
-    return coerce_port(raw_port, default_port)
+    else:
+        p_check = int(raw_port)
+    if not 1 <= p_check <= 65535:
+        raise ValueError(f"{name} port out of range: {p_check}")
+    return p_check
+
+
+def coerce_finite_float(
+    raw: Any,
+    default: float,
+    *,
+    min_value: float | None = None,
+    max_value: float | None = None,
+    name: str = "option",
+) -> float:
+    """Validate optional finite float (rejecting ``bool``, ``NaN``, ``Inf``), clamping to ``[min_value, max_value]``."""
+    if raw in (None, ""):
+        val = default
+    elif isinstance(raw, bool):
+        raise ValueError(f"{name} cannot be bool: {raw!r}")
+    else:
+        val = float(raw)
+        if not math.isfinite(val):
+            raise ValueError(f"{name} must be finite: {raw!r}")
+    if min_value is not None and val < min_value:
+        val = min_value
+    if max_value is not None and val > max_value:
+        val = max_value
+    return val
 class SimpleLanPlatformMixin:
     """Shared static accessors for LAN Platform subclasses."""
 

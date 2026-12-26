@@ -17,7 +17,14 @@ import voluptuous as vol
 from homeassistant.core import HomeAssistant
 
 from ..core.redact import scrub
-from .common import _answer, _fail as _common_fail, _need_ident, _need_rt, make_ws_cmd
+from .common import (
+    _answer,
+    _fail as _common_fail,
+    _need_ident,
+    _need_rt,
+    finite_positive_number,
+    make_ws_cmd,
+)
 
 _LOG = logging.getLogger(__name__)
 
@@ -78,7 +85,7 @@ _SETTINGS_KEYS = ("enabled", "triggers", "interval_s", "stop_xiaoai")
 @make_ws_cmd("unihome/xiaoai_settings_set", {
     vol.Optional("enabled"): bool,
     vol.Optional("triggers"): [str],
-    vol.Optional("interval_s"): vol.Any(int, float),
+    vol.Optional("interval_s"): finite_positive_number,
     vol.Optional("stop_xiaoai"): bool,
 })
 async def ws_xiaoai_settings_set(hass: HomeAssistant, connection: Any, msg: dict) -> None:

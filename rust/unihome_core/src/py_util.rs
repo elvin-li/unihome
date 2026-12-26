@@ -374,6 +374,18 @@ pub fn extract_opt_finite_f64_strict(v: &Bound<'_, PyAny>) -> PyResult<Option<f6
 }
 
 #[inline]
+pub fn extract_opt_finite_f32_strict(v: &Bound<'_, PyAny>) -> PyResult<Option<f32>> {
+    if v.is_none() {
+        return Ok(None);
+    }
+    let f = extract_finite_f64_strict(v)? as f32;
+    if !f.is_finite() {
+        return Err(PyValueError::new_err("float field out of finite f32 range"));
+    }
+    Ok(Some(f))
+}
+
+#[inline]
 pub fn expect_16_bytes<'a>(bytes: &'a [u8], label: &str) -> PyResult<&'a [u8; 16]> {
     bytes
         .try_into()

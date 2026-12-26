@@ -140,8 +140,12 @@ class LoginManager:
             if not self._make_oauth:
                 raise AuthError("OAuth login is not configured (needs client_id / redirect_uri)")
             client = self._make_oauth()
-            flow.oauth_state = str(getattr(client, "default_state", "") or secrets.token_urlsafe(16))
-            url = client.authorize_url(state=flow.oauth_state)
+            try:
+                flow.oauth_state = str(getattr(client, "default_state", "") or secrets.token_urlsafe(16))
+                url = client.authorize_url(state=flow.oauth_state)
+            except BaseException:
+                await client.close()
+                raise
             self._flows[fid] = flow
             self._oauth[fid] = client
             return LoginStart(fid, method, url, "", self.ttl)
@@ -198,10 +202,13 @@ class LoginManager:
         flow.state = "done"
         return self._status(flow)
 
-    def find_oauth_flow(self, state: str) -> str | None:
+    def find_oauth_flow(self, state: str | None) -> str | None:
         """Map the ``state`` echoed to the redirect URI back to its flow id."""
+        if not isinstance(state, str) or not state:
+            return None
+        raw_state = state.encode("utf-8")
         for f in self._flows.values():
-            if f.method == "oauth" and f.oauth_state and secrets.compare_digest(f.oauth_state.encode("utf-8"), state.encode("utf-8")):
+            if f.method == "oauth" and f.oauth_state and secrets.compare_digest(f.oauth_state.encode("utf-8"), raw_state):
                 return f.id
         return None
 

@@ -223,7 +223,9 @@ impl CachedBleKey {
 impl BleMeshEngine {
     #[new]
     #[pyo3(signature = (capacity = 2048))]
-    pub fn new(capacity: usize) -> Self {
+    pub fn new(
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<usize>")] capacity: usize,
+    ) -> Self {
         Self {
             state: Mutex::new(BleEngineState {
                 inner: InnerBleEngine::new(capacity),
@@ -616,7 +618,7 @@ impl BleMeshEngine {
     pub fn resolve_nearest_proxies(
         &self,
         current_proxies: Option<HashMap<u64, u16>>,
-        hysteresis_db: i16,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i16>")] hysteresis_db: i16,
     ) -> Vec<(u64, u16, i32)> {
         let fx: Option<FxHashMap<u64, u16>> = current_proxies.map(|m| m.into_iter().collect());
         self.state
@@ -629,7 +631,7 @@ impl BleMeshEngine {
     #[pyo3(signature = (hysteresis_db = 5, current_proxies = None))]
     pub fn all_nearest_proxies(
         &self,
-        hysteresis_db: i16,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i16>")] hysteresis_db: i16,
         current_proxies: Option<HashMap<u64, u16>>,
     ) -> Vec<(u64, u16, i32)> {
         let fx: Option<FxHashMap<u64, u16>> = current_proxies.map(|m| m.into_iter().collect());
@@ -1049,7 +1051,12 @@ pub fn verify_secure_network_beacon(
 
 #[pyfunction]
 #[pyo3(signature = (msg_type, payload, mtu = 23))]
-pub fn sar_encode<'py>(py: Python<'py>, msg_type: u8, payload: BytesLike, mtu: usize) -> PyResult<Bound<'py, PyList>> {
+pub fn sar_encode<'py>(
+    py: Python<'py>,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] msg_type: u8,
+    payload: BytesLike,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<usize>")] mtu: usize,
+) -> PyResult<Bound<'py, PyList>> {
     let chunks = rust_sar_encode(msg_type, &payload, mtu);
     let out = PyList::empty_bound(py);
     for c in chunks {
@@ -1059,7 +1066,11 @@ pub fn sar_encode<'py>(py: Python<'py>, msg_type: u8, payload: BytesLike, mtu: u
 }
 
 #[pyfunction]
-pub fn rgb_to_hsl16(r: u8, g: u8, b: u8) -> (u16, u16, u16) {
+pub fn rgb_to_hsl16(
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] r: u8,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] g: u8,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] b: u8,
+) -> (u16, u16, u16) {
     rust_rgb_to_hsl16(r, g, b)
 }
 
@@ -1552,7 +1563,10 @@ pub fn has_macos_ble() -> bool {
 impl MacosBleScanner {
     #[new]
     #[pyo3(signature = (timeout_ms = 5000))]
-    pub fn new(py: Python<'_>, timeout_ms: u64) -> PyResult<Self> {
+    pub fn new(
+        py: Python<'_>,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] timeout_ms: u64,
+    ) -> PyResult<Self> {
         let inner = py
             .allow_threads(|| InnerMacosBleScanner::start(timeout_ms))
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
@@ -1725,7 +1739,9 @@ fn mutations_to_py_list<'py>(
 impl PyMeshRuntimeCore {
     #[new]
     #[pyo3(signature = (dedup_capacity = 2048))]
-    pub fn new(dedup_capacity: usize) -> Self {
+    pub fn new(
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<usize>")] dedup_capacity: usize,
+    ) -> Self {
         Self {
             inner: InnerMeshRuntimeCore::new(dedup_capacity),
         }
@@ -1934,7 +1950,7 @@ impl PyMeshRuntimeCore {
         &self,
         mac_or_did: &str,
         current_proxy: Option<&str>,
-        hysteresis_db: i16,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i16>")] hysteresis_db: i16,
     ) -> Option<String> {
         self.inner
             .resolve_nearest_proxy(mac_or_did, current_proxy, hysteresis_db)
@@ -2050,8 +2066,14 @@ pub fn bthome_resolve_mac_be<'py>(
 }
 
 #[pyfunction]
-pub fn mesh_health_percentile(samples: Vec<f64>, pct: f64) -> Option<f64> {
-    mesh_core::health::percentile_slice(&samples, pct)
+pub fn mesh_health_percentile(
+    samples: Vec<f64>,
+    #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] pct: f64,
+) -> PyResult<Option<f64>> {
+    if samples.iter().any(|x| !x.is_finite()) {
+        return Err(PyValueError::new_err("samples must be finite"));
+    }
+    Ok(mesh_core::health::percentile_slice(&samples, pct))
 }
 
 #[pyfunction]
@@ -2073,18 +2095,18 @@ pub fn mesh_health_percentile(samples: Vec<f64>, pct: f64) -> Option<f64> {
 #[allow(clippy::too_many_arguments)]
 pub fn mesh_health_silence_timeout(
     has_periodic_traffic: bool,
-    ema_interval: Option<f64>,
+    #[pyo3(from_py_with = "crate::py_util::extract_opt_finite_f64_strict")] ema_interval: Option<f64>,
     passive_intervals: Vec<f64>,
     is_unknown_power: bool,
-    packet_loss_rate: f64,
-    jitter_s: f64,
-    min_silence_timeout_s: f64,
-    max_silence_timeout_s: f64,
-    fallback_silence_timeout_s: f64,
-    unknown_silence_timeout_s: f64,
-    silence_multiplier: f64,
-    direct_jitter_max_s: f64,
-    fallback_jitter_max_s: f64,
+    #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] packet_loss_rate: f64,
+    #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] jitter_s: f64,
+    #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] min_silence_timeout_s: f64,
+    #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] max_silence_timeout_s: f64,
+    #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] fallback_silence_timeout_s: f64,
+    #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] unknown_silence_timeout_s: f64,
+    #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] silence_multiplier: f64,
+    #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] direct_jitter_max_s: f64,
+    #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] fallback_jitter_max_s: f64,
 ) -> f64 {
     let p75 = mesh_core::health::percentile_slice(&passive_intervals, 0.75);
     mesh_core::health::compute_silence_timeout(
@@ -2107,10 +2129,10 @@ pub fn mesh_health_silence_timeout(
 #[pyfunction]
 pub fn mesh_health_probe_timeout(
     rtt_samples_ms: Vec<f64>,
-    packet_loss_rate: f64,
-    probe_timeout_s: f64,
-    min_probe_timeout_s: f64,
-    max_probe_timeout_s: f64,
+    #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] packet_loss_rate: f64,
+    #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] probe_timeout_s: f64,
+    #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] min_probe_timeout_s: f64,
+    #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] max_probe_timeout_s: f64,
 ) -> f64 {
     let p90 = mesh_core::health::percentile_slice(&rtt_samples_ms, 0.90);
     mesh_core::health::compute_probe_timeout(
@@ -2148,24 +2170,24 @@ impl PyMeshHealthEngine {
     ))]
     #[allow(clippy::too_many_arguments)]
     pub fn new(
-        min_silence_timeout_s: f64,
-        max_silence_timeout_s: f64,
-        fallback_silence_timeout_s: f64,
-        unknown_silence_timeout_s: f64,
-        ema_alpha: f64,
-        ema_min_interval_s: f64,
-        ema_max_interval_s: f64,
-        silence_multiplier: f64,
-        direct_jitter_max_s: f64,
-        fallback_jitter_max_s: f64,
-        probe_timeout_s: f64,
-        min_probe_timeout_s: f64,
-        max_probe_timeout_s: f64,
-        probe_max_retries: u32,
-        retry_backoff_base_s: f64,
-        offline_backoff_s: f64,
-        unverified_offline_timeout_s: f64,
-        battery_timeout_s: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] min_silence_timeout_s: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] max_silence_timeout_s: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] fallback_silence_timeout_s: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] unknown_silence_timeout_s: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] ema_alpha: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] ema_min_interval_s: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] ema_max_interval_s: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] silence_multiplier: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] direct_jitter_max_s: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] fallback_jitter_max_s: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] probe_timeout_s: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] min_probe_timeout_s: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] max_probe_timeout_s: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] probe_max_retries: u32,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] retry_backoff_base_s: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] offline_backoff_s: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] unverified_offline_timeout_s: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] battery_timeout_s: f64,
     ) -> Self {
         let cfg = mesh_core::health::HealthEngineConfig {
             min_silence_timeout_s,
@@ -2201,9 +2223,9 @@ impl PyMeshHealthEngine {
         &self,
         did: &str,
         power_source: &str,
-        now: f64,
-        grace_until: f64,
-        jitter_s: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] now: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] grace_until: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] jitter_s: f64,
         initial_online: bool,
     ) {
         let ps = mesh_core::health::MeshPowerSource::from_str_code(power_source);
@@ -2226,7 +2248,13 @@ impl PyMeshHealthEngine {
     }
 
     #[pyo3(signature = (did, siid, piid, verified = false))]
-    pub fn register_probe_candidate(&self, did: &str, siid: u32, piid: u32, verified: bool) {
+    pub fn register_probe_candidate(
+        &self,
+        did: &str,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] siid: u32,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] piid: u32,
+        verified: bool,
+    ) {
         self.inner
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -2241,7 +2269,11 @@ impl PyMeshHealthEngine {
             .map(|c| (c.siid, c.piid, c.verified, c.success_count, c.fail_count))
     }
 
-    pub fn record_beacon(&self, did: &str, now: f64) -> bool {
+    pub fn record_beacon(
+        &self,
+        did: &str,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] now: f64,
+    ) -> bool {
         self.inner.lock().unwrap_or_else(|e| e.into_inner()).record_beacon(did, now)
     }
 
@@ -2249,8 +2281,8 @@ impl PyMeshHealthEngine {
     pub fn record_trusted(
         &self,
         did: &str,
-        now: f64,
-        rtt_ms: Option<f64>,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] now: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_opt_finite_f64_strict")] rtt_ms: Option<f64>,
         cmd: Option<(u32, u32)>,
     ) -> bool {
         self.inner
@@ -2263,7 +2295,7 @@ impl PyMeshHealthEngine {
     pub fn record_probe_no_response(
         &self,
         did: &str,
-        now: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] now: f64,
         cmd: Option<(u32, u32, bool)>,
     ) -> Option<bool> {
         self.inner
@@ -2272,7 +2304,10 @@ impl PyMeshHealthEngine {
             .record_probe_no_response(did, now, cmd)
     }
 
-    pub fn evaluate_due(&self, now: f64) -> (Vec<String>, Vec<String>) {
+    pub fn evaluate_due(
+        &self,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] now: f64,
+    ) -> (Vec<String>, Vec<String>) {
         self.inner.lock().unwrap_or_else(|e| e.into_inner()).evaluate_due(now)
     }
 }
@@ -2281,9 +2316,9 @@ impl PyMeshHealthEngine {
 #[pyo3(signature = (data_type, payload, att_mtu = 23))]
 pub fn rdt_pack_frames<'py>(
     py: Python<'py>,
-    data_type: u8,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] data_type: u8,
     payload: BytesLike,
-    att_mtu: usize,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<usize>")] att_mtu: usize,
 ) -> PyResult<Bound<'py, PyList>> {
     let frames = mesh_core::mesh_provision::rdt_pack_frames(data_type, &payload, att_mtu);
     let out = PyList::empty_bound(py);
@@ -2294,7 +2329,10 @@ pub fn rdt_pack_frames<'py>(
 }
 
 #[pyfunction]
-pub fn rdt_encode_ack<'py>(py: Python<'py>, ack_code: u8) -> Bound<'py, PyBytes> {
+pub fn rdt_encode_ack<'py>(
+    py: Python<'py>,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] ack_code: u8,
+) -> Bound<'py, PyBytes> {
     let ack = mesh_core::mesh_provision::rdt_encode_ack(ack_code);
     PyBytes::new_bound(py, &ack)
 }
@@ -2400,9 +2438,9 @@ pub fn derive_provision_device_key<'py>(
 #[cfg(feature = "mesh-runtime")]
 #[pyfunction]
 #[pyo3(signature = (eid, edata, model = ""))]
-pub fn decode_mibeacon_eid<'py>(
+pub fn decode_mibeacon_eid_proto<'py>(
     py: Python<'py>,
-    eid: u16,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u16>")] eid: u16,
     edata: BytesLike,
     model: &str,
 ) -> PyResult<Bound<'py, PyList>> {
@@ -2499,14 +2537,24 @@ pub fn proximity_infer_proxy_room(
 impl PyProxyLinkScorer {
     #[new]
     #[pyo3(signature = (ewma_alpha = 0.30, stale_after_s = 300.0))]
-    pub fn new(ewma_alpha: f64, stale_after_s: f64) -> Self {
+    pub fn new(
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] ewma_alpha: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] stale_after_s: f64,
+    ) -> Self {
         Self {
             inner: Mutex::new(mesh_core::health::ProxyLinkScorer::new(ewma_alpha, stale_after_s)),
         }
     }
 
     #[pyo3(signature = (device_id, proxy_id, rssi_dbm, room_hint = "", now_s = 0.0))]
-    pub fn record_rx(&self, device_id: &str, proxy_id: &str, rssi_dbm: i16, room_hint: &str, now_s: f64) {
+    pub fn record_rx(
+        &self,
+        device_id: &str,
+        proxy_id: &str,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i16>")] rssi_dbm: i16,
+        room_hint: &str,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] now_s: f64,
+    ) {
         self.inner
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -2524,7 +2572,7 @@ impl PyProxyLinkScorer {
     pub fn select_best_proxies(
         &self,
         device_id: &str,
-        now_s: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] now_s: f64,
         usable_proxies: Option<Vec<String>>,
     ) -> (Option<String>, Option<String>) {
         let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -2542,8 +2590,8 @@ impl PyProxyLinkScorer {
     pub fn detect_blindspots<'py>(
         &self,
         py: Python<'py>,
-        now_s: f64,
-        weak_rssi_dbm: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] now_s: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] weak_rssi_dbm: f64,
     ) -> PyResult<Bound<'py, PyList>> {
         let spots = self
             .inner
@@ -2568,10 +2616,10 @@ impl PyProxyLinkScorer {
 #[pyo3(signature = (reported_pct, voltage_mv = None, ambient_temp_c = None, drain_pct_per_day = None))]
 pub fn evaluate_coin_cell_health_py<'py>(
     py: Python<'py>,
-    reported_pct: u8,
-    voltage_mv: Option<u16>,
-    ambient_temp_c: Option<f32>,
-    drain_pct_per_day: Option<f32>,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] reported_pct: u8,
+    #[pyo3(from_py_with = "crate::py_util::extract_opt_int_strict::<u16>")] voltage_mv: Option<u16>,
+    #[pyo3(from_py_with = "crate::py_util::extract_opt_finite_f32_strict")] ambient_temp_c: Option<f32>,
+    #[pyo3(from_py_with = "crate::py_util::extract_opt_finite_f32_strict")] drain_pct_per_day: Option<f32>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let rep = mesh_core::health::evaluate_coin_cell_health(
         reported_pct,
@@ -2769,7 +2817,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(derive_provision_device_key, m)?)?;
     #[cfg(feature = "mesh-runtime")]
     {
-        m.add_function(wrap_pyfunction!(decode_mibeacon_eid, m)?)?;
+        m.add_function(wrap_pyfunction!(decode_mibeacon_eid_proto, m)?)?;
         m.add_function(wrap_pyfunction!(proximity_normalize_proxy_key, m)?)?;
         m.add_function(wrap_pyfunction!(proximity_normalize_room_key, m)?)?;
         m.add_function(wrap_pyfunction!(proximity_canonicalize_room_name, m)?)?;

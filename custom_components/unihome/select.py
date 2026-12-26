@@ -50,7 +50,7 @@ class UniHomeSelect(UniHomeEntity, SelectEntity):
             model = str(getattr(dev, "model", "") or "").lower()
         if ".wifispeaker." not in model and not model.startswith("xiaomi.wifispeaker"):
             return False
-        prop = self._spec_prop("value")
+        prop = self.role_prop("value")
         pname = str(getattr(prop, "name", "") or getattr(self.desc, "key", "") or "").lower().replace("_", "-")
         return "loop-mode" in pname
 

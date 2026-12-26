@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import math
 import re
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
@@ -172,7 +173,12 @@ class TelnetShell:
         self._login_prompt = login_prompt
         self._password_prompt = password_prompt
         self._shell_prompt = shell_prompt
-        self._connect_timeout = max(0.5, float(connect_timeout))
+        if isinstance(connect_timeout, bool):
+            raise ValueError("bad connect_timeout")
+        ct_f = float(connect_timeout)
+        if not math.isfinite(ct_f):
+            raise ValueError("bad connect_timeout")
+        self._connect_timeout = max(0.5, ct_f)
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
         self._buf = bytearray()

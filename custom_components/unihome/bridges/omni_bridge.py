@@ -1054,7 +1054,12 @@ class SmartCoreOmniManager(ManagedBridge):
             if hap_opt.get("bridge_name"):
                 hap_patch["bridge_name"] = str(hap_opt["bridge_name"]).strip()
             if hap_opt.get("port") is not None:
-                hap_patch["port"] = int(hap_opt["port"])
+                raw_hp = hap_opt["port"]
+                if not isinstance(raw_hp, bool):
+                    with suppress(TypeError, ValueError, OverflowError):
+                        hp_i = int(raw_hp)
+                        if 1 <= hp_i <= 65535:
+                            hap_patch["port"] = hp_i
             if hap_patch and isinstance(hap_mgr._config.get("active"), Mapping):
                 active = dict(hap_mgr._config["active"])
                 changed = any(active.get(k) != v for k, v in hap_patch.items())

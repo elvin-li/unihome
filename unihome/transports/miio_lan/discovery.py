@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import math
 import socket
 from dataclasses import dataclass
 
@@ -49,6 +50,12 @@ async def discover(
         ip = str(ipaddress.IPv4Address(target.strip()))
     except (ValueError, AttributeError):
         raise ValueError("discover target must be an IPv4 literal") from None
+    if isinstance(port, bool) or not isinstance(port, int) or not (1 <= port <= 65535):
+        raise ValueError(f"invalid discover port: {port!r}")
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout < 0:
+        raise ValueError(f"invalid discover timeout: {timeout!r}")
+    if isinstance(repeats, bool):
+        raise ValueError(f"invalid discover repeats: {repeats!r}")
     loop = asyncio.get_running_loop()
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:

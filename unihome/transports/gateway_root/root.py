@@ -709,6 +709,20 @@ class RootManager:
                             and runner_factory is None
                         ):
                             cand_shells.insert(0, ("telnet", TelnetShell(ip)))
+                        def _perm_denied(cm: str, exc: PermissionError) -> MqttRecoveryResult:
+                            return MqttRecoveryResult(
+                                status="permission_denied",
+                                ok=False,
+                                method=cm,
+                                reason=_redact_secret_text(
+                                    str(exc) or f"{cm} authentication failed", tok
+                                ),
+                                hint=(
+                                    f"已尝试重新开启 {ip} 的 {cm.upper()} 但认证被拒绝，"
+                                    "请检查凭据或重新运行 Root 向导。"
+                                ),
+                            )
+
                         for cand_m, cand_sh in cand_shells:
                             try:
                                 await cand_sh.connect()
@@ -718,18 +732,7 @@ class RootManager:
                                 reopened_shell = True
                                 break
                             except PermissionError as auth_exc:
-                                return MqttRecoveryResult(
-                                    status="permission_denied",
-                                    ok=False,
-                                    method=cand_m,
-                                    reason=_redact_secret_text(
-                                        str(auth_exc) or f"{cand_m} authentication failed", tok
-                                    ),
-                                    hint=(
-                                        f"已尝试重新开启 {ip} 的 {cand_m.upper()} 但认证被拒绝，"
-                                        "请检查凭据或重新运行 Root 向导。"
-                                    ),
-                                )
+                                return _perm_denied(cand_m, auth_exc)
                             except (OSError, TimeoutError, ConnectionError) as retry_exc:
                                 retry_err_name = type(retry_exc).__name__
                                 if probe_on_err and settle_s > 0:
@@ -742,18 +745,7 @@ class RootManager:
                                         reopened_shell = True
                                         break
                                     except PermissionError as auth_exc2:
-                                        return MqttRecoveryResult(
-                                            status="permission_denied",
-                                            ok=False,
-                                            method=cand_m,
-                                            reason=_redact_secret_text(
-                                                str(auth_exc2) or f"{cand_m} authentication failed", tok
-                                            ),
-                                            hint=(
-                                                f"已尝试重新开启 {ip} 的 {cand_m.upper()} 但认证被拒绝，"
-                                                "请检查凭据或重新运行 Root 向导。"
-                                            ),
-                                        )
+                                        return _perm_denied(cand_m, auth_exc2)
                                     except (OSError, TimeoutError, ConnectionError) as retry_exc2:
                                         retry_err_name = type(retry_exc2).__name__
                                 if unlock_res.ok:

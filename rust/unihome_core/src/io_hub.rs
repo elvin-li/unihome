@@ -26,8 +26,8 @@ impl PySmartCoreIoHub {
     #[pyo3(signature = (switchboard = None, dedup_ttl_ms = 1500, coalesce_ms = 15))]
     pub fn new(
         switchboard: Option<&OmniSwitchboard>,
-        dedup_ttl_ms: u64,
-        coalesce_ms: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] dedup_ttl_ms: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] coalesce_ms: u64,
     ) -> Self {
         let (runtime, owns_runtime) = match switchboard {
             Some(sb) => (sb.runtime.clone(), None),
@@ -51,7 +51,11 @@ impl PySmartCoreIoHub {
     }
 
     #[pyo3(signature = (max_items = 256))]
-    pub fn drain_events<'py>(&self, py: Python<'py>, max_items: usize) -> PyResult<Bound<'py, PyList>> {
+    pub fn drain_events<'py>(
+        &self,
+        py: Python<'py>,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<usize>")] max_items: usize,
+    ) -> PyResult<Bound<'py, PyList>> {
         if max_items == 0 {
             return Ok(PyList::empty_bound(py));
         }
@@ -100,7 +104,11 @@ impl PySmartCoreIoHub {
     }
 
     #[pyo3(signature = (max_age_ms = 180000))]
-    pub fn rssi_snapshot<'py>(&self, py: Python<'py>, max_age_ms: u64) -> PyResult<Bound<'py, PyList>> {
+    pub fn rssi_snapshot<'py>(
+        &self,
+        py: Python<'py>,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] max_age_ms: u64,
+    ) -> PyResult<Bound<'py, PyList>> {
         let snap = py.allow_threads(|| self.inner.rssi_snapshot(max_age_ms));
         let mut out_items: Vec<PyObject> = Vec::with_capacity(snap.len());
         for (mac, sid, rssi, age_ms, count) in snap {
@@ -267,22 +275,22 @@ impl PySmartCoreIoHub {
     pub fn open_mqtt(
         &self,
         py: Python<'_>,
-        conn_id: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] conn_id: u64,
         host: String,
-        port: u16,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u16>")] port: u16,
         tls_mode: &str,
         cert_pem: Option<BytesLike>,
         key_pem: Option<BytesLike>,
         pins_sha256: Option<&Bound<'_, PyAny>>,
         sni_host: Option<String>,
-        connect_timeout_ms: u64,
-        protocol_version: u8,
-        max_packet: usize,
-        keepalive_ms: u64,
-        ping_tick_ms: u64,
-        ping_idle_ms: Option<u64>,
-        dead_after_ms: Option<u64>,
-        ack_timeout_ms: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] connect_timeout_ms: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] protocol_version: u8,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<usize>")] max_packet: usize,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] keepalive_ms: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] ping_tick_ms: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_opt_int_strict::<u64>")] ping_idle_ms: Option<u64>,
+        #[pyo3(from_py_with = "crate::py_util::extract_opt_int_strict::<u64>")] dead_after_ms: Option<u64>,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] ack_timeout_ms: u64,
     ) -> PyResult<()> {
         let mode = match tls_mode {
             "plain" => MqttTlsMode::Plain,
@@ -354,13 +362,22 @@ impl PySmartCoreIoHub {
         .map_err(|e| PyRuntimeError::new_err(e.to_string()))
     }
 
-    pub fn send_mqtt(&self, py: Python<'_>, conn_id: u64, data: BytesLike) -> PyResult<()> {
+    pub fn send_mqtt(
+        &self,
+        py: Python<'_>,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] conn_id: u64,
+        data: BytesLike,
+    ) -> PyResult<()> {
         let buf = data.into_vec();
         py.allow_threads(|| self.inner.send_mqtt(conn_id, buf))
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))
     }
 
-    pub fn close_mqtt(&self, py: Python<'_>, conn_id: u64) {
+    pub fn close_mqtt(
+        &self,
+        py: Python<'_>,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] conn_id: u64,
+    ) {
         py.allow_threads(|| self.inner.close_mqtt(conn_id));
     }
 
@@ -375,7 +392,7 @@ impl PySmartCoreIoHub {
     pub fn mqtt_set_prop_diff(
         &self,
         py: Python<'_>,
-        conn_id: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] conn_id: u64,
         mode: &str,
         client_id: &str,
         local_bus: bool,
@@ -418,19 +435,27 @@ impl PySmartCoreIoHub {
     pub fn mqtt_invalidate_prop(
         &self,
         py: Python<'_>,
-        conn_id: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] conn_id: u64,
         did: &str,
-        siid: i32,
-        piid: i32,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i32>")] siid: i32,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i32>")] piid: i32,
     ) {
         py.allow_threads(|| self.inner.mqtt_invalidate_prop(conn_id, did, siid, piid));
     }
 
-    pub fn mqtt_clear_prop_diff(&self, py: Python<'_>, conn_id: u64) {
+    pub fn mqtt_clear_prop_diff(
+        &self,
+        py: Python<'_>,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] conn_id: u64,
+    ) {
         py.allow_threads(|| self.inner.mqtt_clear_prop_diff(conn_id));
     }
 
-    pub fn mqtt_rtt_ms(&self, py: Python<'_>, conn_id: u64) -> Option<f64> {
+    pub fn mqtt_rtt_ms(
+        &self,
+        py: Python<'_>,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] conn_id: u64,
+    ) -> Option<f64> {
         py.allow_threads(|| self.inner.mqtt_rtt_ms(conn_id))
     }
 
@@ -438,26 +463,41 @@ impl PySmartCoreIoHub {
     pub fn open_tcp(
         &self,
         py: Python<'_>,
-        conn_id: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] conn_id: u64,
         host: String,
-        port: u16,
-        connect_timeout_ms: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u16>")] port: u16,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] connect_timeout_ms: u64,
     ) -> PyResult<()> {
         py.allow_threads(|| self.inner.open_tcp(conn_id, host, port, connect_timeout_ms))
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))
     }
 
-    pub fn send_tcp(&self, py: Python<'_>, conn_id: u64, data: BytesLike) -> PyResult<()> {
+    pub fn send_tcp(
+        &self,
+        py: Python<'_>,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] conn_id: u64,
+        data: BytesLike,
+    ) -> PyResult<()> {
         let buf = data.into_vec();
         py.allow_threads(|| self.inner.send_tcp(conn_id, buf))
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))
     }
 
-    pub fn close_tcp(&self, py: Python<'_>, conn_id: u64) {
+    pub fn close_tcp(
+        &self,
+        py: Python<'_>,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] conn_id: u64,
+    ) {
         py.allow_threads(|| self.inner.close_tcp(conn_id));
     }
 
-    pub fn open_udp(&self, py: Python<'_>, sock_id: u64, host: String, port: u16) -> PyResult<()> {
+    pub fn open_udp(
+        &self,
+        py: Python<'_>,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] sock_id: u64,
+        host: String,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u16>")] port: u16,
+    ) -> PyResult<()> {
         py.allow_threads(|| self.inner.open_udp(sock_id, host, port))
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))
     }
@@ -466,7 +506,7 @@ impl PySmartCoreIoHub {
     pub fn send_udp(
         &self,
         py: Python<'_>,
-        sock_id: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] sock_id: u64,
         data: BytesLike,
         expect_reply: bool,
     ) -> PyResult<()> {
@@ -489,14 +529,14 @@ impl PySmartCoreIoHub {
     pub fn configure_udp_poll(
         &self,
         py: Python<'_>,
-        sock_id: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] sock_id: u64,
         dedup_enabled: bool,
-        interval_ms: Option<u64>,
+        #[pyo3(from_py_with = "crate::py_util::extract_opt_int_strict::<u64>")] interval_ms: Option<u64>,
         primary_payload: Option<BytesLike>,
-        secondary_every: u32,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] secondary_every: u32,
         secondary_payload: Option<BytesLike>,
-        probe_timeout_ms: u64,
-        max_failures: u32,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] probe_timeout_ms: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] max_failures: u32,
     ) -> PyResult<()> {
         let poll = interval_ms.map(|iv| UdpPollConfig {
             interval_ms: iv,
@@ -514,11 +554,19 @@ impl PySmartCoreIoHub {
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))
     }
 
-    pub fn close_udp(&self, py: Python<'_>, sock_id: u64) {
+    pub fn close_udp(
+        &self,
+        py: Python<'_>,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] sock_id: u64,
+    ) {
         py.allow_threads(|| self.inner.close_udp(sock_id));
     }
 
-    pub fn udp_rtt_ms(&self, py: Python<'_>, sock_id: u64) -> Option<f64> {
+    pub fn udp_rtt_ms(
+        &self,
+        py: Python<'_>,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] sock_id: u64,
+    ) -> Option<f64> {
         py.allow_threads(|| self.inner.udp_rtt_ms(sock_id))
     }
 
@@ -537,15 +585,15 @@ impl PySmartCoreIoHub {
     pub fn open_ws(
         &self,
         py: Python<'_>,
-        conn_id: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] conn_id: u64,
         host: String,
-        port: u16,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u16>")] port: u16,
         path: &str,
         psk_identity: Option<String>,
         psk_bytes: Option<BytesLike>,
         sni_host: Option<String>,
-        connect_timeout_ms: u64,
-        max_message_bytes: usize,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] connect_timeout_ms: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<usize>")] max_message_bytes: usize,
     ) -> PyResult<()> {
         let psk = psk_bytes.map(|b| b.into_vec());
         let path_owned = path.to_string();
@@ -569,7 +617,7 @@ impl PySmartCoreIoHub {
     pub fn send_ws(
         &self,
         py: Python<'_>,
-        conn_id: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] conn_id: u64,
         kind: &str,
         data: Option<BytesLike>,
     ) -> PyResult<()> {
@@ -590,11 +638,19 @@ impl PySmartCoreIoHub {
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))
     }
 
-    pub fn close_ws(&self, py: Python<'_>, conn_id: u64) {
+    pub fn close_ws(
+        &self,
+        py: Python<'_>,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] conn_id: u64,
+    ) {
         py.allow_threads(|| self.inner.close_ws(conn_id));
     }
 
-    pub fn ws_rtt_ms(&self, py: Python<'_>, conn_id: u64) -> Option<f64> {
+    pub fn ws_rtt_ms(
+        &self,
+        py: Python<'_>,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] conn_id: u64,
+    ) -> Option<f64> {
         py.allow_threads(|| self.inner.ws_rtt_ms(conn_id))
     }
 
@@ -615,16 +671,16 @@ impl PySmartCoreIoHub {
     pub fn open_link(
         &self,
         py: Python<'_>,
-        conn_id: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] conn_id: u64,
         is_unix: bool,
         address: String,
-        port: u16,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u16>")] port: u16,
         is_local: bool,
         key: Option<BytesLike>,
         client_name: &str,
-        connect_timeout_ms: u64,
-        keepalive_ms: u64,
-        write_timeout_ms: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] connect_timeout_ms: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] keepalive_ms: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] write_timeout_ms: u64,
     ) -> PyResult<()> {
         let cfg = LinkEndpointConfig {
             is_unix,
@@ -641,18 +697,33 @@ impl PySmartCoreIoHub {
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))
     }
 
-    pub fn send_link(&self, py: Python<'_>, conn_id: u64, inner: BytesLike) -> PyResult<()> {
+    pub fn send_link(
+        &self,
+        py: Python<'_>,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] conn_id: u64,
+        inner: BytesLike,
+    ) -> PyResult<()> {
         let raw = inner.into_vec();
         py.allow_threads(|| self.inner.send_link(conn_id, raw))
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))
     }
 
     #[pyo3(signature = (conn_id, graceful_bye = true))]
-    pub fn close_link(&self, py: Python<'_>, conn_id: u64, graceful_bye: bool) {
+    pub fn close_link(
+        &self,
+        py: Python<'_>,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] conn_id: u64,
+        graceful_bye: bool,
+    ) {
         py.allow_threads(|| self.inner.close_link(conn_id, graceful_bye));
     }
 
-    pub fn link_set_prop_diff(&self, py: Python<'_>, conn_id: u64, enabled: bool) -> PyResult<()> {
+    pub fn link_set_prop_diff(
+        &self,
+        py: Python<'_>,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] conn_id: u64,
+        enabled: bool,
+    ) -> PyResult<()> {
         py.allow_threads(|| self.inner.link_set_prop_diff(conn_id, enabled))
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))
     }
@@ -661,10 +732,10 @@ impl PySmartCoreIoHub {
     pub fn link_invalidate_prop(
         &self,
         py: Python<'_>,
-        conn_id: u64,
-        siid: i64,
-        piid: i64,
-        dev_ref: Option<i64>,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] conn_id: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i64>")] siid: i64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i64>")] piid: i64,
+        #[pyo3(from_py_with = "crate::py_util::extract_opt_int_strict::<i64>")] dev_ref: Option<i64>,
         did: Option<&str>,
     ) {
         let did_owned = did.map(str::to_string);
@@ -674,11 +745,19 @@ impl PySmartCoreIoHub {
         });
     }
 
-    pub fn link_clear_prop_diff(&self, py: Python<'_>, conn_id: u64) {
+    pub fn link_clear_prop_diff(
+        &self,
+        py: Python<'_>,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] conn_id: u64,
+    ) {
         py.allow_threads(|| self.inner.link_clear_prop_diff(conn_id));
     }
 
-    pub fn link_rtt_ms(&self, py: Python<'_>, conn_id: u64) -> Option<f64> {
+    pub fn link_rtt_ms(
+        &self,
+        py: Python<'_>,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] conn_id: u64,
+    ) -> Option<f64> {
         py.allow_threads(|| self.inner.link_rtt_ms(conn_id))
     }
 
@@ -686,9 +765,9 @@ impl PySmartCoreIoHub {
     pub fn open_miio_bus(
         &self,
         py: Python<'_>,
-        bus_id: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] bus_id: u64,
         bind_host: &str,
-        port: u16,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u16>")] port: u16,
         #[pyo3(from_py_with = "crate::py_util::extract_opt_int_strict::<u64>")] subscriber: Option<
             u64,
         >,
@@ -700,11 +779,19 @@ impl PySmartCoreIoHub {
         Ok((addr.ip().to_string(), addr.port()))
     }
 
-    pub fn close_miio_bus(&self, py: Python<'_>, bus_id: u64) {
+    pub fn close_miio_bus(
+        &self,
+        py: Python<'_>,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] bus_id: u64,
+    ) {
         py.allow_threads(|| self.inner.close_miio_bus(bus_id));
     }
 
-    pub fn miio_local_addr(&self, py: Python<'_>, bus_id: u64) -> Option<(String, u16)> {
+    pub fn miio_local_addr(
+        &self,
+        py: Python<'_>,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] bus_id: u64,
+    ) -> Option<(String, u16)> {
         py.allow_threads(|| self.inner.miio_local_addr(bus_id))
             .map(|a| (a.ip().to_string(), a.port()))
     }
@@ -723,19 +810,16 @@ impl PySmartCoreIoHub {
     pub fn miio_upsert_peer(
         &self,
         py: Python<'_>,
-        bus_id: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] bus_id: u64,
         did: String,
         #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] did_int: u64,
         host: &str,
-        port: u16,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u16>")] port: u16,
         token: BytesLike,
         auto_ack_uplink: bool,
         prop_diff_enabled: bool,
     ) -> PyResult<()> {
-        let tok: [u8; 16] = token
-            .as_slice()
-            .try_into()
-            .map_err(|_| PyValueError::new_err("MiIO token must be 16 bytes"))?;
+        let tok = *crate::py_util::expect_16_bytes(token.as_slice(), "MiIO token")?;
         let ip: IpAddr = host
             .trim()
             .trim_start_matches('[')
@@ -754,7 +838,12 @@ impl PySmartCoreIoHub {
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))
     }
 
-    pub fn miio_remove_peer(&self, py: Python<'_>, bus_id: u64, did: &str) {
+    pub fn miio_remove_peer(
+        &self,
+        py: Python<'_>,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] bus_id: u64,
+        did: &str,
+    ) {
         py.allow_threads(|| self.inner.miio_remove_peer(bus_id, did));
     }
 
@@ -762,9 +851,9 @@ impl PySmartCoreIoHub {
     pub fn miio_send_raw(
         &self,
         py: Python<'_>,
-        bus_id: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] bus_id: u64,
         host: &str,
-        port: u16,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u16>")] port: u16,
         data: BytesLike,
         is_broadcast: bool,
         track_probe: bool,
@@ -788,7 +877,7 @@ impl PySmartCoreIoHub {
     pub fn miio_send_rpc(
         &self,
         py: Python<'_>,
-        bus_id: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] bus_id: u64,
         did: String,
         plain_json: BytesLike,
         #[pyo3(from_py_with = "crate::py_util::extract_opt_int_strict::<u64>")]
@@ -807,19 +896,28 @@ impl PySmartCoreIoHub {
     pub fn miio_invalidate_prop(
         &self,
         py: Python<'_>,
-        bus_id: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] bus_id: u64,
         did: &str,
-        siid: i32,
-        piid: i32,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i32>")] siid: i32,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i32>")] piid: i32,
     ) {
         py.allow_threads(|| self.inner.miio_invalidate_prop(bus_id, did, siid, piid));
     }
 
-    pub fn miio_clear_prop_diff(&self, py: Python<'_>, bus_id: u64) {
+    pub fn miio_clear_prop_diff(
+        &self,
+        py: Python<'_>,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] bus_id: u64,
+    ) {
         py.allow_threads(|| self.inner.miio_clear_prop_diff(bus_id));
     }
 
-    pub fn miio_peer_rtt_ms(&self, py: Python<'_>, bus_id: u64, did: &str) -> Option<f64> {
+    pub fn miio_peer_rtt_ms(
+        &self,
+        py: Python<'_>,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] bus_id: u64,
+        did: &str,
+    ) -> Option<f64> {
         py.allow_threads(|| self.inner.miio_peer_rtt_ms(bus_id, did))
     }
 

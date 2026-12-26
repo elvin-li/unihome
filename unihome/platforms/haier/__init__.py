@@ -8,7 +8,13 @@ from typing import Any
 
 from unihome.core.bus import EventBus
 from unihome.core.types import TransportKind
-from unihome.platforms._lan_common import expand_exports, extract_spec_loader, resolve_lazy_export
+from unihome.platforms._lan_common import (
+    coerce_finite_float,
+    coerce_strict_port,
+    expand_exports,
+    extract_spec_loader,
+    resolve_lazy_export,
+)
 from unihome.platforms.base import DeviceCatalog, DeviceModel, Platform, TransportSpec
 from unihome.transports.base import Transport
 
@@ -79,14 +85,16 @@ class HaierPlatform(Platform):
         if persist is None and isinstance(providers, Mapping):
             persist = providers.get("persist")
         raw_vers = opts.get("localkey_version")
+        if isinstance(raw_vers, bool):
+            raise ValueError("haier localkey_version cannot be bool")
         cfg = HaierLanConfig(
             host=host,
-            port=int(opts.get("port", UHOME_PORT)),
+            port=coerce_strict_port(opts.get("port"), UHOME_PORT, "haier"),
             mac=str(opts.get("mac") or ""),
             key=key,
             model=str(opts.get("model") or "LHPA200-1.0HU1"),
             name=str(opts.get("name") or ""),
-            timeout=float(opts.get("timeout", 3.0)),
+            timeout=coerce_finite_float(opts.get("timeout"), 3.0, min_value=0.1, name="haier timeout"),
             protocol=str(opts.get("protocol") or "auto"),
             localkey_version=int(raw_vers) if raw_vers not in (None, "") else None,
             dual_heater_lock=bool(opts.get("dual_heater_lock", False)),

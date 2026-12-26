@@ -230,6 +230,8 @@ def lan_direct_command(lan_port: int, remote_port: int) -> str:
     address this SSH session comes from (``$SSH_CLIENT``, set by OpenSSH and dropbear). Without
     ``range=`` every LAN, guest-Wi-Fi or WAN client that reaches the router could control every
     device. No client address means no relay (exit 97)."""
+    if isinstance(lan_port, bool) or isinstance(remote_port, bool):
+        raise ValueError("port cannot be bool")
     lp = validate_port(int(lan_port))
     rp = validate_port(int(remote_port))
     return (

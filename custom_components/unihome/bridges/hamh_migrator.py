@@ -349,15 +349,23 @@ def _parse_hamh_storage_dir(
             for v in bridge_idents.values()
             if isinstance(v, Mapping) and (v.get("lastEntityId") or v.get("anchorEntityId"))
         ]
-        try:
-            port_i = int(doc.get("port") or 5540)
-        except (TypeError, ValueError):
+        raw_port = doc.get("port")
+        if raw_port in (None, "") or isinstance(raw_port, bool):
             port_i = 5540
+        else:
+            try:
+                p_cand = int(raw_port)
+                port_i = p_cand if 1 <= p_cand <= 65535 else 5540
+            except (TypeError, ValueError, OverflowError):
+                port_i = 5540
         raw_dev_count = doc.get("deviceCount")
-        try:
-            dev_count = int(raw_dev_count) if raw_dev_count not in (None, "") else len(anchors)
-        except (TypeError, ValueError):
+        if raw_dev_count in (None, "") or isinstance(raw_dev_count, bool):
             dev_count = len(anchors)
+        else:
+            try:
+                dev_count = max(0, int(raw_dev_count))
+            except (TypeError, ValueError, OverflowError):
+                dev_count = len(anchors)
         rec: dict[str, Any] = {
             "id": bid,
             "name": str(doc.get("name") or f"Matter Hub {bid[:8]}"),
@@ -384,11 +392,14 @@ def _parse_hamh_storage_dir(
     ids_doc = read_json_file(app_dir / "bridges.ids", dict_only=False)
     seen_files: set[Path] = set()
     if isinstance(ids_doc, list):
+        app_resolved = app_dir.resolve()
         for raw_id in ids_doc:
             bid = str(raw_id or "").strip()
-            if not bid:
+            if not bid or "/" in bid or "\\" in bid or ".." in bid:
                 continue
-            bf = app_dir / f"bridges.{bid}"
+            bf = (app_dir / f"bridges.{bid}").resolve()
+            if bf.parent != app_resolved:
+                continue
             seen_files.add(bf)
             doc = read_json_file(bf, dict_only=False)
             if isinstance(doc, Mapping):
@@ -426,10 +437,19 @@ def _parse_hamh_storage_dir(
         return None
 
     meta = dict(launchd_meta or {})
+    raw_hp = meta.get("http_port")
+    hp_i = 8482
+    if raw_hp not in (None, "") and not isinstance(raw_hp, bool):
+        try:
+            cand_hp = int(raw_hp)
+            if 1 <= cand_hp <= 65535:
+                hp_i = cand_hp
+        except (TypeError, ValueError, OverflowError):
+            pass
     return {
         "storage_path": str(storage_dir),
         "pid": pid_int,
-        "http_port": int(meta.get("http_port") or 8482),
+        "http_port": hp_i,
         "launchd_label": str(meta.get("label") or ""),
         "plist_path": str(meta.get("plist_path") or ""),
         "mdns_interface": str(meta.get("mdns_interface") or ""),
@@ -571,8 +591,14 @@ def check_matter_port_conflict(
         raw_pid = inst.get("pid")
         if pid_hint is None and isinstance(raw_pid, int) and not isinstance(raw_pid, bool) and _probe_pid_alive(raw_pid):
             pid_hint = raw_pid
-        if inst.get("http_port"):
-            detected_http = int(inst["http_port"])
+        raw_ihp = inst.get("http_port")
+        if raw_ihp and not isinstance(raw_ihp, bool):
+            try:
+                cand_ihp = int(raw_ihp)
+                if 1 <= cand_ihp <= 65535:
+                    detected_http = cand_ihp
+            except (TypeError, ValueError, OverflowError):
+                pass
 
     ipv4_busy = _probe_udp_busy(socket.AF_INET, "0.0.0.0", port) if probe_sockets else False
     ipv6_busy = _probe_udp_busy(socket.AF_INET6, "::", port) if probe_sockets else False

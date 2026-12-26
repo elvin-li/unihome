@@ -21,7 +21,12 @@ from typing import Any
 
 from unihome.core.bus import EventBus
 from unihome.core.types import DeviceInfo, TransportKind
-from unihome.platforms._lan_common import expand_exports, resolve_lazy_export
+from unihome.platforms._lan_common import (
+    coerce_finite_float,
+    coerce_strict_port,
+    expand_exports,
+    resolve_lazy_export,
+)
 from unihome.platforms.base import DeviceCatalog, Platform, TransportSpec
 from unihome.transports.base import Transport
 
@@ -101,7 +106,7 @@ class AqaraPlatform(Platform):
         from unihome.transports.gateway_root import GatewayRootConfig, GatewayRootTransport
 
         host = str(opts["host"])
-        cfg = GatewayRootConfig(host=host, port=int(opts.get("port", 1883)),
+        cfg = GatewayRootConfig(host=host, port=coerce_strict_port(opts.get("port"), 1883, "aqara"),
                                 client_id=str(opts.get("client_id", "unihome-aqara")))
         if opts.get("username") is not None:
             cfg.username = str(opts["username"])
@@ -130,10 +135,14 @@ class AqaraPlatform(Platform):
         getter = _provider(providers, "aqara_lan_password")
         if password is None and callable(getter):
             password = getter(host)
-        cfg = AqaraLanConfig(host=host, port=int(opts.get("port", 9898)),
-                             password=password, proto=str(opts.get("proto", "1")),
-                             hub_model=str(opts.get("model") or ""),
-                             timeout=float(opts.get("timeout", 2.0)))
+        cfg = AqaraLanConfig(
+            host=host,
+            port=coerce_strict_port(opts.get("port"), 9898, "aqara"),
+            password=password,
+            proto=str(opts.get("proto", "1")),
+            hub_model=str(opts.get("model") or ""),
+            timeout=coerce_finite_float(opts.get("timeout"), 2.0, min_value=0.1, name="aqara timeout"),
+        )
         return AqaraLanTransport(bus, cfg, converter=self._converters["lumi_lan"],
                                  sock=opts.get("socket"))
 

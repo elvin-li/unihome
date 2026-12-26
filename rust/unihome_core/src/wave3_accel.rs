@@ -38,7 +38,7 @@ impl PyNativePathStats {
     pub fn new(
         #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<usize>")] window: usize,
         #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<usize>")] fast_window: usize,
-        half_life_s: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] half_life_s: f64,
         track_ewma: bool,
         #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<usize>")] outcomes_window: usize,
     ) -> Self {
@@ -353,8 +353,8 @@ pub fn midea_validate_uart_frame<'py>(
 pub fn tariff_tier_slice_cost(
     tier_limits: Vec<f64>,
     tier_prices: Vec<f64>,
-    start_kwh: f64,
-    end_kwh: f64,
+    #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] start_kwh: f64,
+    #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] end_kwh: f64,
 ) -> f64 {
     tier_slice_cost(&tier_limits, &tier_prices, start_kwh, end_kwh)
 }
@@ -364,9 +364,9 @@ pub fn tariff_day_cost_parts(
     tier_limits: Vec<f64>,
     tier_prices: Vec<f64>,
     adjs: (f64, f64, f64, f64),
-    total_kwh: f64,
+    #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] total_kwh: f64,
     period_kwh: (f64, f64, f64, f64),
-    month_kwh_before: f64,
+    #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] month_kwh_before: f64,
 ) -> (f64, (f64, f64, f64, f64)) {
     let (dc, parts) = day_cost_parts(
         &tier_limits,

@@ -7,6 +7,7 @@ import contextlib
 import functools
 import inspect
 import logging
+import math
 import sys
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
@@ -39,6 +40,16 @@ CURATE_COMMON_SCHEMA: dict[Any, Any] = {
     vol.Optional("name_prefix_policy", default=""): str,
     vol.Optional("reset_changed_types", default=False): bool,
 }
+
+
+def finite_positive_number(v: Any) -> float:
+    """Voluptuous validator rejecting bool and NaN/Inf, requiring > 0."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        raise vol.Invalid("expected finite number")
+    f = float(v)
+    if not math.isfinite(f) or f <= 0:
+        raise vol.Invalid("expected positive finite number")
+    return f
 
 
 def _is_valid_port(port: Any, *, allow_zero: bool = False) -> bool:

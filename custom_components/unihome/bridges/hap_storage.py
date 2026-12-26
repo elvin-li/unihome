@@ -388,6 +388,8 @@ def resolve_ha_aid_aliases(
             ks = str(k or "").strip()
             if not ks:
                 continue
+            if isinstance(v, bool):
+                continue
             with suppress(TypeError, ValueError):
                 out[ks] = int(v)
     if not out:

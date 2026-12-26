@@ -14,7 +14,7 @@ from homeassistant.helpers import area_registry as ar, device_registry as dr, en
 
 from .. import _util
 from ..const import PANEL_STATIC_URL
-from .discovery import floorplan_storage_dir
+from .discovery import floorplan_storage_dir, write_floorplan_atomic
 
 _LOG = logging.getLogger(__name__)
 _PALETTE = ("#0ea5e9", "#10b981", "#8b5cf6", "#f59e0b", "#ec4899", "#14b8a6", "#6366f1", "#f97316")
@@ -478,15 +478,7 @@ async def async_build_floorplan_from_vacuum(
         fname = f"{safe_map}_slam_{digest}{ext}"
         sdir = floorplan_storage_dir(hass)
 
-        def _write() -> None:
-            sdir.mkdir(parents=True, exist_ok=True)
-            base_resolved = sdir.resolve()
-            target = (base_resolved / fname).resolve()
-            if target.parent != base_resolved:
-                raise ValueError("Invalid floorplan storage destination")
-            target.write_bytes(img_bytes)
-
-        await _util.run_blocking(hass, _write)
+        await _util.run_blocking(hass, write_floorplan_atomic, sdir, fname, img_bytes)
         image_url = f"{PANEL_STATIC_URL}/floorplans/{fname}"
 
     width_m, height_m, to_pct, is_calibrated = _solve_slam_affine(cat.get("calibration_points"), w_px, h_px)

@@ -7,6 +7,8 @@ from typing import Any
 from unihome.core.bus import EventBus
 from unihome.platforms._lan_common import (
     SimpleLanPlatformMixin,
+    coerce_finite_float,
+    coerce_strict_port,
     expand_exports,
     extract_spec_loader,
     normalize_lan_device_entry,
@@ -106,10 +108,10 @@ class GreePlatform(SimpleLanPlatformMixin, Platform):
         from .protocol import DEFAULT_PORT
         from .transport import GreeTransport
 
-        port = int(opts.get("port") or DEFAULT_PORT)
-        if not 1 <= port <= 65535:
-            raise ValueError(f"gree port out of range: {port}")
+        port = coerce_strict_port(opts.get("port"), DEFAULT_PORT, "gree")
         raw_ver = opts.get("cipher_version", opts.get("cipher"))
+        if isinstance(raw_ver, bool):
+            raise ValueError("gree cipher_version cannot be bool")
         cipher_ver = int(raw_ver) if raw_ver not in (None, "") else None
         cfg = GreeConfig(
             host=str(opts["host"]).strip(),
@@ -121,9 +123,9 @@ class GreePlatform(SimpleLanPlatformMixin, Platform):
             ver=str(opts.get("ver") or "").strip(),
             key=str(opts.get("key") or ""),
             cipher_version=cipher_ver,
-            timeout=float(opts.get("timeout", 2.0)),
-            poll_interval=float(opts.get("poll_interval", 4.0)),
-            confirm_delay=float(opts.get("confirm_delay", 0.4)),
+            timeout=coerce_finite_float(opts.get("timeout"), 2.0, min_value=0.1, name="gree timeout"),
+            poll_interval=coerce_finite_float(opts.get("poll_interval"), 4.0, min_value=0.5, name="gree poll_interval"),
+            confirm_delay=coerce_finite_float(opts.get("confirm_delay"), 0.4, min_value=0.0, name="gree confirm_delay"),
         )
         return GreeTransport(
             bus,

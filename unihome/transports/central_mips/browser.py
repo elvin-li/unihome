@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import math
 import socket
 import struct
 from collections.abc import Callable
@@ -48,6 +49,8 @@ class OneShotBrowser:
         self.repeats = max(1, repeats)
 
     async def browse(self, service: str, timeout: float) -> list[bytes]:
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout < 0:
+            raise ValueError(f"invalid browse timeout: {timeout!r}")
         loop = asyncio.get_running_loop()
         first_reply = asyncio.Event()
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)

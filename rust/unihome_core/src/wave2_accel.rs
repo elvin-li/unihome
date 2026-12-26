@@ -39,7 +39,11 @@ pub fn mask_ip(v: &str) -> String {
 }
 
 #[pyfunction]
-pub fn mask_middle(value: &str, keep: isize, min_stars: usize) -> String {
+pub fn mask_middle(
+    value: &str,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<isize>")] keep: isize,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<usize>")] min_stars: usize,
+) -> String {
     mesh_core::redact::mask_middle(value, keep, min_stars)
 }
 
@@ -108,7 +112,7 @@ pub fn parse_miot_bool_str(raw: &str, lenient: bool) -> Option<bool> {
 #[pyfunction]
 #[pyo3(signature = (f, range = None, is_float = false, clamp = false))]
 pub fn coerce_miot_number(
-    f: f64,
+    #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] f: f64,
     range: Option<(f64, f64, f64)>,
     is_float: bool,
     clamp: bool,
@@ -174,7 +178,12 @@ pub struct PyNativeCircuitBreaker {
 #[pymethods]
 impl PyNativeCircuitBreaker {
     #[new]
-    pub fn new(#[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i64>")] failures: i64, cooldown: f64, max_cooldown: f64, jitter: f64) -> Self {
+    pub fn new(
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i64>")] failures: i64,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] cooldown: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] max_cooldown: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] jitter: f64,
+    ) -> Self {
         Self {
             inner: Mutex::new(CircuitBreakerCore::new(
                 failures,
@@ -185,7 +194,10 @@ impl PyNativeCircuitBreaker {
         }
     }
 
-    pub fn state_at(&self, now: f64) -> &'static str {
+    pub fn state_at(
+        &self,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] now: f64,
+    ) -> &'static str {
         self.inner
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -319,14 +331,20 @@ impl PyNativeCircuitBreaker {
         Ok(())
     }
 
-    pub fn healthy(&self, now: f64) -> bool {
+    pub fn healthy(
+        &self,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] now: f64,
+    ) -> bool {
         self.inner
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .healthy(now)
     }
 
-    pub fn acquire_slot(&self, now: f64) -> (bool, bool) {
+    pub fn acquire_slot(
+        &self,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] now: f64,
+    ) -> (bool, bool) {
         self.inner
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -348,7 +366,10 @@ impl PyNativeCircuitBreaker {
             .record_success();
     }
 
-    pub fn needs_rng_on_failure(&self, now: f64) -> bool {
+    pub fn needs_rng_on_failure(
+        &self,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] now: f64,
+    ) -> bool {
         self.inner
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -356,7 +377,11 @@ impl PyNativeCircuitBreaker {
     }
 
     #[pyo3(signature = (now, rand01 = 0.5))]
-    pub fn record_failure(&self, now: f64, rand01: f64) {
+    pub fn record_failure(
+        &self,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] now: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] rand01: f64,
+    ) {
         self.inner
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -364,7 +389,11 @@ impl PyNativeCircuitBreaker {
     }
 
     #[pyo3(signature = (now, rand01 = 0.5))]
-    pub fn force_open(&self, now: f64, rand01: f64) {
+    pub fn force_open(
+        &self,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] now: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] rand01: f64,
+    ) {
         self.inner
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -374,7 +403,12 @@ impl PyNativeCircuitBreaker {
 
 #[pyfunction]
 #[pyo3(signature = (min_s, max_s, attempt, factor = 2.0))]
-pub fn backoff_capped_doubling(min_s: f64, max_s: f64, #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i32>")] attempt: i32, factor: f64) -> f64 {
+pub fn backoff_capped_doubling(
+    #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] min_s: f64,
+    #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] max_s: f64,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i32>")] attempt: i32,
+    #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] factor: f64,
+) -> f64 {
     protocols_core::breaker::capped_doubling(min_s, max_s, attempt, factor)
 }
 
@@ -382,13 +416,13 @@ pub fn backoff_capped_doubling(min_s: f64, max_s: f64, #[pyo3(from_py_with = "cr
 #[allow(clippy::too_many_arguments)]
 #[pyo3(signature = (current_wait, max_s, fails, escalate_min_max = 10.0, threshold = 5, max_scale = 5.0, abs_cap = 300.0, max_exp = 3))]
 pub fn backoff_extended_delay(
-    current_wait: f64,
-    max_s: f64,
+    #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] current_wait: f64,
+    #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] max_s: f64,
     #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i32>")] fails: i32,
-    escalate_min_max: f64,
+    #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] escalate_min_max: f64,
     #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i32>")] threshold: i32,
-    max_scale: f64,
-    abs_cap: f64,
+    #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] max_scale: f64,
+    #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] abs_cap: f64,
     #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i32>")] max_exp: i32,
 ) -> f64 {
     protocols_core::breaker::extended_delay(
@@ -404,7 +438,9 @@ pub fn backoff_extended_delay(
 }
 
 #[pyfunction]
-pub fn backoff_stable_after(max_s: f64) -> f64 {
+pub fn backoff_stable_after(
+    #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] max_s: f64,
+) -> f64 {
     protocols_core::breaker::stable_after(max_s)
 }
 
@@ -755,7 +791,11 @@ pub fn json_loads_object_opt<'py>(
 
 #[pyfunction]
 #[pyo3(signature = (data, polynomial = 0xA001, init_val = 0xFFFF))]
-pub fn crc16_ansi_py(data: BytesLike, polynomial: u16, init_val: u16) -> u16 {
+pub fn crc16_ansi_py(
+    data: BytesLike,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u16>")] polynomial: u16,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u16>")] init_val: u16,
+) -> u16 {
     protocols_core::lan_frames::crc16_ansi(&data, polynomial, init_val)
 }
 

@@ -35,6 +35,16 @@ _STORE_VERSION = 1
 _STORE_KEY = "unihome.smartcore_matter"
 
 
+def _safe_int_in_range(val: Any, lo: int, hi: int, default: int) -> int:
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        iv = int(val)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return iv if lo <= iv <= hi else default
+
+
 _WEAK_MATTER_PASSCODES = frozenset({
     20202021, 12345678, 87654321,
     11111111, 22222222, 33333333, 44444444, 55555555,
@@ -168,7 +178,7 @@ class SmartCoreMatterManager(ManagedBridge):
                 if not self._config.get("storage_path"):
                     self._config["storage_path"] = defaults["storage_path"]
                 # Auto-upgrade uncommissioned legacy well-known test passcode 20202021
-                if int(self._config.get("passcode") or 0) in _WEAK_MATTER_PASSCODES:
+                if _safe_int_in_range(self._config.get("passcode"), 0, 99_999_999, 0) in _WEAK_MATTER_PASSCODES:
                     fpath = Path(str(self._config["storage_path"]))
                     if not await run_blocking(self.hass, fpath.is_file):
                         new_d, new_p = _generate_random_matter_credentials()
@@ -201,21 +211,24 @@ class SmartCoreMatterManager(ManagedBridge):
     ) -> dict[str, Any]:
         await self._async_load_store()
         raw_port = port if port is not None else self._config.get("listen_port")
-        target_port = int(5540 if raw_port is None else raw_port)
+        target_port = _safe_int_in_range(raw_port, 0, 65535, 5540)
+        http_port_i = _safe_int_in_range(http_port, 1, 65535, 8482)
         if self._running and self._server is not None and target_port > 0:
             cur_bound = 0
             with suppress(Exception):
                 raw_cur = self._server.metrics().get("listen_port")
-                cur_bound = int(self._config.get("listen_port") if raw_cur is None else raw_cur)
+                cur_bound = _safe_int_in_range(
+                    self._config.get("listen_port") if raw_cur is None else raw_cur, 0, 65535, 0
+                )
             if cur_bound == target_port:
-                http_alive = await run_blocking(self.hass, _probe_tcp_listening, int(http_port))
+                http_alive = await run_blocking(self.hass, _probe_tcp_listening, http_port_i)
                 res = {
                     "conflict": False,
                     "owned_by_smartcore": True,
                     "port": target_port,
                     "ipv4_busy": False,
                     "ipv6_busy": False,
-                    "http_port": int(http_port),
+                    "http_port": http_port_i,
                     "http_port_alive": http_alive,
                     "pid": os.getpid(),
                     "process_name": "unihome-smartcore-matter",
@@ -281,7 +294,7 @@ class SmartCoreMatterManager(ManagedBridge):
         self._config["node_label"] = str(selected_bridge.get("name") or self._config["node_label"])
         self._config["product_name"] = str(basic.get("productName") or self._config["product_name"])
         raw_bport = selected_bridge.get("port")
-        self._config["listen_port"] = int(5540 if raw_bport is None else raw_bport)
+        self._config["listen_port"] = _safe_int_in_range(raw_bport, 1, 65535, 5540)
         if selected_bridge.get("filter"):
             self._config["filter"] = dict(selected_bridge["filter"])
         if selected_bridge.get("feature_flags"):
@@ -299,7 +312,7 @@ class SmartCoreMatterManager(ManagedBridge):
 
         port_status = await self.async_check_port(
             port=self._config["listen_port"],
-            http_port=int(selected_inst.get("http_port") or 8482),
+            http_port=_safe_int_in_range(selected_inst.get("http_port"), 1, 65535, 8482),
             extra_paths=extras,
             installations=installs,
         )
@@ -408,13 +421,15 @@ class SmartCoreMatterManager(ManagedBridge):
                 if k in overrides and overrides[k] is not None:
                     candidate_cfg[k] = overrides[k]
         raw_port = candidate_cfg.get("listen_port")
-        target_port = int(5540 if raw_port is None else raw_port)
+        target_port = _safe_int_in_range(raw_port, 0, 65535, 5540)
 
         cur_bound = 0
         if self._running and self._server is not None:
             with suppress(Exception):
                 raw_cur = self._server.metrics().get("listen_port")
-                cur_bound = int(self._config.get("listen_port") if raw_cur is None else raw_cur)
+                cur_bound = _safe_int_in_range(
+                    self._config.get("listen_port") if raw_cur is None else raw_cur, 0, 65535, 0
+                )
 
         # Pre-flight port conflict check before attempting to bind UDP :5540
         if target_port > 0:
@@ -541,6 +556,8 @@ class SmartCoreMatterManager(ManagedBridge):
         if len(raw_cfid) != 16:
             return None
         raw_node = fab.get("node_id")
+        if isinstance(raw_node, bool) or isinstance(port, bool):
+            return None
         try:
             int(raw_cfid, 16)
             if isinstance(raw_node, str):
@@ -548,11 +565,12 @@ class SmartCoreMatterManager(ManagedBridge):
                 node_id = int(s_node, 0) if s_node else 0
             else:
                 node_id = int(raw_node or 0)
-        except (TypeError, ValueError):
+            port_i = int(port)
+        except (TypeError, ValueError, OverflowError):
             return None
-        if node_id <= 0 or node_id > 0xFFFF_FFFF_FFFF_FFFF or port <= 0:
+        if node_id <= 0 or node_id > 0xFFFF_FFFF_FFFF_FFFF or not (1 <= port_i <= 65535):
             return None
-        return (raw_cfid.upper(), node_id, int(port))
+        return (raw_cfid.upper(), node_id, port_i)
     async def _async_sync_operational_mdns(
         self, port: int, fabrics: Iterable[Mapping[str, Any]] | None = None
     ) -> int:

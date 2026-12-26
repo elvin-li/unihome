@@ -7,6 +7,9 @@ from typing import Any
 from unihome.core.bus import EventBus
 from unihome.platforms._lan_common import (
     SimpleLanPlatformMixin,
+    coerce_finite_float,
+    coerce_port,
+    coerce_strict_port,
     expand_exports,
     extract_spec_loader,
     normalize_lan_platform_options,
@@ -131,7 +134,8 @@ class HomeConnectPlatform(SimpleLanPlatformMixin, Platform):
         if not psk:
             raise ValueError("homeconnect requires 'psk' or 'key'")
         tls = bool(opts.get("tls", not bool(iv)))
-        port = int(opts.get("port") or (DEFAULT_TLS_PORT if tls and not iv else DEFAULT_AES_PORT))
+        def_port = DEFAULT_TLS_PORT if tls and not iv else DEFAULT_AES_PORT
+        port = coerce_strict_port(opts.get("port"), def_port, "homeconnect")
         cfg = HomeConnectConfig(
             host=str(opts["host"]).strip(),
             port=port,
@@ -145,9 +149,9 @@ class HomeConnectPlatform(SimpleLanPlatformMixin, Platform):
             appliance_type=str(opts.get("appliance_type") or opts.get("type") or "Dishwasher").strip(),
             vib=str(opts.get("vib") or opts.get("model") or "").strip(),
             features=dict(opts.get("features") or {}) if isinstance(opts.get("features"), Mapping) else {},
-            timeout=float(opts.get("timeout", 8.0)),
-            poll_interval=float(opts.get("poll_interval", 120.0)),
-            confirm_window=float(opts.get("confirm_window", 8.0)),
+            timeout=coerce_finite_float(opts.get("timeout"), 8.0, min_value=0.1, name="homeconnect timeout"),
+            poll_interval=coerce_finite_float(opts.get("poll_interval"), 120.0, min_value=0.5, name="homeconnect poll_interval"),
+            confirm_window=coerce_finite_float(opts.get("confirm_window"), 8.0, min_value=0.0, name="homeconnect confirm_window"),
         )
         return HomeConnectTransport(bus, [cfg], spec_loader=extract_spec_loader(providers))
 
@@ -163,9 +167,10 @@ def _normalize_device_entry(raw: Mapping[str, Any]) -> dict[str, Any] | None:
         return None
     iv = str(raw.get("iv") or "").strip()
     tls = bool(raw.get("tls", not bool(iv)))
+    def_port = DEFAULT_TLS_PORT if tls and not iv else DEFAULT_AES_PORT
     entry: dict[str, Any] = {
         "host": host,
-        "port": int(raw.get("port") or (DEFAULT_TLS_PORT if tls and not iv else DEFAULT_AES_PORT)),
+        "port": coerce_port(raw.get("port"), def_port),
         "psk": psk,
         "tls": tls,
     }

@@ -73,7 +73,10 @@ impl PyNativeMiioSession {
         lock_inner(&self.inner).invalidate_stamp();
     }
 
-    fn stamp_at(&self, now_mono_ms: u64) -> Option<u32> {
+    fn stamp_at(
+        &self,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] now_mono_ms: u64,
+    ) -> Option<u32> {
         lock_inner(&self.inner).stamp_at(now_mono_ms)
     }
 
@@ -81,7 +84,10 @@ impl PyNativeMiioSession {
         lock_inner(&self.inner).next_id()
     }
 
-    fn backoff_remaining_ms(&self, now_mono_ms: u64) -> u64 {
+    fn backoff_remaining_ms(
+        &self,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] now_mono_ms: u64,
+    ) -> u64 {
         lock_inner(&self.inner).backoff_remaining_ms(now_mono_ms)
     }
 
@@ -90,7 +96,11 @@ impl PyNativeMiioSession {
     }
 
     #[pyo3(signature = (now_mono_ms, is_stamp_error=false))]
-    fn record_failure_ms(&self, now_mono_ms: u64, is_stamp_error: bool) -> u64 {
+    fn record_failure_ms(
+        &self,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] now_mono_ms: u64,
+        is_stamp_error: bool,
+    ) -> u64 {
         lock_inner(&self.inner)
             .record_failure(now_mono_ms, is_stamp_error)
             .as_millis() as u64
@@ -100,7 +110,10 @@ impl PyNativeMiioSession {
         lock_inner(&self.inner).shrink_batch_on_overflow()
     }
 
-    fn batch_ranges(&self, total_items: usize) -> Vec<(usize, usize)> {
+    fn batch_ranges(
+        &self,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<usize>")] total_items: usize,
+    ) -> Vec<(usize, usize)> {
         lock_inner(&self.inner).batch_ranges(total_items)
     }
 }
@@ -239,7 +252,10 @@ pub fn parse_lumi_res_key_py(res_name: &str) -> Option<(i32, i32)> {
 }
 
 #[pyfunction]
-pub fn format_lumi_res_name_py(siid: i32, piid: i32) -> Option<String> {
+pub fn format_lumi_res_name_py(
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i32>")] siid: i32,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i32>")] piid: i32,
+) -> Option<String> {
     format_lumi_res_name(siid, piid)
 }
 
@@ -324,7 +340,7 @@ impl PyNativeZigbeeTelemetryGate {
         did: &str,
         #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i32>")] siid: i32,
         #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i32>")] piid: i32,
-        value: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] value: f64,
         #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] now_ms: u64,
         #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] deadband: f64,
         #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] force_interval_ms: u64,

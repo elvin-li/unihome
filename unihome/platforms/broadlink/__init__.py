@@ -7,6 +7,8 @@ from typing import Any
 from unihome.core.bus import EventBus
 from unihome.platforms._lan_common import (
     SimpleLanPlatformMixin,
+    coerce_finite_float,
+    coerce_strict_port,
     expand_exports,
     extract_spec_loader,
     normalize_lan_device_entry,
@@ -135,10 +137,7 @@ class BroadlinkPlatform(SimpleLanPlatformMixin, Platform):
         from .client import BroadlinkConfig
         from .transport import BroadlinkTransport
 
-        port = int(opts.get("port") or P.BROADLINK_PORT)
-        if not 1 <= port <= 65535:
-            raise ValueError(f"broadlink port out of range: {port}")
-
+        port = coerce_strict_port(opts.get("port"), P.BROADLINK_PORT, "broadlink")
         devtype = _parse_devtype(opts.get("devtype"), default=0x4E2A)
         cfg = BroadlinkConfig(
             host=str(opts["host"]).strip(),
@@ -147,9 +146,9 @@ class BroadlinkPlatform(SimpleLanPlatformMixin, Platform):
             devtype=devtype,
             name=str(opts.get("name") or "").strip(),
             model=str(opts.get("model") or "").strip(),
-            timeout=float(opts.get("timeout", 2.2)),
-            poll_interval=float(opts.get("poll_interval", 4.0)),
-            confirm_window=float(opts.get("confirm_window", 6.0)),
+            timeout=coerce_finite_float(opts.get("timeout"), 2.2, min_value=0.1, name="broadlink timeout"),
+            poll_interval=coerce_finite_float(opts.get("poll_interval"), 4.0, min_value=0.5, name="broadlink poll_interval"),
+            confirm_window=coerce_finite_float(opts.get("confirm_window"), 6.0, min_value=0.0, name="broadlink confirm_window"),
         )
         return BroadlinkTransport(bus, [cfg], spec_loader=extract_spec_loader(providers))
 
