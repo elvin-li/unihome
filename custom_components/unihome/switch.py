@@ -13,6 +13,7 @@ from unihome.core.device_classify import G2H_DEFAULT_MODEL
 from unihome.core.values import safe_bool
 
 from ._platform_helpers import make_platform_setup, video_device_info
+from ._util import make_video_platform_post_setup
 from .entity import UniHomeEntity, coerce_device_class
 
 _LOG = logging.getLogger(__name__)
@@ -159,18 +160,10 @@ class UniHomeG2hIrSwitch(SwitchEntity):
             await video.async_set_source_ir_led(self.source_id, False)
 
 
-async def _async_setup_video_switches(hass: Any, entry: Any, async_add_entities: Any) -> None:
-    """Attach the dynamic G2H IR night-vision switch adder to ``rt.video``."""
-    rt = getattr(entry, "runtime_data", None)
-    if rt is None:
-        return
-    video = getattr(rt, "attached_video", None)
-    if video is None and not isinstance(getattr(type(rt), "video", None), property):
-        video = getattr(rt, "video", None)
-    if video is not None:
-        video.attach_switch_platform(async_add_entities)
-    else:
-        rt._pending_switch_adder = async_add_entities
+_async_setup_video_switches = make_video_platform_post_setup(
+    "attach_switch_platform",
+    "_pending_switch_adder",
+)
 
 
 async_setup_entry = make_platform_setup(

@@ -331,7 +331,7 @@ def _parse_hamh_storage_dir(
     pid_int: int | None = None
     if pid_raw:
         first_tok = pid_raw.split()[0]
-        if first_tok.isdigit():
+        if first_tok.isascii() and first_tok.isdigit():
             pid_int = int(first_tok)
 
     def _normalize_bridge_doc(doc: Mapping[str, Any], source_file: Path) -> dict[str, Any] | None:
@@ -591,7 +591,7 @@ def check_matter_port_conflict(
             )
             for line in out.stdout.splitlines()[1:]:
                 cols = line.split()
-                if len(cols) >= 2 and cols[1].isdigit():
+                if len(cols) >= 2 and cols[1].isascii() and cols[1].isdigit():
                     process_name = cols[0]
                     pid = int(cols[1])
                     break

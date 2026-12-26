@@ -286,7 +286,8 @@ class TelnetShell:
         before = await self._read_until(sentinel.encode(), timeout=timeout)
         tail = await self._read_until(b"\n", timeout=timeout)
         code_str = tail.decode("utf-8", "replace").strip()
-        code = int(code_str) if code_str.isascii() and code_str.lstrip("-").isdigit() and len(code_str) <= 12 else None
+        code_body = code_str[1:] if code_str.startswith("-") else code_str
+        code = int(code_str) if code_str.isascii() and code_body.isdigit() and len(code_str) <= 12 else None
         body = before.decode("utf-8", "replace").splitlines()
         # drop the final sentinel line and the echoed command line if present
         if body and sentinel in body[-1]:

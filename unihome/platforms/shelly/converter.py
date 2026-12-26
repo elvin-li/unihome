@@ -9,8 +9,8 @@ from unihome.core.types import ActionCall, DeviceInfo, PropKey, PropValue
 from unihome.core.values import safe_float as _float_if_present
 from unihome.platforms._lan_common import (
     BaseLanConverter,
-    cached_light_spec_doc,
     cached_spec_doc,
+    make_cached_light_spec_doc_getter,
     coerce_bool,
     make_lazy_spec_getattr,
     make_prefixed_did,
@@ -61,16 +61,14 @@ def get_plug_spec_doc() -> dict[str, Any]:
     )
 
 
-def get_light_spec_doc() -> dict[str, Any]:
-    """Lazily build and cache ``LIGHT_SPEC_DOC``."""
-    return cached_light_spec_doc(
-        globals(),
-        "LIGHT_SPEC_DOC",
-        urn=URN_LIGHT,
-        vendor_tag=VENDOR_TAG,
-        description="Shelly LAN Light / Dimmer",
-        ct_range=(2700, 6500, 1),
-    )
+get_light_spec_doc = make_cached_light_spec_doc_getter(
+    globals(),
+    "LIGHT_SPEC_DOC",
+    urn=URN_LIGHT,
+    vendor_tag=VENDOR_TAG,
+    description="Shelly LAN Light / Dimmer",
+    ct_range=(2700, 6500, 1),
+)
 
 
 def make_did(ident: str) -> str:

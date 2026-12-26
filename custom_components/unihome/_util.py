@@ -444,3 +444,43 @@ def get_device_by_did(dev_reg: Any, did: str, config_entry_id: str | None = None
                 fallback = d
         return fallback or fallback_hit
     return fallback_hit
+
+
+JITTER_WINDOW_S = 60.0
+JITTER_DEADBAND: dict[str, float] = {
+    "temperature": 0.15,
+    "humidity": 0.5,
+    "carbon_dioxide": 15.0,
+    "volatile_organic_compounds": 15.0,
+    "volatile_organic_compounds_parts": 15.0,
+}
+
+
+def validate_int_range(val: Any, name: str, lo: int, hi: int) -> int:
+    """Validate that *val* is a strict ``int`` (excluding ``bool``) within ``[lo, hi]``."""
+    if isinstance(val, bool) or not isinstance(val, int):
+        raise ValueError(f"{name} must be an integer")
+    if not (lo <= val <= hi):
+        raise ValueError(f"{name} must be between {lo} and {hi}")
+    return val
+
+
+def make_video_platform_post_setup(
+    attach_method: str,
+    pending_attr: str,
+) -> Callable[[Any, Any, Any], Any]:
+    """Build a dynamic video entity adder hook for camera/switch platform setup."""
+
+    async def _post_setup(hass: Any, entry: Any, async_add_entities: Any) -> None:
+        rt = getattr(entry, "runtime_data", None)
+        if rt is None:
+            return
+        video = getattr(rt, "attached_video", None)
+        if video is None and not isinstance(getattr(type(rt), "video", None), property):
+            video = getattr(rt, "video", None)
+        if video is not None:
+            getattr(video, attach_method)(async_add_entities)
+        else:
+            setattr(rt, pending_attr, async_add_entities)
+
+    return _post_setup

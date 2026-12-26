@@ -6,6 +6,7 @@ from typing import Any
 
 from unihome.core.bus import EventBus
 from unihome.platforms._lan_common import (
+    PASSTHROUGH_DEVICE_KEYS as _PASSTHROUGH_KEYS,
     SimpleLanPlatformMixin,
     coerce_strict_port,
     expand_exports,
@@ -30,15 +31,6 @@ _EXPORTS = expand_exports({
 
 __all__ = sorted({*_EXPORTS, "YeelightPlatform", "YeelightSsdpDiscovery", "entry_platform_options", "platform"})
 
-_PASSTHROUGH_KEYS = (
-    "mac",
-    "device_id",
-    "model",
-    "name",
-    "timeout",
-    "poll_interval",
-    "confirm_window",
-)
 
 
 class YeelightSsdpDiscovery:
@@ -87,20 +79,14 @@ class YeelightPlatform(SimpleLanPlatformMixin, Platform):
 
     name = "yeelight"
     title = "Yeelight"
-
-    def __init__(self) -> None:
-        from .converter import CONVERTER, MODEL
-
-        self._setup_single_lan(
-            CONVERTER,
-            transport_desc="Yeelight Wi-Fi local LAN TCP JSON-RPC (port 55443)",
-            discovery=(YeelightSsdpDiscovery(),),
-            model=MODEL,
-            model_name="Yeelight Wi-Fi Light",
-            vendor="Yeelight",
-            family="Light",
-            protocol="wifi",
-        )
+    _single_lan_spec = {
+        "transport_desc": "Yeelight Wi-Fi local LAN TCP JSON-RPC (port 55443)",
+        "discovery_cls": YeelightSsdpDiscovery,
+        "model_name": "Yeelight Wi-Fi Light",
+        "vendor": "Yeelight",
+        "family": "Light",
+        "protocol": "wifi",
+    }
 
     def _make_lan(self, bus: EventBus, opts: Mapping[str, Any], providers: Any) -> Transport:
         from .client import YeelightConfig

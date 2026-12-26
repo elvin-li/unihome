@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import collections
 import contextlib
+import math
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -14,6 +15,13 @@ from ..const import DEFAULT_FEATURES, PUSH_COALESCE_S, hidden_tabs_from_options
 from ..core import badge as bdg
 from ..core import stack_adapter as sa
 from . import _base
+
+
+def _pos_finite_float(val: Any) -> float | None:
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        return None
+    f = float(val)
+    return f if math.isfinite(f) and f > 0.0 else None
 
 
 class PanelStatusMixin:
@@ -311,9 +319,8 @@ class PanelStatusMixin:
                 best_fn = getattr(pool_obj, "best_proxy_rtt_ms", None) if pool_obj is not None else None
                 if callable(best_fn):
                     with contextlib.suppress(Exception):
-                        proxy_rtt = best_fn()
-                        if isinstance(proxy_rtt, (int, float)) and proxy_rtt > 0.0:
-                            row_rtt = float(proxy_rtt)
+                        if (pr := _pos_finite_float(best_fn())) is not None:
+                            row_rtt = pr
             row_data: dict[str, Any] = {
                 "name": name, "label": label, "kind": kind,
                 "state": raw_state or ("connected" if connected else "idle"),
@@ -375,8 +382,8 @@ class PanelStatusMixin:
                 if getattr(ble_src, "active", False) or esp_ble or ble_frames > 0 or ble_devs > 0:
                     ble_rtt: float | None = None
                     if getattr(ble_src, "active", False):
-                        src_rtt = getattr(ble_src, "rtt_ms", None)
-                        ble_rtt = float(src_rtt) if isinstance(src_rtt, (int, float)) and src_rtt > 0.0 else 0.4
+                        sr = _pos_finite_float(getattr(ble_src, "rtt_ms", None))
+                        ble_rtt = sr if sr is not None else 0.4
                     if esp_mgr is not None and self.is_esphome_enabled():
                         proxy_rtts: list[float] = []
                         for rt_n in (getattr(esp_mgr, "_nodes", None) or {}).values():
@@ -385,16 +392,15 @@ class PanelStatusMixin:
                             flags = int((getattr(rt_n, "device_info", None) or {}).get("bluetooth_proxy_feature_flags") or 0)
                             if flags <= 0:
                                 continue
-                            cl_rtt = getattr(getattr(rt_n, "client", None), "rtt_ms", None)
-                            if isinstance(cl_rtt, (int, float)) and cl_rtt > 0.0:
-                                proxy_rtts.append(float(cl_rtt))
+                            if (cr := _pos_finite_float(getattr(getattr(rt_n, "client", None), "rtt_ms", None))) is not None:
+                                proxy_rtts.append(cr)
                         if proxy_rtts:
                             min_p = min(proxy_rtts)
                             ble_rtt = min_p if ble_rtt is None else min(ble_rtt, min_p)
                     if ble_rtt is None:
                         for r_item in rows:
-                            if r_item.get("kind") == "esphome_mesh" and isinstance(r_item.get("rtt_ms"), (int, float)):
-                                ble_rtt = float(r_item["rtt_ms"])
+                            if r_item.get("kind") == "esphome_mesh" and (mr := _pos_finite_float(r_item.get("rtt_ms"))) is not None:
+                                ble_rtt = mr
                                 break
                     rows.append({
                         "name": "ble", "label": "ble", "kind": "ble",
@@ -699,7 +705,7 @@ class PanelStatusMixin:
                     "name": fname or str(nid),
                     "host": host,
                     "connected": conn,
-                    "rtt_ms": round(float(cl_rtt), 1) if isinstance(cl_rtt, (int, float)) and cl_rtt > 0 else None,
+                    "rtt_ms": round(cr, 1) if (cr := _pos_finite_float(cl_rtt)) is not None else None,
                     "ble_capable": flags > 0 or mesh_svc,
                     "supports_adv_tx": mesh_svc,
                 }
@@ -724,12 +730,8 @@ class PanelStatusMixin:
                     if (mrec and (not raw_name or raw_name == pid))
                     else (raw_name or (mrec["name"] if mrec else pid))
                 )
-                prtt = prow.get("rtt_ms")
-                rtt_ms = (
-                    round(float(prtt), 1)
-                    if isinstance(prtt, (int, float)) and prtt > 0
-                    else (mrec["rtt_ms"] if mrec else None)
-                )
+                prtt = _pos_finite_float(prow.get("rtt_ms"))
+                rtt_ms = round(prtt, 1) if prtt is not None else (mrec["rtt_ms"] if mrec else None)
                 conn = bool(prow.get("connected")) or bool(mrec and mrec["connected"])
                 key = host.lower() if host else pid.lower()
                 if host:

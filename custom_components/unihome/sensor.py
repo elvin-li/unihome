@@ -18,6 +18,7 @@ from unihome.core.native import NativeKernelUnavailableError, get_native_core
 from unihome.core.values import safe_bool, safe_float
 
 from ._platform_helpers import make_platform_setup
+from ._util import JITTER_DEADBAND as _DC_JITTER_DEADBAND, JITTER_WINDOW_S as _JITTER_WINDOW_S
 from .entity import _PUSH_KINDS, UniHomeEntity, binary_invert_flag, coerce_device_class
 
 try:
@@ -32,14 +33,6 @@ _HA_DC_UNIT_STRS: dict[Any, frozenset[str | None]] = {
 
 _MISSING = object()
 _LINK_STAT_COALESCE_S = 60.0
-_JITTER_WINDOW_S = 60.0
-_DC_JITTER_DEADBAND: dict[str, float] = {
-    "temperature": 0.15,
-    "humidity": 0.5,
-    "carbon_dioxide": 15.0,
-    "volatile_organic_compounds": 15.0,
-    "volatile_organic_compounds_parts": 15.0,
-}
 _HA_UNIT_REWRITES: dict[str, str] = {
     "ug/m3": "μg/m³",
     "ug/m³": "μg/m³",

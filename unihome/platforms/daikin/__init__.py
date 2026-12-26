@@ -92,20 +92,14 @@ class DaikinPlatform(SimpleLanPlatformMixin, Platform):
 
     name = "daikin"
     title = "Daikin"
-
-    def __init__(self) -> None:
-        from .converter import CONVERTER, MODEL
-
-        self._setup_single_lan(
-            CONVERTER,
-            transport_desc="Daikin local LAN HTTP/HTTPS API (BRP069 / BRP072 / BRP072C / Airbase)",
-            discovery=(DaikinUdpDiscovery(),),
-            model=MODEL,
-            model_name="Daikin LAN Air Conditioner",
-            vendor="Daikin",
-            family="AC",
-            protocol="http",
-        )
+    _single_lan_spec = {
+        "transport_desc": "Daikin local LAN HTTP/HTTPS API (BRP069 / BRP072 / BRP072C / Airbase)",
+        "discovery_cls": DaikinUdpDiscovery,
+        "model_name": "Daikin LAN Air Conditioner",
+        "vendor": "Daikin",
+        "family": "AC",
+        "protocol": "http",
+    }
 
     def _make_lan(self, bus: EventBus, opts: Mapping[str, Any], providers: Any) -> Transport:
         from . import protocol as P

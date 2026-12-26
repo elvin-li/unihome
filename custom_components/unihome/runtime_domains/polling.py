@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import contextlib
 import inspect
+import math
 import sys
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
@@ -17,6 +18,13 @@ from ..core import stack_adapter as sa
 from ..core import vrf_poll as _vrf_poll
 from ..core.supervisor import ISSUE_LOGIN
 from . import _base
+
+
+def _transport_push_verified(t: Any, tdid: str) -> bool:
+    check = getattr(t, "has_verified_push", None)
+    if callable(check):
+        return bool(check(tdid))
+    return bool(t.has_push(tdid))
 
 
 class PollingVrfMixin:
@@ -1114,7 +1122,7 @@ class PollingVrfMixin:
                 if code == 0:
                     ok_values[pair] = getattr(pv, "value", None)
                 else:
-                    err_by_pair[pair] = code if isinstance(code, int) else None
+                    err_by_pair[pair] = code if isinstance(code, int) and not isinstance(code, bool) else None
             if not ok_values:
                 tracker.record_failure(did, core_interval, now_done)
                 unsupported = {p: c for p, c in err_by_pair.items() if c == -4004}
@@ -1437,11 +1445,6 @@ class PollingVrfMixin:
         if _wide_push_covers(did, srcs):
             return True
 
-        def _transport_push_verified(t: Any, tdid: str) -> bool:
-            check = getattr(t, "has_verified_push", None)
-            if callable(check):
-                return bool(check(tdid))
-            return bool(t.has_push(tdid))
 
         if any(
             _transport_push_verified(t, did) and _push_active(t, did)
@@ -1565,11 +1568,6 @@ class PollingVrfMixin:
                 continue
             backoff = poll_backoff.get(did)
             backed_off = backoff is not None and now < backoff[1]
-            def _transport_push_verified(t: Any, tdid: str) -> bool:
-                check = getattr(t, "has_verified_push", None)
-                if callable(check):
-                    return bool(check(tdid))
-                return bool(t.has_push(tdid))
 
             fresh_skip = (
                 any(
@@ -1976,7 +1974,12 @@ class PollingVrfMixin:
         cached = getattr(getattr(self, "hub", None), "cached", None)
         cur = cached(key) if callable(cached) else None
         ts = getattr(cur, "ts", None)
-        return not isinstance(ts, (int, float)) or (now - float(ts)) >= max_age
+        return (
+            isinstance(ts, bool)
+            or not isinstance(ts, (int, float))
+            or not math.isfinite(ts)
+            or (now - float(ts)) >= max_age
+        )
     def _meter_keys(self, did: str) -> list[Any]:
         """Readable cumulative-energy props (MIoT ``power-consumption``) of ``did``."""
         spec_for = getattr(getattr(self, "hub", None), "spec_for", None)

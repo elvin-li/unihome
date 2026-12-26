@@ -161,6 +161,49 @@ def cached_light_spec_doc(
         ),
         alias=alias,
     )
+
+
+PASSTHROUGH_DEVICE_KEYS = (
+    "mac",
+    "device_id",
+    "model",
+    "name",
+    "timeout",
+    "poll_interval",
+    "confirm_window",
+)
+
+
+def make_cached_light_spec_doc_getter(
+    ns: dict[str, Any],
+    key: str,
+    *,
+    urn: str,
+    vendor_tag: str,
+    description: str,
+    ct_range: tuple[int, int, int] | None,
+    has_brightness: bool = True,
+    has_rgb: bool = True,
+    alias: str = "",
+) -> Callable[[], dict[str, Any]]:
+    """Return a zero-arg getter that lazily builds and caches a ``light_spec_doc``."""
+
+    def _getter() -> dict[str, Any]:
+        return cached_light_spec_doc(
+            ns,
+            key,
+            urn=urn,
+            vendor_tag=vendor_tag,
+            description=description,
+            ct_range=ct_range,
+            has_brightness=has_brightness,
+            has_rgb=has_rgb,
+            alias=alias,
+        )
+
+    return _getter
+
+
 def make_lazy_spec_getattr(
     mod_name: str, ns: dict[str, Any], builders: Mapping[str, Callable[[], dict[str, Any]]]
 ) -> Callable[[str], Any]:
@@ -214,6 +257,27 @@ class SimpleLanPlatformMixin:
     _discovery: tuple[Any, ...] = ()
     _catalog: Any = None
     _converters: Mapping[str, Any] = {}
+    _single_lan_spec: Mapping[str, Any] | None = None
+
+    def __init__(self) -> None:
+        spec = self._single_lan_spec
+        if spec is None:
+            return
+        import sys
+
+        mod_name = f"{type(self).__module__}.converter"
+        conv_mod = sys.modules.get(mod_name) or __import__(mod_name, fromlist=("CONVERTER", "MODEL"))
+        disc_cls = spec["discovery_cls"]
+        self._setup_single_lan(
+            conv_mod.CONVERTER,
+            transport_desc=spec["transport_desc"],
+            discovery=(disc_cls(),),
+            model=conv_mod.MODEL,
+            model_name=spec["model_name"],
+            vendor=spec["vendor"],
+            family=spec["family"],
+            protocol=spec["protocol"],
+        )
 
     def _make_lan(self, bus: EventBus, opts: Mapping[str, Any], providers: Any) -> Transport:
         raise NotImplementedError

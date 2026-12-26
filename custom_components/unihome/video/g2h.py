@@ -964,7 +964,7 @@ async def async_probe_host_ports(
         return p if (await tcp_probe(clean, p, timeout=timeout)) is not None else None
 
     res = await asyncio.gather(*(_chk(p) for p in ports), return_exceptions=True)
-    return {p for p in res if isinstance(p, int)}
+    return {p for p in res if isinstance(p, int) and not isinstance(p, bool)}
 _CAMERA_MDNS_TOKENS = (
     "g2h",
     "g3",

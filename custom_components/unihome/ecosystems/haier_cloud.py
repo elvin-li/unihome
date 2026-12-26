@@ -213,16 +213,17 @@ class HaierAccountManager(EcosystemAdapter):
     @property
     def is_ecosystem_active(self) -> bool:
         return bool(self._creds is not None)
+    def _get_lock(self, key: str) -> asyncio.Lock:
+        locks = getattr(self, "_locks", None)
+        if locks is None:
+            locks = self._locks = {}
+        return locks.setdefault(key, asyncio.Lock())
+
     def _get_store_lock(self) -> asyncio.Lock:
-        locks = getattr(self, "_locks", None)
-        if locks is None:
-            locks = self._locks = {}
-        return locks.setdefault("_store", asyncio.Lock())
+        return self._get_lock("_store")
+
     def _get_token_lock(self) -> asyncio.Lock:
-        locks = getattr(self, "_locks", None)
-        if locks is None:
-            locks = self._locks = {}
-        return locks.setdefault("_token", asyncio.Lock())
+        return self._get_lock("_token")
     def _ingest_raw_local_keys(self, raw: Any) -> None:
         if not isinstance(raw, Mapping):
             return

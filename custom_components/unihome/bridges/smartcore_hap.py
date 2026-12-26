@@ -190,7 +190,7 @@ def _is_tcp_port_bindable(port: int) -> bool:
 
 
 def _alloc_free_port(start: int = 21065, reserved: Iterable[int] = ()) -> int:
-    used = {int(p) for p in reserved if isinstance(p, int) and p > 0}
+    used = {int(p) for p in reserved if isinstance(p, int) and not isinstance(p, bool) and p > 0}
     base = max(21064, int(start))
     for cand in range(base, min(65535, base + 1000)):
         if cand in used:
@@ -1615,7 +1615,7 @@ class SmartCoreHapManager(ManagedBridge):
                 eid = str(snap.get("entity_id") or "")
                 if eid:
                     aid = self._server.aid_for_entity(eid)
-                    if isinstance(aid, int) and aid > 1:
+                    if isinstance(aid, int) and not isinstance(aid, bool) and aid > 1:
                         pinned[eid] = aid
         nat = self.omni._native or get_native_core()
         plan_fn = getattr(nat, "hap_plan_shards_py", None)

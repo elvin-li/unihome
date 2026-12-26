@@ -7,6 +7,7 @@ from typing import Any
 
 from unihome.core.bus import EventBus
 from unihome.platforms._lan_common import (
+    PASSTHROUGH_DEVICE_KEYS as _PASSTHROUGH_KEYS,
     SimpleLanPlatformMixin,
     coerce_strict_port,
     expand_exports,
@@ -31,15 +32,6 @@ _EXPORTS = expand_exports({
 
 __all__ = sorted({*_EXPORTS, "WizPlatform", "WizUdpDiscovery", "entry_platform_options", "platform"})
 
-_PASSTHROUGH_KEYS = (
-    "mac",
-    "device_id",
-    "model",
-    "name",
-    "timeout",
-    "poll_interval",
-    "confirm_window",
-)
 
 
 class WizUdpDiscovery:
@@ -89,20 +81,14 @@ class WizPlatform(SimpleLanPlatformMixin, Platform):
 
     name = "wiz"
     title = "WiZ"
-
-    def __init__(self) -> None:
-        from .converter import CONVERTER, MODEL
-
-        self._setup_single_lan(
-            CONVERTER,
-            transport_desc="WiZ Smart Lighting local UDP 38899 JSON LAN protocol",
-            discovery=(WizUdpDiscovery(),),
-            model=MODEL,
-            model_name="WiZ Smart Light",
-            vendor="WiZ",
-            family="Light",
-            protocol="udp",
-        )
+    _single_lan_spec = {
+        "transport_desc": "WiZ Smart Lighting local UDP 38899 JSON LAN protocol",
+        "discovery_cls": WizUdpDiscovery,
+        "model_name": "WiZ Smart Light",
+        "vendor": "WiZ",
+        "family": "Light",
+        "protocol": "udp",
+    }
 
     def _make_lan(self, bus: EventBus, opts: Mapping[str, Any], providers: Any) -> Transport:
         from .client import WizConfig

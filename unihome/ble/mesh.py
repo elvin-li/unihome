@@ -490,7 +490,7 @@ def build_access_pdus(
         return [pdu], 1
 
     segs = [enc[i:i + 12] for i in range(0, len(enc), 12)]
-    if len(segs) > 32:
+    if len(segs) > 32 or seq + len(segs) - 1 > 0xFFFFFF:
         return [], 0
     seg_n = len(segs) - 1
     seq_zero = seq & 0x1FFF

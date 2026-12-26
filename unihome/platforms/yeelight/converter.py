@@ -7,7 +7,7 @@ from typing import Any
 from unihome.core.types import ActionCall, DeviceInfo, PropKey, PropValue
 from unihome.platforms._lan_common import (
     BaseLanConverter,
-    cached_light_spec_doc,
+    make_cached_light_spec_doc_getter,
     make_lazy_spec_getattr,
     make_mac_or_raw_did,
     norm_mac_colon,
@@ -27,16 +27,14 @@ BRIGHTNESS = (2, 2)
 COLOR_TEMP = (2, 3)
 COLOR = (2, 4)
 
-def get_spec_doc() -> dict[str, Any]:
-    """Lazily build and cache the Yeelight Wi-Fi Light ``SPEC_DOC``."""
-    return cached_light_spec_doc(
-        globals(),
-        "SPEC_DOC",
-        urn=URN,
-        vendor_tag=VENDOR_TAG,
-        description="Yeelight Wi-Fi Light",
-        ct_range=(1700, 6500, 1),
-    )
+get_spec_doc = make_cached_light_spec_doc_getter(
+    globals(),
+    "SPEC_DOC",
+    urn=URN,
+    vendor_tag=VENDOR_TAG,
+    description="Yeelight Wi-Fi Light",
+    ct_range=(1700, 6500, 1),
+)
 
 
 def make_did(identifier: str) -> str:

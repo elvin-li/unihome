@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import math
 import os
 import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Set as AbstractSet
@@ -72,6 +73,17 @@ from .mqtt import AsyncMqttClient, MqttClient
 _LOG = logging.getLogger(__name__)
 _NC = get_native_core()
 _PROP_DIFF_CACHE_CLS = _NC.PropDiffCache
+
+
+def _normalize_template_id(tpl: Any) -> int | str | None:
+    if tpl is None or (isinstance(tpl, str) and not tpl.strip()):
+        return None
+    if is_strict_int(tpl):
+        return tpl
+    if isinstance(tpl, str):
+        s = tpl.strip()
+        return int(s) if (s.isascii() and s.isdigit() and len(s) <= 20) else s
+    return None
 _ZIGBEE_GATE_CLS = getattr(_NC, "NativeZigbeeTelemetryGate", None)
 _NATIVE_PARSE_ZB = getattr(_NC, "parse_zigbee_report_py", None)
 
@@ -960,26 +972,8 @@ class MqttBridge:
             if not (is_pair_cmd or "template_id" in obj or "model" in obj or "pdid" in obj):
                 return
             did = obj.get("did") if isinstance(obj.get("did"), str) and obj.get("did") else raw_did
-            if not isinstance(did, str) or not did or did in self._excluded:
-                return
-            self._touch(did)
-            dev = self.devices.get(did)
-            if dev is None:
-                return
-            model_val = obj.get("model")
-            if isinstance(model_val, str) and model_val.strip() and not dev.model:
-                dev.model = model_val.strip()
-            tpl = obj.get("template_id")
-            if tpl is None or (isinstance(tpl, str) and not tpl.strip()):
-                return
-            if is_strict_int(tpl):
-                dev.extra["template_id"] = tpl
-            elif isinstance(tpl, str):
-                s = tpl.strip()
-                if s.isascii() and s.isdigit() and len(s) <= 20:
-                    dev.extra["template_id"] = int(s)
-                else:
-                    dev.extra["template_id"] = s
+            if isinstance(did, str):
+                self._apply_parsed_zigbee_meta(did, obj.get("model"), obj.get("template_id"))
 
         _apply_meta(raw)
         data_sub = raw.get("data")
@@ -1019,13 +1013,9 @@ class MqttBridge:
             return
         if isinstance(model_val, str) and model_val.strip() and not dev.model:
             dev.model = model_val.strip()
-        if tpl is None or (isinstance(tpl, str) and not tpl.strip()):
-            return
-        if is_strict_int(tpl):
-            dev.extra["template_id"] = tpl
-        elif isinstance(tpl, str):
-            s = tpl.strip()
-            dev.extra["template_id"] = int(s) if (s.isascii() and s.isdigit() and len(s) <= 20) else s
+        norm_tpl = _normalize_template_id(tpl)
+        if norm_tpl is not None:
+            dev.extra["template_id"] = norm_tpl
     def _handle_zigbee_parsed_env(self, env: Mapping[str, Any]) -> None:
         cmd = env.get("cmd")
         is_pair_cmd = cmd in ("pair", "join", "add")
@@ -1287,7 +1277,7 @@ class MqttBridge:
                 gdid = f"group.{gdid}"
             elif isinstance(gdid, str):
                 gdid = gdid.strip()
-                if gdid.isdigit():
+                if gdid.isascii() and gdid.isdigit():
                     gdid = f"group.{gdid}"
             else:
                 did = obj.get("did")
@@ -1566,8 +1556,13 @@ class GatewayRootTransport(Transport):
         if task is not None and not task.done():
             task.cancel()
     def _on_ping_rtt(self, rtt_ms: float) -> None:
+        if isinstance(rtt_ms, bool):
+            return
+        raw_ms = float(rtt_ms)
+        if not math.isfinite(raw_ms):
+            return
         self._ping_cb_count += 1
-        ms = max(0.0, float(rtt_ms))
+        ms = max(0.0, raw_ms)
         if self._rtt_from_op:
             # Drop the initial op-level RTT estimate once real broker PINGRESP arrives.
             self._rtt_from_op = False
@@ -2223,7 +2218,7 @@ class GatewayRootTransport(Transport):
             return True
         if self._is_mesh_subdevice(did):
             return True
-        return did.isdigit()
+        return did.isascii() and did.isdigit()
     async def _request_and_collect(
         self,
         keys: list[PropKey],

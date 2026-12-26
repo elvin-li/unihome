@@ -15,7 +15,7 @@ from homeassistant.helpers.storage import Store
 
 from unihome.net.jsonwire import dumps_compact as _json_dumps, loads as _json_loads
 
-from .._util import iter_entity_entries, run_blocking
+from .._util import iter_entity_entries, run_blocking, validate_int_range as _validate_int_range
 from ..bridges.hap_storage import extract_ha_assistant_metadata
 from ..core.redact import resolve_masked_secret
 from ..native import get_native_core
@@ -47,13 +47,6 @@ def _validate_bool(val: Any, name: str) -> bool:
         raise ValueError(f"{name} must be a boolean")
     return val
 
-
-def _validate_int_range(val: Any, name: str, lo: int, hi: int) -> int:
-    if isinstance(val, bool) or not isinstance(val, int):
-        raise ValueError(f"{name} must be an integer")
-    if not (lo <= val <= hi):
-        raise ValueError(f"{name} must be between {lo} and {hi}")
-    return val
 
 
 def _validate_exposed_entities(val: Any) -> list[str] | None:

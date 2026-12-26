@@ -7,6 +7,7 @@ from typing import Any
 import voluptuous as vol
 from homeassistant.core import HomeAssistant
 
+from .._util import validate_int_range as _int_in_range
 from .common import _answer, make_ws_cmd
 
 
@@ -16,13 +17,6 @@ def _smartcore_mgr(rt: Any) -> Any:
         raise ValueError("smartcore manager unavailable")
     return sc
 
-
-def _int_in_range(val: Any, name: str, lo: int, hi: int) -> int:
-    if isinstance(val, bool) or not isinstance(val, int):
-        raise ValueError(f"{name} must be an integer")
-    if not (lo <= val <= hi):
-        raise ValueError(f"{name} must be {lo}..{hi}")
-    return val
 
 
 @make_ws_cmd("unihome/smartcore_status", pass_rt=True)

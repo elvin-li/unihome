@@ -24,6 +24,7 @@ import asyncio
 import contextlib
 import hashlib
 import logging
+import math
 import os
 import secrets
 import shlex
@@ -37,7 +38,7 @@ from typing import Any
 
 from unihome.ble.ad import Advertisement
 from unihome.core.native import get_native_core
-from unihome.net.engine import finish_cleanup, kill_process, validate_host
+from unihome.net.engine import finish_cleanup, kill_process, safe_close_writer, validate_host
 from unihome.transports.central_mips.ssh_bridge import (
     CentralSshConfig,
     _base_ssh_argv,
@@ -1539,7 +1540,11 @@ class RouterBleProxyConfig:
             room=str(raw.get("room") or raw.get("area") or "").strip(),
             enabled=bool(raw.get("enabled", True)),
             control_enabled=bool(raw.get("control_enabled", True)),
-            connect_timeout=float(raw.get("connect_timeout") or 10.0),
+            connect_timeout=(
+                10.0
+                if isinstance(raw.get("connect_timeout"), bool)
+                else float(raw.get("connect_timeout") or 10.0)
+            ),
             known_hosts=str(raw.get("known_hosts") or known_hosts or "").strip(),
             mode=raw_mode,
             lan_port=lan_port,
@@ -1571,7 +1576,11 @@ class RouterBleProxyConfig:
             room=self.room.strip(),
             enabled=bool(self.enabled),
             control_enabled=bool(self.control_enabled),
-            connect_timeout=max(2.0, min(float(self.connect_timeout), 30.0)),
+            connect_timeout=(
+                10.0
+                if isinstance(self.connect_timeout, bool) or not math.isfinite(float(self.connect_timeout))
+                else max(2.0, min(float(self.connect_timeout), 30.0))
+            ),
             known_hosts=kh,
             mode=mode,
             lan_port=lan_port,
@@ -1903,9 +1912,7 @@ class RouterBleProxyClient:
         try:
             w, self._direct_writer = self._direct_writer, None
             if w is not None:
-                with contextlib.suppress(Exception):
-                    w.close()
-                    await finish_cleanup(w.wait_closed(), grace=1.5)
+                await safe_close_writer(w, timeout=1.5)
             await self._kill_proc()
         finally:
             if task is not None and not task.done():
@@ -2163,11 +2170,7 @@ class RouterBleProxyClient:
                         raise ConnectionError(text)
                 raise asyncio.CancelledError()
             except BaseException:
-                with contextlib.suppress(BaseException):
-                    writer.close()
-                    wc: Any = getattr(writer, "wait_closed", None)
-                    if callable(wc):
-                        await finish_cleanup(wc(), grace=1.0)
+                await safe_close_writer(writer, timeout=1.0)
                 raise
 
         reader: Any = None
@@ -2283,11 +2286,7 @@ class RouterBleProxyClient:
             self._last_pushed_macs = ()
             w, self._direct_writer = self._direct_writer, None
             if w is not None:
-                with contextlib.suppress(Exception):
-                    w.close()
-                    wc: Any = getattr(w, "wait_closed", None)
-                    if callable(wc):
-                        await finish_cleanup(wc(), grace=1.5)
+                await safe_close_writer(w, timeout=1.5)
 
     async def _run_once(self) -> None:
         cfg = self.config
@@ -2656,7 +2655,13 @@ class RouterBleProxyManager:
                 self._clients[pid].config = cfg
         pending = [t for t in tuple(self._stop_tasks) if not t.done()]
         if pending:
-            await asyncio.gather(*pending, return_exceptions=True)
+            for res in await asyncio.gather(*pending, return_exceptions=True):
+                if isinstance(res, asyncio.CancelledError):
+                    me = asyncio.current_task()
+                    if me is not None and me.cancelling():
+                        raise res
+                elif isinstance(res, Exception):
+                    _LOG.debug("router ble proxy background stop failed: %s", res)
         for old, do_restore in to_stop:
             await old.stop(restore_router=do_restore)
 
@@ -2698,7 +2703,16 @@ class RouterBleProxyManager:
         clients = list(self._clients.values())
         self._clients.clear()
         if clients:
-            await asyncio.gather(*(c.stop(restore_router=restore_router) for c in clients), return_exceptions=True)
+            for res in await asyncio.gather(
+                *(c.stop(restore_router=restore_router) for c in clients),
+                return_exceptions=True,
+            ):
+                if isinstance(res, asyncio.CancelledError):
+                    me = asyncio.current_task()
+                    if me is not None and me.cancelling():
+                        raise res
+                elif isinstance(res, Exception):
+                    _LOG.debug("router ble proxy stop failed: %s", res)
 
     def proxy_ids(self) -> set[str]:
         """Return configured and active router BLE proxy identifiers."""

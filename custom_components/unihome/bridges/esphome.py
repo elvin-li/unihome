@@ -483,14 +483,8 @@ class _UniHomeEspEntity(_EspBaseEntity):
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
         await self._reclaim_on_suffix()
-_ESP_JITTER_WINDOW_S = 60.0
-_ESP_JITTER_DEADBAND: dict[str, float] = {
-    "temperature": 0.15,
-    "humidity": 0.5,
-    "carbon_dioxide": 15.0,
-    "volatile_organic_compounds": 15.0,
-    "volatile_organic_compounds_parts": 15.0,
-}
+_ESP_JITTER_WINDOW_S = _util.JITTER_WINDOW_S
+_ESP_JITTER_DEADBAND = _util.JITTER_DEADBAND
 class UniHomeEspSensor(_UniHomeEspEntity, SensorEntity):
     """Bridged ESPHome numeric or text sensor."""
 
@@ -2260,7 +2254,7 @@ class EspHomeHaBridge(ManagedBridge):
         model = str(dinfo.get("model") or (spec.project if spec else "") or "ESPHome Node")
         bt_mac = str(dinfo.get("bluetooth_mac_address") or "").strip().upper()
         sw = str(dinfo.get("esphome_version") or "").strip()
-        host_url = f"http://{spec.host}" if spec is not None and spec.host and not is_fake_ip(spec.host) else ""
+        host_url = f"http://{_util.format_url_host(spec.host)}" if spec is not None and spec.host and not is_fake_ip(spec.host) else ""
         area = str(dinfo["suggested_area"]) if dinfo.get("suggested_area") else ""
         meta_sig = (clean_mac, name, mfr, model, bt_mac, sw, host_url, area)
         cached = self._device_info_cache.get(cache_key)

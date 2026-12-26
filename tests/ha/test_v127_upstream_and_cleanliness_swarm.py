@@ -1959,3 +1959,218 @@ async def test_wave8_net_cloud_ble_gateway_root_and_spatial() -> None:
         fb.notify_door_event(f"door_{idx}", "area_1", True, float(idx))
     assert len(fb._doors) == _MAX_FALLBACK_RADARS
 
+
+@pytest.mark.asyncio
+async def test_wave9_ble_mesh_miio_lan_and_gateway_root(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify Wave-9 BLE Mesh, MiIO LAN, router SSH proxy, and gateway_root fixes."""
+    from unihome.ble import mesh as ble_mesh
+    from unihome.ble import mesh_provision as ble_prov
+    from unihome.ble.router_ssh_proxy import RouterBleProxyConfig
+    from unihome.transports.gateway_root import mqtt_bridge as gw_mb
+    from unihome.transports.gateway_root import shell as gw_shell
+    from unihome.transports.miio_lan import protocol as miio_proto
+    from unihome.transports.miio_lan import transport as miio_tr
+
+    # 1. MiIO LAN _parse_ascii_did & 32-bit _Dev.stamp wraparound mask.
+    assert miio_tr._parse_ascii_did("²") is None
+    assert miio_tr._parse_ascii_did("١٢٣") is None
+    assert miio_tr._parse_ascii_did("123456") == 123456
+
+    fake_dev = object.__new__(miio_tr._Dev)
+    fake_dev.native_session = None
+    fake_dev.dev_stamp = 0xFFFFFFFF
+    fake_dev.stamp_base = 10.0
+    assert miio_tr._Dev.stamp(fake_dev, 10.0) == 0
+
+    # 2. MiIO JSON string-aware comma sanitizer preserves ",," / ",}" inside string literals.
+    monkeypatch.setattr(miio_proto, "_NATIVE_SANITIZE_MIIO_JSON", None)
+    parsed = miio_proto.decode_json(b'{"name":"a,,b,}","arr":[1,,2,],"ok":true,}\x00')
+    assert parsed == {"name": "a,,b,}", "arr": [1, 2], "ok": True}
+
+    # 3. mesh_provision _sample_rssi & timeout finite/bool guards.
+    for bad in (True, False, float("nan"), float("inf"), float("-inf")):
+        assert ble_prov._sample_rssi(bad) is None
+        assert ble_prov._sample_rssi(SimpleNamespace(ema_rssi=bad)) is None
+    assert ble_prov._sample_rssi(-64.4) == -64
+
+    gatt_bad = ble_prov.BleakGattSession("AA:BB:CC:DD:EE:FF", scan_timeout=float("nan"))
+    assert gatt_bad._scan_timeout == 5.0
+    gatt_bool = ble_prov.BleakGattSession("AA:BB:CC:DD:EE:FF", scan_timeout=True)  # type: ignore[arg-type]
+    assert gatt_bool._scan_timeout == 5.0
+
+    # 4. RouterBleProxyConfig connect_timeout finite/bool guards.
+    for bad_ct in (True, float("nan"), float("inf")):
+        rcfg = RouterBleProxyConfig(host="192.0.2.10", connect_timeout=bad_ct).validated()  # type: ignore[arg-type]
+        assert rcfg.connect_timeout == 10.0
+
+    # 5. BLE Mesh build_access_pdus rejects 24-bit sequence wraparound across segments.
+    key16 = b"\x11" * 16
+    pdus_wrap, used_wrap = ble_mesh.build_access_pdus(
+        net_key=key16,
+        app_key=key16,
+        iv_index=0,
+        seq=0xFFFFFF,
+        src=0x0001,
+        dst=0x0002,
+        access=b"\x82\x02" + b"\x00" * 16,
+    )
+    assert (pdus_wrap, used_wrap) == ([], 0)
+    pdus_ok, used_ok = ble_mesh.build_access_pdus(
+        net_key=key16,
+        app_key=key16,
+        iv_index=0,
+        seq=0xFFFFFE,
+        src=0x0001,
+        dst=0x0002,
+        access=b"\x82\x02" + b"\x00" * 14,
+    )
+    assert used_ok == 2 and len(pdus_ok) == 2
+
+    # 6. gateway_root TelnetShell multi-minus guard & mqtt_bridge _normalize_template_id / RTT / DID.
+    sh = gw_shell.TelnetShell("192.0.2.1")
+    sh._writer = SimpleNamespace()  # type: ignore[assignment]
+    tails = iter([b"-1\n", b"--1\n"])
+
+    async def _fake_send_line(self_sh: object, line: str) -> None:
+        return None
+
+    async def _fake_read_until(self_sh: object, token: bytes, timeout: float | None = None) -> bytes:
+        if token.startswith(b"__uh_done"):
+            return b"ok\n__uh_done__"
+        return next(tails)
+
+    monkeypatch.setattr(gw_shell.TelnetShell, "_send_line", _fake_send_line)
+    monkeypatch.setattr(gw_shell.TelnetShell, "_read_until", _fake_read_until)
+    res_neg = await sh.run("true")
+    res_bad = await sh.run("true")
+    assert res_neg.exit_code == -1
+    assert res_bad.exit_code is None
+
+    assert gw_mb._normalize_template_id("42") == 42
+    assert gw_mb._normalize_template_id("²") == "²"
+    assert gw_mb._normalize_template_id(True) is None
+
+    gw_tr = object.__new__(gw_mb.GatewayRootTransport)
+    gw_tr._ping_cb_count = 0
+    gw_tr._rtt_from_op = False
+    gw_tr._rtt_spike_pending = False
+    gw_tr._has_ping_rtt = True
+    gw_tr.health = SimpleNamespace(rtt_ms_ewma=14.0)
+    gw_tr._on_ping_rtt(float("nan"))
+    gw_tr._on_ping_rtt(float("inf"))
+    gw_tr._on_ping_rtt(True)
+    assert gw_tr.health.rtt_ms_ewma == 14.0
+    assert gw_tr._ping_cb_count == 0
+
+
+@pytest.mark.asyncio
+async def test_wave9_runtime_bridges_platforms_and_dedup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify Wave-9 runtime domains, ESPHome IPv6 URL, platform dedup, and video hooks."""
+    from custom_components.unihome import _util
+    from custom_components.unihome import camera as cam_mod
+    from custom_components.unihome import sensor as sensor_mod
+    from custom_components.unihome import switch as sw_mod
+    from custom_components.unihome.bridges import esphome as esp_bridge
+    from custom_components.unihome.bridges import smartcore_hap as sc_hap
+    from custom_components.unihome.ecosystems.haier_cloud import HaierAccountManager
+    from custom_components.unihome.runtime_domains import panel_status as ps_mod
+    from custom_components.unihome.runtime_domains import polling as poll_mod
+    from unihome.platforms.daikin import DaikinPlatform
+    from unihome.platforms.hue import converter as hue_conv
+    from unihome.platforms.sgcc import app_client as sgcc_app
+    from unihome.platforms.sgcc import client as sgcc_cli
+    from unihome.platforms.shelly import converter as shelly_conv
+    from unihome.platforms.tplink import converter as tplink_conv
+    from unihome.platforms.wiz import WizPlatform
+    from unihome.platforms.yeelight import YeelightPlatform
+    from unihome.platforms.yeelight import converter as yee_conv
+
+    # 1. Shared jitter deadband, validate_int_range, and video post-setup hook.
+    assert esp_bridge._ESP_JITTER_DEADBAND is sensor_mod._DC_JITTER_DEADBAND
+    assert esp_bridge._ESP_JITTER_WINDOW_S == sensor_mod._JITTER_WINDOW_S == 60.0
+    assert _util.validate_int_range(80, "port", 1, 65535) == 80
+    for bad_i in (True, False, 0, 70000, "80"):
+        with pytest.raises(ValueError):
+            _util.validate_int_range(bad_i, "port", 1, 65535)
+
+    attached_calls: list[str] = []
+    rt_with_vid = SimpleNamespace(
+        attached_video=SimpleNamespace(
+            attach_camera_platform=lambda fn: attached_calls.append("cam"),
+            attach_switch_platform=lambda fn: attached_calls.append("sw"),
+        )
+    )
+    await cam_mod._async_setup_direct_cameras(None, SimpleNamespace(runtime_data=rt_with_vid), "c_add")
+    await sw_mod._async_setup_video_switches(None, SimpleNamespace(runtime_data=rt_with_vid), "s_add")
+    assert attached_calls == ["cam", "sw"]
+
+    rt_pending = SimpleNamespace()
+    await cam_mod._async_setup_direct_cameras(None, SimpleNamespace(runtime_data=rt_pending), "c_pend")
+    await sw_mod._async_setup_video_switches(None, SimpleNamespace(runtime_data=rt_pending), "s_pend")
+    assert rt_pending._pending_camera_adder == "c_pend"
+    assert rt_pending._pending_switch_adder == "s_pend"
+
+    # 2. panel_status._pos_finite_float & polling._meter_stale / _transport_push_verified.
+    for bad_f in (True, False, 0, -1.5, float("nan"), float("inf"), "1.2"):
+        assert ps_mod._pos_finite_float(bad_f) is None
+    assert ps_mod._pos_finite_float(12.5) == 12.5
+
+    poll_obj = object.__new__(poll_mod.PollingVrfMixin)
+    for bad_ts in (True, float("nan"), float("inf")):
+        poll_obj.hub = SimpleNamespace(cached=lambda _k, t=bad_ts: SimpleNamespace(ts=t))
+        assert poll_mod.PollingVrfMixin._meter_stale(poll_obj, "k", 100.0, 60.0) is True
+    poll_obj.hub = SimpleNamespace(cached=lambda _k: SimpleNamespace(ts=80.0))
+    assert poll_mod.PollingVrfMixin._meter_stale(poll_obj, "k", 100.0, 60.0) is False
+
+    assert poll_mod._transport_push_verified(SimpleNamespace(has_verified_push=lambda d: d == "d1"), "d1")
+    assert poll_mod._transport_push_verified(SimpleNamespace(has_push=lambda d: d == "d2"), "d2")
+
+    # 3. ESPHome IPv6 configuration_url bracketing & smartcore_hap bool port exclusion.
+    br_esp = object.__new__(esp_bridge.EspHomeHaBridge)
+    br_esp._device_info_cache = {}
+    br_esp._manager = SimpleNamespace(
+        get_spec=lambda nid: SimpleNamespace(
+            host="fd00::1234",
+            project="esphome.node",
+            mac="AA:BB:CC:DD:EE:01",
+            friendly_name="Node6",
+            name="node6",
+        ),
+        _nodes={
+            "n6": SimpleNamespace(
+                device_info={"mac_address": "AA:BB:CC:DD:EE:01", "friendly_name": "Node6"}
+            )
+        },
+    )
+    dinfo = br_esp.build_device_info("n6", "AA:BB:CC:DD:EE:01")
+    assert dinfo["configuration_url"] == "http" + "://[fd00::1234]"
+
+    monkeypatch.setattr(sc_hap, "_is_tcp_port_bindable", lambda p: True)
+    port_picked = sc_hap._alloc_free_port(start=21065, reserved=[True, 21065])  # type: ignore[list-item]
+    assert port_picked == 21066
+
+    # 4. Platform light spec getters, declarative _single_lan_spec, SGCC lazy_smcrypto, Haier locks.
+    for getter in (
+        hue_conv.get_spec_doc,
+        shelly_conv.get_light_spec_doc,
+        tplink_conv.get_spec_doc_bulb,
+        yee_conv.get_spec_doc,
+    ):
+        doc = getter()
+        assert doc is getter() and "services" in doc
+
+    for plat_cls in (DaikinPlatform, WizPlatform, YeelightPlatform):
+        plat = plat_cls()
+        assert len(plat.transports()) == 1
+        assert len(plat.discovery()) == 1
+        assert len(plat.converters()) == 1
+
+    assert sgcc_app._smcrypto() is sgcc_cli._smcrypto()
+    hm = object.__new__(HaierAccountManager)
+    assert hm._get_store_lock() is hm._get_store_lock()
+    assert hm._get_store_lock() is not hm._get_token_lock()
+

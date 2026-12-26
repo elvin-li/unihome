@@ -9,8 +9,8 @@ from unihome.core.types import ActionCall, DeviceInfo, PropKey, PropValue
 from unihome.core.values import safe_bool, safe_float
 from unihome.platforms._lan_common import (
     BaseLanConverter,
-    cached_light_spec_doc,
     cached_spec_doc,
+    make_cached_light_spec_doc_getter,
     coerce_bool,
     make_lazy_spec_getattr,
     make_mac_or_raw_did,
@@ -63,16 +63,14 @@ def get_spec_doc_plug() -> dict[str, Any]:
     )
 
 
-def get_spec_doc_bulb() -> dict[str, Any]:
-    """Lazily build and cache ``SPEC_DOC_BULB``."""
-    return cached_light_spec_doc(
-        globals(),
-        "SPEC_DOC_BULB",
-        urn=URN_BULB,
-        vendor_tag=VENDOR_TAG,
-        description="TP-Link Smart Bulb",
-        ct_range=(2500, 9000, 1),
-    )
+get_spec_doc_bulb = make_cached_light_spec_doc_getter(
+    globals(),
+    "SPEC_DOC_BULB",
+    urn=URN_BULB,
+    vendor_tag=VENDOR_TAG,
+    description="TP-Link Smart Bulb",
+    ct_range=(2500, 9000, 1),
+)
 
 
 def normalize_model(model: str | None, *, is_bulb: bool | None = None) -> str:

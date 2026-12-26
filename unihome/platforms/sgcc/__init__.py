@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from unihome.platforms._lan_common import expand_exports, resolve_lazy_export
@@ -25,3 +26,18 @@ def __getattr__(name: str) -> Any:
 
 def __dir__() -> list[str]:
     return sorted(set(globals()) | set(__all__))
+
+
+def lazy_smcrypto(ns: dict[str, Any]) -> Any:
+    """Resolve and cache ``unihome.platforms.sgcc.smcrypto`` in *ns*."""
+    mod = ns.get("smcrypto")
+    if mod is None:
+        from . import smcrypto as mod
+
+        ns["smcrypto"] = mod
+    return mod
+
+
+def make_lazy_smcrypto(ns: dict[str, Any]) -> Callable[[], Any]:
+    """Return a zero-arg callable resolving ``smcrypto`` in *ns*."""
+    return lambda: lazy_smcrypto(ns)

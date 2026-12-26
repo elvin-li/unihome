@@ -150,6 +150,35 @@ def encode_request(msg_id: int, method: str, params: Any) -> bytes:
     return dumps_bytes({"id": msg_id, "method": method, "params": params})
 
 
+def _sanitize_miio_json_str(text: str) -> str:
+    """Strip unquoted duplicate/trailing commas without mutating string literals."""
+    out: list[str] = []
+    in_str = False
+    esc = False
+    for ch in text:
+        if in_str:
+            out.append(ch)
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+            out.append(ch)
+            continue
+        if ch in (",", "]", "}"):
+            idx = len(out) - 1
+            while idx >= 0 and out[idx] in " \t\r\n":
+                idx -= 1
+            if idx >= 0 and out[idx] == ",":
+                del out[idx]
+        out.append(ch)
+    return "".join(out)
+
+
 def decode_json(plain: bytes) -> dict:
     """Parse a device reply. Tolerates trailing NULs and the ',,' quirk."""
     trimmed = plain.rstrip(b"\x00")
@@ -172,7 +201,7 @@ def decode_json(plain: bytes) -> dict:
                 obj = loads(text)
             except ValueError:
                 # Some firmwares emit ",," or a trailing comma inside arrays/objects.
-                fixed = text.replace(",,", ",").replace(",]", "]").replace(",}", "}")
+                fixed = _sanitize_miio_json_str(text)
                 try:
                     obj = loads(fixed)
                 except ValueError:

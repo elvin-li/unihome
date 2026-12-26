@@ -18,7 +18,7 @@ from unihome.core.values import safe_bool
 from unihome.net.engine import read_bounded_response
 
 from ._platform_helpers import const_role_method, make_platform_setup, video_device_info
-from ._util import format_url_host, valid_port
+from ._util import format_url_host, make_video_platform_post_setup, valid_port
 from .entity import UniHomeEntity, role_ref
 
 _LOG = logging.getLogger(__name__)
@@ -494,18 +494,10 @@ class UniHomeDirectCamera(_WebRTCCameraMixin, Camera):
         return await video.async_get_direct_still(self.source_id)
 
 
-async def _async_setup_direct_cameras(hass: Any, entry: Any, async_add_entities: Any) -> None:
-    """Attach the dynamic local RTSP/G2H camera platform adder to ``rt.video``."""
-    rt = getattr(entry, "runtime_data", None)
-    if rt is None:
-        return
-    video = getattr(rt, "attached_video", None)
-    if video is None and not isinstance(getattr(type(rt), "video", None), property):
-        video = getattr(rt, "video", None)
-    if video is not None:
-        video.attach_camera_platform(async_add_entities)
-    else:
-        rt._pending_camera_adder = async_add_entities
+_async_setup_direct_cameras = make_video_platform_post_setup(
+    "attach_camera_platform",
+    "_pending_camera_adder",
+)
 
 
 async_setup_entry = make_platform_setup(

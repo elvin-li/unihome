@@ -8,7 +8,7 @@ from unihome.core.types import ActionCall, DeviceInfo, PropKey, PropValue
 from unihome.core.values import safe_float as _safe_float
 from unihome.platforms._lan_common import (
     BaseLanConverter,
-    cached_light_spec_doc,
+    make_cached_light_spec_doc_getter,
     make_lazy_spec_getattr,
     make_prefixed_did,
     opt_int,
@@ -28,16 +28,14 @@ PROP_BRIGHTNESS = (2, 2)
 PROP_CT = (2, 3)
 PROP_COLOR = (2, 4)
 
-def get_spec_doc() -> dict[str, Any]:
-    """Lazily build and cache the Philips Hue light ``SPEC_DOC``."""
-    return cached_light_spec_doc(
-        globals(),
-        "SPEC_DOC",
-        urn=URN,
-        vendor_tag=VENDOR_TAG,
-        description="Philips Hue Light",
-        ct_range=(2000, 6536, 1),
-    )
+get_spec_doc = make_cached_light_spec_doc_getter(
+    globals(),
+    "SPEC_DOC",
+    urn=URN,
+    vendor_tag=VENDOR_TAG,
+    description="Philips Hue Light",
+    ct_range=(2000, 6536, 1),
+)
 
 
 def make_did(light_id: str) -> str:

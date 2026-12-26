@@ -21,6 +21,7 @@ import urllib.request
 
 from unihome.core.values import safe_float
 
+from . import make_lazy_smcrypto as _make_lazy_smcrypto
 from .store import atomic_write_json
 
 BASE_API = "https://www.95598.cn/api"
@@ -100,13 +101,7 @@ class ApiSessionDead(ApiError):
 
     __slots__ = ()
 
-
-def _smcrypto() -> Any:
-    mod = globals().get("smcrypto")
-    if mod is None:
-        from . import smcrypto as mod
-        globals()["smcrypto"] = mod
-    return mod
+_smcrypto = _make_lazy_smcrypto(globals())
 
 
 def __getattr__(name: str) -> Any:

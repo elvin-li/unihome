@@ -240,8 +240,8 @@ class _Dev:
     def __post_init__(self) -> None:
         if not self.did_json:
             self.did_json = dumps_compact(self.info.did)
-        if self.did_int is None and self.info.did.isdigit():
-            self.did_int = int(self.info.did)
+        if self.did_int is None:
+            self.did_int = _parse_ascii_did(self.info.did)
         if self.native_session is None:
             from unihome.core.native import get_native_core
             self.native_session = get_native_core().NativeMiioSession(
@@ -259,7 +259,11 @@ class _Dev:
             st = self.native_session.stamp_at(int(now * 1000.0))
             if st is not None:
                 return int(st)
-        return self.dev_stamp + int(now - self.stamp_base) + 1
+        return (self.dev_stamp + int(now - self.stamp_base) + 1) & 0xFFFFFFFF
+
+
+def _parse_ascii_did(did: str) -> int | None:
+    return int(did) if did.isascii() and did.isdigit() else None
 
 
 @dataclass(eq=False, slots=True)
@@ -613,8 +617,9 @@ class MiioLanTransport(Transport):
         ):
             return False
         ip = normalize_ip(info.ip)
+        did_num = _parse_ascii_did(info.did)
         if ip is None:
-            if info.token and info.did.isdigit():
+            if info.token and did_num is not None:
                 try:
                     token_bytes(info.token)
                 except ValueError:
@@ -634,8 +639,8 @@ class MiioLanTransport(Transport):
         saved_pending: list[DeviceInfo] = []
         existing = self._devs.get(info.did)
         if existing is not None:
-            if info.did.isdigit():
-                self._ip_missing.pop(int(info.did), None)
+            if did_num is not None:
+                self._ip_missing.pop(did_num, None)
             if existing.codec._token == codec._token:
                 if addr != existing.addr and (
                     existing.last_seen == 0.0
@@ -669,8 +674,8 @@ class MiioLanTransport(Transport):
             }
             saved_pending = list(self._pending_children.get(info.did, ()))
             self.remove_device(info.did)
-        elif info.did.isdigit():
-            self._ip_missing.pop(int(info.did), None)
+        elif did_num is not None:
+            self._ip_missing.pop(did_num, None)
         dev = _Dev(info=info, codec=codec, addr=addr,
                    sem=_PrioritySemaphore(self.max_inflight),
                    legacy=True if info.extra.get("miio_legacy") else None,
@@ -682,8 +687,8 @@ class MiioLanTransport(Transport):
             self._apply_read_hints(dev, None)
         self._devs[info.did] = dev
         self._by_addr.setdefault(addr, []).append(dev)
-        if info.did.isdigit():
-            self._by_did_int[int(info.did)] = dev
+        if did_num is not None:
+            self._by_did_int[did_num] = dev
         self._sync_native_miio_peer(dev)
         if self.subscribe and info.did not in self._excluded:
             self._start_keepalive(dev)
@@ -889,8 +894,9 @@ class MiioLanTransport(Transport):
                 self._start_keepalive(dev)
         self._refresh_transport_rtt()
     def remove_device(self, did: str) -> None:
-        if did.isdigit():
-            self._ip_missing.pop(int(did), None)
+        did_num = _parse_ascii_did(did)
+        if did_num is not None:
+            self._ip_missing.pop(did_num, None)
         self._last_op_rtt_ms.pop(did, None)
         self._children.pop(did, None)
         self._pending_children.pop(did, None)
@@ -901,8 +907,8 @@ class MiioLanTransport(Transport):
             self._native_hub.miio_remove_peer(self._native_bus_id, did)
         dev = self._devs.pop(did, None)
         if dev is not None:
-            if did.isdigit():
-                self._by_did_int.pop(int(did), None)
+            if did_num is not None:
+                self._by_did_int.pop(did_num, None)
             peers = self._by_addr.get(dev.addr)
             if peers is not None:
                 peers[:] = [d for d in peers if d is not dev]
@@ -989,8 +995,9 @@ class MiioLanTransport(Transport):
             ip = normalize_ip(getattr(info, "ip", None))
             if not did or ip is None:
                 continue
-            if did.isdigit() and int(did) in self._ip_missing:
-                pending_info = self._ip_missing[int(did)]
+            did_num = _parse_ascii_did(did)
+            if did_num is not None and did_num in self._ip_missing:
+                pending_info = self._ip_missing[did_num]
                 tok = getattr(info, "token", None) or pending_info.token
                 self.add_device(replace(pending_info, ip=ip, token=tok))
                 continue

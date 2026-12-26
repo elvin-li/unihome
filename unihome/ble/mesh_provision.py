@@ -31,6 +31,7 @@ import hashlib
 import inspect
 import json
 import logging
+import math
 import re
 import secrets
 import struct
@@ -465,7 +466,8 @@ class RouterMiioCloudRpc:
         connect_timeout: float = 10.0,
     ) -> None:
         self._cfg = ssh_cfg.validated()
-        self._connect_timeout = max(3.0, float(connect_timeout))
+        _ct = float("nan") if isinstance(connect_timeout, bool) else float(connect_timeout)
+        self._connect_timeout = 10.0 if not math.isfinite(_ct) else max(3.0, _ct)
         self._proc: asyncio.subprocess.Process | None = None
         self._askpass_path: str | None = None
         self._lock = asyncio.Lock()
@@ -842,7 +844,8 @@ class BleakGattSession:
 
     def __init__(self, mac: str, *, scan_timeout: float = 5.0) -> None:
         self.mac = _norm_mac(mac)
-        self._scan_timeout = max(2.0, float(scan_timeout))
+        _st = float("nan") if isinstance(scan_timeout, bool) else float(scan_timeout)
+        self._scan_timeout = 5.0 if not math.isfinite(_st) else max(2.0, _st)
         self._client: Any = None
         self.mtu: int = 23
         self._ctrl_char: Any = MI_CONTROL_UUID
@@ -1343,11 +1346,11 @@ async def async_provision_mesh_secure(
 
 
 def _sample_rssi(sample: Any) -> int | None:
-    if isinstance(sample, (int, float)) and not isinstance(sample, bool):
+    if isinstance(sample, (int, float)) and not isinstance(sample, bool) and math.isfinite(sample):
         return int(round(sample))
     for attr in ("ema_rssi", "rssi_ewma", "rssi"):
         val = getattr(sample, attr, None)
-        if isinstance(val, (int, float)) and not isinstance(val, bool):
+        if isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val):
             return int(round(val))
     return None
 
