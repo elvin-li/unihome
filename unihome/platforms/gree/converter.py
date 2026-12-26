@@ -7,6 +7,7 @@ from typing import Any
 
 from unihome.core.types import ActionCall, DeviceInfo, Event, PropKey, PropValue, TransportKind
 from unihome.platforms._lan_common import (
+    HVAC_MODES as GREE_MODES,
     RW,
     climate_spec_doc,
     coerce_bool,
@@ -55,13 +56,6 @@ ALL_PROPS: tuple[tuple[int, int], ...] = (
     PROP_CURRENT_TEMP,
 )
 
-GREE_MODES: tuple[tuple[int, str], ...] = (
-    (0, "Auto"),
-    (1, "Cool"),
-    (2, "Dry"),
-    (3, "Fan"),
-    (4, "Heat"),
-)
 _MODE_MAP = dict(GREE_MODES)
 
 GREE_FANS: tuple[tuple[int, str], ...] = (

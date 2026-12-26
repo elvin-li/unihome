@@ -840,15 +840,15 @@ pub fn midea_decode_ac_state<'py>(
 pub fn midea_build_cc_legacy_set<'py>(
     py: Python<'py>,
     power: bool,
-    mode: u8,
-    fan_speed: u8,
-    target_temperature: f64,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] mode: u8,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] fan_speed: u8,
+    #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] target_temperature: f64,
     eco: bool,
     sleep: bool,
     swing: bool,
     night_light: bool,
     ventilation: bool,
-    aux_heat_status: u8,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] aux_heat_status: u8,
 ) -> Bound<'py, PyBytes> {
     let out = midea::build_cc_legacy_set(
         power,
@@ -1450,7 +1450,11 @@ fn extract_haier_cmd_val<'a>(
         return value.extract::<i64>().ok().map(haier::HaierCmdValue::Int);
     }
     if value.is_instance_of::<PyFloat>() {
-        return value.extract::<f64>().ok().map(haier::HaierCmdValue::Float);
+        return value
+            .extract::<f64>()
+            .ok()
+            .filter(|f| f.is_finite())
+            .map(haier::HaierCmdValue::Float);
     }
     if value.is_instance_of::<PyString>() {
         if let Ok(s) = value.extract::<String>() {
@@ -1590,20 +1594,14 @@ pub fn haier_pack_uhome_frame<'py>(
     aes_key: Option<BytesLike>,
     iv: Option<BytesLike>,
 ) -> PyResult<Bound<'py, PyBytes>> {
-    let k_ref: Option<&[u8; 16]> = match aes_key.as_deref() {
-        Some(b) => Some(
-            b.try_into()
-                .map_err(|_| PyValueError::new_err(format!("invalid AES key length: {}", b.len())))?,
-        ),
-        None => None,
-    };
-    let iv_ref: Option<&[u8; 16]> = match iv.as_deref() {
-        Some(b) => Some(
-            b.try_into()
-                .map_err(|_| PyValueError::new_err(format!("invalid AES IV length: {}", b.len())))?,
-        ),
-        None => None,
-    };
+    let k_ref = aes_key
+        .as_deref()
+        .map(|b| crate::py_util::expect_16_bytes(b, "AES key"))
+        .transpose()?;
+    let iv_ref = iv
+        .as_deref()
+        .map(|b| crate::py_util::expect_16_bytes(b, "AES IV"))
+        .transpose()?;
     let out = maybe_allow_threads!(
         py,
         payload.len(),
@@ -1620,13 +1618,10 @@ pub fn haier_unpack_uhome_frame<'py>(
     buf: BytesLike,
     aes_key: Option<BytesLike>,
 ) -> PyResult<((u8, u8, u16, bool, Bound<'py, PyBytes>), usize)> {
-    let k_ref: Option<&[u8; 16]> = match aes_key.as_deref() {
-        Some(b) => Some(
-            b.try_into()
-                .map_err(|_| PyValueError::new_err(format!("invalid AES key length: {}", b.len())))?,
-        ),
-        None => None,
-    };
+    let k_ref = aes_key
+        .as_deref()
+        .map(|b| crate::py_util::expect_16_bytes(b, "AES key"))
+        .transpose()?;
     let (frame, consumed) = maybe_allow_threads!(
         py,
         buf.len(),
@@ -1765,27 +1760,32 @@ pub fn tplink_klap_handshake2_payload<'py>(
     Ok(PyBytes::new_bound(py, &hs2))
 }
 
+#[inline]
+fn extract_klap_keys<'a>(
+    key: &'a [u8],
+    iv_prefix: &'a [u8],
+    sig_key: &'a [u8],
+) -> PyResult<(&'a [u8; 16], &'a [u8; 12], &'a [u8; 28])> {
+    let k = crate::py_util::expect_16_bytes(key, "KLAP key")?;
+    let ivp: &[u8; 12] = iv_prefix
+        .try_into()
+        .map_err(|_| PyValueError::new_err("KLAP session keys are not initialized"))?;
+    let sk: &[u8; 28] = sig_key
+        .try_into()
+        .map_err(|_| PyValueError::new_err("KLAP session keys are not initialized"))?;
+    Ok((k, ivp, sk))
+}
+
 #[pyfunction]
 pub fn tplink_klap_encrypt<'py>(
     py: Python<'py>,
     key: BytesLike,
     iv_prefix: BytesLike,
     sig_key: BytesLike,
-    seq: i32,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i32>")] seq: i32,
     plaintext: BytesLike,
 ) -> PyResult<Bound<'py, PyBytes>> {
-    let k: &[u8; 16] = key
-        .as_slice()
-        .try_into()
-        .map_err(|_| PyValueError::new_err("KLAP key must be 16 bytes"))?;
-    let ivp: &[u8; 12] = iv_prefix
-        .as_slice()
-        .try_into()
-        .map_err(|_| PyValueError::new_err("KLAP session keys are not initialized"))?;
-    let sk: &[u8; 28] = sig_key
-        .as_slice()
-        .try_into()
-        .map_err(|_| PyValueError::new_err("KLAP session keys are not initialized"))?;
+    let (k, ivp, sk) = extract_klap_keys(&key, &iv_prefix, &sig_key)?;
     let out = maybe_allow_threads!(
         py,
         plaintext.len(),
@@ -1800,21 +1800,10 @@ pub fn tplink_klap_decrypt<'py>(
     key: BytesLike,
     iv_prefix: BytesLike,
     sig_key: BytesLike,
-    seq: i32,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i32>")] seq: i32,
     payload: BytesLike,
 ) -> PyResult<Bound<'py, PyBytes>> {
-    let k: &[u8; 16] = key
-        .as_slice()
-        .try_into()
-        .map_err(|_| PyValueError::new_err("KLAP key must be 16 bytes"))?;
-    let ivp: &[u8; 12] = iv_prefix
-        .as_slice()
-        .try_into()
-        .map_err(|_| PyValueError::new_err("KLAP session keys are not initialized"))?;
-    let sk: &[u8; 28] = sig_key
-        .as_slice()
-        .try_into()
-        .map_err(|_| PyValueError::new_err("KLAP session keys are not initialized"))?;
+    let (k, ivp, sk) = extract_klap_keys(&key, &iv_prefix, &sig_key)?;
     let pt = maybe_allow_threads!(
         py,
         payload.len(),
@@ -1913,12 +1902,8 @@ pub fn aes_cbc_encrypt<'py>(
     plaintext: BytesLike,
     pkcs7: bool,
 ) -> PyResult<Bound<'py, PyBytes>> {
-    let k: &[u8; 16] = key.as_slice().try_into().map_err(|_| {
-        PyValueError::new_err(format!("AES-128 key must be 16 bytes, got {}", key.len()))
-    })?;
-    let iv_arr: &[u8; 16] = iv.as_slice().try_into().map_err(|_| {
-        PyValueError::new_err(format!("AES-128 IV must be 16 bytes, got {}", iv.len()))
-    })?;
+    let k = crate::py_util::expect_16_bytes(&key, "AES-128 key")?;
+    let iv_arr = crate::py_util::expect_16_bytes(&iv, "AES-128 IV")?;
     let out = maybe_allow_threads!(py, plaintext.len(), {
         if pkcs7 {
             Ok(mesh_core::crypto::aes128_cbc_encrypt(k, iv_arr, &plaintext))
@@ -1939,12 +1924,8 @@ pub fn aes_cbc_decrypt<'py>(
     ciphertext: BytesLike,
     pkcs7: bool,
 ) -> PyResult<Bound<'py, PyBytes>> {
-    let k: &[u8; 16] = key.as_slice().try_into().map_err(|_| {
-        PyValueError::new_err(format!("AES-128 key must be 16 bytes, got {}", key.len()))
-    })?;
-    let iv_arr: &[u8; 16] = iv.as_slice().try_into().map_err(|_| {
-        PyValueError::new_err(format!("AES-128 IV must be 16 bytes, got {}", iv.len()))
-    })?;
+    let k = crate::py_util::expect_16_bytes(&key, "AES-128 key")?;
+    let iv_arr = crate::py_util::expect_16_bytes(&iv, "AES-128 IV")?;
     let out = maybe_allow_threads!(py, ciphertext.len(), {
         if pkcs7 {
             mesh_core::crypto::aes128_cbc_decrypt(k, iv_arr, &ciphertext)

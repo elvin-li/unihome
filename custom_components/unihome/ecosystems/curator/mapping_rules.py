@@ -9,6 +9,7 @@ import re
 from typing import TYPE_CHECKING, Any
 
 from unihome.platforms.matter_bridge import EntitySnapshot, map_entity_to_matter
+from unihome.platforms.matter_bridge.mapper import _COLOR_MODES
 
 from ..._util import safe_int as _safe_int
 
@@ -189,7 +190,6 @@ _PUMP_HINT_RE = re.compile(r"\bpump\b|循环泵|水泵", re.I)
 _FILTER_LIFE_RE = re.compile(r"filter.*life|滤芯.*(?:寿命|剩余)", re.I)
 _FILTER_IND_RE = re.compile(r"filter|滤芯", re.I)
 _OBSTRUCTION_RE = re.compile(r"obstruction|障碍|遇阻", re.I)
-_COLOR_MODES = frozenset({"hs", "rgb", "rgbw", "rgbww", "xy"})
 _ACTIVATE_ONLY_DOMAINS = frozenset({"button", "input_button", "scene", "script"})
 _MEDIA_ACTIVE_FEATURES = 0x5189  # TURN_ON | TURN_OFF | PLAY | PAUSE | STOP | VOLUME_MUTE
 _HOMEKIT_ATTACHABLE_SENSOR_CLASSES = frozenset({"battery"})

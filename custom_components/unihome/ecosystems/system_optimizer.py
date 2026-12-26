@@ -28,6 +28,8 @@ from homeassistant.config_entries import ConfigEntryDisabler
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 
+from unihome.cli.migrate_model import SUPPORTED_SOURCES as _XIAOMI_MIGRATE_DOMAINS
+
 from .._util import (
     ha_config_dir,
     iter_device_entries,
@@ -133,14 +135,6 @@ _STUB_LABELS: dict[str, str] = {
     "homekit_controller": "HomeKit Device",
 }
 _SAFE_IDLE_AUTO_EXCLUDE: frozenset[str] = frozenset({"mcp_server", "hacs", "marketplace"})
-_XIAOMI_MIGRATE_DOMAINS: tuple[str, ...] = (
-    "xiaomi_home",
-    "xiaomi_miot",
-    "xiaomi_miio",
-    "xiaomi_ble",
-    "aqara_gateway",
-    "xiaomi_gateway3",
-)
 _VOICE_DOMAINS: frozenset[str] = frozenset({
     "assist_pipeline",
     "conversation",

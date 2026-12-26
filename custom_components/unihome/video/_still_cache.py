@@ -26,6 +26,7 @@ class StillImageCache:
         self.inflight: dict[str, asyncio.Task[bytes | None]] = {}
         self.tasks: set[asyncio.Task[bytes | None]] = set()
         self.gen: dict[str, int] = {}
+        self._max_gen_entries: int = max(256, self.max_entries * 4)
 
     @property
     def max_bytes(self) -> int:
@@ -91,6 +92,13 @@ class StillImageCache:
     def bump_gen(self, key: str) -> int:
         nxt = self.gen.get(key, 0) + 1
         self.gen[key] = nxt
+        if len(self.gen) > self._max_gen_entries:
+            target = self._max_gen_entries // 2
+            for stale in list(self.gen):
+                if stale != key and stale not in self.cache and stale not in self.inflight:
+                    self.gen.pop(stale, None)
+                    if len(self.gen) <= target:
+                        break
         return nxt
 
     def is_gen_current(self, key: str, gen: int | None) -> bool:

@@ -32,7 +32,9 @@ pub struct AnnexBFramer {
 impl AnnexBFramer {
     #[new]
     #[pyo3(signature = (capacity = 65536))]
-    pub fn new(capacity: usize) -> Self {
+    pub fn new(
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<usize>")] capacity: usize,
+    ) -> Self {
         Self {
             inner: Mutex::new(InnerAnnexBFramer::new(capacity)),
         }
@@ -76,11 +78,11 @@ pub fn split_annexb_nalus<'py>(py: Python<'py>, stream: BytesLike) -> PyResult<B
 pub fn packetize_h264_rtp<'py>(
     py: Python<'py>,
     nalu: BytesLike,
-    mtu: usize,
-    payload_type: u8,
-    seq_start: u16,
-    timestamp: u32,
-    ssrc: u32,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<usize>")] mtu: usize,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] payload_type: u8,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u16>")] seq_start: u16,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] timestamp: u32,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] ssrc: u32,
     marker_end: bool,
 ) -> PyResult<(Bound<'py, PyList>, u16)> {
     let (pkts, next_seq) = maybe_allow_threads!(
@@ -150,7 +152,7 @@ pub fn sm4_ecb_decrypt_b64(py: Python<'_>, blob: &str, key: &str) -> PyResult<St
 pub fn rtsp_build_request(
     method: &str,
     url: &str,
-    cseq: u32,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] cseq: u32,
     extra_headers: Vec<(String, String)>,
 ) -> String {
     let refs: Vec<(&str, &str)> = extra_headers
@@ -265,8 +267,8 @@ pub fn g2h_patch_camera_gz<'py>(
 #[pyfunction]
 #[pyo3(signature = (task_offset, irled_offset, expected_md5 = None))]
 pub fn g2h_build_busybox_patch_cmd(
-    task_offset: usize,
-    irled_offset: usize,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<usize>")] task_offset: usize,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<usize>")] irled_offset: usize,
     expected_md5: Option<&str>,
 ) -> PyResult<String> {
     rust_g2h_cmd(task_offset, irled_offset, expected_md5)
@@ -295,7 +297,7 @@ pub fn webrtc_analyze_sdp<'py>(
     py: Python<'py>,
     sdp: &str,
     stream_codecs: Option<Vec<String>>,
-    source_count: usize,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<usize>")] source_count: usize,
 ) -> PyResult<Bound<'py, PyDict>> {
     let a = rust_analyze_sdp(sdp);
     let (need_h264, need_opus) = match stream_codecs {
@@ -386,11 +388,11 @@ pub fn sm4_ecb_decrypt_bytes<'py>(
 pub fn compute_month_bill_py(
     py: Python<'_>,
     config_json: &str,
-    prev_kwh: f64,
-    valley_kwh: f64,
-    flat_kwh: f64,
-    peak_kwh: f64,
-    tip_kwh: f64,
+    #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] prev_kwh: f64,
+    #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] valley_kwh: f64,
+    #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] flat_kwh: f64,
+    #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] peak_kwh: f64,
+    #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] tip_kwh: f64,
 ) -> PyResult<String> {
     maybe_allow_threads!(
         py,
@@ -413,9 +415,9 @@ pub fn compute_month_bill_py(
 pub fn recommend_valley_window_py<'py>(
     py: Python<'py>,
     config_json: &str,
-    current_tier: usize,
-    current_hour: u8,
-    duration_hours: u8,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<usize>")] current_tier: usize,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] current_hour: u8,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] duration_hours: u8,
     schedule_json: Option<&str>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let total_len = config_json.len() + schedule_json.map_or(0, str::len);
@@ -453,9 +455,9 @@ pub fn recommend_valley_window_py<'py>(
 #[pyo3(signature = (used_hours, max_hours, remaining_pct_override = None))]
 pub fn evaluate_consumable_life_py<'py>(
     py: Python<'py>,
-    used_hours: f64,
-    max_hours: f64,
-    remaining_pct_override: Option<f64>,
+    #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] used_hours: f64,
+    #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] max_hours: f64,
+    #[pyo3(from_py_with = "crate::py_util::extract_opt_finite_f64_strict")] remaining_pct_override: Option<f64>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let rep = energy_core::evaluate_consumable_life(used_hours, max_hours, remaining_pct_override);
     let lvl = match rep.level {
@@ -497,14 +499,8 @@ pub fn decrypt_aes128_cbc_lenient_py<'py>(
     key: BytesLike,
     iv: BytesLike,
 ) -> PyResult<Bound<'py, PyBytes>> {
-    let k: &[u8; 16] = key
-        .as_slice()
-        .try_into()
-        .map_err(|_| PyValueError::new_err("AES-128 key must be 16 bytes"))?;
-    let v: &[u8; 16] = iv
-        .as_slice()
-        .try_into()
-        .map_err(|_| PyValueError::new_err("AES-128 IV must be 16 bytes"))?;
+    let k = crate::py_util::expect_16_bytes(&key, "AES-128 key")?;
+    let v = crate::py_util::expect_16_bytes(&iv, "AES-128 IV")?;
     let plain = maybe_allow_threads!(
         py,
         enc.len(),
@@ -549,14 +545,8 @@ impl PyHlsArchiveRemuxer {
     ) -> PyResult<()> {
         let key_iv_owned: Option<([u8; 16], [u8; 16])> = match (key, iv) {
             (Some(kb), Some(ib)) => {
-                let k: [u8; 16] = kb
-                    .as_slice()
-                    .try_into()
-                    .map_err(|_| PyValueError::new_err("AES-128 key must be 16 bytes"))?;
-                let v: [u8; 16] = ib
-                    .as_slice()
-                    .try_into()
-                    .map_err(|_| PyValueError::new_err("AES-128 IV must be 16 bytes"))?;
+                let k = *crate::py_util::expect_16_bytes(&kb, "AES-128 key")?;
+                let v = *crate::py_util::expect_16_bytes(&ib, "AES-128 IV")?;
                 Some((k, v))
             }
             (None, None) => None,

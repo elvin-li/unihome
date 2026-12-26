@@ -245,8 +245,8 @@ class HaierLanClient:
             asyncio.open_connection(self.cfg.host, self.cfg.port),
             timeout=self.cfg.timeout,
         )
-        configure_tcp_socket(self._writer)
         try:
+            configure_tcp_socket(self._writer)
             hello = await self._exchange(
                 MSG_HELLO, build_hello_payload(self.cfg.mac), expect=MSG_HELLO_ACK
             )

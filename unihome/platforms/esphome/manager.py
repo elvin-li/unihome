@@ -1625,7 +1625,9 @@ class EspHomeManager:
             if key is None or not rt.has_state(key):
                 continue
             val = rt.get_state(key)
-            if isinstance(val, (int, float)) and precision >= 0:
+            if isinstance(val, float) and not math.isfinite(val):
+                continue
+            if isinstance(val, (int, float)) and not isinstance(val, bool) and precision >= 0:
                 val = round(float(val), precision) if precision > 0 else round(float(val))
             metrics[metric_key] = {"name": raw_name, "value": val, "unit": unit}
 
@@ -1644,9 +1646,9 @@ class EspHomeManager:
             if metric_key in metrics or metric_key in curated_metrics:
                 continue
             val = rt.get_state(key)
-            if val is None or (isinstance(val, float) and math.isnan(val)):
+            if val is None or (isinstance(val, float) and not math.isfinite(val)):
                 continue
-            if isinstance(val, (int, float)) and precision >= 0:
+            if isinstance(val, (int, float)) and not isinstance(val, bool) and precision >= 0:
                 val = round(float(val), precision) if precision > 0 else round(float(val))
             curated_metrics[metric_key] = {
                 "name": meta["name"] or meta["object_id"] or str(key),
@@ -1678,7 +1680,7 @@ class EspHomeManager:
             if raw_st is not None and bool(getattr(raw_st, "missing_state", False)):
                 continue
             val = rt.get_state(key)
-            if val is None or (isinstance(val, float) and math.isnan(val)):
+            if val is None or (isinstance(val, float) and not math.isfinite(val)):
                 continue
             if isinstance(val, bool):
                 state_str = "on" if val else "off"

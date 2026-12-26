@@ -31,6 +31,13 @@ CODE_TIMEOUT = -2
 CODE_NO_DATA = -4001
 MDNS_ADDR = "224.0.0.251"
 MDNS_PORT = 5353
+HVAC_MODES: tuple[tuple[int, str], ...] = (
+    (0, "Auto"),
+    (1, "Cool"),
+    (2, "Dry"),
+    (3, "Fan"),
+    (4, "Heat"),
+)
 _INSECURE_SSL_CTX: ssl.SSLContext | None = None
 _T = TypeVar("_T")
 

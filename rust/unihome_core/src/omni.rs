@@ -72,7 +72,9 @@ pub struct OmniSwitchboard {
 impl OmniSwitchboard {
     #[new]
     #[pyo3(signature = (echo_ttl_ms=1500))]
-    pub fn new(echo_ttl_ms: u64) -> Self {
+    pub fn new(
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] echo_ttl_ms: u64,
+    ) -> Self {
         Self {
             inner: InnerSwitchboard::new(echo_ttl_ms),
             runtime: SmartCoreRuntime::new(),
@@ -472,7 +474,11 @@ impl MdnsAdvertiser {
     }
 
     #[pyo3(signature = (port=5353))]
-    pub fn start(&self, py: Python<'_>, port: u16) -> PyResult<()> {
+    pub fn start(
+        &self,
+        py: Python<'_>,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u16>")] port: u16,
+    ) -> PyResult<()> {
         py.allow_threads(|| self.inner.start(port))
             .map_err(|e| PyValueError::new_err(e.to_string()))
     }
@@ -551,19 +557,31 @@ pub struct PyNativePollScheduler {
 impl PyNativePollScheduler {
     #[new]
     #[pyo3(signature = (max_dids = 16384))]
-    pub fn new(max_dids: usize) -> Self {
+    pub fn new(
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<usize>")] max_dids: usize,
+    ) -> Self {
         Self {
             inner: smartcore_omni::PollSchedulerCore::new(max_dids),
         }
     }
 
     #[pyo3(signature = (did, due_ms, prio = 1))]
-    pub fn schedule(&self, did: &str, due_ms: u64, prio: u8) -> bool {
+    pub fn schedule(
+        &self,
+        did: &str,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] due_ms: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] prio: u8,
+    ) -> bool {
         self.inner.schedule(did, due_ms, prio)
     }
 
     #[pyo3(signature = (did, due_ms, prio = 1))]
-    pub fn reschedule_exact(&self, did: &str, due_ms: u64, prio: u8) -> bool {
+    pub fn reschedule_exact(
+        &self,
+        did: &str,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] due_ms: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] prio: u8,
+    ) -> bool {
         self.inner.reschedule_exact(did, due_ms, prio)
     }
 
@@ -571,9 +589,9 @@ impl PyNativePollScheduler {
     pub fn schedule_staggered(
         &self,
         dids: Vec<String>,
-        base_due_ms: u64,
-        step_ms: u64,
-        prio: u8,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] base_due_ms: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] step_ms: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] prio: u8,
     ) -> usize {
         self.inner.schedule_staggered(dids, base_due_ms, step_ms, prio)
     }
@@ -582,10 +600,10 @@ impl PyNativePollScheduler {
     pub fn record_failure_backoff(
         &self,
         did: &str,
-        now_ms: u64,
-        base_ms: u64,
-        max_ms: u64,
-        prio: u8,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] now_ms: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] base_ms: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] max_ms: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] prio: u8,
     ) -> u64 {
         self.inner.record_failure_backoff(did, now_ms, base_ms, max_ms, prio)
     }
@@ -611,7 +629,12 @@ impl PyNativePollScheduler {
     }
 
     #[pyo3(signature = (now_ms, max_items = 64))]
-    pub fn pop_due(&self, py: Python<'_>, now_ms: u64, max_items: usize) -> Vec<(String, u8)> {
+    pub fn pop_due(
+        &self,
+        py: Python<'_>,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] now_ms: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<usize>")] max_items: usize,
+    ) -> Vec<(String, u8)> {
         py.allow_threads(|| self.inner.pop_due(now_ms, max_items))
     }
 

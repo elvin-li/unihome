@@ -141,7 +141,7 @@ def _bat_volt(conv: Conv, value: Any) -> dict[str, Any]:
 
 def _math(conv: Conv, value: Any) -> dict[str, Any]:
     v = _num(value)
-    if v is None:
+    if v is None or (isinstance(v, float) and not math.isfinite(v)):
         return {}
     p = conv.params
     if not (p.get("min", -float("inf")) <= v <= p.get("max", float("inf"))):

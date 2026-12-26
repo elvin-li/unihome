@@ -190,7 +190,11 @@ class TelnetShell:
             asyncio.open_connection(self.host, self.port),
             timeout=self._connect_timeout,
         )
-        configure_tcp_socket(self._writer)
+        try:
+            configure_tcp_socket(self._writer)
+        except BaseException:
+            await self.close()
+            raise
         login_needles = (
             (self._login_prompt, b"Login:", b"Username:", b"username:")
             if self._login_prompt == b"login:"

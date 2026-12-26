@@ -8,6 +8,7 @@ from typing import Any
 
 from unihome.core.types import ActionCall, DeviceInfo, Event, PropKey, PropValue, TransportKind
 from unihome.platforms._lan_common import (
+    HVAC_MODES as MODES,
     RO,
     RW,
     climate_spec_doc,
@@ -36,13 +37,6 @@ INDOOR_TEMP = (4, 1)
 INDOOR_HUMIDITY = (4, 2)
 OUTDOOR_TEMP = (4, 3)
 
-MODES: tuple[tuple[int, str], ...] = (
-    (0, "Auto"),
-    (1, "Cool"),
-    (2, "Dry"),
-    (3, "Fan"),
-    (4, "Heat"),
-)
 
 FAN_LEVELS: tuple[tuple[int, str], ...] = (
     (0, "Auto"),

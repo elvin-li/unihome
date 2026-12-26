@@ -2028,76 +2028,56 @@ class MeshResetSelfHealer:
                     self._clear_mac_runtime_state(mac)
                     changed = True
                     continue
-                if retries >= _MAX_META_RETRIES:
-                    self._pending_reset_macs.pop(mac, None)
-                    self._clear_mac_runtime_state(mac)
-                    if restored_did != snap.old_did:
-                        self._snapshots.pop(mac, None)
-                    self._history.append({
+                def _finalize_meta_retry(
+                    cur_mac: str,
+                    cur_snap: Any,
+                    cur_did: str,
+                    cur_gw: str,
+                    *,
+                    pending: list[str],
+                    exhausted: bool,
+                    retry_cnt: int | None = None,
+                ) -> dict[str, Any]:
+                    self._pending_reset_macs.pop(cur_mac, None)
+                    self._clear_mac_runtime_state(cur_mac)
+                    if cur_did != cur_snap.old_did:
+                        self._snapshots.pop(cur_mac, None)
+                    rec_out: dict[str, Any] = {
                         "ts": int(time.time()),
-                        "mac": snap.mac,
-                        "old_did": snap.old_did,
-                        "did": restored_did,
-                        "name": snap.name,
-                        "room": snap.room,
-                        "gateway": gw_label,
+                        "mac": cur_snap.mac,
+                        "old_did": cur_snap.old_did,
+                        "did": cur_did,
+                        "name": cur_snap.name,
+                        "room": cur_snap.room,
+                        "gateway": cur_gw,
                         "flex_restored": True,
                         "device_restored": True,
-                        "metadata_pending": items,
-                        "metadata_exhausted": True,
-                        "retries": retries,
-                        "ok": False,
-                    })
+                        "metadata_pending": pending,
+                        "ok": not exhausted,
+                    }
+                    if exhausted:
+                        rec_out["metadata_exhausted"] = True
+                        rec_out["retries"] = retry_cnt
+                    else:
+                        rec_out["metadata_retried"] = True
+                    self._history.append(rec_out)
+                    return rec_out
+
+                if retries >= _MAX_META_RETRIES:
+                    _finalize_meta_retry(mac, snap, restored_did, gw_label, pending=items, exhausted=True, retry_cnt=retries)
                     changed = True
                     continue
                 failed_retryable, _perm = await self._apply_cloud_meta_and_room(
                     snap, restored_did, restored_info, want_items=items
                 )
                 if not failed_retryable:
-                    self._pending_reset_macs.pop(mac, None)
-                    self._clear_mac_runtime_state(mac)
-                    if restored_did != snap.old_did:
-                        self._snapshots.pop(mac, None)
-                    entry = {
-                        "ts": int(time.time()),
-                        "mac": snap.mac,
-                        "old_did": snap.old_did,
-                        "did": restored_did,
-                        "name": snap.name,
-                        "room": snap.room,
-                        "gateway": gw_label,
-                        "flex_restored": True,
-                        "device_restored": True,
-                        "metadata_retried": True,
-                        "metadata_pending": [],
-                        "ok": True,
-                    }
-                    self._history.append(entry)
-                    retried.append(entry)
+                    retried.append(_finalize_meta_retry(mac, snap, restored_did, gw_label, pending=[], exhausted=False))
                     changed = True
                 else:
                     next_retries = retries + 1
                     pending_items = sorted(set(failed_retryable))
                     if next_retries >= _MAX_META_RETRIES:
-                        self._pending_reset_macs.pop(mac, None)
-                        self._clear_mac_runtime_state(mac)
-                        if restored_did != snap.old_did:
-                            self._snapshots.pop(mac, None)
-                        self._history.append({
-                            "ts": int(time.time()),
-                            "mac": snap.mac,
-                            "old_did": snap.old_did,
-                            "did": restored_did,
-                            "name": snap.name,
-                            "room": snap.room,
-                            "gateway": gw_label,
-                            "flex_restored": True,
-                            "device_restored": True,
-                            "metadata_pending": pending_items,
-                            "metadata_exhausted": True,
-                            "retries": next_retries,
-                            "ok": False,
-                        })
+                        _finalize_meta_retry(mac, snap, restored_did, gw_label, pending=pending_items, exhausted=True, retry_cnt=next_retries)
                     else:
                         self._pending_reset_macs[mac] = {
                             "ts": float(rec.get("ts") or time.time()),

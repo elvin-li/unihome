@@ -355,14 +355,11 @@ impl SpatialEnginePy {
         &self,
         py: Python<'_>,
         radar_name: &str,
-        zones_mask: u8,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] zones_mask: u8,
         occupied: bool,
-        now_ts: f64,
-        distance_m: Option<f64>,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] now_ts: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_opt_finite_f64_strict")] distance_m: Option<f64>,
     ) -> PyResult<()> {
-        if !now_ts.is_finite() {
-            return Err(PyValueError::new_err("now_ts must be finite"));
-        }
         py.allow_threads(|| {
             self.lock()
                 .ingest_1d_sector(radar_name, zones_mask, distance_m, occupied, now_ts);
@@ -437,12 +434,12 @@ impl SpatialEnginePy {
     #[pyo3(signature = (x1, y1, x2, y2, real_meters, aspect_ratio=None))]
     pub fn solve_ruler_scale(
         &self,
-        x1: f64,
-        y1: f64,
-        x2: f64,
-        y2: f64,
-        real_meters: f64,
-        aspect_ratio: Option<f64>,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] x1: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] y1: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] x2: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] y2: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] real_meters: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_opt_finite_f64_strict")] aspect_ratio: Option<f64>,
     ) -> Option<f64> {
         let ar = aspect_ratio.filter(|v| v.is_finite() && *v > 0.05).unwrap_or(1.0);
         solve_ruler_scale(x1, y1 / ar, x2, y2 / ar, real_meters)
@@ -515,7 +512,7 @@ fn spatial_decode_ld2450_raw_py<'py>(
 #[pyfunction]
 fn spatial_build_ld2450_area_cmd_py<'py>(
     py: Python<'py>,
-    mode: u16,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u16>")] mode: u16,
     rects: Vec<[i16; 4]>,
 ) -> Bound<'py, PyBytes> {
     let bytes = build_ld2450_area_filter_cmd(mode, &rects);
@@ -527,7 +524,7 @@ fn spatial_build_ld2450_area_cmd_py<'py>(
 fn decode_vacuum_map_py(
     py: Python<'_>,
     b64_payload: BytesLike,
-    max_json_bytes: usize,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<usize>")] max_json_bytes: usize,
 ) -> PyResult<PyObject> {
     let val = py
         .allow_threads(|| {

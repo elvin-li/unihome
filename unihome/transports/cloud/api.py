@@ -683,6 +683,22 @@ class CloudApi(abc.ABC):
         async def _fetch_chunk(
             chunk: list[PropKey],
         ) -> tuple[dict[tuple[str, int, int], tuple[Any, int, float | None]], dict[tuple[str, int, int], int]]:
+            async def _fetch_ds2(keys_sub: list[Any], tag: str) -> dict[tuple[str, int, int], tuple[Any, int, float | None]] | None:
+                req2 = {"datasource": 2, "params": [{"did": k.did, "siid": k.siid, "piid": k.piid} for k in keys_sub]}
+                try:
+                    raw_b2 = await self._call_raw_json_bytes(self.path_prop_get, req2)
+                    res2: Any = (
+                        raw_b2
+                        if raw_b2 is not None
+                        else _result(await self._call(self.path_prop_get, req2), "prop/get")
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except (DeviceOffline, CloudError, TransportError) as exc:
+                    _LOG.debug("cloud prop/get %sdatasource=2 fallback failed: %s", tag, type(exc).__name__)
+                    return None
+                return self._parse_prop_rows(res2)
+
             params = [{"did": k.did, "siid": k.siid, "piid": k.piid} for k in chunk]
             local_offline: dict[tuple[str, int, int], int] = {}
             try:
@@ -708,21 +724,9 @@ class CloudApi(abc.ABC):
                         local_offline[(k.did, k.siid, k.piid)] = offline_code
                 chunk_by_key_fb: dict[tuple[str, int, int], tuple[Any, int, float | None]] = {}
                 if sleepy_chunk:
-                    retry_params = [{"did": k.did, "siid": k.siid, "piid": k.piid} for k in sleepy_chunk]
-                    try:
-                        req2 = {"datasource": 2, "params": retry_params}
-                        raw_b2 = await self._call_raw_json_bytes(self.path_prop_get, req2)
-                        res2: Any = (
-                            raw_b2
-                            if raw_b2 is not None
-                            else _result(await self._call(self.path_prop_get, req2), "prop/get")
-                        )
-                    except asyncio.CancelledError:
-                        raise
-                    except (DeviceOffline, CloudError, TransportError) as exc:
-                        _LOG.debug("cloud prop/get sleepy datasource=2 fallback failed: %s", type(exc).__name__)
-                    else:
-                        chunk_by_key_fb = self._parse_prop_rows(res2)
+                    parsed_fb = await _fetch_ds2(sleepy_chunk, "sleepy ")
+                    if parsed_fb is not None:
+                        chunk_by_key_fb = parsed_fb
                     for k in sleepy_chunk:
                         kt = (k.did, k.siid, k.piid)
                         got2 = chunk_by_key_fb.get(kt)
@@ -750,21 +754,8 @@ class CloudApi(abc.ABC):
                 )
             )
             if retry_keys:
-                retry_params = [{"did": k.did, "siid": k.siid, "piid": k.piid} for k in retry_keys]
-                try:
-                    req2 = {"datasource": 2, "params": retry_params}
-                    raw_b2 = await self._call_raw_json_bytes(self.path_prop_get, req2)
-                    res2 = (
-                        raw_b2
-                        if raw_b2 is not None
-                        else _result(await self._call(self.path_prop_get, req2), "prop/get")
-                    )
-                except asyncio.CancelledError:
-                    raise
-                except (DeviceOffline, CloudError, TransportError) as exc:
-                    _LOG.debug("cloud prop/get datasource=2 fallback failed: %s", type(exc).__name__)
-                else:
-                    by_key2 = self._parse_prop_rows(res2)
+                by_key2 = await _fetch_ds2(retry_keys, "")
+                if by_key2 is not None:
                     for k in retry_keys:
                         key_tuple = (k.did, k.siid, k.piid)
                         got2 = by_key2.get(key_tuple)

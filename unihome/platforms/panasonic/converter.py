@@ -20,6 +20,7 @@ from typing import Any
 from unihome.core.types import ActionCall, DeviceInfo, Event, PropKey, PropValue, TransportKind
 from unihome.core.values import safe_float as _safe_float
 from unihome.platforms._lan_common import (
+    HVAC_MODES as AC_MODES,
     RO,
     RW,
     climate_spec_doc,
@@ -86,13 +87,6 @@ URN_BY_MODEL: dict[str, str] = {
     MODEL_DRYER_CLOUD: f"urn:miot-spec-v2:device:dryer:0000A020:{VENDOR_TAG}-drycn:1",
     MODEL_KNOB_CLOUD: f"urn:miot-spec-v2:device:switch:0000A003:{VENDOR_TAG}-knobcn:1",
 }
-AC_MODES: tuple[tuple[int, str], ...] = (
-    (0, "Auto"),
-    (1, "Cool"),
-    (2, "Dry"),
-    (3, "Fan"),
-    (4, "Heat"),
-)
 _AC_MODE_NAME_TO_CODE = {
     "auto": 0, "cool": 1, "dry": 2, "fan": 3, "fan_only": 3, "heat": 4,
 }

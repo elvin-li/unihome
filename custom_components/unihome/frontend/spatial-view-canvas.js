@@ -396,9 +396,10 @@ export function syncStudioSidebar(st) {
 
     const fnIn = sr.getElementById("st-fname");
     if (fnIn && active !== fnIn) fnIn.value = meta.title || meta.floor_name || st._mapId;
+    const _fin = (v, fb) => { const n = Number(v); return Number.isFinite(n) ? n : fb; };
     const dimIn = sr.getElementById("st-dim");
     if (dimIn && active !== dimIn) {
-      dimIn.value = `${Number(meta.physical_width_m || meta.width_m || 12).toFixed(1)} x ${Number(meta.physical_height_m || meta.height_m || 9).toFixed(1)}`;
+      dimIn.value = `${_fin(meta.physical_width_m || meta.width_m, 12).toFixed(1)} x ${_fin(meta.physical_height_m || meta.height_m, 9).toFixed(1)}`;
     }
     const bgStr = safeFloorplanUrl(meta.bg_image || meta.image_url || "");
     if (st._imgArSrc !== bgStr) {
@@ -452,10 +453,10 @@ export function syncStudioSidebar(st) {
     const radars = st._data.stream?.radars || {};
     const curRadarLay = radars[st._selectedRadar]?.layout;
     const mhIn = sr.getElementById("st-mh");
-    if (mhIn && active !== mhIn && curRadarLay) mhIn.value = String(Number(curRadarLay.mount_height_m ?? 2.2));
+    if (mhIn && active !== mhIn && curRadarLay) mhIn.value = String(_fin(curRadarLay.mount_height_m, 2.2));
     const rotIn = sr.getElementById("st-rot");
     if (rotIn && active !== rotIn && curRadarLay) {
-      rotIn.value = `${Number(curRadarLay.pitch_deg ?? 0).toFixed(0)} / ${Number(curRadarLay.rotation ?? 0).toFixed(0)}`;
+      rotIn.value = `${_fin(curRadarLay.pitch_deg, 0).toFixed(0)} / ${_fin(curRadarLay.rotation, 0).toFixed(0)}`;
     }
 
     setHtml(
@@ -468,7 +469,7 @@ export function syncStudioSidebar(st) {
           <div class="sp-item">
             <div>
               <b>${_esc(rn)}</b>
-              <div class="sp-muted">(${Number(r.layout?.origin_x ?? 50).toFixed(1)}%, ${Number(r.layout?.origin_y ?? 50).toFixed(1)}%) · ${Number(r.layout?.rotation ?? 0).toFixed(0)}°</div>
+              <div class="sp-muted">(${_fin(r.layout?.origin_x, 50).toFixed(1)}%, ${_fin(r.layout?.origin_y, 50).toFixed(1)}%) · ${_fin(r.layout?.rotation, 0).toFixed(0)}°</div>
             </div>
             <div class="sp-tools">
               <button class="sp-chip ${rn === st._selectedRadar ? "on" : ""}" data-ract="sel" data-rn="${_esc(rn)}" type="button">选中</button>

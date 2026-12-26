@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from unihome.net import jsonwire
 import logging
 from typing import Any
+
+from unihome.net import jsonwire
+from unihome.platforms.matter_bridge.mapper import _YAML_RESERVED
 
 from ..bridges import KNOWN_EXPOSURE_ASSISTANTS, inspect_native_exposure
 from .engine import CurateOptions, EntityRecord, curate_entities, is_blocked_by_registry
@@ -42,7 +44,6 @@ _FALLBACK_GA_DEFAULT_DOMAINS: tuple[str, ...] = (
     "water_heater",
 )
 _YAML_SPECIAL_CHARS = frozenset(":#{}[],&*?|<>=!%@`\"'\\\n\r")
-_YAML_RESERVED = frozenset({"true", "false", "yes", "no", "on", "off", "null", "~"})
 
 
 def _ga_default_exposed_domains() -> tuple[str, ...]:

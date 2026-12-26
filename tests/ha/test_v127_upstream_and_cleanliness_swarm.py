@@ -2520,4 +2520,145 @@ async def test_wave11_ws_spatial_ecosystems_video_and_core_ble_guards(tmp_path: 
     assert fbin.read_bytes() == b"hello"
 
 
+def test_wave12_energy_media_spatial_omni_pyo3_and_zero_prod_tables() -> None:
+    """Wave 12: Energy tariff unordered/NaN limits, PyO3 strict boundaries across media_energy/omni/spatial/protocols, and 0 prod literal tables."""
+    import json
+    import subprocess
+    import sys
+
+    from custom_components.unihome.native import try_native_core
+    from unihome.platforms._lan_common import HVAC_MODES
+    from unihome.platforms.daikin import converter as daikin_conv
+    from unihome.platforms.gree import converter as gree_conv
+    from unihome.platforms.panasonic import converter as pana_conv
+    from unihome.platforms.tuya import converter as tuya_conv
+
+    m = try_native_core()
+    assert m is not None
+
+    # 1. Tariff unordered / NaN tier limits & strict energy/media PyO3 extractors
+    assert m.tariff_tier_slice_cost([500.0, 200.0], [0.5, 0.8, 1.0], 0.0, 600.0) == 350.0
+    assert m.tariff_tier_slice_cost([float("nan"), 500.0], [0.5, 0.8], 0.0, 300.0) == 240.0
+    cfg_json = json.dumps(
+        {
+            "tier_limits": [230.0, 420.0],
+            "tier_prices": [0.5, 0.55, 0.8],
+            "valley_adj": -0.2,
+            "flat_adj": 0.0,
+            "peak_adj": 0.2,
+            "tip_adj": 0.3,
+        }
+    )
+    bill = json.loads(m.compute_month_bill_py(cfg_json, 0.0, 1e308, 1e308, 0.0, 0.0))
+    assert bill["base_kwh"] is not None and bill["estimated_cost"] is not None
+
+    for bad in (True, float("nan"), float("inf")):
+        with pytest.raises((TypeError, ValueError)):
+            m.compute_month_bill_py(cfg_json, bad, 0.0, 0.0, 0.0, 0.0)
+        with pytest.raises((TypeError, ValueError)):
+            m.evaluate_consumable_life_py(bad, 100.0, None)
+    with pytest.raises((TypeError, ValueError)):
+        m.recommend_valley_window_py(cfg_json, True, 0, 2)
+    with pytest.raises((TypeError, ValueError)):
+        m.packetize_h264_rtp(b"\x65\x00", True)
+    with pytest.raises((TypeError, ValueError)):
+        m.AnnexBFramer(True)
+
+    # 2. Omni, Spatial & Protocols strict PyO3 boundaries
+    with pytest.raises((TypeError, ValueError)):
+        m.OmniSwitchboard(True)
+    with pytest.raises((TypeError, ValueError)):
+        m.NativePollScheduler(True)
+    sched = m.NativePollScheduler(16)
+    with pytest.raises((TypeError, ValueError)):
+        sched.schedule("did1", True, 1)
+    with pytest.raises((TypeError, ValueError)):
+        m.spatial_build_ld2450_area_cmd_py(True, [])
+    with pytest.raises((TypeError, ValueError)):
+        m.decode_vacuum_map_py(b"", True)
+    with pytest.raises((TypeError, ValueError)):
+        m.midea_build_cc_legacy_set(True, True, 1, 24.0, False, False, False, False, False, 0)
+    with pytest.raises((TypeError, ValueError)):
+        m.haier_encode_ac_command([("target_temp", float("nan"))])
+
+    # 3. Shared HVAC_MODES & 0 production copied literal tables
+    assert daikin_conv.MODES is HVAC_MODES
+    assert gree_conv.GREE_MODES is HVAC_MODES
+    assert pana_conv.AC_MODES is HVAC_MODES
+    assert tuya_conv.CLIMATE_MODES is HVAC_MODES
+    proc = subprocess.run(
+        [sys.executable, "scripts/dupscan.py", "--json", "--paths", "unihome", "custom_components/unihome"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    dup_doc = json.loads(proc.stdout)
+    assert dup_doc.get("tables", []) == [], f"Unexpected copied literal tables in prod: {dup_doc.get('tables')}"
+
+
+@pytest.mark.asyncio
+async def test_wave12_esphome_metrics_semantics_still_cache_and_hap_cancel(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Wave 12: ESPHome snapshot_node Inf/bool guard, semantics._math non-finite filter, StillImageCache.gen cap, and SmartCoreHapManager cancel guard."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from custom_components.unihome.bridges.smartcore_hap import SmartCoreHapManager
+    from custom_components.unihome.video._still_cache import StillImageCache
+    from unihome.platforms.esphome.manager import EspHomeManager, EspHomeNodeSpec, _NodeRuntime
+    from unihome.transports.gateway_root.converters.semantics import _math
+
+    # 0. EspHomeManager.snapshot_node skips +inf/-inf without OverflowError and preserves bool values
+    mgr = EspHomeManager()
+    spec = EspHomeNodeSpec(node_id="n1", name="n1", friendly_name="Node 1", host="192.0.2.10")
+    rt = _NodeRuntime(spec=spec)
+    rt.entities = {
+        1: {"key": 1, "name": "M4.信号强度", "object_id": "rssi", "kind": "SensorInfo", "unit": "dBm"},
+        2: {"key": 2, "name": "M16.保护状态", "object_id": "prot", "kind": "BinarySensorInfo", "unit": ""},
+        3: {"key": 3, "name": "CO2", "object_id": "co2", "kind": "SensorInfo", "device_class": "carbon_dioxide", "unit": "ppm"},
+    }
+    rt.states = {1: float("inf"), 2: True, 3: float("-inf")}
+    mgr._nodes["n1"] = rt
+    snap = mgr.snapshot_node("n1")
+    assert "rssi" not in snap["metrics"]
+    assert "co2" not in snap["metrics"]
+    assert snap["metrics"]["protection"]["value"] is True
+    assert all(ent["state"] not in ("inf", "-inf", "nan") for ent in snap["live_entities"])
+
+    # 1. gateway_root semantics._math rejects inf/-inf/nan
+    conv = SimpleNamespace(attr="power", domain="sensor", mi=None, params={"multiply": 1.0, "round": 0})
+    assert _math(conv, "inf") == {}  # type: ignore[arg-type]
+    assert _math(conv, "-inf") == {}  # type: ignore[arg-type]
+    assert _math(conv, float("nan")) == {}  # type: ignore[arg-type]
+    assert _math(conv, "12.6") == {"power": 13}  # type: ignore[arg-type]
+
+    # 2. StillImageCache.gen stays bounded under high camera-key churn
+    cache = StillImageCache(ttl_s=10.0, neg_ttl_s=2.0, max_entries=4, max_bytes=1024)
+    for i in range(600):
+        cache.bump_gen(f"cam_{i}")
+    assert len(cache.gen) <= 256
+
+    # 3. SmartCoreHapManager._async_state_poll_tick does not reschedule _schedule_state_poll on cancellation
+    br = object.__new__(SmartCoreHapManager)
+    br._running = True
+    br._server = object()  # type: ignore[assignment]
+    br._sub_servers = {}
+    br._poll_task = None
+    rescheduled: list[bool] = []
+    monkeypatch.setattr(SmartCoreHapManager, "_schedule_state_poll", lambda _self: rescheduled.append(True))
+
+    async def _slow_poll(_self: object) -> None:
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(SmartCoreHapManager, "async_poll_state_changes", _slow_poll)
+    t = asyncio.create_task(br._async_state_poll_tick())
+    await asyncio.sleep(0)
+    t.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await t
+    assert rescheduled == []
+
+
+
 

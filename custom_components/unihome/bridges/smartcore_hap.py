@@ -1236,15 +1236,17 @@ class SmartCoreHapManager(ManagedBridge):
         else:
             self._poll_task = asyncio.create_task(coro)
     async def _async_state_poll_tick(self) -> None:
+        cancelled = False
         try:
             await self.async_poll_state_changes()
         except asyncio.CancelledError:
+            cancelled = True
             raise
         except Exception:
             _LOG.debug("SmartCore HAP state poll failed", exc_info=True)
         finally:
             self._poll_task = None
-            if self._running and (self._server is not None or self._sub_servers):
+            if not cancelled and self._running and (self._server is not None or self._sub_servers):
                 self._schedule_state_poll()
     def _cancel_state_poll(self) -> None:
         if self._poll_handle is not None:
