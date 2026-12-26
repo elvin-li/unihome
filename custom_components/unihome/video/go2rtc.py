@@ -1055,6 +1055,31 @@ class UniHomeWebRTCProvider(CameraWebRTCProvider):
             await self._supervisor.async_delete_stream(stream_id)
         finally:
             await self._on_close(camera)
+
+    async def _abort_offer_session(
+        self,
+        *,
+        session_id: str,
+        stream_id: str,
+        camera: Camera,
+        ws_client: Any,
+        session_registered: bool,
+        cleanup_unregistered: Any,
+    ) -> tuple[bool, bool]:
+        popped = self._sessions.pop(session_id, None)
+        if popped is not None:
+            if popped.flush_task is not None:
+                if not popped.flush_task.done():
+                    popped.flush_task.cancel()
+                with contextlib.suppress(BaseException):
+                    await popped.flush_task
+            await self.handle_async_webrtc_cleanup(stream_id, camera, popped.ws_client, session_id=session_id)
+            return True, True
+        if not session_registered:
+            await cleanup_unregistered(ws_client)
+            return False, True
+        return False, False
+
     async def async_handle_async_webrtc_offer(
         self,
         camera: Camera,
@@ -1070,7 +1095,8 @@ class UniHomeWebRTCProvider(CameraWebRTCProvider):
             WebRTCError,
         )
         Go2RtcWsClient, Go2RtcAnswer, Go2RtcCandidate, WebRTCOffer, WsError = _get_ws_primitives()
-        stream_id = _STREAM_ID_RE.sub("_", str(getattr(camera, "entity_id", "") or f"cam_{id(camera)}"))
+        raw_stream_id = getattr(camera, "unique_id", None) or getattr(camera, "entity_id", None) or f"cam_{id(camera)}"
+        stream_id = _STREAM_ID_RE.sub("_", str(raw_stream_id))
 
         cur_gen = self._stream_gen.get(stream_id, 0)
         if self._stream_cleaned_gen.get(stream_id) == cur_gen:
@@ -1298,35 +1324,33 @@ class UniHomeWebRTCProvider(CameraWebRTCProvider):
             self._inflight_sessions.discard(session_id)
             self._inflight_candidates.pop(session_id, None)
         except asyncio.CancelledError:
-            popped = self._sessions.pop(session_id, None)
-            if popped is not None:
-                if popped.flush_task is not None:
-                    if not popped.flush_task.done():
-                        popped.flush_task.cancel()
-                    with contextlib.suppress(BaseException):
-                        await popped.flush_task
-                await self.handle_async_webrtc_cleanup(stream_id, camera, popped.ws_client, session_id=session_id)
+            did_pop, _ = await self._abort_offer_session(
+                session_id=session_id,
+                stream_id=stream_id,
+                camera=camera,
+                ws_client=ws_client,
+                session_registered=session_registered,
+                cleanup_unregistered=_cleanup_if_needed,
+            )
+            if did_pop:
                 acquired_cleanup = True
-            elif not session_registered:
-                await _cleanup_if_needed(ws_client)
             raise
         except HomeAssistantError as err:
             if session_id in self._aborted_sessions:
                 if not session_registered:
                     await _cleanup_if_needed(ws_client)
                 return
-            popped = self._sessions.pop(session_id, None)
-            if popped is not None:
-                if popped.flush_task is not None:
-                    if not popped.flush_task.done():
-                        popped.flush_task.cancel()
-                    with contextlib.suppress(BaseException):
-                        await popped.flush_task
-                await self.handle_async_webrtc_cleanup(stream_id, camera, popped.ws_client, session_id=session_id)
+            did_pop, did_clean = await self._abort_offer_session(
+                session_id=session_id,
+                stream_id=stream_id,
+                camera=camera,
+                ws_client=ws_client,
+                session_registered=session_registered,
+                cleanup_unregistered=_cleanup_if_needed,
+            )
+            if did_pop:
                 acquired_cleanup = True
-            elif not session_registered:
-                await _cleanup_if_needed(ws_client)
-            else:
+            elif not did_clean:
                 return
             send_message(ErrCls("unihome_webrtc_offer_failed", scrub_media_url(str(err))))
         except Exception as err:
@@ -1334,18 +1358,17 @@ class UniHomeWebRTCProvider(CameraWebRTCProvider):
                 if not session_registered:
                     await _cleanup_if_needed(ws_client)
                 return
-            popped = self._sessions.pop(session_id, None)
-            if popped is not None:
-                if popped.flush_task is not None:
-                    if not popped.flush_task.done():
-                        popped.flush_task.cancel()
-                    with contextlib.suppress(BaseException):
-                        await popped.flush_task
-                await self.handle_async_webrtc_cleanup(stream_id, camera, popped.ws_client, session_id=session_id)
+            did_pop, did_clean = await self._abort_offer_session(
+                session_id=session_id,
+                stream_id=stream_id,
+                camera=camera,
+                ws_client=ws_client,
+                session_registered=session_registered,
+                cleanup_unregistered=_cleanup_if_needed,
+            )
+            if did_pop:
                 acquired_cleanup = True
-            elif not session_registered:
-                await _cleanup_if_needed(ws_client)
-            else:
+            elif not did_clean:
                 return
             _LOG.warning("UniHome WebRTC offer failed for %s: %s", getattr(camera, "entity_id", "?"), scrub_media_url(str(err)))
             send_message(ErrCls("unihome_webrtc_offer_failed", scrub_media_url(str(err)) or type(err).__name__))

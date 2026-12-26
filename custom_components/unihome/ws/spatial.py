@@ -276,7 +276,11 @@ async def ws_spatial_calibrate(hass: HomeAssistant, connection: Any, msg: dict[s
             if missing:
                 connection.send_error(msg["id"], "invalid_ruler", f"Missing ruler fields: {', '.join(missing)}")
                 return
-            x1, y1, x2, y2, rm = (float(msg["x1"]), float(msg["y1"]), float(msg["x2"]), float(msg["y2"]), float(msg["real_meters"]))
+            raw_ruler = (msg["x1"], msg["y1"], msg["x2"], msg["y2"], msg["real_meters"])
+            if any(isinstance(v, bool) for v in raw_ruler):
+                connection.send_error(msg["id"], "invalid_ruler", "Ruler coordinates must be finite numbers")
+                return
+            x1, y1, x2, y2, rm = (float(v) for v in raw_ruler)
             if not all(math.isfinite(v) for v in (x1, y1, x2, y2, rm)) or rm <= 0.01:
                 connection.send_error(msg["id"], "invalid_ruler", "Ruler coordinates must be finite and real_meters > 0.01")
                 return
@@ -318,7 +322,7 @@ async def ws_spatial_calibrate(hass: HomeAssistant, connection: Any, msg: dict[s
         rname = str(msg.get("radar_name") or "").strip() or None
         raw_pairs: list[list[float]] = []
         for p in msg.get("pairs") or []:
-            if isinstance(p, (list, tuple)) and len(p) >= 4:
+            if isinstance(p, (list, tuple)) and len(p) >= 4 and not any(isinstance(p[i], bool) for i in range(4)):
                 quad = [float(p[0]), float(p[1]), float(p[2]), float(p[3])]
                 if all(math.isfinite(v) for v in quad):
                     raw_pairs.append(quad)
@@ -415,18 +419,28 @@ def ws_spatial_history(hass: HomeAssistant, connection: Any, msg: dict[str, Any]
         return
     try:
         mid = sanitize_map_slug(msg.get("map_id") or "default")
+        user = getattr(connection, "user", None)
+        is_admin = bool(user is not None and getattr(user, "is_admin", False))
         if msg.get("clear"):
-            user = getattr(connection, "user", None)
-            if user is None or not bool(getattr(user, "is_admin", False)):
+            if not is_admin:
                 connection.send_error(msg["id"], "unauthorized", "Admin privileges required to clear history")
                 return
             mgr.facade.history.clear(mid)
             mgr.facade.engine.reset_history()
-        cap = max(1, min(5000, int(msg.get("max_points") or 1200)))
-        connection.send_result(
-            msg["id"],
-            mgr.facade.history.query(mid, msg.get("start_ts"), msg.get("end_ts"), cap),
-        )
+        raw_cap = msg.get("max_points")
+        if isinstance(raw_cap, bool):
+            connection.send_error(msg["id"], "spatial_history_failed", "max_points must be an integer")
+            return
+        cap = max(1, min(5000, int(1200 if raw_cap is None else raw_cap)))
+        s_ts, e_ts = msg.get("start_ts"), msg.get("end_ts")
+        for label, ts in (("start_ts", s_ts), ("end_ts", e_ts)):
+            if ts is not None and (isinstance(ts, bool) or not math.isfinite(float(ts))):
+                connection.send_error(msg["id"], "spatial_history_failed", f"{label} must be a finite timestamp")
+                return
+        res = mgr.facade.history.query(mid, s_ts, e_ts, cap)
+        if not is_admin:
+            res = _scrub_spatial_for_viewer(res)
+        connection.send_result(msg["id"], res)
     except Exception as exc:
         connection.send_error(msg["id"], "spatial_history_failed", _err_msg(exc))
 
@@ -465,18 +479,48 @@ _SENSITIVE_SPATIAL_KEYS = frozenset(
     {
         "token",
         "password",
+        "passwd",
+        "passphrase",
         "secret",
+        "client_secret",
         "api_key",
         "apikey",
+        "ai_api_key",
         "app_key",
+        "appkey",
+        "net_key",
+        "netkey",
         "bindkey",
         "bind_key",
+        "bindkeys",
+        "ble_bindkeys",
+        "beaconkey",
         "local_key",
+        "localkey",
+        "link_key",
+        "encryption_key",
+        "private_key",
+        "key_pem",
+        "ssh_key",
         "psk",
         "noise_psk",
         "access_token",
         "refresh_token",
+        "service_token",
+        "servicetoken",
+        "ssecurity",
+        "passtoken",
+        "pass_token",
+        "cookie",
+        "cookies",
+        "authorization",
         "auth",
+        "pincode",
+        "passcode",
+        "setup_payload",
+        "rtsp",
+        "rtsp_url",
+        "stream_url",
     }
 )
 
@@ -487,8 +531,10 @@ def _scrub_spatial_for_viewer(obj: Any) -> Any:
             k: ("***" if str(k).lower() in _SENSITIVE_SPATIAL_KEYS else _scrub_spatial_for_viewer(v))
             for k, v in obj.items()
         }
-    if isinstance(obj, list):
+    if isinstance(obj, (list, tuple)):
         return [_scrub_spatial_for_viewer(item) for item in obj]
+    if isinstance(obj, str) and not obj.startswith("data:") and ("://" in obj or "bearer " in obj.lower()):
+        return scrub(obj)
     return obj
 
 

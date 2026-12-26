@@ -568,8 +568,9 @@ def check_matter_port_conflict(
     for inst in inst_list:
         if not launchd_label and inst.get("launchd_label"):
             launchd_label = str(inst["launchd_label"])
-        if pid_hint is None and isinstance(inst.get("pid"), int) and _probe_pid_alive(inst["pid"]):
-            pid_hint = inst["pid"]
+        raw_pid = inst.get("pid")
+        if pid_hint is None and isinstance(raw_pid, int) and not isinstance(raw_pid, bool) and _probe_pid_alive(raw_pid):
+            pid_hint = raw_pid
         if inst.get("http_port"):
             detected_http = int(inst["http_port"])
 

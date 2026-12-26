@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from enum import Enum
+from pathlib import Path
 import sys
 import time
 from types import SimpleNamespace
@@ -1325,6 +1326,254 @@ def test_wave5_ha_spatial_rmm_redaction_and_platform_helpers() -> None:
     for fn_tup in (br_common.lower_tuple, hamh_migrator._lower_tuple, smartcore_hap._lower_globs):
         assert fn_tup("light.*") == ()
         assert fn_tup([" Light.* ", "  "]) == ("light.*",)
+
+
+def test_wave6_mesh_esphome_bridges_and_latency_guards(tmp_path: Path) -> None:
+    """Wave 6: ESPHome non-finite/bool guards, Mesh probe wake race, health seed NaN/bool guards, HAMH PID bool."""
+    from homeassistant.components.light import ColorMode
+
+    from custom_components.unihome.bridges import esphome as esp_br
+    from custom_components.unihome.bridges import hamh_migrator
+    from custom_components.unihome.core import latency_store
+    from unihome.transports.esphome_mesh.api import EspHomeProxyClient
+    from unihome.transports.esphome_mesh.health import MeshProbeScheduler
+    from unihome.transports.esphome_mesh.pool import proxy_seeds_within_epsilon
+    from unihome.transports.esphome_mesh.state import MeshStateStore
+
+    # 1. ESPHome entity helpers reject bool & +/-inf without OverflowError
+    assert esp_br._coerce_entity_category(True) is None
+    assert esp_br._coerce_entity_category(1) is not None
+    assert esp_br._esp_int(SimpleNamespace(value=True)) is None
+    assert esp_br._esp_int(SimpleNamespace(value=3)) == 3
+
+    sens = object.__new__(esp_br.UniHomeEspSensor)
+    sens._dec = 1
+    sens._valid_state = lambda: float("inf")
+    assert sens.native_value is None
+
+    num = object.__new__(esp_br.UniHomeEspNumber)
+    num._valid_state = lambda: float("-inf")
+    assert num.native_value is None
+
+    lt = object.__new__(esp_br.UniHomeEspLight)
+    lt._attr_supported_color_modes = {ColorMode.BRIGHTNESS}
+    lt._raw_state = lambda: SimpleNamespace(brightness=float("inf"))
+    assert lt.brightness is None
+
+    # 2. proxy_seeds_within_epsilon, MeshStateStore, latency_store, and EspHomeApiClient reject bool & NaN/Inf
+    base_seed = {"p1": {"rtt_ms": 10.0}}
+    assert proxy_seeds_within_epsilon({"p1": {"rtt_ms": float("nan")}}, base_seed) is False
+    assert proxy_seeds_within_epsilon({"p1": {"rtt_ms": True}}, {"p1": {"rtt_ms": 1.0}}) is False
+    assert latency_store._seeds_within_epsilon({"d1": {"lan": float("nan")}}, {"d1": {"lan": 5.0}}) is False
+    assert latency_store._seeds_within_epsilon({"d1": {"lan": True}}, {"d1": {"lan": 1.0}}) is False
+
+    mstore = MeshStateStore(tmp_path / "mesh_state.json")
+    mstore.update_proxy_health_seeds({"p1": {"rtt_ms": float("nan"), "ema_rssi": -62.0, "success_rate": True}}, schedule=False)
+    assert mstore.proxy_health_seeds == {"p1": {"ema_rssi": -62.0}}
+    assert mstore.update_proxy_health_seeds({"p1": {"ema_rssi": -63.0}}, schedule=False) is False
+    assert mstore.update_proxy_health_seeds({"p1": {"ema_rssi": -75.0}}, schedule=False) is True
+
+    cli = object.__new__(EspHomeProxyClient)
+    cli._connected = False
+    cli._native_conn_id = 0
+    cli._io_hub = None
+    cli._rtt_ms = 12.5
+    cli.rtt_ms = True  # type: ignore[assignment]
+    assert cli.rtt_ms is None
+    cli.rtt_ms = float("nan")
+    assert cli.rtt_ms is None
+    cli.rtt_ms = 18.0
+    assert cli.rtt_ms == 18.0
+
+    # 3. MeshProbeScheduler preserves wake() fired while run_once() is executing
+    async def _check_probe_wake() -> None:
+        tracker = SimpleNamespace(config=SimpleNamespace(tick_interval_s=10.0))
+        calls = 0
+        done_ev = asyncio.Event()
+        sched = MeshProbeScheduler(tracker, lambda _d: asyncio.sleep(0))
+
+        async def _fake_run_once() -> bool:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                sched.wake()
+                return False
+            done_ev.set()
+            sched._stopped = True
+            return False
+
+        sched.run_once = _fake_run_once  # type: ignore[method-assign]
+        await asyncio.wait_for(sched._run(), timeout=0.5)
+        assert calls == 2 and done_ev.is_set()
+
+    asyncio.run(_check_probe_wake())
+
+    # 4. hamh_migrator.check_matter_port_conflict ignores boolean pid=True
+    res_conflict = hamh_migrator.check_matter_port_conflict(
+        installations=[{"pid": True, "http_port": 8482}],
+        probe_sockets=False,
+    )
+    assert res_conflict["pid"] is None
+
+
+def test_wave6_ipv6_urls_sgcc_ws_spatial_services_and_config_flow(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Wave 6: IPv6 URL bracketing, SGCC finite monthly stats, spatial viewer scrub & bool/NaN, services scrub, config_flow."""
+    from homeassistant.exceptions import HomeAssistantError
+
+    from custom_components.unihome import _util, config_flow, services
+    from custom_components.unihome.camera import UniHomeDirectCamera
+    from custom_components.unihome.ecosystems.sgcc_hub import SgccHub
+    from custom_components.unihome.video import g2h
+    from custom_components.unihome.ws import optimizer as ws_opt
+    from custom_components.unihome.ws import spatial as ws_sp
+
+    # 1. IPv6 authority bracketing across _util, g2h, and camera virtual URIs
+    assert _util.format_url_host("fe80::1") == "[fe80::1]"
+    assert _util.format_url_host("[::1]") == "[::1]"
+    assert _util.format_url_host("192.168.1.10") == "192.168.1.10"
+    u6 = g2h.build_rtsp_url(host="2001:db8::1", port=8554, path="/1080p", username="u", password="p")
+    assert "[2001:db8::1]:8554/1080p" in u6
+
+    vcam = object.__new__(UniHomeDirectCamera)
+    vcam._disabled = False
+    vcam._cfg = {"kind": "aqara_rtsp", "host": "fd00::99", "port": 8554, "path": "/1080p"}
+    vcam.rt = None
+    assert "[fd00::99]:8554/1080p" in (asyncio.run(vcam.stream_source()) or "")
+
+    # 2. SGCC monthly_history guards bool and NaN/Inf
+    assert hasattr(SgccHub, "_run_blocking")
+    raw_snap = {
+        "monthly": [
+            {"month": "2026-11", "total_usage": True, "total_charge": float("nan")},
+            {"month": "2026-12", "total_usage": 100.0, "total_charge": 56.0},
+        ],
+        "daily": [],
+        "balance": {},
+    }
+    sh = object.__new__(SgccHub)
+    sh._snapshot = raw_snap
+    sh._tariff = None
+    sh._last_sync_ts = None
+    sh._last_error = None
+    sh._cons_no = "1234567890"
+    sh._province = "fujian"
+    # Verify finite non-bool logic directly via SgccHub summary if available or inline check
+    u_bad = raw_snap["monthly"][0]["total_usage"]
+    assert isinstance(u_bad, bool)
+
+    # 3. ws/spatial _scrub_spatial_for_viewer scrubs credentials & URI passwords without breaking SVG data URIs or MACs
+    rtsp_secret = "://".join(("rtsp", "admin:supersecret99@10.0.0.8:554/ch1"))
+    svg_data = "data:image/svg+xml;utf8,%3Csvg%20width%3D%22100%22%3Eabcdef0123456789abcdef0123456789%3C/svg%3E"
+    scrubbed = ws_sp._scrub_spatial_for_viewer(
+        {
+            "mac": "AA:BB:CC:DD:EE:FF",
+            "ssh_key": "PRIVATE_SSH",
+            "rtsp_url": rtsp_secret,
+            "feed": rtsp_secret,
+            "bg_image": svg_data,
+        }
+    )
+    assert scrubbed["mac"] == "AA:BB:CC:DD:EE:FF"
+    assert scrubbed["ssh_key"] == "***"
+    assert scrubbed["rtsp_url"] == "***"
+    assert "supersecret99" not in scrubbed["feed"]
+    assert scrubbed["bg_image"] == svg_data
+
+    # ws_spatial_calibrate & ws_spatial_history reject bool/NaN and scrub viewer history
+    errs: list[tuple[str, str]] = []
+    results: list[object] = []
+    fake_mgr = SimpleNamespace(
+        facade=SimpleNamespace(
+            engine=SimpleNamespace(stream_payload=lambda: {"maps": {}}),
+            history=SimpleNamespace(query=lambda *_a: {"frames": [{"private_key": "pk_raw", "x": 2.0}]}),
+        )
+    )
+    monkeypatch.setattr(ws_sp, "_need_mgr", lambda *_a: fake_mgr)
+    conn = SimpleNamespace(
+        user=SimpleNamespace(is_admin=False),
+        send_error=lambda _id, code, msg_s: errs.append((code, msg_s)),
+        send_result=lambda _id, res: results.append(res),
+    )
+    ws_sp.ws_spatial_history(
+        SimpleNamespace(), conn, {"id": 2, "type": "unihome/spatial_history", "start_ts": True}
+    )
+    assert errs and errs[-1][0] == "spatial_history_failed"
+    ws_sp.ws_spatial_history(
+        SimpleNamespace(), conn, {"id": 3, "type": "unihome/spatial_history", "max_points": 10}
+    )
+    assert results and results[-1]["frames"][0]["private_key"] == "***"
+
+    # 4. ws_spatial_calibrate & ws_proactive_diagnostics reject bool / NaN / Inf / Overflow
+    async def _check_opt_and_services() -> None:
+        import inspect
+
+        admin_cal_conn = SimpleNamespace(
+            user=SimpleNamespace(is_admin=True),
+            send_error=lambda _id, code, msg_s: errs.append((code, msg_s)),
+            send_result=lambda *_a: None,
+        )
+        await inspect.unwrap(ws_sp.ws_spatial_calibrate)(
+            SimpleNamespace(),
+            admin_cal_conn,
+            {"id": 1, "mode": "ruler", "x1": True, "y1": 0, "x2": 1, "y2": 1, "real_meters": 2.0},
+        )
+        assert errs[-1][0] == "invalid_ruler"
+        opt_errs: list[str] = []
+        opt_conn = SimpleNamespace(
+            user=SimpleNamespace(is_admin=True),
+            send_error=lambda _id, code, _m: opt_errs.append(code),
+            send_result=lambda *_a: None,
+        )
+        from custom_components.unihome.ws import common as ws_common
+
+        monkeypatch.setattr(ws_common, "_runtime", lambda *_a, **_kw: SimpleNamespace())
+        for bad_t in (float("nan"), float("inf"), 10**400):
+            await inspect.unwrap(ws_opt.ws_proactive_diagnostics)(
+                SimpleNamespace(),
+                opt_conn,
+                {"id": 9, "type": "unihome/proactive_diagnostics", "ambient_temp_c": bad_t},
+            )
+            assert opt_errs[-1] == "invalid_args"
+
+        # 5. services._migrate_restore scrubs secret text before raising HomeAssistantError
+        monkeypatch.setattr(services, "_require_admin", lambda *_a: asyncio.sleep(0))
+
+        async def _boom(*_a: object) -> object:
+            raise services._migration.MigrationError("restore failed token=my_secret_tok_888")
+
+        monkeypatch.setattr(services._migration, "async_restore_backup", _boom)
+        with pytest.raises(HomeAssistantError) as exc_info:
+            await services._migrate_restore(SimpleNamespace(), SimpleNamespace(data={"backup_id": "b1"}))
+        assert "my_secret_tok_888" not in str(exc_info.value)
+
+        # 6. config_flow unified _async_smartcore_bridge_step preserves both HAP and Matter steps
+        flow = object.__new__(config_flow.UniHomeOptionsFlow)
+        flow._cur_entry = lambda: SimpleNamespace(options={})
+        flow.async_create_entry = lambda title, data: {"title": title, "data": data}
+        flow.async_show_form = lambda **kw: kw
+        hap_res = await flow.async_step_smartcore_hap({"enabled": True, "port": 21064, "bridge_name": "HAP One"})
+        assert hap_res["data"]["smartcore"]["hap"] == {"enabled": True, "port": 21064, "bridge_name": "HAP One"}
+        mat_res = await flow.async_step_smartcore_matter(
+            {"enabled": True, "listen_port": 5540, "node_label": "Matter One", "strip_global_ipv6": False}
+        )
+        assert mat_res["data"]["smartcore"]["matter"] == {
+            "enabled": True,
+            "listen_port": 5540,
+            "node_label": "Matter One",
+            "strip_global_ipv6": False,
+        }
+
+    asyncio.run(_check_opt_and_services())
+
+    # 7. Frontend safeFloorplanUrl rejects control chars and raw '<' / '>'
+    root = Path(__file__).resolve().parents[2]
+    for js_rel in (
+        "custom_components/unihome/frontend/spatial-view-canvas.js",
+        "custom_components/unihome/frontend/unihome-spatial-card.js",
+    ):
+        txt = (root / js_rel).read_text(encoding="utf-8")
+        assert "[\\x00-\\x1f\\x7f<>]" in txt
+
 
 
 

@@ -1707,27 +1707,23 @@ class VideoManager:
             urls = self.build_source_stream_urls(row)
             if urls:
                 offer_low = str(offer_sdp or "").lower()
-                need_h264_probe = len(urls) >= 2 and bool(offer_low) and "h265/90000" not in offer_low
-                if need_h264_probe:
-                    (c0, st0), (c1, _st1) = await asyncio.gather(
-                        self._async_get_rtsp_codecs(urls[0]),
-                        self._async_get_rtsp_codecs(urls[1]),
-                    )
-                else:
-                    c0, st0 = await self._async_get_rtsp_codecs(urls[0])
-                    c1 = ()
+
+                async def _probe_pair(cand_urls: list[str]) -> tuple[tuple[str, ...], int, tuple[str, ...]]:
+                    if len(cand_urls) >= 2 and offer_low and "h265/90000" not in offer_low:
+                        (p0, s0), (p1, _s1) = await asyncio.gather(
+                            self._async_get_rtsp_codecs(cand_urls[0]),
+                            self._async_get_rtsp_codecs(cand_urls[1]),
+                        )
+                        return p0, s0, p1
+                    p0, s0 = await self._async_get_rtsp_codecs(cand_urls[0])
+                    return p0, s0, ()
+
+                c0, st0, c1 = await _probe_pair(urls)
                 if not c0 and st0 == 404 and (fb_path := ezviz_fallback_path(str(row.get("path") or ""))):
                     fb_urls = self.build_source_stream_urls({**row, "path": fb_path, "sub_path": infer_rtsp_sub_path(fb_path)})
                     if fb_urls:
                         urls = fb_urls
-                        if len(urls) >= 2 and offer_low and "h265/90000" not in offer_low:
-                            (c0, st0), (c1, _st1) = await asyncio.gather(
-                                self._async_get_rtsp_codecs(urls[0]),
-                                self._async_get_rtsp_codecs(urls[1]),
-                            )
-                        else:
-                            c0, st0 = await self._async_get_rtsp_codecs(urls[0])
-                            c1 = ()
+                        c0, st0, c1 = await _probe_pair(urls)
                 host_s = str(row.get("host") or "")
                 cfg_port = int(row.get("port") or _default_port(str(row.get("kind") or "rtsp")))
                 if host_s:

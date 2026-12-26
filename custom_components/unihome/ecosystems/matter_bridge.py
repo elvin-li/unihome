@@ -16,6 +16,8 @@ from typing import Any
 
 from homeassistant.core import HomeAssistant
 
+from .._util import format_url_host
+
 from unihome.platforms.matter_bridge import (
     DEFAULT_HAMH_URL,
     DEFAULT_MATTERBRIDGE_URL,
@@ -468,7 +470,7 @@ class MatterBridgeManager(EcosystemAdapter):
             host_slug = slug.replace("_", "-")
             candidates = [f"http://{host_slug}:{port}"]
             if item.get("ip_address"):
-                candidates.insert(0, f"http://{item['ip_address']}:{port}")
+                candidates.insert(0, f"http://{format_url_host(item['ip_address'])}:{port}")
             addons_found.append(
                 {
                     "slug": str(item.get("slug") or ""),
@@ -507,7 +509,8 @@ class MatterBridgeManager(EcosystemAdapter):
             "http://localhost:8283",
         ]
         if lan_ip:
-            candidates.extend((f"http://{lan_ip}:8482", f"http://{lan_ip}:8283"))
+            ip_fmt = format_url_host(lan_ip)
+            candidates.extend((f"http://{ip_fmt}:8482", f"http://{ip_fmt}:8283"))
         if cfg.get("base_url"):
             candidates.insert(0, str(cfg["base_url"]))
         for addon in addons:

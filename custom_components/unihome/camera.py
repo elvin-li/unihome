@@ -18,7 +18,7 @@ from unihome.core.values import safe_bool
 from unihome.net.engine import read_bounded_response
 
 from ._platform_helpers import const_role_method, make_platform_setup, video_device_info
-from ._util import valid_port
+from ._util import format_url_host, valid_port
 from .entity import UniHomeEntity, role_ref
 
 _LOG = logging.getLogger(__name__)
@@ -435,13 +435,14 @@ class UniHomeDirectCamera(_WebRTCCameraMixin, Camera):
         host = str(self._cfg.get("host") or "").strip()
         if not host:
             return None
+        host_fmt = format_url_host(host)
         if kind == "g2h_ram":
             chan = str(self._cfg.get("path") or "/14").lstrip("/") or "14"
-            return f"unihome-g2h://{host}:554/{chan}"
+            return f"unihome-g2h://{host_fmt}:554/{chan}"
         if kind == "aqara_rtsp":
             port = valid_port(self._cfg.get("port"), 8554)
             chan = str(self._cfg.get("path") or "/1080p").lstrip("/") or "1080p"
-            return f"unihome-aqara-rtsp://{host}:{port}/{chan}"
+            return f"unihome-aqara-rtsp://{host_fmt}:{port}/{chan}"
         video = getattr(self.rt, "video", None)
         if video is None:
             return None

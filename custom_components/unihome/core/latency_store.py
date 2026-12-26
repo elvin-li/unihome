@@ -116,9 +116,19 @@ def _seeds_within_epsilon(
             return False
         for sname, ms in by_path.items():
             prev_ms = prev_path.get(sname)
-            if prev_ms is None:
+            if (
+                prev_ms is None
+                or isinstance(ms, bool)
+                or isinstance(prev_ms, bool)
+                or not isinstance(ms, (int, float))
+                or not isinstance(prev_ms, (int, float))
+            ):
                 return False
-            if abs(float(ms) - float(prev_ms)) > max(abs_tol_ms, abs(float(prev_ms)) * rel_tol):
+            cur_f = float(ms)
+            prev_f = float(prev_ms)
+            if not math.isfinite(cur_f) or not math.isfinite(prev_f):
+                return False
+            if abs(cur_f - prev_f) > max(abs_tol_ms, abs(prev_f) * rel_tol):
                 return False
     return True
 

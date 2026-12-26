@@ -136,10 +136,20 @@ async def ws_proactive_diagnostics(
     """Compute proactive battery cold-sag, coverage blindspots, consumables, TOU valley, and HAP shard diagnostics."""
 
     async def _work() -> dict[str, Any]:
+        import math
+
         from ..ecosystems.proactive_diagnostics import async_collect_proactive_diagnostics
 
         raw_t = msg.get("ambient_temp_c")
-        amb = float(raw_t) if isinstance(raw_t, (int, float)) and not isinstance(raw_t, bool) else None
+        amb: float | None = None
+        if isinstance(raw_t, (int, float)) and not isinstance(raw_t, bool):
+            try:
+                val = float(raw_t)
+            except OverflowError:
+                raise ValueError("ambient_temp_c must be finite") from None
+            if not math.isfinite(val):
+                raise ValueError("ambient_temp_c must be finite")
+            amb = val
         return await async_collect_proactive_diagnostics(hass, rt, ambient_temp_c=amb)
 
     await _answer(connection, msg, _work, ((ValueError, "invalid_args"),))

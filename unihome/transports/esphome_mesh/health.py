@@ -1205,13 +1205,13 @@ class MeshProbeScheduler:
     async def _run(self) -> None:
         cfg = self.tracker.config
         while not self._stopped:
+            self._wake_event.clear()
             dispatched = await self.run_once()
             if self._stopped:
                 return
             if dispatched:
                 continue
             delay = 0.1 if (self._is_control_busy is not None and self._is_control_busy()) else max(0.05, cfg.tick_interval_s)
-            self._wake_event.clear()
             try:
                 await asyncio.wait_for(self._wake_event.wait(), timeout=delay)
             except TimeoutError:

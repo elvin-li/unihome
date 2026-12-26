@@ -251,7 +251,7 @@ def _coerce_enum(enum_cls: Any, raw: Any) -> Any:
                 return None
     return None
 def _coerce_entity_category(raw: Any) -> EntityCategory | None:
-    if raw is None or raw == 0:
+    if raw is None or isinstance(raw, bool) or raw == 0:
         return None
     if isinstance(raw, int):
         if raw == 1:
@@ -284,7 +284,7 @@ def _esp_int(raw: Any) -> int | None:
     if isinstance(raw, int):
         return raw
     val = getattr(raw, "value", None)
-    return int(val) if isinstance(val, int) else None
+    return int(val) if isinstance(val, int) and not isinstance(val, bool) else None
 def _esp_model_enum(_cls_name: str, code: int) -> int:
     return int(code)
 def _map_esp_modes(raw_modes: Any, table: Mapping[int, str]) -> list[str]:
@@ -635,7 +635,7 @@ class UniHomeEspSensor(_UniHomeEspEntity, SensorEntity):
         if val is None:
             return None
         if isinstance(val, float):
-            if math.isnan(val):
+            if not math.isfinite(val):
                 return None
             if self._dec is not None:
                 return round(val, self._dec)
@@ -706,7 +706,7 @@ class UniHomeEspNumber(_UniHomeEspEntity, NumberEntity):
         self._attr_native_unit_of_measurement = unit or None
         self._attr_device_class = _coerce_enum(NumberDeviceClass, getattr(info, "device_class", None))
         raw_mode = getattr(info, "mode", 0)
-        if isinstance(raw_mode, int):
+        if isinstance(raw_mode, int) and not isinstance(raw_mode, bool):
             self._attr_mode = _NUMBER_MODE_INT_MAP.get(raw_mode, NumberMode.AUTO)
         else:
             self._attr_mode = _coerce_enum(NumberMode, str(getattr(raw_mode, "name", raw_mode))) or NumberMode.AUTO
@@ -717,7 +717,7 @@ class UniHomeEspNumber(_UniHomeEspEntity, NumberEntity):
         if val is None:
             return None
         fval = float(val)
-        return None if math.isnan(fval) else fval
+        return None if not math.isfinite(fval) else fval
 
     async def async_set_native_value(self, value: float) -> None:
         await self._bridge.manager.send_number(self._node_id, self._key, float(value))
@@ -823,9 +823,12 @@ class UniHomeEspLight(_UniHomeEspEntity, LightEntity):
             return None
         st = self._raw_state()
         b = getattr(st, "brightness", None) if st is not None else None
-        if b is None or (isinstance(b, float) and math.isnan(b)):
+        if b is None or isinstance(b, bool) or (isinstance(b, float) and not math.isfinite(b)):
             return None
-        return max(0, min(255, round(float(b) * 255.0)))
+        bf = float(b)
+        if not math.isfinite(bf):
+            return None
+        return max(0, min(255, round(bf * 255.0)))
 
     @property
     def rgb_color(self) -> tuple[int, int, int] | None:

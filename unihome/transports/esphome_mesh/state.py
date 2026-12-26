@@ -7,6 +7,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import math
 import os
 import secrets
 import stat
@@ -32,30 +33,6 @@ _META_DEBOUNCE_S = 60.0
 class MeshSeqUnavailableError(RuntimeError):
     """Raised when Mesh SEQ allocation is paused due to storage failure or corruption."""
 
-
-def _seeds_within_epsilon(
-    cur: dict[str, dict[str, float]],
-    prev: dict[str, dict[str, float]] | None,
-) -> bool:
-    if prev is None or cur.keys() != prev.keys():
-        return False
-    for pid, metrics in cur.items():
-        old = prev.get(pid)
-        if old is None or metrics.keys() != old.keys():
-            return False
-        rtt_cur = float(metrics.get("rtt_ms", 0.0))
-        rtt_old = float(old.get("rtt_ms", 0.0))
-        if abs(rtt_cur - rtt_old) > max(15.0, rtt_old * 0.25):
-            return False
-        rssi_cur = float(metrics.get("ema_rssi", 0.0))
-        rssi_old = float(old.get("ema_rssi", 0.0))
-        if abs(rssi_cur - rssi_old) > 4.0:
-            return False
-        sr_cur = float(metrics.get("success_rate", 0.0))
-        sr_old = float(old.get("success_rate", 0.0))
-        if abs(sr_cur - sr_old) > 0.05:
-            return False
-    return True
 
 
 @dataclass(frozen=True, slots=True)
@@ -771,14 +748,24 @@ class MeshStateStore:
                 if mk in ("rtt_ms", "ema_rssi", "success_rate")
                 and isinstance(mv, (int, float))
                 and not isinstance(mv, bool)
+                and math.isfinite(mv)
             }
             for k, v in seeds.items()
             if isinstance(k, str) and k.strip() and isinstance(v, dict)
         }
+        from .pool import proxy_seeds_within_epsilon
+
         with self._lock:
             if not cleaned and not self.proxy_health_seeds:
                 return False
-            if self.proxy_health_seeds and _seeds_within_epsilon(cleaned, self.proxy_health_seeds):
+            if self.proxy_health_seeds and proxy_seeds_within_epsilon(
+                cleaned,
+                self.proxy_health_seeds,
+                rtt_abs_tol_ms=15.0,
+                rtt_rel_tol=0.25,
+                rssi_tol_db=4.0,
+                sr_tol=0.05,
+            ):
                 return False
             self.proxy_health_seeds = cleaned
             self._meta_gen += 1

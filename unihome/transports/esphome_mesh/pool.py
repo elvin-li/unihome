@@ -110,10 +110,17 @@ def proxy_seeds_within_epsilon(
             return False
         for metric, raw_cur in cur_vals.items():
             raw_prev = prev_vals.get(metric)
-            if not isinstance(raw_cur, (int, float)) or not isinstance(raw_prev, (int, float)):
+            if (
+                isinstance(raw_cur, bool)
+                or isinstance(raw_prev, bool)
+                or not isinstance(raw_cur, (int, float))
+                or not isinstance(raw_prev, (int, float))
+            ):
                 return False
             c_val = float(raw_cur)
             p_val = float(raw_prev)
+            if not math.isfinite(c_val) or not math.isfinite(p_val):
+                return False
             if metric == "rtt_ms":
                 if abs(c_val - p_val) > max(rtt_abs_tol_ms, abs(p_val) * rtt_rel_tol):
                     return False
@@ -2833,7 +2840,7 @@ class EspHomeProxyPool:
         except asyncio.CancelledError:
             if ble_connected:
                 with contextlib.suppress(BaseException):
-                    await asyncio.shield(client.ble_disconnect(addr_int))
+                    await finish_cleanup(client.ble_disconnect(addr_int), grace=3.0)
             raise
         except Exception:
             if ble_connected:

@@ -15,6 +15,7 @@ import contextlib
 import hashlib
 import hmac
 import logging
+import math
 import struct
 import time
 from collections import deque
@@ -662,13 +663,21 @@ class EspHomeProxyClient:
             if callable(fn):
                 with contextlib.suppress(Exception):
                     hub_rtt = fn(self._native_conn_id)
-                    if isinstance(hub_rtt, (int, float)) and hub_rtt > 0.0:
+                    if (
+                        isinstance(hub_rtt, (int, float))
+                        and not isinstance(hub_rtt, bool)
+                        and math.isfinite(hub_rtt)
+                        and hub_rtt > 0.0
+                    ):
                         self._rtt_ms = float(hub_rtt)
         return self._rtt_ms
 
     @rtt_ms.setter
     def rtt_ms(self, value: float | None) -> None:
-        self._rtt_ms = float(value) if isinstance(value, (int, float)) else None
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
+            self._rtt_ms = float(value)
+        else:
+            self._rtt_ms = None
     def _record_rtt(self, rtt_ms: float) -> None:
         sample = max(0.0, float(rtt_ms))
         if self._rtt_ms is None or (self._rtt_ms >= 35.0 and sample < 35.0):

@@ -28,6 +28,12 @@ def norm_host(raw: Any) -> str:
     return _HOST_SUFFIX_RE.sub("", h)
 
 
+def format_url_host(raw: Any) -> str:
+    """Format a normalized host or IP literal for URI authority interpolation (bracketing bare IPv6)."""
+    h = str(raw or "").strip()
+    return f"[{h}]" if ":" in h and not h.startswith("[") else h
+
+
 def norm_mac_hex(raw: Any) -> str:
     """Return 12-char lowercase hex MAC if valid, else ``""``."""
     h = _HEX_RE.sub("", str(raw or "").lower())
@@ -40,7 +46,7 @@ def safe_int(val: Any, default: int = 0) -> int:
         return default
     try:
         return int(val)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
 
 

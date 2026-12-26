@@ -19,6 +19,7 @@ from typing import Any
 from urllib.parse import quote, unquote, urlsplit
 
 from .._util import (
+    format_url_host as _format_url_host,
     iter_device_entries,
     iter_pairs,
     norm_host as _norm_host,
@@ -398,7 +399,7 @@ async def async_probe_rtsp(
     clean_path = parts.path or "/"
     if parts.query:
         clean_path = f"{clean_path}?{parts.query}"
-    req_url = f"rtsp://{host}:{port}{clean_path}"
+    req_url = f"rtsp://{_format_url_host(host)}:{port}{clean_path}"
     has_creds = parts.username is not None or parts.password is not None
     user = unquote(parts.username) if parts.username is not None else ""
     pw = unquote(parts.password) if parts.password is not None else ""
@@ -606,7 +607,7 @@ async def async_enable_g2h_ram_rtsp(
     if not clean_host:
         raise ValueError("G2H host is required")
     chan = str(channel or "14").lstrip("/") or "14"
-    probe_url = f"rtsp://{clean_host}:554/{chan}"
+    probe_url = f"rtsp://{_format_url_host(clean_host)}:554/{chan}"
 
     pre = await async_probe_rtsp(probe_url, timeout=1.0, method="OPTIONS")
     if pre.get("ok"):
@@ -797,7 +798,7 @@ def build_rtsp_url(
     auth = ""
     if username or password:
         auth = f"{quote(str(username), safe='')}:{quote(str(password), safe='')}@"
-    return f"{scheme}://{auth}{clean_host}:{int(port)}{clean_path}"
+    return f"{scheme}://{auth}{_format_url_host(clean_host)}:{int(port)}{clean_path}"
 async def async_fetch_aqara_pro_rtsp_urls(
     host: str,
     *,

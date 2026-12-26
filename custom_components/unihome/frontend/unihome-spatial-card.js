@@ -30,7 +30,7 @@ function escHtml(v) {
 
 function safeFloorplanUrl(u) {
   const s = String(u || "").trim();
-  if (!s) return "";
+  if (!s || /[\x00-\x1f\x7f<>]/.test(s)) return "";
   if (s.startsWith("/") && !/^\/[\/\\]/.test(s)) return s;
   if (/^https?:\/\//i.test(s) || /^data:image\/[a-z0-9.+-]+;base64,/i.test(s) || /^data:image\/svg\+xml[,;]/i.test(s)) return s;
   return "";

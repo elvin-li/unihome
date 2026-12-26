@@ -155,69 +155,71 @@ class UniHomeOptionsFlow(OptionsFlow):
             description_placeholders={"panel": f"/{PANEL_URL_PATH}"},
         )
 
-    async def async_step_smartcore_hap(self, user_input: dict[str, Any] | None = None) -> Any:
+    async def _async_smartcore_bridge_step(
+        self,
+        *,
+        step_id: str,
+        section: str,
+        port_key: str,
+        default_port_num: int,
+        name_key: str,
+        user_input: dict[str, Any] | None,
+        extra_bool_key: str | None = None,
+    ) -> Any:
         entry = self._cur_entry()
         opts = dict(getattr(entry, "options", None) or {})
         sc = dict(opts.get("smartcore") or {})
-        hap = dict(sc.get("hap") or {})
+        sub = dict(sc.get(section) or {})
         errors: dict[str, str] = {}
         if user_input is not None:
             if user_input.get("back_to_menu"):
                 return await self.async_step_init()
-            port = _parse_port(user_input.get("port"), 21064)
-            bname = str(user_input.get("bridge_name") if "bridge_name" in user_input else "UniHome SmartCore Bridge").strip()
+            port = _parse_port(user_input.get(port_key), default_port_num)
+            label = str(user_input.get(name_key) if name_key in user_input else "UniHome SmartCore Bridge").strip()
             if port is None:
-                errors["port"] = "invalid_port"
-            elif not bname or len(bname) > 64:
-                errors["bridge_name"] = "invalid_name"
+                errors[port_key] = "invalid_port"
+            elif not label or len(label) > 64:
+                errors[name_key] = "invalid_name"
             else:
-                hap["enabled"] = bool(user_input.get("enabled", False))
-                hap["port"] = port
-                hap["bridge_name"] = bname
-                sc["hap"] = hap
+                sub["enabled"] = bool(user_input.get("enabled", False))
+                sub[port_key] = port
+                sub[name_key] = label
+                if extra_bool_key is not None:
+                    sub[extra_bool_key] = bool(user_input.get(extra_bool_key, True))
+                sc[section] = sub
                 opts["smartcore"] = sc
                 return self.async_create_entry(title="", data=opts)
-        default_port = _parse_port(hap.get("port"), 21064) or 21064
-        schema = vol.Schema({
-            vol.Optional("enabled", default=bool(hap.get("enabled", False))): bool,
-            vol.Optional("bridge_name", default=str(hap.get("bridge_name") or "UniHome SmartCore Bridge")): str,
-            vol.Optional("port", default=default_port): _port_validator(),
-            vol.Optional("back_to_menu", default=False): bool,
-        })
-        return self.async_show_form(step_id="smartcore_hap", data_schema=schema, errors=errors)
+        cur_port = _parse_port(sub.get(port_key), default_port_num) or default_port_num
+        fields: dict[Any, Any] = {
+            vol.Optional("enabled", default=bool(sub.get("enabled", False))): bool,
+            vol.Optional(name_key, default=str(sub.get(name_key) or "UniHome SmartCore Bridge")): str,
+            vol.Optional(port_key, default=cur_port): _port_validator(),
+        }
+        if extra_bool_key is not None:
+            fields[vol.Optional(extra_bool_key, default=bool(sub.get(extra_bool_key, True)))] = bool
+        fields[vol.Optional("back_to_menu", default=False)] = bool
+        return self.async_show_form(step_id=step_id, data_schema=vol.Schema(fields), errors=errors)
+
+    async def async_step_smartcore_hap(self, user_input: dict[str, Any] | None = None) -> Any:
+        return await self._async_smartcore_bridge_step(
+            step_id="smartcore_hap",
+            section="hap",
+            port_key="port",
+            default_port_num=21064,
+            name_key="bridge_name",
+            user_input=user_input,
+        )
 
     async def async_step_smartcore_matter(self, user_input: dict[str, Any] | None = None) -> Any:
-        entry = self._cur_entry()
-        opts = dict(getattr(entry, "options", None) or {})
-        sc = dict(opts.get("smartcore") or {})
-        mat = dict(sc.get("matter") or {})
-        errors: dict[str, str] = {}
-        if user_input is not None:
-            if user_input.get("back_to_menu"):
-                return await self.async_step_init()
-            listen_port = _parse_port(user_input.get("listen_port"), 5540)
-            nlabel = str(user_input.get("node_label") if "node_label" in user_input else "UniHome SmartCore Bridge").strip()
-            if listen_port is None:
-                errors["listen_port"] = "invalid_port"
-            elif not nlabel or len(nlabel) > 64:
-                errors["node_label"] = "invalid_name"
-            else:
-                mat["enabled"] = bool(user_input.get("enabled", False))
-                mat["listen_port"] = listen_port
-                mat["node_label"] = nlabel
-                mat["strip_global_ipv6"] = bool(user_input.get("strip_global_ipv6", True))
-                sc["matter"] = mat
-                opts["smartcore"] = sc
-                return self.async_create_entry(title="", data=opts)
-        default_port = _parse_port(mat.get("listen_port"), 5540) or 5540
-        schema = vol.Schema({
-            vol.Optional("enabled", default=bool(mat.get("enabled", False))): bool,
-            vol.Optional("node_label", default=str(mat.get("node_label") or "UniHome SmartCore Bridge")): str,
-            vol.Optional("listen_port", default=default_port): _port_validator(),
-            vol.Optional("strip_global_ipv6", default=bool(mat.get("strip_global_ipv6", True))): bool,
-            vol.Optional("back_to_menu", default=False): bool,
-        })
-        return self.async_show_form(step_id="smartcore_matter", data_schema=schema, errors=errors)
+        return await self._async_smartcore_bridge_step(
+            step_id="smartcore_matter",
+            section="matter",
+            port_key="listen_port",
+            default_port_num=5540,
+            name_key="node_label",
+            user_input=user_input,
+            extra_bool_key="strip_global_ipv6",
+        )
 
     async def async_step_smartcore_gemini(self, user_input: dict[str, Any] | None = None) -> Any:
         from homeassistant.helpers.selector import (

@@ -13,6 +13,7 @@ import inspect
 import ipaddress
 import json
 import logging
+import math
 import re
 import sys
 import time
@@ -652,7 +653,7 @@ class MeshResetSelfHealer:
                 if praw.get("gateway"):
                     rec["gateway"] = str(praw["gateway"])
                 self._pending_reset_macs[mac] = rec
-            elif isinstance(praw, (int, float)):
+            elif isinstance(praw, (int, float)) and not isinstance(praw, bool) and math.isfinite(praw):
                 self._pending_reset_macs[mac] = {"ts": float(praw), "stage": "detected", "target_did": "", "last_error": ""}
         if not self._history and isinstance(raw.get("history"), list):
             for h in raw["history"]:

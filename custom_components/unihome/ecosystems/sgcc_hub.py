@@ -11,6 +11,7 @@ import datetime as dt
 import hashlib
 import json
 import logging
+import math
 from pathlib import Path
 import tempfile
 import time
@@ -827,13 +828,13 @@ class SgccHub(EcosystemAdapter):
                 continue
             u = m.get("total_usage")
             c = m.get("total_charge")
+            u_f = float(u) if isinstance(u, (int, float)) and not isinstance(u, bool) and math.isfinite(float(u)) else None
+            c_f = float(c) if isinstance(c, (int, float)) and not isinstance(c, bool) and math.isfinite(float(c)) else None
             monthly_history.append({
                 "month": mon,
-                "usage": round(float(u), 2) if isinstance(u, (int, float)) else None,
-                "cost": round(float(c), 2) if isinstance(c, (int, float)) else None,
-                "avg_price": round(float(c) / float(u), 4)
-                if isinstance(u, (int, float)) and isinstance(c, (int, float)) and float(u) > 0
-                else None,
+                "usage": round(u_f, 2) if u_f is not None else None,
+                "cost": round(c_f, 2) if c_f is not None else None,
+                "avg_price": round(c_f / u_f, 4) if u_f is not None and c_f is not None and u_f > 0 else None,
             })
         bal = dict(snap["balance"] or {})
         latest_day = snap["daily"][-1] if snap["daily"] else {}

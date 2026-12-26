@@ -29,6 +29,7 @@ from homeassistant.exceptions import HomeAssistantError, Unauthorized
 from . import migration as _migration
 from ._util import now_local, run_blocking
 from .core import stack_adapter as sa
+from .core.redact import scrub
 from .entity import effective_platform
 from .const import (
     CLOUD_API_ALLOW,
@@ -599,7 +600,7 @@ async def _gateway_control(hass: HomeAssistant, call: ServiceCall) -> dict[str, 
                               confirm=call.data.get("confirm"), root_word=call.data.get("root_word"),
                               shell=shell)
     except ControlError as e:
-        raise HomeAssistantError(str(e)) from e
+        raise HomeAssistantError(scrub(str(e))[:200]) from e
     if res.get("ran"):
         _LOG.info("gateway %s: %s sent", action, "ok" if all(r["ok"] for r in res["results"]) else "with errors")
     return _jsonable(res)
@@ -620,7 +621,7 @@ async def _migrate_takeover(hass: HomeAssistant, call: ServiceCall) -> dict[str,
             tag=call.data.get("tag"),
         )
     except _migration.MigrationError as e:
-        raise HomeAssistantError(str(e)) from e
+        raise HomeAssistantError(scrub(str(e))[:200]) from e
     return _jsonable(res)
 
 
@@ -629,7 +630,7 @@ async def _migrate_restore(hass: HomeAssistant, call: ServiceCall) -> dict[str, 
     try:
         res = await _migration.async_restore_backup(hass, str(call.data["backup_id"]))
     except (FileNotFoundError, _migration.MigrationError) as e:
-        raise HomeAssistantError(str(e)) from e
+        raise HomeAssistantError(scrub(str(e))[:200]) from e
     return _jsonable(res)
 
 
