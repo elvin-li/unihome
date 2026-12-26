@@ -382,85 +382,48 @@ def _scan_frames(
 
 
 class FrameReader:
-    """Stream decoder. Feed raw socket bytes, get whole checked frames back.
+    """Native Rust-backed stream decoder. Feed raw socket bytes, get whole checked frames back.
 
     Garbage, unknown headers and bad checksums cost one byte each (the reader slides
     forward to resynchronise). The buffer never holds more than one maximum frame.
     """
 
-    __slots__ = ("_buf", "dropped", "gateway", "heartbeats")
+    __slots__ = ("_native",)
 
     def __init__(self, gateway: int | None = None) -> None:
-        self._buf = bytearray()
-        self.gateway = gateway
-        self.dropped = 0          # bytes skipped while resynchronising
-        self.heartbeats = 0
+        gw = None if gateway is None else _byte(gateway, "gateway")
+        self._native = get_native_core().ZhongHongFrameReader(gw)
+
+    @property
+    def gateway(self) -> int | None:
+        return self._native.gateway
+
+    @gateway.setter
+    def gateway(self, value: int | None) -> None:
+        self._native.gateway = None if value is None else _byte(value, "gateway")
 
     @property
     def pending(self) -> int:
-        return len(self._buf)
+        return int(self._native.pending)
+
+    @property
+    def dropped(self) -> int:
+        return int(self._native.dropped)
+
+    @property
+    def heartbeats(self) -> int:
+        return int(self._native.heartbeats)
 
     def resync(self) -> list[Frame]:
         """Skip one leading byte of an incomplete head frame and decode the remainder."""
-        if self._buf == _HEARTBEAT_BYTES:
-            self._buf.clear()
-            if self._buf.__sizeof__() > 4096:
-                self._buf = bytearray()
-            self.heartbeats += 1
-            return []
-        if self._buf:
-            del self._buf[:1]
-            self.dropped += 1
-            if not self._buf and self._buf.__sizeof__() > 4096:
-                self._buf = bytearray()
-        return self._drain()
+        rows = self._native.resync()
+        return [Frame(gw, fn, ctl, n, pl, raw) for gw, fn, ctl, n, pl, raw in rows]
 
     def feed(self, data: bytes | bytearray | memoryview) -> list[Frame]:
         if not data:
             return []
-        buf = self._buf
-        if not buf:
-            frames: list[Frame] = []
-            raw_bytes = data if type(data) is bytes else None
-            own_view = not isinstance(data, memoryview)
-            view = memoryview(data) if own_view else data
-            try:
-                pos, dropped, hbs = _scan_frames(view, self.gateway, frames, raw_bytes)
-                self.dropped += dropped
-                self.heartbeats += hbs
-                if pos < len(view):
-                    buf.extend(view[pos:])
-            finally:
-                if own_view:
-                    view.release()
-            return frames
-        buf += data
-        return self._drain()
-
-    def _drain(self) -> list[Frame]:
-        buf = self._buf
-        if not buf:
-            if buf.__sizeof__() > 4096:
-                self._buf = bytearray()
-            return []
-        frames: list[Frame] = []
-        view = memoryview(buf)
-        try:
-            pos, dropped, hbs = _scan_frames(view, self.gateway, frames)
-            self.dropped += dropped
-            self.heartbeats += hbs
-        finally:
-            view.release()
-        if pos:
-            del buf[:pos]
-            if not buf and buf.__sizeof__() > 4096:
-                self._buf = bytearray()
-        if len(buf) > MAX_FRAME:          # cannot happen with the length rules; belt and braces
-            self.dropped += len(buf)
-            buf.clear()
-            if buf.__sizeof__() > 4096:
-                self._buf = bytearray()
-        return frames
+        rows = self._native.feed(data)
+        return [Frame(gw, fn, ctl, n, pl, raw) for gw, fn, ctl, n, pl, raw in rows]
 
 
 def decode_datagram(

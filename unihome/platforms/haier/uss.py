@@ -561,31 +561,16 @@ def _encode_command_for_target(
         return encode_lhpa200_command(attr, value)
     raise NotSupported(f"haier uSS attribute not writable: {attr}")
 def _drain_uss_frames(buf: bytearray, *, stop_type: int | None = None) -> list[UssMessage]:
-    out: list[UssMessage] = []
     if not buf:
-        return out
-    pos = 0
-    mv = memoryview(buf)
+        return []
+    st_arg = None if stop_type is None else (int(stop_type) & 0xFFFF)
     try:
-        while pos < len(mv):
-            sub = mv[pos:]
-            try:
-                msg, consumed = decode_uss(sub)
-            except HaierProtocolError as err:
-                if "incomplete" in str(err):
-                    break
-                raise
-            finally:
-                sub.release()
-            pos += consumed
-            out.append(msg)
-            if stop_type is not None and msg.info_type == stop_type:
-                break
-    finally:
-        mv.release()
-        if pos:
-            del buf[:pos]
-    return out
+        rows, consumed = get_native_core().haier_drain_uss_frames(buf, st_arg)
+    except ValueError as exc:
+        raise HaierProtocolError(str(exc)) from exc
+    if consumed:
+        del buf[:consumed]
+    return [UssMessage(*r) for r in rows]
 async def _read_uss_until(
     reader: asyncio.StreamReader,
     buf: bytearray,

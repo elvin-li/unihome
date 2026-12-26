@@ -51,12 +51,26 @@ _VERHOEFF_INV = (0, 4, 3, 2, 1, 5, 6, 7, 8, 9)
 
 
 def validate_passcode(passcode: int) -> int:
-    """Validate a Matter setup passcode (1..99999998 excluding forbidden sequences)."""
+    """Validate a Matter setup passcode (1..99999998 excluding CSA Spec 5.1.7.1 forbidden sequences)."""
     if isinstance(passcode, bool) or not isinstance(passcode, int):
         raise ValueError("passcode must be an integer")
     if passcode < 1 or passcode > 99_999_998 or passcode in _INVALID_PASSCODES:
         raise ValueError(f"invalid Matter passcode: {passcode}")
     return passcode
+
+
+def is_weak_passcode(passcode: int) -> bool:
+    """Return True if *passcode* is forbidden or a known weak/demo passcode (e.g. ``20202021``) via Rust."""
+    validate_passcode(passcode)
+    try:
+        from unihome.core.native import get_native_core
+
+        fn = getattr(get_native_core(), "matter_is_weak_passcode_py", None)
+        if callable(fn):
+            return bool(fn(passcode))
+    except Exception:
+        pass
+    return passcode == 20202021
 
 
 def validate_discriminator(discriminator: int) -> int:

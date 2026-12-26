@@ -1088,8 +1088,11 @@ class CatalogFiltersBusMixin:
         self.last_seen[did] = _base.rt.time.time()
         if len(self.last_seen) > 4096:
             devs = self.hub.devices
+            coal_ref = getattr(self, "_native_prop_coalescer", None)
             for stale in [k for k in self.last_seen if k not in devs]:
                 self.last_seen.pop(stale, None)
+                if coal_ref is not None:
+                    coal_ref.forget_device(stale)
         # call_soon: the core Hub may be subscribed after us; let it store first
         coal = getattr(self, "_native_prop_coalescer", False)
         if coal is False:
@@ -1102,8 +1105,8 @@ class CatalogFiltersBusMixin:
                 coal = None
             self._native_prop_coalescer = coal
         if coal is not None:
-            coal.mark_dirty(did, int(key.siid), int(key.piid))
-            if not self._prop_notify_scheduled:
+            need_sched, _ = coal.mark_dirty(did, int(key.siid), int(key.piid))
+            if (need_sched or not self._prop_notify_scheduled) and not self._prop_notify_scheduled:
                 self._prop_notify_scheduled = True
                 self.hass.loop.call_soon(self._drain_prop_notifies)
             return

@@ -1133,6 +1133,56 @@ impl PyNativeMiotPropStore {
         Some((py_val, ts, tag))
     }
 
+    /// Fast read-path lookup returning `Some((true, scalar_or_none))` for scalar/null values,
+    /// `Some((false, None))` for `ComplexHash` slots (caller falls back to Python dict), or `None` if absent.
+    pub fn lookup_scalar(
+        &self,
+        py: Python<'_>,
+        did: &str,
+        siid: i32,
+        piid: i32,
+    ) -> Option<(bool, PyObject)> {
+        use smartcore_omni::PropScalar;
+
+        let (val, _, _) = self.inner.get(did, siid, piid)?;
+        match val {
+            PropScalar::Null => Some((true, py.None())),
+            PropScalar::Bool(b) => Some((true, b.into_py(py))),
+            PropScalar::Int(i) => Some((true, i.into_py(py))),
+            PropScalar::Float(f) => Some((true, f.into_py(py))),
+            PropScalar::Str(s) => Some((true, (&*s).into_py(py))),
+            PropScalar::ComplexHash(_) => Some((false, py.None())),
+        }
+    }
+
+    /// Return `{ (siid, piid): value }` directly from the sharded Rust store when all stored
+    /// properties of `did` are scalar/null, or `None` if empty or any slot is `ComplexHash`.
+    pub fn device_scalars<'py>(
+        &self,
+        py: Python<'py>,
+        did: &str,
+    ) -> PyResult<Option<Bound<'py, PyDict>>> {
+        use smartcore_omni::PropScalar;
+
+        let items = self.inner.device_scalars(did);
+        if items.is_empty() {
+            return Ok(None);
+        }
+        let d = PyDict::new_bound(py);
+        for (siid, piid, val) in items {
+            let py_val = match val {
+                PropScalar::Null => py.None(),
+                PropScalar::Bool(b) => b.into_py(py),
+                PropScalar::Int(i) => i.into_py(py),
+                PropScalar::Float(f) => f.into_py(py),
+                PropScalar::Str(s) => (&*s).into_py(py),
+                PropScalar::ComplexHash(_) => return Ok(None),
+            };
+            d.set_item((siid, piid), py_val)?;
+        }
+        Ok(Some(d))
+    }
+
     pub fn stats<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let (changed, unchanged, stale) = self.inner.stats();
         let d = PyDict::new_bound(py);

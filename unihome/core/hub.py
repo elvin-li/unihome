@@ -330,10 +330,11 @@ def _unpack_prop_key(key: object) -> tuple[str, int, int] | None:
 class _HubStateView(MutableMapping[PropKey, PropValue]):
     """Zero-overhead MutableMapping adapter exposing ``Hub._did_values`` as ``Hub._state``."""
 
-    __slots__ = ("_did_values",)
+    __slots__ = ("_did_values", "_nps")
 
-    def __init__(self, did_values: dict[str, dict[tuple[int, int], PropValue]]) -> None:
+    def __init__(self, did_values: dict[str, dict[tuple[int, int], PropValue]], nps: Any = None) -> None:
         self._did_values = did_values
+        self._nps = nps
 
     def __getitem__(self, key: PropKey | tuple[str, int, int]) -> PropValue:
         parts = _unpack_prop_key(key)
@@ -355,6 +356,12 @@ class _HubStateView(MutableMapping[PropKey, PropValue]):
             self._did_values[did] = {(siid, piid): value}
         else:
             dmap[(siid, piid)] = value
+        if self._nps is not None:
+            if getattr(value, "code", 0) == 0:
+                self._nps.invalidate_key(did, siid, piid)
+                self._nps.ingest(did, siid, piid, getattr(value, "value", None), float(getattr(value, "ts", 0.0) or 0.0))
+            else:
+                self._nps.invalidate_key(did, siid, piid)
 
     def __delitem__(self, key: PropKey | tuple[str, int, int]) -> None:
         parts = _unpack_prop_key(key)
@@ -367,6 +374,13 @@ class _HubStateView(MutableMapping[PropKey, PropValue]):
         del dmap[(siid, piid)]
         if not dmap:
             self._did_values.pop(did, None)
+        if self._nps is not None:
+            self._nps.invalidate_key(did, siid, piid)
+
+    def clear(self) -> None:
+        self._did_values.clear()
+        if self._nps is not None:
+            self._nps.clear()
 
     def __iter__(self) -> Iterator[PropKey]:
         for did, dmap in list(self._did_values.items()):
@@ -461,7 +475,7 @@ class Hub:
 
     @property
     def _state(self) -> MutableMapping[PropKey, PropValue]:
-        return _HubStateView(self._did_values)
+        return _HubStateView(self._did_values, getattr(self, "_native_prop_store", None))
     # ------------------------------------------------------------ lifecycle
 
     def start(self) -> None:
@@ -1243,7 +1257,7 @@ class Hub:
         sp_key = (siid, key.piid)
         cur = dmap.get(sp_key) if dmap is not None else None
         ts = pv.ts
-        if cur is not None and cur.ts > ts:
+        if cur is not None and cur.ts > ts and not (cur.ts >= 1_000_000_000.0 and 0.0 < ts < 100_000_000.0):
             if _LOG.isEnabledFor(logging.DEBUG):
                 _LOG.debug(
                     "hub prop drop stale %s %d:%d=%r src=%s",
@@ -1519,7 +1533,7 @@ class Hub:
                 if key in self._write_ts:
                     return False
         ts = pv.ts
-        if cur is not None and cur.ts > ts:
+        if cur is not None and cur.ts > ts and not (cur.ts >= 1_000_000_000.0 and 0.0 < ts < 100_000_000.0):
             return False  # out of order: keep the newer value
         val = pv.value
         spec = (self._dev_specs.get(did) if self._dev_specs else None) if _spec is _UNSET else _spec
@@ -1610,12 +1624,24 @@ class Hub:
     def cached(self, key: PropKey) -> PropValue | None:
         return self._get_pv(key)
     def cached_value(self, did: str, siid: int, piid: int) -> Any:
+        nps = getattr(self, "_native_prop_store", None)
+        if nps is not None:
+            hit = nps.lookup_scalar(did, siid, piid)
+            if hit is not None and hit[0]:
+                return hit[1]
         dmap = self._did_values.get(did)
         pv = dmap.get((siid, piid)) if dmap is not None else None
         return pv.value if pv is not None else None
     def state(self, did: str) -> dict[tuple[int, int], Any]:
         dmap = self._did_values.get(did)
-        return {k: pv.value for k, pv in dmap.items()} if dmap else {}
+        if not dmap:
+            return {}
+        nps = getattr(self, "_native_prop_store", None)
+        if nps is not None and nps.device_len(did) == len(dmap):
+            snap = nps.device_scalars(did)
+            if snap is not None:
+                return snap
+        return {k: pv.value for k, pv in dmap.items()}
     # ----------------------------------------------------------------- spec
 
     async def ensure_spec(self, did: str) -> DeviceSpec | None:

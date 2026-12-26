@@ -361,7 +361,7 @@ class XiaomiHubTransport(Transport):
                     done_idx.add(idx)
                     try:
                         res = t.result()
-                    except BaseException as exc:
+                    except (Exception, asyncio.CancelledError) as exc:
                         if isinstance(exc, AuthError):
                             auth_failed = True
                         res = None
