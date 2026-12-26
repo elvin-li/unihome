@@ -22,6 +22,7 @@ import contextlib
 import hashlib
 import inspect
 import logging
+import math
 import ssl as _ssl
 import struct
 from collections import OrderedDict, deque
@@ -531,6 +532,7 @@ class MqttSession:
             tuple[int, int, str | None, int | None, bytes, bytes] | tuple[Literal["await"], Awaitable[Any]]
         ] = deque()
         self._native_rx_task: asyncio.Task[None] | None = None
+        self._pumping_native_rx: bool = False
         self._native_open_done: bool = False
         self._native_early_closed_reason: str | None = None
         self._native_keepalive_active: bool = False
@@ -1308,33 +1310,55 @@ class MqttSession:
             return False
         self._native_rx_q.append(item)
         return True
+    def _pump_native_rx_q(self) -> None:
+        if self._pumping_native_rx or self._closed:
+            return
+        if self._native_rx_task is not None and not self._native_rx_task.done():
+            return
+        self._pumping_native_rx = True
+        try:
+            while self._native_rx_q and not self._closed:
+                if self._native_rx_task is not None and not self._native_rx_task.done():
+                    return
+                nxt = self._native_rx_q.popleft()
+                if len(nxt) == 2 and nxt[0] == "await":
+                    self._start_native_awaitable(nxt[1], ack_msg=None)
+                    return
+                nxt_aw, nxt_ack = self._process_native_frame_sync(*nxt)
+                if nxt_aw is not None:
+                    self._start_native_awaitable(nxt_aw, ack_msg=nxt_ack)
+                    return
+                if nxt_ack is not None and not self._closed:
+                    self._send_ack_sync_native(
+                        build_ack(PUBACK if nxt_ack.qos == 1 else PUBREC, nxt_ack.packet_id or 0)
+                    )
+        finally:
+            self._pumping_native_rx = False
     def _on_native_ping_rtt(self, rtt_ms: float) -> None:
         if self._closed:
             return
         self.last_rx = asyncio.get_running_loop().time()
-        self.ping_rtt_ms = rtt_ms if self.ping_rtt_ms is None else 0.7 * self.ping_rtt_ms + 0.3 * rtt_ms
+        raw = float("nan") if isinstance(rtt_ms, bool) else float(rtt_ms)
+        sample = max(0.0, raw) if math.isfinite(raw) else None
+        if sample is not None:
+            self.ping_rtt_ms = sample if self.ping_rtt_ms is None else 0.7 * self.ping_rtt_ms + 0.3 * sample
         self._ping_sent = None
         pw, self._ping_wait = self._ping_wait, None
         if pw is not None and not pw.done():
-            pw.set_result(rtt_ms)
-        if self._on_ping is not None:
+            pw.set_result(sample if sample is not None else (self.ping_rtt_ms or 0.0))
+        if sample is not None and self._on_ping is not None:
             try:
-                res = self._on_ping(rtt_ms)
+                res = self._on_ping(sample)
                 if res is not None and inspect.isawaitable(res):
-                    if self._native_rx_task is not None and not self._native_rx_task.done():
+                    if self._closed:
+                        if inspect.iscoroutine(res):
+                            res.close()
+                        return
+                    if (self._native_rx_task is not None and not self._native_rx_task.done()) or self._pumping_native_rx:
                         self._enqueue_native_rx(("await", res))
                     elif self._native_rx_q:
-                        if not self._enqueue_native_rx(("await", res)):
-                            return
-                        nxt = self._native_rx_q.popleft()
-                        if len(nxt) == 2 and nxt[0] == "await":
-                            self._start_native_awaitable(nxt[1], ack_msg=None)
-                        else:
-                            nxt_aw, nxt_ack = self._process_native_frame_sync(*nxt)
-                            if nxt_aw is not None:
-                                self._start_native_awaitable(nxt_aw, ack_msg=nxt_ack)
-                            else:
-                                self._start_native_awaitable(asyncio.sleep(0), ack_msg=None)
+                        if self._enqueue_native_rx(("await", res)):
+                            self._pump_native_rx_q()
                     else:
                         self._start_native_awaitable(res, ack_msg=None)
             except Exception:
@@ -1373,22 +1397,7 @@ class MqttSession:
                 if self._native_rx_task is me:
                     self._native_rx_task = None
                 if self._native_rx_q and not self._closed:
-                    # Reschedule any items pushed while winding down.
-                    first = self._native_rx_q.popleft()
-                    if len(first) == 2 and first[0] == "await":
-                        self._start_native_awaitable(first[1], ack_msg=None)
-                    else:
-                        nxt_aw, nxt_ack = self._process_native_frame_sync(*first)
-                        if nxt_aw is not None:
-                            self._start_native_awaitable(nxt_aw, ack_msg=nxt_ack)
-                        elif nxt_ack is not None and not self._closed:
-                            self._send_ack_sync_native(
-                                build_ack(PUBACK if nxt_ack.qos == 1 else PUBREC, nxt_ack.packet_id or 0)
-                            )
-                            if self._native_rx_q and not self._closed:
-                                self._start_native_awaitable(asyncio.sleep(0), ack_msg=None)
-                        elif self._native_rx_q and not self._closed:
-                            self._start_native_awaitable(asyncio.sleep(0), ack_msg=None)
+                    self._pump_native_rx_q()
 
         self._native_rx_task = asyncio.create_task(_runner(), name=f"{self.name}-native-rx")
     def _process_native_frame_sync(
@@ -1473,25 +1482,18 @@ class MqttSession:
         if self._closed:
             return
         item = (ptype, flags, topic, packet_id, payload, raw_remaining)
-        if self._native_rx_task is not None and not self._native_rx_task.done():
+        if (self._native_rx_task is not None and not self._native_rx_task.done()) or self._pumping_native_rx:
             self._enqueue_native_rx(item)
             return
         if self._native_rx_q:
-            if not self._enqueue_native_rx(item):
-                return
-            nxt = self._native_rx_q.popleft()
-            if len(nxt) == 2 and nxt[0] == "await":
-                self._start_native_awaitable(nxt[1], ack_msg=None)
-                return
-            aw, ack_msg = self._process_native_frame_sync(*nxt)
-            if aw is not None:
-                self._start_native_awaitable(aw, ack_msg=ack_msg)
-            elif self._native_rx_q and not self._closed:
-                self._start_native_awaitable(asyncio.sleep(0), ack_msg=None)
+            if self._enqueue_native_rx(item):
+                self._pump_native_rx_q()
             return
         aw, ack_msg = self._process_native_frame_sync(*item)
         if aw is not None:
             self._start_native_awaitable(aw, ack_msg=ack_msg)
+        elif self._native_rx_q and not self._closed:
+            self._pump_native_rx_q()
     async def _rx_loop(self) -> None:
         exc: BaseException | None = None
         reader = self.reader

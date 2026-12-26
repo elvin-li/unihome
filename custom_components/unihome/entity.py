@@ -7,6 +7,7 @@ import asyncio
 import contextlib
 import copy
 import logging
+import math
 import re
 import time
 from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping, Sized
@@ -234,7 +235,8 @@ def link_descs(info: Any) -> list[Any]:
     names = {"last_seen": "Last seen", "path": "Active path", "latency": "Path latency",
              "failed": "Failed requests", "rssi": "Signal strength"}
     stats = list(LINK_STATS)
-    if isinstance((getattr(info, "extra", None) or {}).get("rssi"), (int, float)):
+    raw_rssi = (getattr(info, "extra", None) or {}).get("rssi")
+    if isinstance(raw_rssi, (int, float)) and not isinstance(raw_rssi, bool) and math.isfinite(raw_rssi):
         stats.append("rssi")
     return [EntityDesc(platform=Platform.SENSOR, key=f"link_{k}", name=names[k], siid=0,
                        options={"diagnostic": "link", "stat": k}) for k in stats]
@@ -247,7 +249,12 @@ def _normalize_split_names(info: Any) -> dict[int, str]:
     return {
         int(k): v.strip()
         for k, v in raw.items()
-        if isinstance(k, (int, str)) and str(k).isdigit() and isinstance(v, str) and v.strip()
+        if not isinstance(k, bool)
+        and isinstance(k, (int, str))
+        and str(k).isascii()
+        and str(k).isdigit()
+        and isinstance(v, str)
+        and v.strip()
     }
 
 
@@ -1496,6 +1503,14 @@ class EntityManager:
         is_zh = str(getattr(self.rt, "language", "") or "").lower().startswith("zh")
         hide_ns = bool(self.rt.option("hide_non_standard", True))
         is_router = ".router." in model.lower() or "minet" in model.lower()
+
+        async def _build_descs() -> list[Any]:
+            san = _sanitize_desc_names(
+                await self.rt.localize(did, await self._raw_descriptions(did)),
+                is_zh=is_zh,
+            )
+            return _promote_useful_vendor_descs(san, hide_non_standard=hide_ns, is_router=is_router)
+
         if cacheable:
             overrides = getattr(self.rt.hub, "overrides", None)
             gw_check = getattr(self.rt, "has_gateway_root", None)
@@ -1521,21 +1536,12 @@ class EntityManager:
                     if res is not None:
                         descs = list(res)
                     else:
-                        san = _sanitize_desc_names(
-                            await self.rt.localize(did, await self._raw_descriptions(did)),
-                            is_zh=is_zh,
-                        )
-                        descs = _promote_useful_vendor_descs(san, hide_non_standard=hide_ns, is_router=is_router)
+                        descs = await _build_descs()
                 else:
                     fut: asyncio.Future[tuple[Any, ...] | None] = asyncio.get_running_loop().create_future()
                     self._model_desc_inflight[key] = fut
                     try:
-                        raw_descs = await self._raw_descriptions(did)
-                        localized = _promote_useful_vendor_descs(
-                            _sanitize_desc_names(await self.rt.localize(did, raw_descs), is_zh=is_zh),
-                            hide_non_standard=hide_ns,
-                            is_router=is_router,
-                        )
+                        localized = await _build_descs()
                         frozen = tuple(_freeze_desc(d) for d in localized)
                         self._model_desc_cache[key] = (spec, overrides, frozen)
                         if not fut.done():
@@ -1548,11 +1554,7 @@ class EntityManager:
                     finally:
                         self._model_desc_inflight.pop(key, None)
         else:
-            descs = _promote_useful_vendor_descs(
-                _sanitize_desc_names(await self.rt.localize(did, await self._raw_descriptions(did)), is_zh=is_zh),
-                hide_non_standard=hide_ns,
-                is_router=is_router,
-            )
+            descs = await _build_descs()
         descs = _apply_split_names(info, descs)
         return self.rt.apply_display(did, descs)
 

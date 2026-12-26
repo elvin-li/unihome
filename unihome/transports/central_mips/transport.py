@@ -34,6 +34,7 @@ from unihome.net.engine import (
     cancel_tasks,
     chunked,
     finish_cleanup,
+    format_host_port,
     record_connected,
     spawn_bg_task,
     tcp_probe,
@@ -268,7 +269,7 @@ class CentralMipsTransport(Transport):
             self._hub_pool.insert(0, (self._host, self._port or mdns.DEFAULT_PORT))
         self._connected_at: float = 0.0
         if self._host:
-            self.health.instance_id = f"{self._host}:{self._port or 18883}"
+            self.health.instance_id = format_host_port(self._host, self._port or 18883)
         elif cfg.ssh and cfg.ssh.get("host"):
             self.health.instance_id = f"ssh:{cfg.ssh['host']}"
         elif cfg.group_id:
@@ -671,13 +672,15 @@ class CentralMipsTransport(Transport):
                         if ssh_err
                         else "waiting for cloud login (central hub cert)"
                     )
-                    raise TransportError(f"{host}:{port}: {exc}") from exc
+                    raise TransportError(f"{format_host_port(host, port)}: {exc}") from exc
                 except Exception as exc:
                     if bridge is not None:
                         await bridge.stop()
                     self.state = "waiting_certs"
                     self._record_error(f"certs: {type(exc).__name__}")
-                    raise TransportError(f"{host}:{port}: cert provider failed: {type(exc).__name__}") from exc
+                    raise TransportError(
+                        f"{format_host_port(host, port)}: cert provider failed: {type(exc).__name__}"
+                    ) from exc
 
         self.state = "connecting"
         ctx = None
@@ -777,7 +780,7 @@ class CentralMipsTransport(Transport):
             else:
                 self.state = "idle"
                 self._record_error(str(exc))
-            raise TransportError(f"{host}:{port}: {exc}") from exc
+            raise TransportError(f"{format_host_port(host, port)}: {exc}") from exc
         self._last_failed_endpoint = None
         resolved_ep = (host, port)
         if bridge is None and self._host is not None and not self._hubs_seeded:
@@ -817,7 +820,7 @@ class CentralMipsTransport(Transport):
         self._subscribed.clear()
         self._deferred_devices = None
         self.endpoint = (host, port)
-        self.health.instance_id = f"{host}:{port}"
+        self.health.instance_id = format_host_port(host, port)
         try:
             await client.subscribe([(f, P.QOS) for f in P.base_filters(self.client_id, local_bus=self._local_bus)])
             self._initial_setup = True

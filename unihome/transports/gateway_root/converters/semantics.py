@@ -59,15 +59,19 @@ def _num(v: Any) -> float | int | None:
     if isinstance(v, (int, float)):
         return v
     if isinstance(v, str):
+        s = v.strip()
+        body = s.lstrip("-")
         try:
-            return int(v, 0) if v.strip().lstrip("-").isdigit() else float(v)
+            if body.isascii() and body.isdigit():
+                return int(s, 10)
+            return float(s)
         except ValueError:
             return None
     return None
 
 
 def _round(v: float, r: Any) -> float | int:
-    if r is None:
+    if r is None or (isinstance(v, float) and not math.isfinite(v)):
         return v
     return round(v, int(r) or None)
 
@@ -354,7 +358,11 @@ _DECODERS: dict[str, Callable[[Conv, Any], dict[str, Any]]] = {
     "LockConv": lambda c, v: {c.attr: not bool(int(v) & int(c.params.get("mask", 0)))},
     "LockActionConv": _lock_action,
     "ZLumiCubeMain": lambda c, v: _cube(v),
-    "ZLumiCubeRotate": lambda c, v: {"action": "rotate", "angle": round(_num(v) or 0)},
+    "ZLumiCubeRotate": (
+        lambda c, v: {"action": "rotate", "angle": round(n)}
+        if (n := _num(v)) is not None and math.isfinite(n)
+        else {"action": "rotate", "angle": 0}
+    ),
     "BLEByteConv": lambda c, v: {c.attr: int(v[:2], 16)} if isinstance(v, str) and len(v) >= 2 else {},
     "BLEMathConv": _ble_math,
     "BLEFloatConv": _ble_float,

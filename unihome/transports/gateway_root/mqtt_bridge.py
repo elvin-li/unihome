@@ -43,7 +43,7 @@ from unihome.core.types import (
     TransportKind,
 )
 from unihome.net.backoff import Backoff, after_session, extended_delay, stable_after
-from unihome.net.engine import cancel_tasks
+from unihome.net.engine import cancel_tasks, format_host_port
 from unihome.net.jsonwire import dumps_bytes, loads_object
 from unihome.net.mqtt import MqttError
 from unihome.transports._common import (
@@ -271,7 +271,7 @@ class MqttBridge:
         self._prop_diff = _PROP_DIFF_CACHE_CLS(32768)
         self._zigbee_gate: Any = _ZIGBEE_GATE_CLS(16384) if _ZIGBEE_GATE_CLS is not None else None
         self.reconnects = 0
-        self.instance_id = f"{self.config.host}:{self.config.port}"
+        self.instance_id = format_host_port(self.config.host, self.config.port)
         self._origin: Any = self
         self._unsub_prop: Callable[[], None] | None = self.bus.subscribe(PROP, self._on_bus_prop)
         self._index_group_members(self.devices.values())
@@ -1537,7 +1537,7 @@ class GatewayRootTransport(Transport):
             self.bridge._origin = self
         self.health = TransportHealth(
             kind=self.kind,
-            instance_id=f"{self.config.host}:{self.config.port}",
+            instance_id=format_host_port(self.config.host, self.config.port),
         )
         self.bridge.on_state = self._on_bridge_state
         self.bridge.on_pre_connected = self._warm_ping_before_ready

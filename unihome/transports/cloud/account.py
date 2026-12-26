@@ -24,7 +24,7 @@ def _extract_device_pdid(dev: DeviceInfo) -> int:
     for cand in (extra.get("pdid"), inner.get("pdid")):
         if is_strict_int(cand) and cand > 0:
             return cand
-        if isinstance(cand, str) and cand.strip().isdigit():
+        if isinstance(cand, str) and cand.strip().isascii() and cand.strip().isdigit():
             val = int(cand.strip())
             if val > 0:
                 return val

@@ -335,7 +335,7 @@ class CloudMqttTransport(Transport):
         elif isinstance(codes, (list, tuple)):
             for idx, topic in enumerate(sent_list):
                 code = codes[idx] if idx < len(codes) else None
-                if isinstance(code, int) and 0 <= code < 0x80:
+                if isinstance(code, int) and not isinstance(code, bool) and 0 <= code < 0x80:
                     self._confirmed_topics.add(topic)
                 else:
                     refused.add(topic)
@@ -878,9 +878,10 @@ class CloudMqttTransport(Transport):
                         d_topics = device_topics(did)
                         for t in d_topics:
                             rc = await self.client.subscribe(t, qos=1)
-                            if isinstance(rc, int) and rc >= 0x80:
+                            is_rc_int = isinstance(rc, int) and not isinstance(rc, bool)
+                            if is_rc_int and rc >= 0x80:
                                 d_refused.append(t)
-                            elif rc is None or (isinstance(rc, int) and 0 <= rc < 0x80):
+                            elif rc is None or (is_rc_int and 0 <= rc < 0x80):
                                 self._confirmed_topics.add(t)
                             else:
                                 d_refused.append(t)

@@ -1241,11 +1241,14 @@ async def async_close_io_hub(*, switchboard: Any = None, reset_discovery_ads: bo
         return
     # Remove wakeup reader on the event loop thread before shutting down Rust threads.
     hub.close(shutdown_native=False)
-    await asyncio.to_thread(hub._native.shutdown)
-    owned_sb, hub._owned_switchboard = hub._owned_switchboard, None
-    if owned_sb is not None:
+    try:
         with contextlib.suppress(Exception):
-            await asyncio.to_thread(owned_sb.shutdown)
+            await asyncio.to_thread(hub._native.shutdown)
+    finally:
+        owned_sb, hub._owned_switchboard = hub._owned_switchboard, None
+        if owned_sb is not None:
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(owned_sb.shutdown)
 
 
 async def async_release_switchboard(switchboard: Any) -> bool:

@@ -98,6 +98,8 @@ class _PySpatialFallback:
 
     def load_snapshot_json(self, json_str: str) -> None:
         doc = json.loads(json_str)
+        if not isinstance(doc, dict):
+            return
         if isinstance(doc.get("maps"), dict):
             self._maps = doc["maps"]
             for mid, m in self._maps.items():
@@ -366,6 +368,8 @@ class _PySpatialFallback:
         r["last_seen_ts"] = _fin(now_ts)
 
     def notify_door_event(self, door_id: str, area_id: str, is_open: bool, now_ts: float) -> None:
+        if door_id not in self._doors and len(self._doors) >= _MAX_FALLBACK_RADARS:
+            self._doors.pop(next(iter(self._doors)))
         self._doors[door_id] = {"area_id": area_id, "is_open": bool(is_open), "ts": _fin(now_ts)}
 
     def reset_history(self) -> None:
@@ -600,6 +604,7 @@ class SpatialHistoryRecorder:
                 continue
             raw_tracks = mdata.get("tracks") or mdata.get("targets") or []
             cur_sig: dict[str, tuple[float, float, str, bool]] = {}
+            compact_tracks: list[dict[str, Any]] = []
             for t in raw_tracks:
                 if not isinstance(t, dict):
                     continue
@@ -615,6 +620,20 @@ class SpatialHistoryRecorder:
                 hold = bool(t.get("stationary_hold", False))
                 fstate = str(t.get("posture") or t.get("fall_state") or "normal")
                 cur_sig[tid] = (tx, ty, fstate, hold)
+                rz = t.get("abs_height") if t.get("abs_height") is not None else (t.get("z_m") if t.get("z_m") is not None else t.get("z"))
+                rspd = t.get("speed_mps") if t.get("speed_mps") is not None else t.get("speed")
+                compact_tracks.append(
+                    {
+                        "id": tid,
+                        "x": tx,
+                        "y": ty,
+                        "z_m": round(_fin(rz, 0.0), 2),
+                        "speed_mps": round(_fin(rspd, 0.0), 2),
+                        "heading_deg": round(_fin(t.get("heading_deg"), 0.0), 1),
+                        "hold": hold,
+                        "fall": fstate,
+                    }
+                )
 
             last = self._last_recorded.get(mid)
             eff_ts = ts
@@ -641,29 +660,6 @@ class SpatialHistoryRecorder:
             if not should_write:
                 continue
 
-            compact_tracks: list[dict[str, Any]] = []
-            for t in raw_tracks:
-                if not isinstance(t, dict):
-                    continue
-                rx = t.get("x") if t.get("x") is not None else t.get("map_x")
-                ry = t.get("y") if t.get("y") is not None else t.get("map_y")
-                if rx is None or ry is None:
-                    continue
-                fx, fy = _fin(rx, float("nan")), _fin(ry, float("nan"))
-                if not (math.isfinite(fx) and math.isfinite(fy)):
-                    continue
-                tid = str(t.get("id") if t.get("id") is not None else t.get("track_id", "0"))
-                tx, ty = round(fx, 3), round(fy, 3)
-                rz = t.get("abs_height") if t.get("abs_height") is not None else (t.get("z_m") if t.get("z_m") is not None else t.get("z"))
-                tz = round(_fin(rz, 0.0), 2)
-                rspd = t.get("speed_mps") if t.get("speed_mps") is not None else t.get("speed")
-                spd = round(_fin(rspd, 0.0), 2)
-                hdg = round(_fin(t.get("heading_deg"), 0.0), 1)
-                hold = bool(t.get("stationary_hold", False))
-                fstate = str(t.get("posture") or t.get("fall_state") or "normal")
-                compact_tracks.append(
-                    {"id": tid, "x": tx, "y": ty, "z_m": tz, "speed_mps": spd, "heading_deg": hdg, "hold": hold, "fall": fstate}
-                )
 
             buf = self._buffers.get(mid)
             if buf is None:

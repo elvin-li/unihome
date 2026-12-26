@@ -1711,6 +1711,251 @@ def test_wave7_ecosystems_ws_ipv6_and_lan_converters(monkeypatch: pytest.MonkeyP
     assert gree_proto._safe_int(float("inf"), 7) == 7
 
 
+@pytest.mark.asyncio
+async def test_wave8_runtime_entity_migration_spec_and_converters(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify Wave-8 runtime stop/sync, entity split/RSSI, migration, spec, and humidifier fixes."""
+    import hashlib
+    import json
+
+    from custom_components.unihome import entity as entity_mod
+    from custom_components.unihome.migration.import_xh import discover_all_xiaomi_home_storage
+    from custom_components.unihome.runtime import UniHomeRuntime
+    from unihome.core import spec as spec_mod
+    from unihome.core.customizes.converters import HumidifierConverter
+
+    # 1. UniHomeRuntime.async_stop: cancelled second waiter must re-raise CancelledError.
+    rt = object.__new__(UniHomeRuntime)
+    gate = asyncio.Event()
+    rt._stop_task = asyncio.create_task(gate.wait())
+    waiter = asyncio.create_task(UniHomeRuntime.async_stop(rt))
+    await asyncio.sleep(0)
+    waiter.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiter
+    gate.set()
+    await rt._stop_task
+
+    # 2. UniHomeRuntime.reconfigure_cloud_room_sync: bool/NaN/Inf fall back to 900.0s.
+    scheduled_delays: list[float] = []
+    rt_sync = object.__new__(UniHomeRuntime)
+    rt_sync._stopped = False
+    rt_sync.hass = SimpleNamespace()
+    rt_sync.account = SimpleNamespace(api=object())
+    rt_sync._cloud_room_sync_handle = None
+    loop = asyncio.get_running_loop()
+    orig_call_later = loop.call_later
+
+    def _fake_call_later(delay: float, callback: object, *args: object) -> SimpleNamespace:
+        scheduled_delays.append(delay)
+        return SimpleNamespace(cancel=lambda: None)
+
+    monkeypatch.setattr(loop, "call_later", _fake_call_later)
+    try:
+        for bad_delay in (True, float("nan"), float("inf")):
+            UniHomeRuntime.reconfigure_cloud_room_sync(rt_sync, initial_delay_s=bad_delay)
+        UniHomeRuntime.reconfigure_cloud_room_sync(rt_sync, initial_delay_s=0.2)
+    finally:
+        monkeypatch.setattr(loop, "call_later", orig_call_later)
+    assert scheduled_delays == [900.0, 900.0, 900.0, 1.0]
+
+    # 3. entity.link_descs & _normalize_split_names bool / NaN / non-ASCII guards.
+    base_info = SimpleNamespace(did="d1", model="yeelink.light.lamp4", mac="", ip="", extra={})
+    for bad_rssi in (True, float("nan"), float("inf")):
+        info_bad = SimpleNamespace(**{**base_info.__dict__, "extra": {"rssi": bad_rssi}})
+        assert all(d.key != "link_rssi" for d in entity_mod.link_descs(info_bad))
+    info_ok = SimpleNamespace(**{**base_info.__dict__, "extra": {"rssi": -62}})
+    assert any(d.key == "link_rssi" for d in entity_mod.link_descs(info_ok))
+
+    split_info = SimpleNamespace(
+        extra={"split_names": {True: "BoolKey", "²": "Superscript", "2": "  Left Relay  "}}
+    )
+    assert entity_mod._normalize_split_names(split_info) == {2: "Left Relay"}
+
+    # 4. migration.import_xh: bool / overflow expires_ts coerced to 0.0.
+    cfg_dir = tmp_path / ".storage" / "xiaomi_home" / "miot_config"
+    cfg_dir.mkdir(parents=True)
+    raw_doc = json.dumps(
+        {
+            "auth_info": {
+                "access_token": "tok_a",
+                "refresh_token": "tok_r",
+                "expires_ts": True,
+            }
+        }
+    ).encode("utf-8")
+    (cfg_dir / "123456_cn.dict").write_bytes(raw_doc + hashlib.sha256(raw_doc).digest())
+    imported = discover_all_xiaomi_home_storage(tmp_path)
+    assert len(imported) == 1
+    assert imported[0].expires_at == 0.0
+
+    # 5. HumidifierConverter positive finite non-bool target_humidity_ratio.
+    dev_urn = spec_mod.Urn.parse("urn:miot-spec-v2:device:humidifier:0000A00E:zhimi-ca4:2")
+    svc_urn = spec_mod.Urn.parse("urn:miot-spec-v2:service:humidifier:00007818:zhimi-ca4:2")
+    dspec = spec_mod.DeviceSpec(urn=dev_urn, services={2: spec_mod.SpecService(2, svc_urn)})
+    for bad_ratio in (0, -2, True, float("nan"), float("inf")):
+        ent = EntityDesc(
+            platform=Platform.HUMIDIFIER,
+            key="humidifier",
+            name="Humidifier",
+            siid=2,
+            props={"target_humidity": PropRef(2, 6)},
+            options={"target_humidity_ratio": bad_ratio},
+        )
+        conv = HumidifierConverter(ent, dspec)
+        assert conv.ratio == 1.0
+        cmds = conv.set_humidity(55)
+        assert len(cmds) == 1 and cmds[0].siid == 2 and cmds[0].piid == 6 and cmds[0].value == 55
+
+    # 6. Urn._from_str non-ASCII version digit & DeviceSpec.service(bool) rejection.
+    monkeypatch.setattr(spec_mod, "_NATIVE_URN_FN", None)
+    u_bad_ver = spec_mod.Urn._from_str("urn:miot-spec-v2:device:light:0000A001:yeelink-lamp4:²")
+    assert u_bad_ver.version is None
+    dspec_one = spec_mod.DeviceSpec(urn=dev_urn, services={1: spec_mod.SpecService(1, svc_urn)})
+    assert dspec_one.service(1) is not None
+    assert dspec_one.service(True) is None
 
 
+@pytest.mark.asyncio
+async def test_wave8_net_cloud_ble_gateway_root_and_spatial() -> None:
+    """Verify Wave-8 MQTT/IOHub/RTT, UTF-8 OAuth digest, gateway semantics, BLE, and spatial fixes."""
+    from unihome.ble import catalog as ble_cat
+    from unihome.net import engine as net_engine
+    from unihome.net import io_hub
+    from unihome.net.mqtt import PUBLISH, MqttSession
+    from unihome.spatial.engine import _MAX_FALLBACK_RADARS, _PySpatialFallback
+    from unihome.transports.cloud.login import LoginManager
+    from unihome.transports.cloud.mqtt_transport import CloudMqttTransport
+    from unihome.transports.gateway_root.converters import catalog as gw_cat
+    from unihome.transports.gateway_root.converters import semantics as gw_sem
+
+    # 1. net.engine format_host_port & finite RTT guards.
+    assert net_engine.format_host_port("fe80::1", 18883) == "[fe80::1]:18883"
+    assert net_engine.format_host_port("[fe80::1]", 18883) == "[fe80::1]:18883"
+    assert net_engine.format_host_port("192.168.1.10", 8883) == "192.168.1.10:8883"
+    health = SimpleNamespace(rtt_ms_ewma=18.5, last_ok=0.0)
+    net_engine.record_rtt(health, float("nan"))
+    net_engine.record_rtt(health, True)
+    assert health.rtt_ms_ewma == 18.5
+    assert net_engine.clamp_rtt_spike(12.0, float("inf"), False) == (12.0, False)
+    assert net_engine.clamp_rtt_spike(12.0, True, False) == (12.0, False)
+
+    # 2. MqttSession._on_native_ping_rtt finite guard & _pump_native_rx_q FIFO draining.
+    seen_events: list[str] = []
+
+    def _on_msg(msg: object) -> object:
+        topic = getattr(msg, "topic", "")
+        seen_events.append(f"sync:{topic}")
+        if topic == "t/async":
+
+            async def _aw() -> None:
+                seen_events.append("awaited:t/async")
+
+            return _aw()
+        return None
+
+    sess = MqttSession("cid-w8", on_message=_on_msg)
+    sess._closed = False
+    sess.ping_rtt_ms = 15.0
+    pw = asyncio.get_running_loop().create_future()
+    sess._ping_wait = pw
+    sess._on_native_ping_rtt(float("nan"))
+    assert sess.ping_rtt_ms == 15.0
+    assert pw.result() == 15.0
+
+    ptype_pub = PUBLISH >> 4
+    sess._native_rx_q.append((ptype_pub, 0, "t/one", None, b"1", b""))
+    sess._native_rx_q.append((ptype_pub, 0, "t/async", None, b"2", b""))
+    sess._native_rx_q.append((ptype_pub, 0, "t/three", None, b"3", b""))
+    sess._pump_native_rx_q()
+    assert sess._native_rx_task is not None
+    await sess._native_rx_task
+    assert seen_events == ["sync:t/one", "sync:t/async", "awaited:t/async", "sync:t/three"]
+
+    # 3. io_hub.async_close_io_hub guarantees owned_switchboard.shutdown on native failure.
+    class _NativeFatal(BaseException):
+        pass
+
+    sb_closed: list[str] = []
+    for tag, exc_cls in (("err", RuntimeError), ("fatal", _NativeFatal)):
+        fake_hub = SimpleNamespace(
+            _closed=False,
+            close=lambda shutdown_native=False: None,
+            _native=SimpleNamespace(shutdown=lambda e=exc_cls: (_ for _ in ()).throw(e("boom"))),
+            _owned_switchboard=SimpleNamespace(shutdown=lambda t=tag: sb_closed.append(t)),
+        )
+        prev_hub = io_hub._singleton
+        io_hub._singleton = fake_hub  # type: ignore[assignment]
+        try:
+            if exc_cls is _NativeFatal:
+                with pytest.raises(_NativeFatal, match="boom"):
+                    await io_hub.async_close_io_hub(reset_discovery_ads=False)
+            else:
+                await io_hub.async_close_io_hub(reset_discovery_ads=False)
+        finally:
+            io_hub._singleton = prev_hub
+    assert sb_closed == ["err", "fatal"]
+
+    # 4. LoginManager UTF-8 secrets.compare_digest (no TypeError on non-ASCII state).
+    closed_clients: list[bool] = []
+
+    async def _close_oauth() -> None:
+        closed_clients.append(True)
+
+    mgr = LoginManager(
+        make_oauth=lambda: SimpleNamespace(
+            default_state="expected_state",
+            authorize_url=lambda state: f"oauth:{state}",
+            close=_close_oauth,
+        )
+    )
+    started = await mgr.start("oauth")
+    assert mgr.find_oauth_flow("状态_mismatch") is None
+    st = await mgr.submit_oauth_code(started.flow_id, "code123", "状态_mismatch")
+    assert st.state == "error"
+    assert st.error == "OAuth state mismatch"
+    assert closed_clients == [True]
+
+    # 5. gateway_root semantics base-10 _num, non-ASCII rejection, and finite rotate.
+    assert gw_sem._num("08") == 8
+    assert gw_sem._num("-09") == -9
+    assert gw_sem._num("²") is None
+    assert gw_sem._round(float("inf"), 2) == float("inf")
+    rot_conv = gw_cat.Conv("ZLumiCubeRotate", "action", domain="sensor", mi="0")
+    assert gw_sem.decode(rot_conv, "nan") == {"action": "rotate", "angle": 0}
+
+    # 6. ble.catalog.decode_convs rejects bool True for no_motion_seconds.
+    nm_conv = gw_cat.Conv(
+        "MapConv",
+        "no_motion_seconds",
+        domain="sensor",
+        mi=0x1017,
+        params={"map": {1: True}},
+    )
+    readings = ble_cat.decode_convs((nm_conv,), b"\x01")
+    assert all(r.key != "motion" for r in readings)
+
+    # 7. CloudMqttTransport._apply_suback_results rejects bool True in SUBACK codes.
+    cm_tr = CloudMqttTransport(
+        EventBus(),
+        SimpleNamespace(),  # type: ignore[arg-type]
+        endpoints=SimpleNamespace(mqtt_tls=False, mqtt_host="127.0.0.1", mqtt_port=1883),  # type: ignore[arg-type]
+        client_factory=lambda *a, **kw: SimpleNamespace(_subs={}),  # type: ignore[arg-type]
+    )
+    refused = cm_tr._apply_suback_results(
+        ["did_1"],
+        ["device/did_1/down", "device/did_1/properties_changed"],
+        [True, 1],
+    )
+    assert "device/did_1/down" in refused
+    assert "did_1" not in cm_tr._watched
+
+    # 8. _PySpatialFallback non-dict JSON guard & bounded _doors eviction.
+    fb = _PySpatialFallback()
+    fb.load_snapshot_json("[1, 2, 3]")
+    for idx in range(_MAX_FALLBACK_RADARS + 8):
+        fb.notify_door_event(f"door_{idx}", "area_1", True, float(idx))
+    assert len(fb._doors) == _MAX_FALLBACK_RADARS
 

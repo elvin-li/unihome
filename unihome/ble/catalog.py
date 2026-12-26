@@ -268,8 +268,13 @@ def decode_convs(convs: tuple[_cat.Conv, ...], data: bytes) -> list[Reading]:
                 value = min(100, max(0, value))
             seen.add(key)
             out.append(Reading(key, value, "prop"))
-            if key == "no_motion_seconds" and isinstance(value, (int, float)) and value > 0 \
-                    and "motion" not in seen:
+            if (
+                key == "no_motion_seconds"
+                and isinstance(value, (int, float))
+                and not isinstance(value, bool)
+                and value > 0
+                and "motion" not in seen
+            ):
                 seen.add("motion")
                 out.append(Reading("motion", False, "prop"))
             elif key == "no_one_minutes" and isinstance(value, (int, float)) and not isinstance(value, bool) \

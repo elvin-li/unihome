@@ -186,9 +186,12 @@ class OAuthClient(_SessionOwner):
         return hashlib.sha1(f"d={self.device_id}".encode()).hexdigest()
 
     # ---- authorization code step (user opens the URL in a browser) ----
+    def _client_id_param(self) -> int | str:
+        return int(self.client_id) if (self.client_id.isascii() and self.client_id.isdigit()) else self.client_id
+
     def authorize_url(self, *, state: str | None = None, skip_confirm: bool = False) -> str:
         self._state = state or self.default_state
-        cid: int | str = int(self.client_id) if self.client_id.isdigit() else self.client_id
+        cid = self._client_id_param()
         q = {
             "redirect_uri": self.redirect_uri,
             "client_id": cid,
@@ -217,8 +220,7 @@ class OAuthClient(_SessionOwner):
     async def _token_request(self, extra: dict[str, str]) -> None:
         import aiohttp
 
-        cid: int | str = int(self.client_id) if self.client_id.isdigit() else self.client_id
-        data: dict[str, Any] = {"client_id": cid, "redirect_uri": self.redirect_uri}
+        data: dict[str, Any] = {"client_id": self._client_id_param(), "redirect_uri": self.redirect_uri}
         if "code" in extra:
             data["code"] = extra["code"]
             data["device_id"] = self.device_id
@@ -371,31 +373,26 @@ class OAuthApi(CloudApi):
         ):
             return None
 
-        def _refresh(tok: str) -> Any:
-            if isinstance(self.auth, OAuthClient):
-                return self.auth.access_token(force_refresh=True, failed_token=tok)
-            return self.auth.access_token(force_refresh=True)
-
         raw = await self._call_with_refresh(
             path,
             lambda tok: self._post_raw_bytes(path, payload, tok),
             self.auth.access_token,
-            _refresh,
+            self._refresh_token,
             rejected_msg="token rejected after refresh",
         )
         return bytes(raw) if isinstance(raw, (bytes, bytearray, memoryview)) else None
 
-    async def _call(self, path: str, payload: dict[str, Any]) -> Any:
-        def _refresh(tok: str) -> Any:
-            if isinstance(self.auth, OAuthClient):
-                return self.auth.access_token(force_refresh=True, failed_token=tok)
-            return self.auth.access_token(force_refresh=True)
+    def _refresh_token(self, tok: str) -> Any:
+        if isinstance(self.auth, OAuthClient):
+            return self.auth.access_token(force_refresh=True, failed_token=tok)
+        return self.auth.access_token(force_refresh=True)
 
+    async def _call(self, path: str, payload: dict[str, Any]) -> Any:
         return await self._call_with_refresh(
             path,
             lambda tok: self._post(path, payload, tok),
             self.auth.access_token,
-            _refresh,
+            self._refresh_token,
             rejected_msg="token rejected after refresh",
         )
 

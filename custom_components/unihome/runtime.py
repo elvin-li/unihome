@@ -1317,21 +1317,18 @@ class UniHomeRuntime(PollingVrfMixin, BleMeshOpsMixin, CatalogFiltersBusMixin, P
         removed_dids = sync_res.get("removed_dids") if isinstance(sync_res, Mapping) else None
         if removed_dids:
             await self.async_sync_cloud_removed_devices(removed_dids)
+        reconciled = (
+            await self.async_reconcile_cloud_deleted_devices()
+            if isinstance(sync_res, Mapping) and sync_res.get("ok")
+            else 0
+        )
+        if removed_dids or reconciled:
             with contextlib.suppress(Exception):
                 apply_fn = getattr(self, "_async_apply_account", None)
                 if callable(apply_fn):
                     await apply_fn(acct)
                 else:
                     await UniHomeRuntime._async_apply_account(self, acct)
-        if isinstance(sync_res, Mapping) and sync_res.get("ok"):
-            reconciled = await self.async_reconcile_cloud_deleted_devices()
-            if reconciled and not removed_dids:
-                with contextlib.suppress(Exception):
-                    apply_fn = getattr(self, "_async_apply_account", None)
-                    if callable(apply_fn):
-                        await apply_fn(acct)
-                    else:
-                        await UniHomeRuntime._async_apply_account(self, acct)
     def _on_cloud_room_sync_timer(self) -> None:
         self._cloud_room_sync_handle = None
         if getattr(self, "_stopped", False) or getattr(self, "hass", None) is None:
@@ -1351,7 +1348,11 @@ class UniHomeRuntime(PollingVrfMixin, BleMeshOpsMixin, CatalogFiltersBusMixin, P
             return
         if getattr(getattr(self, "account", None), "api", None) is None:
             return
-        delay_s = 900.0 if initial_delay_s is None else max(1.0, float(initial_delay_s))
+        if initial_delay_s is None or isinstance(initial_delay_s, bool):
+            delay_s = 900.0
+        else:
+            parsed = float(initial_delay_s)
+            delay_s = 900.0 if not math.isfinite(parsed) else max(1.0, parsed)
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
@@ -2375,8 +2376,13 @@ class UniHomeRuntime(PollingVrfMixin, BleMeshOpsMixin, CatalogFiltersBusMixin, P
         running = getattr(self, "_stop_task", None)
         me = asyncio.current_task()
         if running is not None and not running.done() and running is not me:
-            with contextlib.suppress(BaseException):
+            try:
                 await asyncio.shield(running)
+            except asyncio.CancelledError:
+                if me is not None and me.cancelling():
+                    raise
+            except Exception:
+                pass
             return
         lock = getattr(self, "_stop_lock", None)
         if lock is None:
@@ -2443,6 +2449,9 @@ class UniHomeRuntime(PollingVrfMixin, BleMeshOpsMixin, CatalogFiltersBusMixin, P
         if getattr(self, "_cloud_stat_handle", None) is not None:
             self._cloud_stat_handle.cancel()
             self._cloud_stat_handle = None
+        if getattr(self, "_esphome_room_warmup_handle", None) is not None:
+            self._esphome_room_warmup_handle.cancel()
+            self._esphome_room_warmup_handle = None
         er_handles = getattr(self, "_enable_refresh_handles", None)
         if er_handles:
             for handle in er_handles.values():

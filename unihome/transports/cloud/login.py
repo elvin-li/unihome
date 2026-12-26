@@ -181,7 +181,7 @@ class LoginManager:
             raise AuthError("unknown login flow")
         if flow.state != "pending":
             return self._status(flow)
-        if not secrets.compare_digest(state or "", flow.oauth_state):
+        if not secrets.compare_digest((state or "").encode("utf-8"), flow.oauth_state.encode("utf-8")):
             flow.state, flow.error = "error", "OAuth state mismatch"
             self._oauth.pop(flow_id, None)
             await client.close()
@@ -201,7 +201,7 @@ class LoginManager:
     def find_oauth_flow(self, state: str) -> str | None:
         """Map the ``state`` echoed to the redirect URI back to its flow id."""
         for f in self._flows.values():
-            if f.method == "oauth" and f.oauth_state and secrets.compare_digest(f.oauth_state, state):
+            if f.method == "oauth" and f.oauth_state and secrets.compare_digest(f.oauth_state.encode("utf-8"), state.encode("utf-8")):
                 return f.id
         return None
 

@@ -672,26 +672,26 @@ class RootManager:
                         argv_en, _ = _miio_raw(ip, tok, "enable_telnet_service", "")
                         argv_ip, _ = _miio_raw(ip, tok, "set_ip_info", ip_info_params)
                         reopen_steps.extend(((argv_en, False), (argv_ip, True)))
-                        if len(miot_key) == 16 and dev_did.isdigit() and dev_mac:
-                            for mac_cand in dict.fromkeys((dev_mac.upper(), dev_mac.lower())):
-                                pw = miio_system_command_password(dev_did, mac_cand, miot_key)
-                                sys_p = dumps_compact({"password": pw, "command": MGL03_TELNET_CMD})
-                                argv_sc, _ = _miio_raw(ip, tok, "system_command", sys_p)
-                                reopen_steps.append((argv_sc, True))
                     elif klass == "multimode_gw2":
                         argv_ip, _ = _miio_raw(ip, tok, "set_ip_info", ip_info_params)
                         argv_put, _ = _miio_raw(ip, tok, "set_ip_info", f'["PUT={_MULTIMODE_PLANS[klass][1]}"]')
                         reopen_steps.extend(((argv_ip, True), (argv_put, False)))
-                        if len(miot_key) == 16 and dev_did.isdigit() and dev_mac:
-                            for mac_cand in dict.fromkeys((dev_mac.upper(), dev_mac.lower())):
-                                pw = miio_system_command_password(dev_did, mac_cand, miot_key)
-                                sys_p = dumps_compact({"password": pw, "command": MGL03_TELNET_CMD})
-                                argv_sc, _ = _miio_raw(ip, tok, "system_command", sys_p)
-                                reopen_steps.append((argv_sc, True))
                     else:
                         argv_en, _ = _miio_raw(ip, tok, "enable_telnet_service", "")
                         argv_ip, _ = _miio_raw(ip, tok, "set_ip_info", ip_info_params)
                         reopen_steps.extend(((argv_en, False), (argv_ip, True)))
+                    if (
+                        klass in ("multimode_gw1", "multimode_gw2")
+                        and len(miot_key) == 16
+                        and dev_did.isascii()
+                        and dev_did.isdigit()
+                        and dev_mac
+                    ):
+                        for mac_cand in dict.fromkeys((dev_mac.upper(), dev_mac.lower())):
+                            pw = miio_system_command_password(dev_did, mac_cand, miot_key)
+                            sys_p = dumps_compact({"password": pw, "command": MGL03_TELNET_CMD})
+                            argv_sc, _ = _miio_raw(ip, tok, "system_command", sys_p)
+                            reopen_steps.append((argv_sc, True))
                     last_err = type(exc).__name__
                     for argv, probe_on_err in reopen_steps:
                         unlock_res = await hr.run_argv(argv, timeout=6.0)

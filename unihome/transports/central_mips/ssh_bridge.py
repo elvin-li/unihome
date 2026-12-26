@@ -32,7 +32,13 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field, fields
 from typing import Any
 
-from unihome.net.engine import finish_cleanup, kill_process, tcp_probe, validate_host
+from unihome.net.engine import (
+    finish_cleanup,
+    format_host_port,
+    kill_process,
+    tcp_probe,
+    validate_host,
+)
 from unihome.transports._common import is_strict_int, is_valid_port
 
 _LOG = logging.getLogger(__name__)
@@ -187,7 +193,7 @@ def parse_probe_output(
         if not token:
             continue
         _, _, tail = token.rpartition(":")
-        if tail.isdigit():
+        if tail.isascii() and tail.isdigit():
             p = int(tail)
             if is_valid_port(p):
                 found_ports.add(p)
@@ -496,7 +502,9 @@ async def _wait_tcp_open(host: str, port: int, timeout: float, proc: Any = None)
         if await tcp_probe(host, port, timeout=0.5) is not None:
             return
         await asyncio.sleep(0.12)
-    raise CentralSshError(f"fast-link endpoint {host}:{port} did not open within {timeout:.1f}s")
+    raise CentralSshError(
+        f"fast-link endpoint {format_host_port(host, port)} did not open within {timeout:.1f}s"
+    )
 
 
 async def _probe_tcp_open(host: str, port: int, timeout: float = 0.4) -> bool:

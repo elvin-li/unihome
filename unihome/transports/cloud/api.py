@@ -972,11 +972,12 @@ class CloudApi(abc.ABC):
             if isinstance(first_err, AuthError) or first_err.status in (401, 403, 404):
                 raise
             fallbacks: list[tuple[str, dict[str, Any]]] = []
-            if sid.isdigit():
+            is_num = sid.isascii() and sid.isdigit()
+            if is_num:
                 fallbacks.append((self.path_scene_run, {"scene_id": int(sid), "trigger_key": "user.click"}))
             elif home_id:
                 fallbacks.append((self.path_scene_run, {"scene_id": sid, "trigger_key": "user.click"}))
-            us_val: int | str = int(sid) if sid.isdigit() else sid
+            us_val: int | str = int(sid) if is_num else sid
             fallbacks.append((self.path_scene_start_legacy, {"us_id": us_val, "key": "user.click"}))
             for fb_path, fb_body in fallbacks:
                 try:
@@ -1066,7 +1067,7 @@ class CloudApi(abc.ABC):
             payload: dict[str, Any] = {"pdid": pdid_or_model}
         else:
             raw = str(pdid_or_model or "").strip()
-            payload = {"pdid": int(raw)} if raw.isdigit() else {"model": raw}
+            payload = {"pdid": int(raw)} if (raw.isascii() and raw.isdigit()) else {"model": raw}
         return _result(await self._call(self.path_blemesh_query_model, payload), "blemesh_query_model")
     async def ble_mesh_keys(self, dids: Iterable[str] = (), *, home_id: str = "") -> Any:
         """Fetch BLE Mesh provisioning/control keys via ``/v2/blemesh/get_dev_mesh_ctl_info``."""

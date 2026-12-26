@@ -18,6 +18,7 @@ Secrets are never logged and are excluded from ``repr``.
 from __future__ import annotations
 
 import contextlib
+import math
 import hashlib
 import json
 import logging
@@ -292,9 +293,12 @@ def discover_all_xiaomi_home_storage(
         refresh = str(ai.get("refresh_token") or "").strip()
         if not access or not refresh:
             continue
+        raw_exp = ai.get("expires_ts")
         try:
-            expires_at = float(ai.get("expires_ts") or 0)
+            expires_at = 0.0 if isinstance(raw_exp, bool) else float(raw_exp or 0)
         except (TypeError, ValueError):
+            expires_at = 0.0
+        if not math.isfinite(expires_at):
             expires_at = 0.0
         meta = meta_map.get((uid, reg), {})
         device_id = str(ai.get("device_id") or "").strip()

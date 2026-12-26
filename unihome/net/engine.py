@@ -10,6 +10,7 @@ import asyncio
 import contextlib
 import inspect
 import ipaddress
+import math
 import os
 import re
 import socket
@@ -92,7 +93,12 @@ def record_rtt(
     update_state: bool = False,
 ) -> float:
     """Update *health* with an EWMA RTT sample and optional liveness/state flags."""
-    ms = max(0.0, float(rtt_ms))
+    if isinstance(rtt_ms, bool):
+        return 0.0
+    raw = float(rtt_ms)
+    if not math.isfinite(raw):
+        return 0.0
+    ms = max(0.0, raw)
     mono: float | None = None
     if not (preserve_existing and health.rtt_ms_ewma is not None):
         old = health.rtt_ms_ewma
@@ -121,7 +127,11 @@ def clamp_rtt_spike(
     cap_floor_ms: float = 25.0,
 ) -> tuple[float, bool]:
     """Dampen a single isolated RTT spike while letting sustained latency shifts through."""
-    ms = max(0.0, float(rtt_ms))
+    raw = float("nan") if isinstance(rtt_ms, bool) else float(rtt_ms)
+    if not math.isfinite(raw):
+        cur_ok = cur is not None and not isinstance(cur, bool) and math.isfinite(cur)
+        return (float(cur) if cur_ok else 0.0), False
+    ms = max(0.0, raw)
     if cur is not None and ms > max(cur * trigger_mult, trigger_floor_ms) and not spike_pending:
         return min(ms, max(cur * cap_mult, cap_floor_ms)), True
     return ms, False
@@ -386,6 +396,12 @@ def _parse_ip_literal(value: str) -> ipaddress.IPv4Address | ipaddress.IPv6Addre
     if scope is not None and not _ZONE_ID_RE.fullmatch(scope):
         raise ValueError("bad IPv6 zone ID")
     return addr
+
+
+def format_host_port(host: str, port: int) -> str:
+    """Format ``host:port`` while bracketing bare IPv6 literals."""
+    h = str(host or "").strip()
+    return f"[{h}]:{port}" if ":" in h and not h.startswith("[") else f"{h}:{port}"
 
 
 def validate_host(host: str) -> str:

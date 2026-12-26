@@ -600,7 +600,7 @@ class Catalog:
         hit = self._by_model.get(model)
         if hit is not None or not isinstance(model, str):
             return hit
-        if model.isdigit():
+        if model.isascii() and model.isdigit():
             hit = self._by_model.get(int(model))
             if hit is not None:
                 return hit
@@ -700,10 +700,12 @@ def _rodata_lookup_cached(key: str | int) -> tuple[Profile, ModelInfo] | None:
     from unihome.core.spec_store import get_spec_store
 
     store = get_spec_store()
+    if isinstance(key, bool):
+        return None
     if isinstance(key, int):
         hit = store.xg3_lookup(str(key), is_int=True) or store.xg3_lookup(str(key), is_int=False)
     else:
-        if key.isdigit():
+        if key.isascii() and key.isdigit():
             hit = store.xg3_lookup(key, is_int=True) or store.xg3_lookup(key, is_int=False)
         else:
             hit = store.xg3_lookup(key, is_int=False)

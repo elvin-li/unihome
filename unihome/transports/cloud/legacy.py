@@ -562,31 +562,26 @@ class LegacyApi(CloudApi):
         ):
             return None
 
-        def _refresh(tok: dict[str, Any]) -> Any:
-            if isinstance(self.auth, LegacyAuth):
-                return self.auth.session_token(relogin=True, failed_token=tok.get("service_token"))
-            return self.auth.session_token(relogin=True)
-
         raw_plain = await self._call_with_refresh(
             path,
             lambda tok: self._post_to(path, payload, tok, decrypted_bytes=True),
             self.auth.session_token,
-            _refresh,
+            self._refresh_token,
             rejected_msg="session rejected after re-login",
         )
         return bytes(raw_plain) if isinstance(raw_plain, (bytes, bytearray, memoryview)) else None
 
-    async def _call(self, path: str, payload: dict[str, Any]) -> Any:
-        def _refresh(tok: dict[str, Any]) -> Any:
-            if isinstance(self.auth, LegacyAuth):
-                return self.auth.session_token(relogin=True, failed_token=tok.get("service_token"))
-            return self.auth.session_token(relogin=True)
+    def _refresh_token(self, tok: dict[str, Any]) -> Any:
+        if isinstance(self.auth, LegacyAuth):
+            return self.auth.session_token(relogin=True, failed_token=tok.get("service_token"))
+        return self.auth.session_token(relogin=True)
 
+    async def _call(self, path: str, payload: dict[str, Any]) -> Any:
         return await self._call_with_refresh(
             path,
             lambda tok: self._post(path, payload, tok),
             self.auth.session_token,
-            _refresh,
+            self._refresh_token,
             rejected_msg="session rejected after re-login",
         )
 
@@ -602,11 +597,6 @@ class LegacyApi(CloudApi):
         extra_params: Mapping[str, str] | None = None,
     ) -> Any:
         """Invoke an RC4-signed Xiaomi API endpoint with optional custom base URL and HTTP method."""
-        def _refresh(tok: dict[str, Any]) -> Any:
-            if isinstance(self.auth, LegacyAuth):
-                return self.auth.session_token(relogin=True, failed_token=tok.get("service_token"))
-            return self.auth.session_token(relogin=True)
-
         return await self._call_with_refresh(
             path,
             lambda tok: self._post_to(
@@ -620,7 +610,7 @@ class LegacyApi(CloudApi):
                 extra_params=extra_params,
             ),
             self.auth.session_token,
-            _refresh,
+            self._refresh_token,
             rejected_msg="session rejected after re-login",
         )
 
@@ -678,7 +668,7 @@ class LegacyApi(CloudApi):
             raw_uid = (h.get("uid") if isinstance(h, Mapping) else getattr(h, "uid", "")) or default_uid
             hid_s = str(raw_hid or "").strip()
             uid_s = str(raw_uid or "").strip()
-            if not hid_s.isdigit() or not uid_s.isdigit():
+            if not (hid_s.isascii() and hid_s.isdigit()) or not (uid_s.isascii() and uid_s.isdigit()):
                 continue
             pair = (int(uid_s), int(hid_s))
             if pair[0] > 0 and pair[1] > 0 and pair not in seen:

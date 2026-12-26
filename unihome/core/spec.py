@@ -133,7 +133,7 @@ class Urn:
         if len(parts) < 4 or parts[0] != "urn":
             return cls(raw=raw, name=raw)
         ver: int | None = None
-        if len(parts) > 6 and parts[6].isdigit():
+        if len(parts) > 6 and parts[6].isascii() and parts[6].isdigit():
             ver = int(parts[6])
         return cls(
             raw=sys.intern(raw) if intern_raw else raw,
@@ -394,7 +394,7 @@ class DeviceSpec(_DeviceSpecCache):
         return cached[1]
 
     def service(self, key: int | str) -> SpecService | None:
-        if isinstance(key, int):
+        if isinstance(key, int) and not isinstance(key, bool):
             return self.services.get(key)
         if not self.services:
             return None

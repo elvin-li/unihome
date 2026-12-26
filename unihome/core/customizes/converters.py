@@ -663,7 +663,11 @@ class HumidifierConverter(Converter):
     def __init__(self, ent: EntityDesc, spec: DeviceSpec) -> None:
         super().__init__(ent, spec)
         r = ent.options.get("target_humidity_ratio")
-        self.ratio = float(r) if isinstance(r, (int, float)) and r else 1.0
+        self.ratio = (
+            float(r)
+            if isinstance(r, (int, float)) and not isinstance(r, bool) and math.isfinite(r) and r > 0
+            else 1.0
+        )
         rng = ent.options.get("humidity_range")
         self.raw_range = (rng[0], rng[1]) if rng else (0, 100)
         self.min_humidity = round(self.raw_range[0] * self.ratio)
