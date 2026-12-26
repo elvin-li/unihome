@@ -33,6 +33,13 @@ MDNS_ADDR = "224.0.0.251"
 MDNS_PORT = 5353
 _INSECURE_SSL_CTX: ssl.SSLContext | None = None
 _T = TypeVar("_T")
+
+
+def is_ascii_digits(text: str) -> bool:
+    """Return True when *text* is non-empty ASCII decimal digits (rejecting non-ASCII Unicode digits)."""
+    return text.isascii() and text.isdigit()
+
+
 def cached_insecure_ssl_context() -> ssl.SSLContext:
     """Return a module-cached client SSLContext with cert and hostname checks disabled."""
     global _INSECURE_SSL_CTX

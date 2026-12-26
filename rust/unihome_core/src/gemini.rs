@@ -20,25 +20,21 @@ impl GeminiEngine {
     pub fn new(py: Python<'_>, config_json: &str, switchboard: &OmniSwitchboard) -> PyResult<Self> {
         let sb_inner = switchboard.inner.clone();
         let sb_rt = switchboard.runtime.clone();
-        enum InitErr {
-            InvalidJson(String),
-            Engine(String),
-        }
-        let inner = py
-            .allow_threads(|| -> Result<InnerGeminiEngine, InitErr> {
-                let cfg: GeminiConfig = if config_json.trim().is_empty() || config_json.trim() == "{}" {
-                    GeminiConfig::default()
+        let inner = crate::py_util::init_engine_from_json(
+            py,
+            || {
+                if config_json.trim().is_empty() || config_json.trim() == "{}" {
+                    Ok(GeminiConfig::default())
                 } else {
-                    serde_json::from_str(config_json)
-                        .map_err(|e| InitErr::InvalidJson(format!("invalid GeminiConfig JSON: {e}")))?
-                };
+                    serde_json::from_str::<GeminiConfig>(config_json)
+                        .map_err(|e| format!("invalid GeminiConfig JSON: {e}"))
+                }
+            },
+            |cfg| {
                 InnerGeminiEngine::new(cfg, sb_inner, sb_rt)
-                    .map_err(|e| InitErr::Engine(format!("GeminiEngine init failed: {e}")))
-            })
-            .map_err(|e| match e {
-                InitErr::InvalidJson(msg) => PyValueError::new_err(msg),
-                InitErr::Engine(msg) => PyRuntimeError::new_err(msg),
-            })?;
+                    .map_err(|e| format!("GeminiEngine init failed: {e}"))
+            },
+        )?;
         Ok(Self { inner })
     }
 
@@ -69,7 +65,7 @@ impl GeminiEngine {
     pub fn compile_compact_context<'py>(
         &self,
         py: Python<'py>,
-        max_chars: usize,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<usize>")] max_chars: usize,
         exposed_entities: Option<Vec<String>>,
     ) -> PyResult<Bound<'py, PyDict>> {
         let rep = py.allow_threads(|| {

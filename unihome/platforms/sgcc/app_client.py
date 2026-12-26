@@ -425,7 +425,7 @@ class SGCCAppApi:
         """Verify 6-digit SMS OTP via native App c2/f02 and persist the ~15-day session."""
         phone_clean = str(phone or self.phone or "").strip()
         code_clean = str(code or "").strip()
-        if not phone_clean or len(code_clean) != 6 or not code_clean.isdigit():
+        if not phone_clean or len(code_clean) != 6 or not (code_clean.isascii() and code_clean.isdigit()):
             raise ApiAuthError("phone number and 6-digit SMS code are required", "invalid_code")
         self.load_state()
         self.phone = phone_clean

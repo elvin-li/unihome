@@ -961,7 +961,12 @@ def _normalize_probe_result(raw: Any) -> tuple[ProbeOutcome, str, str, float | N
         )
         proxy = str(raw[1]) if len(raw) > 1 and raw[1] else ""
         bearer = str(raw[2]) if len(raw) > 2 and raw[2] else ""
-        rtt_ms = float(raw[3]) if len(raw) > 3 and raw[3] is not None else None
+        raw_rtt = raw[3] if len(raw) > 3 else None
+        rtt_ms = (
+            float(raw_rtt)
+            if isinstance(raw_rtt, (int, float)) and not isinstance(raw_rtt, bool) and math.isfinite(raw_rtt)
+            else None
+        )
         return outcome, proxy, bearer, rtt_ms
     if isinstance(raw, ProbeOutcome):
         return raw, "", "", None
@@ -1007,6 +1012,7 @@ class MeshProbeScheduler:
         self._sleep = sleep_fn
         self._task: asyncio.Task[None] | None = None
         self._wake_event = asyncio.Event()
+        self._cycle_lock = asyncio.Lock()
         self._stopped = False
         self._last_probe_ts: float | None = None
         self._inflight = 0
@@ -1084,7 +1090,11 @@ class MeshProbeScheduler:
         return False
 
     async def run_once(self) -> bool:
-        """Run one scheduling cycle. Returns ``True`` if a probe was dispatched."""
+        """Run one serialized scheduling cycle. Returns ``True`` if a probe was dispatched."""
+        async with self._cycle_lock:
+            return await self._run_once_locked()
+
+    async def _run_once_locked(self) -> bool:
         now = self._clock()
         due_probes, newly_offline = self.tracker.evaluate_due(now=now)
         for did in newly_offline:
@@ -1206,7 +1216,13 @@ class MeshProbeScheduler:
         cfg = self.tracker.config
         while not self._stopped:
             self._wake_event.clear()
-            dispatched = await self.run_once()
+            try:
+                dispatched = await self.run_once()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                _LOG.debug("mesh probe scheduler cycle failed", exc_info=True)
+                dispatched = False
             if self._stopped:
                 return
             if dispatched:

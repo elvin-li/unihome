@@ -154,19 +154,14 @@ def normalize_archive_options(raw: Any) -> dict[str, Any]:
                 clamped_mb = _clamp_int(v_mb, 0, 50, 1_048_576)
                 if clamped_mb > 0:
                     cleaned["max_mb"] = clamped_mb
-            v_days = raw_ov.get("max_days")
-            if v_days not in (None, ""):
+            for key, default, hi in (("max_days", 30, 3650), ("max_files", 0, 100_000)):
+                raw_v = raw_ov.get(key)
+                if raw_v in (None, "") or isinstance(raw_v, bool):
+                    continue
                 try:
-                    if int(v_days) >= 0:
-                        cleaned["max_days"] = _clamp_int(v_days, 30, 0, 3650)
-                except (TypeError, ValueError):
-                    pass
-            v_files = raw_ov.get("max_files")
-            if v_files not in (None, ""):
-                try:
-                    if int(v_files) >= 0:
-                        cleaned["max_files"] = _clamp_int(v_files, 0, 0, 100_000)
-                except (TypeError, ValueError):
+                    if int(raw_v) >= 0:
+                        cleaned[key] = _clamp_int(raw_v, default, 0, hi)
+                except (TypeError, ValueError, OverflowError):
                     pass
             if cleaned:
                 device_overrides[did_k] = cleaned

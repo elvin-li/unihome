@@ -253,7 +253,7 @@ def flat_tariff(price: float, source: str) -> Tariff:
 def _latest_month_num(months: list[dict[str, Any]], daily: list[dict[str, Any]] | None) -> int:
     cands = [str(r.get("date") or "")[:7] for r in (daily or ()) if r.get("date")]
     cands.extend(str(m.get("month") or "")[:7] for m in months if m.get("month"))
-    latest = max((c for c in cands if len(c) == 7 and c[5:7].isdigit()), default="")
+    latest = max((c for c in cands if len(c) == 7 and c[5:7].isascii() and c[5:7].isdigit()), default="")
     if latest:
         mon = int(latest[5:7])
         if 1 <= mon <= 12:

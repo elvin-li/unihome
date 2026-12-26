@@ -112,7 +112,7 @@ def __getattr__(name: str) -> Any:
 
 def normalize_ym(value: Any) -> str:
     text = str(value or "").strip().replace("/", "-")
-    if len(text) == 6 and text.isdigit():
+    if len(text) == 6 and text.isascii() and text.isdigit():
         return f"{text[:4]}-{text[4:]}"
     if len(text) >= 7:
         return text[:7]
@@ -126,7 +126,7 @@ def _nonneg(value: Any) -> float:
 
 def ymd(day: Any) -> str:
     text = str(day or "").strip().replace("/", "-")
-    if len(text) == 8 and text.isdigit():
+    if len(text) == 8 and text.isascii() and text.isdigit():
         return f"{text[:4]}-{text[4:6]}-{text[6:]}"
     if len(text) >= 10 and text[4] == "-" and text[7] == "-":
         return text[:10]

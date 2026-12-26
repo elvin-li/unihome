@@ -374,16 +374,18 @@ def _safe_bool_flag(raw: Any) -> bool | None:
             return False
     iv = _safe_int(raw)
     return None if iv is None else (iv != 0)
-def _require_int(raw: Any, label: str) -> int:
-    val = _safe_int(raw)
-    if val is None:
-        raise ValueError(f"invalid {label}: {raw!r}")
-    return val
-def _require_float(raw: Any, label: str) -> float:
-    val = _safe_float(raw)
-    if val is None:
-        raise ValueError(f"invalid {label}: {raw!r}")
-    return val
+def _make_requirer(parser: Any) -> Any:
+    def _require(raw: Any, label: str) -> Any:
+        val = parser(raw)
+        if val is None:
+            raise ValueError(f"invalid {label}: {raw!r}")
+        return val
+
+    return _require
+
+
+_require_int = _make_requirer(_safe_int)
+_require_float = _make_requirer(_safe_float)
 def _extract_cloud_common(model: str, payload: Mapping[str, Any]) -> dict[tuple[int, int], Any]:
     """Map raw Mainland China JSON payload fields into MIoT property tuples."""
     out: dict[tuple[int, int], Any] = {}

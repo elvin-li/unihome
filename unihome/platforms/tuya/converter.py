@@ -410,7 +410,7 @@ def _decode_enum(val: Any, str_map: Mapping[str, int], valid_ints: Container[int
     text = str(val).strip().lower()
     if text in str_map:
         return str_map[text]
-    if text.isdigit():
+    if text.isascii() and text.isdigit():
         num = int(text)
         return num if num in valid_ints else None
     return None
@@ -421,7 +421,7 @@ def _encode_enum(val: Any, str_to_int: Mapping[str, int], int_to_wire: Mapping[i
         low = val.strip().lower()
         if low in str_to_int:
             return int_to_wire[str_to_int[low]]
-        if low.isdigit() and int(low) in int_to_wire:
+        if low.isascii() and low.isdigit() and int(low) in int_to_wire:
             return int_to_wire[int(low)]
         raise ValueError(f"unsupported enum value {val!r}")
     num = _as_int(val)

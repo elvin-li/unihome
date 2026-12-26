@@ -54,7 +54,7 @@ def _units(raw: Any) -> list[tuple[int, int, str, str]]:
     for item in raw or ():
         if isinstance(item, str):
             a, _, b = item.partition("-")
-            if a.isdigit() and b.isdigit():
+            if a.isascii() and a.isdigit() and b.isascii() and b.isdigit():
                 out.append((int(a), int(b), "", ""))
         elif isinstance(item, Mapping):
             try:

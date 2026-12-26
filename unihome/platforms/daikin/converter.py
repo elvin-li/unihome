@@ -368,7 +368,7 @@ def _coerce_code(value: Any, name_map: Mapping[str, int], valid_codes: Iterable[
         text = value.strip().lower()
         if text in name_map:
             return name_map[text]
-        if text.isdigit():
+        if text.isascii() and text.isdigit():
             code = int(text)
             if code in valid_codes:
                 return code

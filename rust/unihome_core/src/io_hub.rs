@@ -130,7 +130,11 @@ impl PySmartCoreIoHub {
         py.allow_threads(|| self.inner.ingest_external_ble(source_id, mac, rssi, &raw_ad))
     }
 
-    pub fn esphome_rtt_ms(&self, py: Python<'_>, conn_id: u64) -> Option<f64> {
+    pub fn esphome_rtt_ms(
+        &self,
+        py: Python<'_>,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] conn_id: u64,
+    ) -> Option<f64> {
         py.allow_threads(|| self.inner.esphome_rtt_ms(conn_id))
     }
 
@@ -138,11 +142,11 @@ impl PySmartCoreIoHub {
     pub fn open_esphome(
         &self,
         py: Python<'_>,
-        conn_id: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] conn_id: u64,
         host: String,
-        port: u16,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u16>")] port: u16,
         noise_psk: Option<String>,
-        connect_timeout_ms: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] connect_timeout_ms: u64,
     ) -> PyResult<()> {
         py.allow_threads(|| {
             self.inner
@@ -154,8 +158,8 @@ impl PySmartCoreIoHub {
     pub fn send_esphome(
         &self,
         py: Python<'_>,
-        conn_id: u64,
-        msg_type: u32,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] conn_id: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] msg_type: u32,
         payload: BytesLike,
     ) -> PyResult<()> {
         let data = payload.into_vec();
@@ -163,7 +167,11 @@ impl PySmartCoreIoHub {
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))
     }
 
-    pub fn close_esphome(&self, py: Python<'_>, conn_id: u64) {
+    pub fn close_esphome(
+        &self,
+        py: Python<'_>,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] conn_id: u64,
+    ) {
         py.allow_threads(|| self.inner.close_esphome(conn_id));
     }
 
@@ -171,11 +179,11 @@ impl PySmartCoreIoHub {
     pub fn open_hci_tap_tcp(
         &self,
         py: Python<'_>,
-        tap_id: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] tap_id: u64,
         host: String,
-        port: u16,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u16>")] port: u16,
         auth_token: Option<String>,
-        heartbeat_timeout_ms: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] heartbeat_timeout_ms: u64,
     ) -> PyResult<()> {
         py.allow_threads(|| {
             self.inner
@@ -184,7 +192,12 @@ impl PySmartCoreIoHub {
         .map_err(|e| PyRuntimeError::new_err(e.to_string()))
     }
 
-    pub fn send_hci_tap(&self, py: Python<'_>, tap_id: u64, data: BytesLike) -> PyResult<()> {
+    pub fn send_hci_tap(
+        &self,
+        py: Python<'_>,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] tap_id: u64,
+        data: BytesLike,
+    ) -> PyResult<()> {
         let buf = data.into_vec();
         py.allow_threads(|| self.inner.send_hci_tap(tap_id, buf))
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))
@@ -194,10 +207,10 @@ impl PySmartCoreIoHub {
     pub fn attach_hci_tap_fd(
         &self,
         py: Python<'_>,
-        tap_id: u64,
-        raw_fd: i32,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] tap_id: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i32>")] raw_fd: i32,
         initial_bytes: Option<BytesLike>,
-        heartbeat_timeout_ms: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] heartbeat_timeout_ms: u64,
     ) -> PyResult<()> {
         #[cfg(unix)]
         {
@@ -224,7 +237,11 @@ impl PySmartCoreIoHub {
         }
     }
 
-    pub fn close_hci_tap(&self, py: Python<'_>, tap_id: u64) {
+    pub fn close_hci_tap(
+        &self,
+        py: Python<'_>,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] tap_id: u64,
+    ) {
         py.allow_threads(|| self.inner.close_hci_tap(tap_id));
     }
 

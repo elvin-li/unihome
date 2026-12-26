@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 from unihome.core._io import atomic_write_json as _atomic_write_json
+from unihome.net.jsonwire import clone_json as clone_json
 
 _T = TypeVar("_T")
 
@@ -57,14 +58,6 @@ def str_pairs(items: Any) -> list[tuple[str, str]]:
         if isinstance(pair, (list, tuple)) and len(pair) >= 2
     ]
 
-
-def clone_json(value: Any) -> Any:
-    """Clone nested JSON containers (dict/Mapping/list) without ``copy.deepcopy`` overhead."""
-    if isinstance(value, Mapping):
-        return {k: clone_json(v) for k, v in value.items()}
-    if isinstance(value, list):
-        return [clone_json(v) for v in value]
-    return value
 
 
 def atomic_write_json(path: Path, data: Any, *, indent: int = 2, mode: int = 0o600) -> None:

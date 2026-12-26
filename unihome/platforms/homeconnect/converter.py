@@ -526,7 +526,7 @@ def _resolve_program(
         s = raw.strip()
         if not s or s == "0":
             return 0, None
-        if s.isdigit():
+        if s.isascii() and s.isdigit():
             iv = int(s)
             return (0, None) if iv == 0 else (iv, progs_by_uid.get(iv))
         puid = progs_by_name.get(s) or progs_by_name.get(s.lower())

@@ -1046,7 +1046,10 @@ fn py_to_prop_scalar(val: &Bound<'_, PyAny>) -> smartcore_omni::PropScalar {
             PropScalar::ComplexHash(0)
         }
     } else if val.is_instance_of::<PyFloat>() {
-        PropScalar::Float(val.extract::<f64>().unwrap_or(f64::NAN))
+        match val.extract::<f64>() {
+            Ok(f) if f.is_finite() => PropScalar::Float(f),
+            _ => PropScalar::ComplexHash(0),
+        }
     } else if let Ok(s) = val.downcast::<PyString>() {
         if let Ok(rs) = s.to_str() {
             PropScalar::Str(rs.into())

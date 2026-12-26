@@ -22,21 +22,17 @@ impl HapBridgeServer {
     pub fn new(py: Python<'_>, config_json: &str, switchboard: &OmniSwitchboard) -> PyResult<Self> {
         let sb_inner = switchboard.inner.clone();
         let sb_rt = switchboard.runtime.clone();
-        enum InitErr {
-            InvalidJson(String),
-            Bridge(String),
-        }
-        let inner = py
-            .allow_threads(|| -> Result<InnerHapServer, InitErr> {
-                let cfg: HapServerConfig = serde_json::from_str(config_json)
-                    .map_err(|e| InitErr::InvalidJson(format!("invalid HAP config JSON: {e}")))?;
+        let inner = crate::py_util::init_engine_from_json(
+            py,
+            || {
+                serde_json::from_str::<HapServerConfig>(config_json)
+                    .map_err(|e| format!("invalid HAP config JSON: {e}"))
+            },
+            |cfg| {
                 InnerHapServer::new(cfg, sb_rt, sb_inner)
-                    .map_err(|e| InitErr::Bridge(format!("HAP bridge init failed: {e}")))
-            })
-            .map_err(|e| match e {
-                InitErr::InvalidJson(msg) => PyValueError::new_err(msg),
-                InitErr::Bridge(msg) => PyRuntimeError::new_err(msg),
-            })?;
+                    .map_err(|e| format!("HAP bridge init failed: {e}"))
+            },
+        )?;
         Ok(Self { inner })
     }
 
@@ -97,7 +93,11 @@ impl HapBridgeServer {
             .map_err(|e| PyValueError::new_err(e.to_string()))
     }
 
-    pub fn mdns_record_json(&self, py: Python<'_>, port: u16) -> PyResult<String> {
+    pub fn mdns_record_json(
+        &self,
+        py: Python<'_>,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u16>")] port: u16,
+    ) -> PyResult<String> {
         let res = py.allow_threads(|| {
             let rec = self.inner.mdns_record(port);
             serde_json::to_string(&rec)
@@ -175,7 +175,11 @@ pub fn hap_parse_storage_py(
 }
 
 #[pyfunction]
-pub fn hap_setup_uri_py(category: u8, setup_code: &str, setup_id: &str) -> PyResult<String> {
+pub fn hap_setup_uri_py(
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] category: u8,
+    setup_code: &str,
+    setup_id: &str,
+) -> PyResult<String> {
     hap_setup_uri(category, setup_code, setup_id).map_err(|e| PyValueError::new_err(e.to_string()))
 }
 

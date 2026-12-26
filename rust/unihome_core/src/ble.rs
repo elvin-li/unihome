@@ -927,12 +927,8 @@ pub fn decode_esphome_raw_advs<'py>(
 
 #[pyfunction]
 pub fn aes_ecb<'py>(py: Python<'py>, key: BytesLike, data: BytesLike) -> PyResult<Bound<'py, PyBytes>> {
-    if key.len() != 16 {
-        return Err(PyValueError::new_err("AES-128-ECB key must be 16 bytes"));
-    }
-    let key16: &[u8; 16] = key.as_slice().try_into().unwrap();
-    if data.len() == 16 {
-        let b16: &[u8; 16] = data.as_slice().try_into().unwrap();
+    let key16 = crate::py_util::expect_16_bytes(&key, "AES-128-ECB key")?;
+    if let Ok(b16) = <&[u8; 16]>::try_from(data.as_slice()) {
         let out = aes128_ecb_encrypt(key16, b16);
         return Ok(PyBytes::new_bound(py, &out));
     }
@@ -941,13 +937,9 @@ pub fn aes_ecb<'py>(py: Python<'py>, key: BytesLike, data: BytesLike) -> PyResul
     Ok(PyBytes::new_bound(py, &out))
 }
 
-
 #[pyfunction]
 pub fn aes_cmac<'py>(py: Python<'py>, key: BytesLike, msg: BytesLike) -> PyResult<Bound<'py, PyBytes>> {
-    if key.len() != 16 {
-        return Err(PyValueError::new_err("AES-CMAC key must be 16 bytes"));
-    }
-    let key16: &[u8; 16] = key.as_slice().try_into().unwrap();
+    let key16 = crate::py_util::expect_16_bytes(&key, "AES-CMAC key")?;
     let tag = maybe_allow_threads!(py, msg.len(), aes128_cmac(key16, &msg));
     Ok(PyBytes::new_bound(py, &tag))
 }
@@ -960,12 +952,9 @@ pub fn aes_ccm_encrypt<'py>(
     nonce: BytesLike,
     aad: BytesLike,
     plaintext: BytesLike,
-    tag_len: usize,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<usize>")] tag_len: usize,
 ) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyBytes>)> {
-    if key.len() != 16 {
-        return Err(PyValueError::new_err("AES key must be 16 bytes"));
-    }
-    let key16: &[u8; 16] = key.as_slice().try_into().unwrap();
+    let key16 = crate::py_util::expect_16_bytes(&key, "AES key")?;
     let (ct, tag) = maybe_allow_threads!(
         py,
         plaintext.len(),
@@ -984,10 +973,7 @@ pub fn aes_ccm_decrypt<'py>(
     ciphertext: BytesLike,
     tag: BytesLike,
 ) -> PyResult<Bound<'py, PyBytes>> {
-    if key.len() != 16 {
-        return Err(PyValueError::new_err("AES key must be 16 bytes"));
-    }
-    let key16: &[u8; 16] = key.as_slice().try_into().unwrap();
+    let key16 = crate::py_util::expect_16_bytes(&key, "AES key")?;
     let pt = maybe_allow_threads!(
         py,
         ciphertext.len(),
@@ -1004,10 +990,7 @@ pub fn py_mesh_s1<'py>(py: Python<'py>, m: BytesLike) -> Bound<'py, PyBytes> {
 
 #[pyfunction]
 pub fn py_mesh_k1<'py>(py: Python<'py>, n: BytesLike, salt: BytesLike, p: BytesLike) -> PyResult<Bound<'py, PyBytes>> {
-    if salt.len() != 16 {
-        return Err(PyValueError::new_err("salt must be 16 bytes"));
-    }
-    let s16: &[u8; 16] = salt.as_slice().try_into().unwrap();
+    let s16 = crate::py_util::expect_16_bytes(&salt, "salt")?;
     Ok(PyBytes::new_bound(py, &mesh_k1(&n, s16, &p)))
 }
 
@@ -1018,10 +1001,7 @@ pub fn py_mesh_k2<'py>(
     netkey: BytesLike,
     p: Option<BytesLike>,
 ) -> PyResult<(u8, Bound<'py, PyBytes>, Bound<'py, PyBytes>)> {
-    if netkey.len() != 16 {
-        return Err(PyValueError::new_err("netkey must be 16 bytes"));
-    }
-    let k16: &[u8; 16] = netkey.as_slice().try_into().unwrap();
+    let k16 = crate::py_util::expect_16_bytes(&netkey, "netkey")?;
     let p_bytes = p.as_deref().unwrap_or(b"\x00");
     let (nid, enc, privk) = mesh_k2(k16, p_bytes);
     Ok((nid, PyBytes::new_bound(py, &enc), PyBytes::new_bound(py, &privk)))
@@ -1029,34 +1009,26 @@ pub fn py_mesh_k2<'py>(
 
 #[pyfunction]
 pub fn py_mesh_k3<'py>(py: Python<'py>, netkey: BytesLike) -> PyResult<Bound<'py, PyBytes>> {
-    if netkey.len() != 16 {
-        return Err(PyValueError::new_err("netkey must be 16 bytes"));
-    }
-    Ok(PyBytes::new_bound(py, &mesh_k3(netkey.as_slice().try_into().unwrap())))
+    let k16 = crate::py_util::expect_16_bytes(&netkey, "netkey")?;
+    Ok(PyBytes::new_bound(py, &mesh_k3(k16)))
 }
 
 #[pyfunction]
 pub fn py_mesh_k4(appkey: BytesLike) -> PyResult<u8> {
-    if appkey.len() != 16 {
-        return Err(PyValueError::new_err("appkey must be 16 bytes"));
-    }
-    Ok(mesh_k4(appkey.as_slice().try_into().unwrap()))
+    let k16 = crate::py_util::expect_16_bytes(&appkey, "appkey")?;
+    Ok(mesh_k4(k16))
 }
 
 #[pyfunction]
 pub fn py_derive_identity_key<'py>(py: Python<'py>, netkey: BytesLike) -> PyResult<Bound<'py, PyBytes>> {
-    if netkey.len() != 16 {
-        return Err(PyValueError::new_err("netkey must be 16 bytes"));
-    }
-    Ok(PyBytes::new_bound(py, &derive_identity_key(netkey.as_slice().try_into().unwrap())))
+    let k16 = crate::py_util::expect_16_bytes(&netkey, "netkey")?;
+    Ok(PyBytes::new_bound(py, &derive_identity_key(k16)))
 }
 
 #[pyfunction]
 pub fn py_derive_beacon_key<'py>(py: Python<'py>, netkey: BytesLike) -> PyResult<Bound<'py, PyBytes>> {
-    if netkey.len() != 16 {
-        return Err(PyValueError::new_err("netkey must be 16 bytes"));
-    }
-    Ok(PyBytes::new_bound(py, &derive_beacon_key(netkey.as_slice().try_into().unwrap())))
+    let k16 = crate::py_util::expect_16_bytes(&netkey, "netkey")?;
+    Ok(PyBytes::new_bound(py, &derive_beacon_key(k16)))
 }
 
 #[pyfunction]

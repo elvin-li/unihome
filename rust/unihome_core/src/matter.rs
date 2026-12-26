@@ -38,21 +38,17 @@ impl MatterBridgeServer {
     pub fn new(py: Python<'_>, config_json: &str, switchboard: &OmniSwitchboard) -> PyResult<Self> {
         let sb_inner = switchboard.inner.clone();
         let sb_rt = switchboard.runtime.clone();
-        enum InitErr {
-            InvalidJson(String),
-            Bridge(String),
-        }
-        let inner = py
-            .allow_threads(|| -> Result<InnerMatterServer, InitErr> {
-                let cfg: MatterBridgeConfig = serde_json::from_str(config_json)
-                    .map_err(|e| InitErr::InvalidJson(format!("invalid Matter config JSON: {e}")))?;
+        let inner = crate::py_util::init_engine_from_json(
+            py,
+            || {
+                serde_json::from_str::<MatterBridgeConfig>(config_json)
+                    .map_err(|e| format!("invalid Matter config JSON: {e}"))
+            },
+            |cfg| {
                 InnerMatterServer::new(cfg, sb_inner, sb_rt)
-                    .map_err(|e| InitErr::Bridge(format!("Matter bridge init failed: {e}")))
-            })
-            .map_err(|e| match e {
-                InitErr::InvalidJson(msg) => PyValueError::new_err(msg),
-                InitErr::Bridge(msg) => PyRuntimeError::new_err(msg),
-            })?;
+                    .map_err(|e| format!("Matter bridge init failed: {e}"))
+            },
+        )?;
         Ok(Self { inner })
     }
 
@@ -84,9 +80,9 @@ impl MatterBridgeServer {
     pub fn open_commissioning_window<'py>(
         &self,
         py: Python<'py>,
-        timeout_secs: u16,
-        passcode: u32,
-        discriminator: u16,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u16>")] timeout_secs: u16,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] passcode: u32,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u16>")] discriminator: u16,
     ) -> PyResult<Bound<'py, PyDict>> {
         let bundle = py
             .allow_threads(|| self.inner.open_commissioning_window(timeout_secs, passcode, discriminator))
@@ -114,7 +110,11 @@ impl MatterBridgeServer {
         Ok(rows)
     }
 
-    pub fn remove_fabric(&self, py: Python<'_>, fabric_index: u8) -> PyResult<()> {
+    pub fn remove_fabric(
+        &self,
+        py: Python<'_>,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] fabric_index: u8,
+    ) -> PyResult<()> {
         py.allow_threads(|| self.inner.remove_fabric(fabric_index))
             .map_err(|e| PyValueError::new_err(e.to_string()))
     }
@@ -152,10 +152,10 @@ impl MatterBridgeServer {
 #[pyo3(signature = (passcode, discriminator, vendor_id=0xFFF1, product_id=0x8000))]
 pub fn matter_generate_pairing_py<'py>(
     py: Python<'py>,
-    passcode: u32,
-    discriminator: u16,
-    vendor_id: u16,
-    product_id: u16,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] passcode: u32,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u16>")] discriminator: u16,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u16>")] vendor_id: u16,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u16>")] product_id: u16,
 ) -> PyResult<Bound<'py, PyDict>> {
     let (manual, qr, svg) = py
         .allow_threads(|| -> Result<(String, String, String), String> {
@@ -178,7 +178,10 @@ pub fn matter_generate_pairing_py<'py>(
 
 #[pyfunction]
 #[pyo3(signature = (port=MATTER_DEFAULT_PORT))]
-pub fn matter_check_udp_port_py<'py>(py: Python<'py>, port: u16) -> PyResult<Bound<'py, PyDict>> {
+pub fn matter_check_udp_port_py<'py>(
+    py: Python<'py>,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u16>")] port: u16,
+) -> PyResult<Bound<'py, PyDict>> {
     let st = py.allow_threads(|| check_udp_port(port));
     let d = PyDict::new_bound(py);
     dict_set!(py, d, "port", port);
@@ -209,7 +212,9 @@ pub fn matter_generate_random_credentials_py() -> (u16, u32) {
 }
 
 #[pyfunction]
-pub fn matter_is_weak_passcode_py(passcode: u32) -> bool {
+pub fn matter_is_weak_passcode_py(
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] passcode: u32,
+) -> bool {
     is_weak_or_test_passcode(passcode)
 }
 

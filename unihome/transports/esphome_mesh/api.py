@@ -1368,6 +1368,8 @@ class EspHomeProxyClient:
                         )
                     )
                 elif isinstance(val, float):
+                    if not math.isfinite(val):
+                        raise ValueError(f"non-finite float argument for service {svc.name!r}: {val!r}")
                     parts.append(pb_field_bytes(2, pb_field_float32(3, val, force=True)))
                 elif isinstance(val, str):
                     parts.append(pb_field_bytes(2, pb_field_str(4, val, force=True)))
@@ -1459,8 +1461,7 @@ class EspHomeProxyClient:
                 writer = self._writer
                 if writer is not None and not self._closing and not self._peer_disconnecting:
                     self._writer = None
-                    with contextlib.suppress(Exception):
-                        writer.close()
+                    await finish_cleanup(safe_close_writer(writer, timeout=2.0), grace=2.5)
     def _emit_adv(self, adv: Advertisement) -> None:
         self.adv_count += 1
         if self._on_raw_adv is not None:

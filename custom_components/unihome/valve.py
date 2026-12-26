@@ -106,19 +106,19 @@ class UniHomeValve(UniHomeEntity, RestoreEntity, ValveEntity):
                 return False
         return self._restored_closed
 
-    @property
-    def is_opening(self) -> bool:
+    def _status_has_any(self, *tokens: str) -> bool:
         if not self.has("status"):
             return False
         desc = (self.pv_describe("status") or "").strip().lower()
-        return "opening" in desc or "正在打开" in desc
+        return any(tok in desc for tok in tokens)
+
+    @property
+    def is_opening(self) -> bool:
+        return self._status_has_any("opening", "正在打开")
 
     @property
     def is_closing(self) -> bool:
-        if not self.has("status"):
-            return False
-        desc = (self.pv_describe("status") or "").strip().lower()
-        return "closing" in desc or "正在关闭" in desc
+        return self._status_has_any("closing", "正在关闭")
 
     async def async_open_valve(self, **kwargs: Any) -> None:
         if self.has_action("open"):

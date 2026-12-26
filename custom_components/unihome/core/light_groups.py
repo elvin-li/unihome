@@ -1260,20 +1260,18 @@ class _UniHomeLightGroupBase(LightEntity):
     def max_color_temp_kelvin(self) -> int:
         self._ensure_observed()
         return self._cap_max_k if self._cap_max_k is not None else 6500
+    def _agg_mean_int(self, attr: str, agg_idx: int) -> int | None:
+        agg = self._compute_rust_agg()
+        if agg is not None:
+            return agg[agg_idx]
+        vals = self._member_int_attrs(attr, on_only=True)
+        return round(sum(vals) / len(vals)) if vals else None
     @property
     def brightness(self) -> int | None:
-        agg = self._compute_rust_agg()
-        if agg is not None:
-            return agg[2]
-        vals = self._member_int_attrs("brightness", on_only=True)
-        return round(sum(vals) / len(vals)) if vals else None
+        return self._agg_mean_int("brightness", 2)
     @property
     def color_temp_kelvin(self) -> int | None:
-        agg = self._compute_rust_agg()
-        if agg is not None:
-            return agg[3]
-        vals = self._member_int_attrs("color_temp_kelvin", on_only=True)
-        return round(sum(vals) / len(vals)) if vals else None
+        return self._agg_mean_int("color_temp_kelvin", 3)
     @property
     def rgb_color(self) -> tuple[int, int, int] | None:
         agg = self._compute_rust_agg()

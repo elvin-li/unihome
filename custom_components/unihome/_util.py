@@ -484,3 +484,20 @@ def make_video_platform_post_setup(
             setattr(rt, pending_attr, async_add_entities)
 
     return _post_setup
+
+
+async def cancel_and_await(task: Any) -> None:
+    """Cancel *task* if running and await it without swallowing outer cancellation or ``SystemExit``."""
+    if task is None:
+        return
+    if not task.done():
+        task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        curr = asyncio.current_task()
+        cancelling = getattr(curr, "cancelling", None)
+        if callable(cancelling) and cancelling() > 0:
+            raise
+    except Exception:
+        pass

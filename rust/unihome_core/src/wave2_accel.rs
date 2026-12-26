@@ -224,7 +224,7 @@ impl PyNativeCircuitBreaker {
     }
 
     #[setter]
-    pub fn set_cooldown(&self, v: f64) {
+    pub fn set_cooldown(&self, #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] v: f64) {
         self.inner.lock().unwrap_or_else(|e| e.into_inner()).cooldown = v;
     }
 
@@ -237,7 +237,7 @@ impl PyNativeCircuitBreaker {
     }
 
     #[setter]
-    pub fn set_max_cooldown(&self, v: f64) {
+    pub fn set_max_cooldown(&self, #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] v: f64) {
         self.inner
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -250,7 +250,7 @@ impl PyNativeCircuitBreaker {
     }
 
     #[setter]
-    pub fn set_jitter(&self, v: f64) {
+    pub fn set_jitter(&self, #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] v: f64) {
         self.inner.lock().unwrap_or_else(|e| e.into_inner()).jitter = v.clamp(0.0, 0.95);
     }
 
@@ -270,7 +270,7 @@ impl PyNativeCircuitBreaker {
     }
 
     #[setter]
-    pub fn set_cur_cooldown(&self, v: f64) {
+    pub fn set_cur_cooldown(&self, #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] v: f64) {
         self.inner.lock().unwrap_or_else(|e| e.into_inner()).cur_cooldown = v;
     }
 
@@ -280,7 +280,7 @@ impl PyNativeCircuitBreaker {
     }
 
     #[setter]
-    pub fn set_open_wait(&self, v: f64) {
+    pub fn set_open_wait(&self, #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] v: f64) {
         self.inner.lock().unwrap_or_else(|e| e.into_inner()).open_wait = v;
     }
 
@@ -290,7 +290,7 @@ impl PyNativeCircuitBreaker {
     }
 
     #[setter]
-    pub fn set_opened_at(&self, v: f64) {
+    pub fn set_opened_at(&self, #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] v: f64) {
         self.inner.lock().unwrap_or_else(|e| e.into_inner()).opened_at = v;
     }
 

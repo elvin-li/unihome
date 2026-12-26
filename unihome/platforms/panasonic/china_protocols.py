@@ -582,7 +582,7 @@ def extract_device_category(device_id: str | None) -> str | None:
     if not device_id:
         return None
     parts = str(device_id).split("_")
-    if len(parts) >= 2 and len(parts[1]) == 4 and parts[1].isdigit():
+    if len(parts) >= 2 and len(parts[1]) == 4 and parts[1].isascii() and parts[1].isdigit():
         return parts[1]
     return None
 def protocols_for_category(category: str | None) -> list[str]:

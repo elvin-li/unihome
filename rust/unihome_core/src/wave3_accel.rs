@@ -53,7 +53,11 @@ impl PyNativePathStats {
         }
     }
 
-    pub fn add_latency(&self, ms: f64, now: f64) {
+    pub fn add_latency(
+        &self,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] ms: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] now: f64,
+    ) {
         self.inner
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -90,7 +94,10 @@ impl PyNativePathStats {
         self.inner.lock().unwrap_or_else(|e| e.into_inner()).p99()
     }
 
-    pub fn percentile(&self, q: f64) -> Option<f64> {
+    pub fn percentile(
+        &self,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] q: f64,
+    ) -> Option<f64> {
         self.inner
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -110,7 +117,7 @@ impl PyNativePathStats {
     }
 
     #[setter]
-    pub fn set_ewma_ms(&self, val: Option<f64>) {
+    pub fn set_ewma_ms(&self, #[pyo3(from_py_with = "crate::py_util::extract_opt_finite_f64_strict")] val: Option<f64>) {
         self.inner.lock().unwrap_or_else(|e| e.into_inner()).ewma_ms = val;
     }
 
@@ -120,7 +127,7 @@ impl PyNativePathStats {
     }
 
     #[setter]
-    pub fn set_last_ok(&self, val: Option<f64>) {
+    pub fn set_last_ok(&self, #[pyo3(from_py_with = "crate::py_util::extract_opt_finite_f64_strict")] val: Option<f64>) {
         self.inner.lock().unwrap_or_else(|e| e.into_inner()).last_ok = val;
     }
 
@@ -133,7 +140,7 @@ impl PyNativePathStats {
     }
 
     #[setter]
-    pub fn set_last_fail(&self, val: Option<f64>) {
+    pub fn set_last_fail(&self, #[pyo3(from_py_with = "crate::py_util::extract_opt_finite_f64_strict")] val: Option<f64>) {
         self.inner
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -146,18 +153,27 @@ impl PyNativePathStats {
     }
 
     #[setter]
-    pub fn set_gen(&self, val: u64) {
+    pub fn set_gen(&self, #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] val: u64) {
         self.inner.lock().unwrap_or_else(|e| e.into_inner()).gen = val;
     }
 
-    pub fn add_outcome(&self, ok: bool, now: f64) {
+    pub fn add_outcome(
+        &self,
+        ok: bool,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] now: f64,
+    ) {
         self.inner
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .add_outcome(ok, now);
     }
 
-    pub fn fail_rate(&self, now: f64, memory: f64, min_n: usize) -> Option<f64> {
+    pub fn fail_rate(
+        &self,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] now: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] memory: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<usize>")] min_n: usize,
+    ) -> Option<f64> {
         self.inner
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -201,8 +217,8 @@ impl PyNativeEventGate {
     #[pyo3(signature = (event_keep=512, event_ttl_s=300.0, cross_path_window_s=3.0))]
     pub fn new(
         #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<usize>")] event_keep: usize,
-        event_ttl_s: f64,
-        cross_path_window_s: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] event_ttl_s: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] cross_path_window_s: f64,
     ) -> Self {
         Self {
             inner: Mutex::new(EventGateCore::new(
@@ -216,12 +232,12 @@ impl PyNativeEventGate {
     #[pyo3(signature = (now, src, ident_key, sig_key, ts=None, replay_bound=None))]
     pub fn admit(
         &self,
-        now: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] now: f64,
         src: &str,
         ident_key: &str,
         sig_key: &str,
-        ts: Option<f64>,
-        replay_bound: Option<f64>,
+        #[pyo3(from_py_with = "crate::py_util::extract_opt_finite_f64_strict")] ts: Option<f64>,
+        #[pyo3(from_py_with = "crate::py_util::extract_opt_finite_f64_strict")] replay_bound: Option<f64>,
     ) -> u8 {
         self.inner
             .lock()

@@ -88,6 +88,15 @@ def _put_lru(mapping: collections.OrderedDict[Any, Any], key: Any, val: Any, lim
     mapping[key] = val
     while len(mapping) > limit:
         mapping.popitem(last=False)
+
+
+def _finite_num(v: Any) -> float | None:
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    f = float(v)
+    return f if math.isfinite(f) else None
+
+
 def proxy_seeds_within_epsilon(
     cur: Mapping[str, Mapping[str, float]] | None,
     prev: Mapping[str, Mapping[str, float]] | None,
@@ -1293,17 +1302,17 @@ class EspHomeProxyPool:
                 continue
             h = self._health.get(k)
             seed = self._health_seeds.get(k, {})
-            if h is not None:
-                sr = h.success_rate
-            elif isinstance(seed.get("success_rate"), (int, float)):
-                sr = float(seed["success_rate"])
+            if h is not None and (hsr := _finite_num(h.success_rate)) is not None:
+                sr = hsr
+            elif (ssr := _finite_num(seed.get("success_rate"))) is not None:
+                sr = ssr
             else:
                 sr = 0.75
             sr_score = (sr - 0.5) * 24.0
-            rtt = self._effective_rtt(k, cl)
-            rtt_score = max(-15.0, 12.0 - min(float(rtt), 250.0) * 0.08) if isinstance(rtt, (int, float)) else 0.0
-            ack_ms = h.ema_ack_ms if h is not None else None
-            ack_score = max(-10.0, 8.0 - min(float(ack_ms), 2000.0) * 0.008) if isinstance(ack_ms, (int, float)) else 0.0
+            rtt = _finite_num(self._effective_rtt(k, cl))
+            rtt_score = max(-15.0, 12.0 - min(rtt, 250.0) * 0.08) if rtt is not None else 0.0
+            ack_ms = _finite_num(h.ema_ack_ms) if h is not None else None
+            ack_score = max(-10.0, 8.0 - min(ack_ms, 2000.0) * 0.008) if ack_ms is not None else 0.0
             adv_bonus = 15.0 if getattr(cl, "supports_adv_tx", False) else 0.0
             slot_bonus = min(4, free_slots) * 3.0
             cov_bonus = min(10.0, covered_devices.get(k, 0) * 1.2)
@@ -1658,13 +1667,13 @@ class EspHomeProxyPool:
             "connections_limit": int(getattr(client, "connections_limit", 0) or 0) if client is not None else 0,
             "supports_adv_tx": bool(getattr(client, "supports_adv_tx", False)) if client is not None else False,
             "breaker": br.state.value if br is not None else BreakerState.CLOSED.value,
-            "rtt_ms": round(float(rtt), 1) if isinstance(rtt, (int, float)) else None,
-            "ema_rssi": round(float(ema_rssi), 1) if isinstance(ema_rssi, (int, float)) else None,
-            "ema_ack_ms": round(float(ema_ack_ms), 1) if isinstance(ema_ack_ms, (int, float)) else None,
+            "rtt_ms": round(frtt, 1) if (frtt := _finite_num(rtt)) is not None else None,
+            "ema_rssi": round(frssi, 1) if (frssi := _finite_num(ema_rssi)) is not None else None,
+            "ema_ack_ms": round(fack, 1) if (fack := _finite_num(ema_ack_ms)) is not None else None,
             "assigned_devices": assigned,
             "role": self._cluster_roles.get(key, "standby"),
             "election_score": self._cluster_scores.get(key),
-            "success_rate": round(float(sr), 4) if isinstance(sr, (int, float)) else 0.75,
+            "success_rate": round(fsr, 4) if (fsr := _finite_num(sr)) is not None else 0.75,
             "adv_tx_ok": h.adv_tx_ok if h is not None else 0,
             "adv_tx_err": h.adv_tx_err if h is not None else 0,
             "gatt_tx_ok": h.gatt_tx_ok if h is not None else 0,
@@ -2918,6 +2927,8 @@ class EspHomeProxyPool:
                 except EspHomeApiError as exc:
                     if can_use_cache:
                         self._gatt_handle_cache.pop(cand.ble_mac, None)
+                        if (deadline - time.monotonic()) <= 0.25:
+                            raise
                         await _retry_stale(exc)
                     elif not await _retry_stale(exc):
                         raise
@@ -2960,6 +2971,10 @@ class EspHomeProxyPool:
                 prev_primary = self._session
                 if replace_primary and prev_primary is not None and prev_primary.proxy_key != cand.proxy_key:
                     self._sessions.pop(prev_primary.proxy_key, None)
+                    old_cl = self._clients.get(prev_primary.proxy_key)
+                    if old_cl is not None and getattr(old_cl, "connected", False) and hasattr(old_cl, "ble_disconnect"):
+                        with contextlib.suppress(Exception):
+                            await asyncio.wait_for(old_cl.ble_disconnect(prev_primary.ble_addr_int), timeout=2.0)
                 self._sessions[cand.proxy_key] = sess
                 became_primary = prev_primary is None
                 if became_primary or replace_primary:
@@ -3033,11 +3048,11 @@ class EspHomeProxyPool:
         return None
     def _proxy_link_penalty(self, proxy_key: str, client: Any) -> tuple[float, float]:
         health = self._health.get(proxy_key)
-        sr = health.success_rate if health is not None else 0.75
-        rtt = self._effective_rtt(proxy_key, client)
-        rtt_pen = min(float(rtt), 200.0) * 0.05 if isinstance(rtt, (int, float)) else 0.0
-        ack_ms = health.ema_ack_ms if health is not None else None
-        ack_pen = min(float(ack_ms), 2500.0) * 0.004 if isinstance(ack_ms, (int, float)) else 0.0
+        sr = hsr if (health is not None and (hsr := _finite_num(health.success_rate)) is not None) else 0.75
+        rtt = _finite_num(self._effective_rtt(proxy_key, client))
+        rtt_pen = min(rtt, 200.0) * 0.05 if rtt is not None else 0.0
+        ack_ms = _finite_num(health.ema_ack_ms) if health is not None else None
+        ack_pen = min(ack_ms, 2500.0) * 0.004 if ack_ms is not None else 0.0
         return sr, rtt_pen + ack_pen
     def resolve_device_proxy_assignment(
         self,

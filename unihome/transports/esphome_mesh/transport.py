@@ -674,7 +674,16 @@ class EspHomeMeshTransport(Transport):
         return store.pop(did, None)
     def _record_link_rtt(self, wire_ms: float, did: str = "") -> float:
         best = self.pool.best_proxy_rtt_ms()
-        sample = float(best) if (isinstance(best, (int, float)) and best > 0.0) else max(0.0, float(wire_ms))
+        safe_wire = (
+            0.0
+            if isinstance(wire_ms, bool) or not isinstance(wire_ms, (int, float)) or not math.isfinite(float(wire_ms))
+            else max(0.0, float(wire_ms))
+        )
+        sample = (
+            float(best)
+            if (not isinstance(best, bool) and isinstance(best, (int, float)) and math.isfinite(float(best)) and best > 0.0)
+            else safe_wire
+        )
         if did:
             store = getattr(self, "_last_op_rtt_ms", None)
             if store is None:
@@ -682,7 +691,7 @@ class EspHomeMeshTransport(Transport):
                 self._last_op_rtt_ms = store
             if len(store) >= 512 and did not in store:
                 store.pop(next(iter(store)), None)
-            store[did] = min(max(0.0, float(wire_ms)), sample)
+            store[did] = min(safe_wire, sample)
         return self._record_rtt(sample, update_state=True)
     def _record_ack_rtt(self, did: str, ack_ms: float, *, bearer: str = "") -> None:
         if not math.isfinite(ack_ms):
@@ -1710,7 +1719,12 @@ class EspHomeMeshTransport(Transport):
             elif isinstance(param, bool):
                 parts.append(b"\x01" if param else b"\x00")
             elif isinstance(param, int):
-                parts.append(meshmod.encode_miot_value("uint8" if 0 <= param <= 255 else "uint16", param))
+                if 0 <= param <= 255:
+                    parts.append(meshmod.encode_miot_value("uint8", param))
+                elif 0 <= param <= 65535:
+                    parts.append(meshmod.encode_miot_value("uint16", param))
+                else:
+                    raise ValueError(f"action uint param out of range: {param}")
             else:
                 parts.append(meshmod.encode_miot_value("string", param))
         in_bytes = b"".join(parts)
@@ -1787,7 +1801,7 @@ class EspHomeMeshTransport(Transport):
             for stale_did in [
                 d
                 for d in list(self.state.devices)
-                if d not in devs_by_did and ":" not in d and (d.isdigit() or d.startswith("blt."))
+                if d not in devs_by_did and ":" not in d and ((d.isascii() and d.isdigit()) or d.startswith("blt."))
             ]:
                 self.remove_device(stale_did)
                 self.state._meta_dirty = True

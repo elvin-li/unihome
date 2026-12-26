@@ -16,7 +16,7 @@ UNIT_CLASS_NONE = None
 
 
 def slug_user(user_id: str) -> str:
-    digits = "".join(ch for ch in str(user_id) if ch.isdigit())
+    digits = "".join(ch for ch in str(user_id) if ch.isascii() and ch.isdigit())
     if not digits:
         raise ValueError(f"user_id has no digits: {user_id!r}")
     return digits

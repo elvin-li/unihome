@@ -55,6 +55,7 @@ from .protocol import (
     unpack_frame,
 )
 from .uss import (
+    DUAL_HEAT_MODES as _DUAL_HEAT_VALUES,
     HaierUssSession,
     LocalKeyRotatedError,
     async_udiscovery_query,
@@ -96,7 +97,6 @@ _MIRROR_ATTR_KEYS: dict[str, str] = {
     "wind_direction_horizontal_l": "wind_direction_horizontal_r",
 }
 _VOLATILE_DM_KEYS = frozenset({"value", "timestamp", "ts", "updateTime", "update_time", "timeStamp"})
-_DUAL_HEAT_VALUES = frozenset({"dual_heat", "fast_heat", "performance", "1", "true"})
 _UHOME_FATAL_TOKENS = ("plaintext", "CRC16", "invalid frame", "encrypted frame", "unsupported frame", "unexpected haier")
 
 _clean_haier_id = norm_mac_compact
@@ -1095,7 +1095,7 @@ class HaierLanTransport(Transport):
                     if self.health.rtt_ms_ewma is not None
                     else getattr(dev.session, "last_rtt_ms", None)
                 )
-                if isinstance(link_rtt, (int, float)) and link_rtt > 0.0:
+                if not isinstance(link_rtt, bool) and isinstance(link_rtt, (int, float)) and math.isfinite(float(link_rtt)) and link_rtt > 0.0:
                     self._last_op_rtt_ms[did] = float(link_rtt)
                 merged = dict(dev.attrs)
                 for attr, (val, until) in list(dev.pending.items()):
@@ -1333,7 +1333,12 @@ class HaierLanTransport(Transport):
                             )
                             self._last_op_rtt_ms[did] = (
                                 min(cmd_ms, float(link_rtt))
-                                if isinstance(link_rtt, (int, float)) and link_rtt > 0.0
+                                if (
+                                    not isinstance(link_rtt, bool)
+                                    and isinstance(link_rtt, (int, float))
+                                    and math.isfinite(float(link_rtt))
+                                    and link_rtt > 0.0
+                                )
                                 else cmd_ms
                             )
                             dev.attrs.update(attrs)

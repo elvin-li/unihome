@@ -105,7 +105,7 @@ def parse_did(did: str) -> tuple[str, int, int] | None:
         return None
     key, sep, addr = tail.rpartition(":")
     out_s, dash, in_s = addr.partition("-")
-    if not sep or not dash or not out_s.isdigit() or not in_s.isdigit():
+    if not sep or not dash or not (out_s.isascii() and out_s.isdigit()) or not (in_s.isascii() and in_s.isdigit()):
         return None
     out, ind = int(out_s), int(in_s)
     if out > 0xFF or ind > 0xFF:
@@ -151,7 +151,7 @@ def _infer_room(name: str) -> str:
             pre = s[: -len(suf)].strip(" -_·/")
             if not pre or pre.lower().startswith(_GENERIC_PREFIXES):
                 return ""
-            if all(c.isdigit() or c in " -_" for c in pre):
+            if all((c.isascii() and c.isdigit()) or c in " -_" for c in pre):
                 return ""
             return pre
     return ""

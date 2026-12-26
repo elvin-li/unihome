@@ -2174,3 +2174,159 @@ async def test_wave9_runtime_bridges_platforms_and_dedup(
     assert hm._get_store_lock() is hm._get_store_lock()
     assert hm._get_store_lock() is not hm._get_token_lock()
 
+
+def test_wave10_pyo3_ffi_strict_bool_and_finite_guards() -> None:
+    """Wave 10: PyO3 FFI boundaries reject bool/NaN/Inf across CircuitBreaker, PathStats, EventGate, Matter & BLE."""
+    from custom_components.unihome.native import try_native_core
+
+    m = try_native_core()
+    assert m is not None
+
+    cb = m.NativeCircuitBreaker(3, 1.0, 30.0, 0.1)
+    for attr in ("cooldown", "max_cooldown", "jitter", "cur_cooldown", "open_wait", "opened_at"):
+        for bad in (True, False, float("nan"), float("inf"), float("-inf")):
+            with pytest.raises((TypeError, ValueError)):
+                setattr(cb, attr, bad)
+    cb.cooldown = 2.5
+    assert cb.cooldown == 2.5
+
+    ps = m.NativePathStats(32)
+    for bad in (True, float("nan"), float("inf"), float("-inf")):
+        with pytest.raises((TypeError, ValueError)):
+            ps.add_latency(bad, 1.0)
+        with pytest.raises((TypeError, ValueError)):
+            ps.add_latency(10.0, bad)
+        with pytest.raises((TypeError, ValueError)):
+            ps.percentile(bad)
+        with pytest.raises((TypeError, ValueError)):
+            ps.add_outcome(True, bad)
+        for attr in ("ewma_ms", "last_ok", "last_fail"):
+            with pytest.raises((TypeError, ValueError)):
+                setattr(ps, attr, bad)
+    with pytest.raises((TypeError, ValueError)):
+        ps.gen = True
+    with pytest.raises((TypeError, ValueError)):
+        ps.fail_rate(10.0, 60.0, True)
+
+    with pytest.raises((TypeError, ValueError)):
+        m.NativeEventGate(True, 10.0, 1.0)
+    with pytest.raises((TypeError, ValueError)):
+        m.NativeEventGate(64, float("nan"), 1.0)
+    eg = m.NativeEventGate(64, 10.0, 1.0)
+    with pytest.raises((TypeError, ValueError)):
+        eg.admit(float("nan"), "ble", "id1", "sig1", None, None)
+    with pytest.raises((TypeError, ValueError)):
+        eg.admit(1.0, "ble", "id1", "sig1", float("inf"), None)
+    assert eg.admit(1.0, "ble", "id1", "sig1", 1.0, None) == 0
+
+    with pytest.raises((TypeError, ValueError)):
+        m.matter_is_weak_passcode_py(True)
+    with pytest.raises((TypeError, ValueError)):
+        m.matter_check_udp_port_py(True)
+    with pytest.raises((TypeError, ValueError)):
+        m.aes_ccm_encrypt(b"\x00" * 16, b"\x01" * 13, b"", b"hi", True)
+    with pytest.raises(ValueError):
+        m.aes_ecb(b"short", b"\x00" * 16)
+
+    store = m.NativeMiotPropStore()
+    code_nan = store.ingest("dev1", 2, 1, float("nan"), 100.0, 0, 0.0)
+    code_nan2 = store.ingest("dev1", 2, 1, float("nan"), 101.0, 0, 0.0)
+    assert code_nan == m.PROP_INGEST_CHANGED
+    assert code_nan2 == m.PROP_INGEST_UNCHANGED
+
+
+@pytest.mark.asyncio
+async def test_wave10_esphome_xiaomihub_video_and_zero_prod_dup_funcs() -> None:
+    """Wave 10: ESPHome/XiaomiHub/Video guards, ASCII digits, Taiseia status 0, and 0 non-protected prod duplicate functions."""
+    import asyncio
+    import json
+    import subprocess
+    import sys
+
+    from custom_components.unihome._util import cancel_and_await
+    from custom_components.unihome.video.archive import normalize_archive_options
+    from unihome.cli._common import clone_json as cli_clone
+    from unihome.core.bus import EventBus
+    from unihome.core.customizes.store import _clone as store_clone
+    from unihome.net.jsonwire import clone_json
+    from unihome.platforms._lan_common import is_ascii_digits
+    from unihome.platforms.broadlink import protocol as broadlink_proto
+    from unihome.platforms.broadlink.converter import _coerce_enum
+    from unihome.platforms.haier.transport import _DUAL_HEAT_VALUES
+    from unihome.platforms.haier.uss import DUAL_HEAT_MODES
+    from unihome.platforms.panasonic.converter import _require_float, _require_int
+    from unihome.platforms.panasonic.taiseia import _parse_lenient_http_response
+    from unihome.platforms.sgcc.client import normalize_ym, ymd
+    from unihome.transports.esphome_mesh.health import _normalize_probe_result
+    from unihome.transports.esphome_mesh.pool import _finite_num, proxy_seeds_within_epsilon
+    from unihome.transports.xiaomihub.config import XhubConfig
+    from unihome.transports.xiaomihub.link.transport import LinkedXiaomiHubTransport
+
+    # 1. ESPHome finite helpers & probe normalization.
+    assert _finite_num(True) is None
+    assert _finite_num(float("nan")) is None
+    assert _finite_num(12.5) == 12.5
+    assert not proxy_seeds_within_epsilon({"p1": {"rtt_ms": float("nan")}}, {"p1": {"rtt_ms": 5.0}})
+    assert _normalize_probe_result((True, "p1", "ble", float("nan")))[3] is None
+    assert _normalize_probe_result((True, "p1", "ble", True))[3] is None
+    assert _normalize_probe_result((True, "p1", "ble", 8.5))[3] == 8.5
+
+    # 2. LinkedXiaomiHubTransport strict int rejection for bool wire fields.
+    tr = LinkedXiaomiHubTransport(EventBus(), XhubConfig(host="127.0.0.1"))
+    tr._set_devices([[True, "did_bool", "m", "n", "ble", True], [1, "did_ok", "m", "n", "ble", True]])
+    assert "did_bool" not in tr._devs and "did_ok" in tr._devs
+
+    # 3. Video archive options bool & OverflowError hardening + cancel_and_await cancellation discipline.
+    opts = normalize_archive_options(
+        {
+            "device_overrides": {
+                "cam1": {"max_days": True, "max_files": float("inf")},
+                "cam2": {"max_days": 14, "max_files": 500},
+            }
+        }
+    )
+    assert "cam1" not in opts["device_overrides"]
+    assert opts["device_overrides"]["cam2"] == {"max_days": 14, "max_files": 500}
+
+    never = asyncio.create_task(asyncio.sleep(60))
+    await asyncio.sleep(0)
+    await cancel_and_await(never)
+    assert never.cancelled()
+
+    # 4. Taiseia garbage HTTP status -> 0 (not 200) & ASCII digit enforcement across platforms.
+    st_bad, _ = _parse_lenient_http_response(b"GARBAGE NOT_HTTP\r\n\r\nbody")
+    assert st_bad == 0
+    st_uni, _ = _parse_lenient_http_response("HTTP/1.1 ２００ OK\r\n\r\nok".encode())
+    assert st_uni == 0
+    assert is_ascii_digits("12345") and not is_ascii_digits("１２３")
+    with pytest.raises(ValueError):
+        _coerce_enum("１", broadlink_proto.HvacSwVert, {})
+    assert normalize_ym("２０２６１２") != "２０２６-１２"
+    assert ymd("２０２６１２２６") != "２０２６-１２-２６"
+
+    # 5. Deduplicated helpers & 0 non-protected duplicate production function groups.
+    assert cli_clone is clone_json and store_clone is clone_json
+    orig = {"a": [1, {"b": 2}]}
+    cloned = clone_json(orig)
+    assert cloned == orig and cloned["a"] is not orig["a"]
+    assert _require_int("42", "port") == 42
+    assert _require_float("3.5", "temp") == 3.5
+    with pytest.raises(ValueError, match="invalid port"):
+        _require_int("bad", "port")
+    assert _DUAL_HEAT_VALUES is DUAL_HEAT_MODES
+
+    proc = subprocess.run(
+        [sys.executable, "scripts/dupscan.py", "--json", "--paths", "unihome", "custom_components/unihome"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    dup_doc = json.loads(proc.stdout)
+    protected = {"is_camera_model", "is_battery_p2p_model", "is_wifi_override_model", "is_lumi_presence_model"}
+    non_protected = [
+        g for g in dup_doc.get("functions", [])
+        if not all((site.get("name") if isinstance(site, dict) else site[-1]) in protected for site in g)
+    ]
+    assert non_protected == [], f"Unexpected non-protected duplicate functions: {non_protected}"
+
+

@@ -254,8 +254,8 @@ def encode_taiseia_commands(type_id: int, changes: Mapping[str, Any]) -> list[tu
                 writes.append((0x02, 0))
             elif raw_fan.startswith("level_"):
                 tail = raw_fan.split("_", 1)[1]
-                writes.append((0x02, max(1, min(8, int(tail)))) if tail.isdigit() else (0x02, 0))
-            elif raw_fan.isdigit():
+                writes.append((0x02, max(1, min(8, int(tail)))) if (tail.isascii() and tail.isdigit()) else (0x02, 0))
+            elif raw_fan.isascii() and raw_fan.isdigit():
                 writes.append((0x02, max(0, min(8, int(raw_fan)))))
             else:
                 writes.append((0x02, 0))
@@ -268,17 +268,20 @@ def encode_taiseia_commands(type_id: int, changes: Mapping[str, Any]) -> list[tu
             writes.append((0x04, max(30, min(85, round(float(changes["target_humidity"]))))))
         if "fan_level" in changes:
             raw_fan = str(changes["fan_level"]).strip().lower()
-            val = 0 if raw_fan == "auto" else int(raw_fan.removeprefix("level_")) if raw_fan.removeprefix("level_").isdigit() else 1
+            tail = raw_fan.removeprefix("level_")
+            val = 0 if raw_fan == "auto" else int(tail) if (tail.isascii() and tail.isdigit()) else 1
             writes.append((0x0E, max(0, min(8, val))))
     elif type_id == TYPE_ID_PURIFIER:
         if "fan_level" in changes:
             raw_fan = str(changes["fan_level"]).strip().lower()
-            val = 0 if raw_fan == "auto" else int(raw_fan.removeprefix("level_")) if raw_fan.removeprefix("level_").isdigit() else 1
+            tail = raw_fan.removeprefix("level_")
+            val = 0 if raw_fan == "auto" else int(tail) if (tail.isascii() and tail.isdigit()) else 1
             writes.append((0x01, max(0, min(8, val))))
     elif type_id == TYPE_ID_ERV:
         if "fan_level" in changes:
             raw_fan = str(changes["fan_level"]).strip().lower()
-            val = 0 if raw_fan == "auto" else int(raw_fan.removeprefix("level_")) if raw_fan.removeprefix("level_").isdigit() else 1
+            tail = raw_fan.removeprefix("level_")
+            val = 0 if raw_fan == "auto" else int(tail) if (tail.isascii() and tail.isdigit()) else 1
             writes.append((0x02, max(0, min(8, val))))
     return writes
 
@@ -292,7 +295,7 @@ def _parse_lenient_http_response(raw: bytes) -> tuple[int, bytes]:
     head = head_bytes.decode("latin-1", errors="replace")
     first_line = head.split("\n", 1)[0]
     parts = first_line.split()
-    status = int(parts[1]) if len(parts) >= 2 and parts[1].isdigit() else 200
+    status = int(parts[1]) if len(parts) >= 2 and parts[1].isascii() and parts[1].isdigit() else 0
     m = _RE_CONTENT_LEN.search(head)
     if m:
         clen = int(m.group(1))

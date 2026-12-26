@@ -15,7 +15,7 @@ import time
 from typing import Any
 from urllib.parse import parse_qs, quote, urlencode, urljoin, urlparse
 
-from .._util import close_obj as _close_obj
+from .._util import cancel_and_await, close_obj as _close_obj
 from ..core.cloud import StoreTokenStore, make_qr_fetcher
 from ._still_cache import StillImageCache
 from unihome.core.device_classify import BATTERY_P2P_MODEL_TOKENS, is_battery_p2p_model
@@ -338,9 +338,7 @@ class XiaomiVideoAuth:
     async def _close_qr_entry(self, entry: Any) -> None:
         if isinstance(entry, _QrFlow):
             if entry.task is not None and not entry.task.done():
-                entry.task.cancel()
-                with contextlib.suppress(BaseException):
-                    await entry.task
+                await cancel_and_await(entry.task)
             await _close_obj(entry.auth)
         else:
             auth, _lp, _deadline = entry
@@ -448,9 +446,7 @@ class XiaomiVideoAuth:
             if rem <= 0:
                 self._qr_sessions.pop(login_id, None)
                 if entry.task is not None and not entry.task.done():
-                    entry.task.cancel()
-                    with contextlib.suppress(BaseException):
-                        await entry.task
+                    await cancel_and_await(entry.task)
                 await _close_obj(entry.auth)
                 return {"ok": False, "status": "expired", "error": "二维码已超时，请重新生成"}
             out: dict[str, Any] = {"ok": True, "status": "pending"}

@@ -338,7 +338,7 @@ def encode_eoj_command(eoj: tuple[int, int, int], changes: Mapping[str, Any]) ->
         if "fan_level" in changes:
             raw_fan = str(changes["fan_level"]).strip().lower()
             fw = _FAN_TO_WIRE.get(raw_fan)
-            if fw is None and raw_fan.isdigit():
+            if fw is None and raw_fan.isascii() and raw_fan.isdigit():
                 lv = max(1, min(8, int(raw_fan)))
                 fw = 0x41 if int(raw_fan) == 0 else (0x30 + lv)
             if fw is None:
@@ -348,7 +348,7 @@ def encode_eoj_command(eoj: tuple[int, int, int], changes: Mapping[str, Any]) ->
         if "fan_level" in changes:
             raw_fan = str(changes["fan_level"]).strip().lower()
             fw = _FAN_TO_WIRE.get(raw_fan)
-            if fw is None and raw_fan.isdigit():
+            if fw is None and raw_fan.isascii() and raw_fan.isdigit():
                 fw = 0x41 if int(raw_fan) == 0 else (0x30 + max(1, min(8, int(raw_fan))))
             if fw is not None:
                 pairs.append((0xA0, bytes((fw,))))

@@ -439,7 +439,7 @@ export async function startHaWebRtc(panel, entityId, videoElOrGetter, onState, k
     if (rec.closed) return;
     if (!ev.candidate) return;
     if (rec.sessionId) sendCand(ev.candidate);
-    else rec.pendingCand.push(ev.candidate);
+    else if (rec.pendingCand.length < 64) rec.pendingCand.push(ev.candidate);
   };
   pc.oniceconnectionstatechange = () => {
     if (rec.closed) return;
@@ -489,8 +489,9 @@ export async function startHaWebRtc(panel, entityId, videoElOrGetter, onState, k
             }
             _attachRtcVideo(rec);
           } else if (msg.type === "candidate" && msg.candidate) {
-            if (!rec.remoteReady) rec.pendingRemoteCand.push(msg.candidate);
-            else if (msg.candidate.candidate) {
+            if (!rec.remoteReady) {
+              if (rec.pendingRemoteCand.length < 64) rec.pendingRemoteCand.push(msg.candidate);
+            } else if (msg.candidate.candidate) {
               try { await pc.addIceCandidate(msg.candidate); } catch { /* ignore invalid candidate */ }
             }
           } else if (msg.type === "error") {
@@ -498,6 +499,7 @@ export async function startHaWebRtc(panel, entityId, videoElOrGetter, onState, k
             stopIfActive();
           }
         }).catch((err) => {
+          if (rec.closed) return;
           emit("error", (err && err.message) || "WebRTC signaling failed");
           stopIfActive();
         });

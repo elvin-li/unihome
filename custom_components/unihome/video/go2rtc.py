@@ -35,7 +35,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from webrtc_models import RTCIceCandidateInit
 
-from .._util import run_blocking
+from .._util import cancel_and_await, format_url_host, run_blocking
 from ..native import try_native_core as _native_core
 from unihome.net.engine import kill_process, read_bounded_response
 
@@ -353,7 +353,7 @@ def _prepare_go2rtc_spawn(
         else _pick_webrtc_port()
     )
     cands = (
-        [f"127.0.0.1:{webrtc_port}", *[f"{ip}:{webrtc_port}" for ip in lan_ips]]
+        [f"127.0.0.1:{webrtc_port}", *[f"{format_url_host(ip)}:{webrtc_port}" for ip in lan_ips]]
         if webrtc_port > 0
         else []
     )
@@ -900,11 +900,7 @@ class Go2RtcSupervisor:
         proc, self._proc = self._proc, None
         await kill_process(proc, terminate_timeout=3.0)
         stderr_task, self._stderr_task = self._stderr_task, None
-        if stderr_task is not None:
-            if not stderr_task.done():
-                stderr_task.cancel()
-            with contextlib.suppress(BaseException):
-                await stderr_task
+        await cancel_and_await(stderr_task)
         sock, self._sock_path = self._sock_path, None
         cfg, self._cfg_path = self._cfg_path, None
         self._started_at = None
@@ -1068,11 +1064,7 @@ class UniHomeWebRTCProvider(CameraWebRTCProvider):
     ) -> tuple[bool, bool]:
         popped = self._sessions.pop(session_id, None)
         if popped is not None:
-            if popped.flush_task is not None:
-                if not popped.flush_task.done():
-                    popped.flush_task.cancel()
-                with contextlib.suppress(BaseException):
-                    await popped.flush_task
+            await cancel_and_await(popped.flush_task)
             await self.handle_async_webrtc_cleanup(stream_id, camera, popped.ws_client, session_id=session_id)
             return True, True
         if not session_registered:
@@ -1142,19 +1134,13 @@ class UniHomeWebRTCProvider(CameraWebRTCProvider):
                 self._opened_streams.add(stream_id)
             if session_id in self._aborted_sessions:
                 if prewarm_task is not None:
-                    if not prewarm_task.done():
-                        prewarm_task.cancel()
-                    with contextlib.suppress(BaseException):
-                        await prewarm_task
+                    await cancel_and_await(prewarm_task)
                     prewarm_task = None
                 await _cleanup_if_needed()
                 return
             if not sources:
                 if prewarm_task is not None:
-                    if not prewarm_task.done():
-                        prewarm_task.cancel()
-                    with contextlib.suppress(BaseException):
-                        await prewarm_task
+                    await cancel_and_await(prewarm_task)
                     prewarm_task = None
                 raise HomeAssistantError("摄像头未提供可用视频流地址")
 
@@ -1373,11 +1359,7 @@ class UniHomeWebRTCProvider(CameraWebRTCProvider):
             _LOG.warning("UniHome WebRTC offer failed for %s: %s", getattr(camera, "entity_id", "?"), scrub_media_url(str(err)))
             send_message(ErrCls("unihome_webrtc_offer_failed", scrub_media_url(str(err)) or type(err).__name__))
         finally:
-            if prewarm_task is not None:
-                if not prewarm_task.done():
-                    prewarm_task.cancel()
-                with contextlib.suppress(BaseException):
-                    await prewarm_task
+            await cancel_and_await(prewarm_task)
             self._inflight_sessions.discard(session_id)
             self._inflight_candidates.pop(session_id, None)
             self._inflight_streams.pop(session_id, None)
@@ -1431,11 +1413,7 @@ class UniHomeWebRTCProvider(CameraWebRTCProvider):
         owns_pending = stream_gen is not None
         eff_gen = stream_gen if stream_gen is not None else self._begin_stream_teardown(sess.stream_id)
         try:
-            if sess.flush_task is not None:
-                if not sess.flush_task.done():
-                    sess.flush_task.cancel()
-                with contextlib.suppress(BaseException):
-                    await sess.flush_task
+            await cancel_and_await(sess.flush_task)
             await self.handle_async_webrtc_cleanup(
                 sess.stream_id,
                 sess.camera,

@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from unihome.core.customizes.names import has_glob, pattern_specificity
-from unihome.net.jsonwire import loads as _json_loads
+from unihome.net.jsonwire import clone_json as _clone, loads as _json_loads
 
 
 from unihome.core.customizes._normalize import _norm_opts  # noqa: F401
@@ -25,13 +25,6 @@ _REPLACE_LISTS = frozenset({"chunk_coordinators", "open_texts", "close_texts"})
 
 _specificity = pattern_specificity
 
-
-def _clone(v: Any) -> Any:
-    if isinstance(v, Mapping):
-        return {k: _clone(x) for k, x in v.items()}
-    if isinstance(v, list):
-        return [_clone(x) for x in v]
-    return v
 
 
 def _union(a: list[Any], b: list[Any]) -> list[Any]:

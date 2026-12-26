@@ -168,7 +168,7 @@ def _parse_color(value: Any) -> tuple[int, int, int]:
         if text.startswith("#") and len(text) == 7:
             rgb = int(text[1:], 16)
             return (rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF
-        if text.isdigit():
+        if text.isascii() and text.isdigit():
             rgb = max(0, min(0xFFFFFF, int(text)))
             return (rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF
     if isinstance(value, Sequence) and not isinstance(value, (bytes, bytearray, str)) and len(value) == 3:
@@ -192,7 +192,7 @@ def _parse_scene(value: Any) -> int:
         text = value.strip().lower()
         if text in _SCENE_NAME_TO_ID:
             return _SCENE_NAME_TO_ID[text]
-        if text.isdigit():
+        if text.isascii() and text.isdigit():
             return int(text)
     raise ValueError(f"unsupported scene mode: {value!r}")
 

@@ -283,7 +283,7 @@ def _coerce_enum(value: Any, enum_cls: type[Any], aliases: Mapping[str, Any]) ->
     text = str(value or "").strip().lower()
     if text in aliases:
         return aliases[text]
-    if text.isdigit():
+    if text.isascii() and text.isdigit():
         return enum_cls(int(text))
     raise ValueError(f"invalid {enum_cls.__name__} value {value!r}")
 

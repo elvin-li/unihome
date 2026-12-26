@@ -1,5 +1,5 @@
 use pyo3::buffer::PyBuffer;
-use pyo3::exceptions::{PyTypeError, PyValueError};
+use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{
     PyBool, PyByteArray, PyBytes, PyDict, PyFloat, PyInt, PyList, PyMapping, PySequence, PyString,
@@ -354,4 +354,49 @@ pub fn py_dict_to_serde_map(dct: &Bound<'_, PyDict>, depth: usize) -> PyResult<M
         out.insert(ks, py_any_to_serde_val(&v, depth + 1)?);
     }
     Ok(out)
+}
+
+#[inline]
+pub fn extract_finite_f64_strict(v: &Bound<'_, PyAny>) -> PyResult<f64> {
+    let f: f64 = extract_float_strict(v)?;
+    if !f.is_finite() {
+        return Err(PyValueError::new_err("float field must be finite (no NaN/Inf)"));
+    }
+    Ok(f)
+}
+
+#[inline]
+pub fn extract_opt_finite_f64_strict(v: &Bound<'_, PyAny>) -> PyResult<Option<f64>> {
+    if v.is_none() {
+        return Ok(None);
+    }
+    extract_finite_f64_strict(v).map(Some)
+}
+
+#[inline]
+pub fn expect_16_bytes<'a>(bytes: &'a [u8], label: &str) -> PyResult<&'a [u8; 16]> {
+    bytes
+        .try_into()
+        .map_err(|_| PyValueError::new_err(format!("{label} must be 16 bytes")))
+}
+
+pub fn init_engine_from_json<C, T, P, B>(py: Python<'_>, parse: P, build: B) -> PyResult<T>
+where
+    C: Send,
+    T: Send,
+    P: FnOnce() -> Result<C, String> + Send,
+    B: FnOnce(C) -> Result<T, String> + Send,
+{
+    enum InitErr {
+        InvalidJson(String),
+        Init(String),
+    }
+    py.allow_threads(|| {
+        let cfg = parse().map_err(InitErr::InvalidJson)?;
+        build(cfg).map_err(InitErr::Init)
+    })
+    .map_err(|e| match e {
+        InitErr::InvalidJson(msg) => PyValueError::new_err(msg),
+        InitErr::Init(msg) => PyRuntimeError::new_err(msg),
+    })
 }

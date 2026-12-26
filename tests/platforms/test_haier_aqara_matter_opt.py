@@ -369,22 +369,21 @@ def test_aqara_lan_key_cache_and_double_decode_avoidance() -> None:
     seen: list[PropValue] = []
     bus.subscribe("prop", seen.append)
 
-    import json as std_json
     from unihome.platforms.aqara import converters as aq_conv
 
     loads_count = 0
-    orig_loads = std_json.loads
+    orig_loads = aq_conv.loads_object
 
     def _counting_loads(*a: Any, **kw: Any) -> Any:
         nonlocal loads_count
         loads_count += 1
         return orig_loads(*a, **kw)
 
-    aq_conv.json.loads = _counting_loads  # type: ignore[assignment]
+    aq_conv.loads_object = _counting_loads  # type: ignore[assignment]
     try:
         tr._ingest("158d0001", msg)
     finally:
-        aq_conv.json.loads = orig_loads
+        aq_conv.loads_object = orig_loads
     assert loads_count == 1
     assert len(seen) == 2
 

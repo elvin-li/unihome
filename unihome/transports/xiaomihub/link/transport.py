@@ -492,8 +492,16 @@ class LinkedXiaomiHubTransport(Transport):
             dids_seed = list(self._devs) + list(self._known_dids)
             if dids_seed:  # teach the fallback the real DIDs the link or Hub already knows
                 fb.register_dids(dids_seed)
-            await fb.start()
+            try:
+                await fb.start()
+            except BaseException:
+                if self._fallback is fb:
+                    self._fallback = None
+                await finish_cleanup(fb.stop(), grace=3.0)
+                raise
             if self._stopping or self._link_ready.is_set() or self._fallback is not fb:
+                if self._fallback is fb:
+                    self._fallback = None
                 await fb.stop()
                 return
             if self._active == "mqtt" and fb.health.connected:
@@ -574,7 +582,7 @@ class LinkedXiaomiHubTransport(Transport):
         devs: dict[str, DeviceInfo] = {}
         by_ref: dict[int, str] = {}
         for rec in recs[:_MAX_DEVICES]:
-            if not (isinstance(rec, list) and len(rec) >= 6 and isinstance(rec[0], int)
+            if not (isinstance(rec, list) and len(rec) >= 6 and is_strict_int(rec[0])
                     and isinstance(rec[1], str) and rec[1]):
                 continue
             ref, did, model, name, proto, online = rec[:6]
@@ -662,8 +670,8 @@ class LinkedXiaomiHubTransport(Transport):
         now = time.monotonic()
         for rec in props or ():
             if isinstance(rec, (list, tuple)) and len(rec) >= 4:
-                did = self._did_by_ref.get(rec[0]) if isinstance(rec[0], int) else None
-                if did and isinstance(rec[1], int) and isinstance(rec[2], int):
+                did = self._did_by_ref.get(rec[0]) if is_strict_int(rec[0]) else None
+                if did and is_strict_int(rec[1]) and is_strict_int(rec[2]):
                     if rec[1] == 0:
                         if 0 < rec[2] <= 0xFFFF:
                             readings = self._decode_siid0(did, rec[2], rec[3])
@@ -688,8 +696,8 @@ class LinkedXiaomiHubTransport(Transport):
     def _dispatch_push(self, ftype: int, body: Any, now: float) -> None:
         if ftype == C.PROPS and isinstance(body, list):
             for rec in body:
-                if not (isinstance(rec, list) and len(rec) >= 4 and isinstance(rec[1], int)
-                        and isinstance(rec[2], int)):
+                if not (isinstance(rec, list) and len(rec) >= 4 and is_strict_int(rec[1])
+                        and is_strict_int(rec[2])):
                     continue
                 did = self._did(rec[0])
                 if did is None or self._is_excluded(did):
@@ -704,8 +712,8 @@ class LinkedXiaomiHubTransport(Transport):
             if (
                 did is not None
                 and not self._is_excluded(did)
-                and isinstance(body[1], int)
-                and isinstance(body[2], int)
+                and is_strict_int(body[1])
+                and is_strict_int(body[2])
             ):
                 args = P.clean_event_args(body[3] if len(body) > 3 else None)
                 if len(self._pushed_event_dids) < 8192:
@@ -925,7 +933,7 @@ class LinkedXiaomiHubTransport(Transport):
         for j, i in enumerate(remote_idx):
             k = keys[i]
             rec = res[j] if isinstance(res, list) and j < len(res) else None
-            if isinstance(rec, list) and len(rec) >= 2 and isinstance(rec[1], int):
+            if isinstance(rec, list) and len(rec) >= 2 and is_strict_int(rec[1]):
                 out[i] = PropValue(k, rec[0], rec[1], now, self.kind)
             else:
                 out[i] = PropValue(k, None, P.ERR_NO_VALUE, source=self.kind)
@@ -965,7 +973,7 @@ class LinkedXiaomiHubTransport(Transport):
                 client.invalidate_prop(
                     v.key.siid,
                     v.key.piid,
-                    dev_ref=target if isinstance(target, int) else None,
+                    dev_ref=target if is_strict_int(target) else None,
                     did=r,
                 )
             grouped.setdefault(target, []).append((i, [target, v.key.siid, v.key.piid, val]))

@@ -61,7 +61,8 @@ _UDISC_CMD_SEARCH = 0x6915
 _UDISC_CMD_INFO = 0x684D
 _EPP_ESCAPE = b"\xff\x55"
 _HEAT_PUMP_MODES = frozenset({"heat_pump", "normal", "eco", "smart", "off", "0", "false"})
-_DUAL_HEAT_MODES = frozenset({"dual_heat", "fast_heat", "performance", "1", "true"})
+DUAL_HEAT_MODES = frozenset({"dual_heat", "fast_heat", "performance", "1", "true"})
+_DUAL_HEAT_MODES = DUAL_HEAT_MODES
 AC_SWING_MODES: tuple[str, ...] = ("off", "vertical", "horizontal", "both")
 _AC_MODE_EPP_TO_NAME: dict[int, str] = {
     0: "auto",

@@ -8,6 +8,7 @@ returns ``default`` for anything that is not a JSON object.
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 import json
 import math
 from typing import Any, TypeVar
@@ -207,3 +208,12 @@ def loads_object(payload: Any, default: _D = None, *, lossy: bool = True) -> dic
     except (TypeError, ValueError):   # JSONDecodeError and UnicodeDecodeError are ValueErrors
         return default
     return obj if isinstance(obj, dict) else default
+
+
+def clone_json(value: Any) -> Any:
+    """Clone nested JSON containers (dict/Mapping/list) without ``copy.deepcopy`` overhead."""
+    if isinstance(value, Mapping):
+        return {k: clone_json(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [clone_json(v) for v in value]
+    return value
