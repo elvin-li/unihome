@@ -369,7 +369,13 @@ class CatalogFiltersBusMixin:
         items: list[dict[str, Any]] = []
         for did in dids:
             if did not in live_map:
-                items.append({"did": did, "removed": True})
+                if did not in self.excluded and did.startswith(
+                    ("esphome:", "video_", "group.uh_", "ha_", "ha_ent:")
+                ):
+                    self._bridged_ha_cache.pop(did, None)
+                    items.append(self._missing_device_payload(did))
+                else:
+                    items.append({"did": did, "removed": True})
             elif did in state_only:
                 items.append(
                     self.device_state_payload(
@@ -754,6 +760,25 @@ class CatalogFiltersBusMixin:
         forget_hub = getattr(getattr(self, "hub", None), "forget_device", None)
         if callable(forget_hub):
             forget_hub(did, keep_device=keep_hub_device)
+        if not keep_hub_device:
+            notices = getattr(self, "notices", None)
+            forget_notice = getattr(notices, "forget", None) if notices is not None else None
+            if callable(forget_notice):
+                forget_notice(did)
+            with _base.rt.contextlib.suppress(Exception):
+                for _, tr in self._router_transports():
+                    if _base.rt.sa.kind_str(getattr(tr, "kind", "")) != "esphome_mesh":
+                        continue
+                    st = getattr(tr, "state", None)
+                    st_devs = getattr(st, "devices", None)
+                    rm_mesh = getattr(tr, "remove_device", None)
+                    if isinstance(st_devs, _base.rt.Mapping) and did in st_devs and callable(rm_mesh):
+                        rm_mesh(did)
+                        st._meta_dirty = True
+                        st._dirty = True
+                        sched = getattr(st, "_schedule_debounced_save", None)
+                        if callable(sched):
+                            sched()
         dev_reg_sig = getattr(self, "_dev_reg_sig", None)
         if dev_reg_sig is not None:
             dev_reg_sig.pop(did, None)

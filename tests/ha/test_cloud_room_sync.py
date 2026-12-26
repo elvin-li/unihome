@@ -860,3 +860,171 @@ async def test_issue139_detach_cloud_sources_unwatches_cloud_mqtt_and_prunes_clo
     assert "105" not in fake_http._seeded_dids
     assert "105" not in fake_mqtt._known_dids
 
+
+async def test_stale_ble_mesh_ghost_device_pruned_across_cloud_mesh_and_reconcile(
+    hass,
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Retired cloud BLE Mesh device (e.g. 1089505014) is pruned from cloud keys, MeshStateStore, and HA."""
+    import time
+    from unittest.mock import AsyncMock
+
+    from custom_components.unihome.core.cloud import CloudAccountManager
+    from unihome.core.bus import EventBus
+    from unihome.core.types import DeviceInfo, TransportKind
+    from unihome.transports.esphome_mesh.state import MeshDeviceSpec, MeshStateStore
+    from unihome.transports.esphome_mesh.transport import EspHomeMeshTransport
+
+    net_hex = "11" * 16
+    app_hex = "22" * 16
+    dev_hex = "33" * 16
+
+    # 1. _merge_same_user prunes old deleted DIDs while keeping fresh keys and __family__ net/app keys.
+    merged = {
+        "user_id": "u1",
+        "devices": [{"did": "2001", "model": "yeelink.light.ml2", "name": "筒灯"}],
+        "bindkeys": {"blt.fresh": "aa" * 16},
+    }
+    old_data = {
+        "user_id": "u1",
+        "devices": [
+            {"did": "2001", "model": "yeelink.light.ml2", "name": "筒灯"},
+            {"did": "1089505014", "model": "giot.plug.v6shsm", "name": "厨余垃圾清理器"},
+        ],
+        "bindkeys": {"1089505014": "bb" * 16, "2001": "cc" * 16},
+        "ble_mesh_keys": {
+            "1089505014": {
+                "net_key": net_hex,
+                "app_key": app_hex,
+                "dev_key": dev_hex,
+                "unicast_addr": 84,
+                "mac": "B8:50:D8:16:E8:25",
+                "iv_index": 5,
+            }
+        },
+    }
+    CloudAccountManager._merge_same_user(merged, old_data)
+    assert "1089505014" not in merged["bindkeys"]
+    assert merged["bindkeys"]["2001"] == "cc" * 16
+    assert merged["bindkeys"]["blt.fresh"] == "aa" * 16
+    assert "1089505014" not in merged["ble_mesh_keys"]
+    assert merged["ble_mesh_keys"]["__family__"]["net_key"] == net_hex
+    assert merged["ble_mesh_keys"]["__family__"]["app_key"] == app_hex
+
+    # 2. CloudAccountManager.async_load prunes pre-existing stale keys from stored snapshot and saves.
+    saved_snaps: list[dict] = []
+
+    class _MemStore:
+        def __init__(self, initial: dict | None = None) -> None:
+            self._data = initial
+
+        async def async_load(self):
+            return self._data
+
+        async def async_save(self, data):
+            self._data = dict(data)
+            saved_snaps.append(self._data)
+
+    stores = {
+        "unihome.cloud_account": _MemStore(
+            {
+                "user_id": "u1",
+                "devices": [{"did": "2001", "model": "yeelink.light.ml2", "name": "筒灯"}],
+                "ble_mesh_keys": {
+                    "1089505014": {
+                        "net_key": net_hex,
+                        "app_key": app_hex,
+                        "dev_key": dev_hex,
+                        "unicast_addr": 84,
+                    }
+                },
+            }
+        )
+    }
+    acct = CloudAccountManager(
+        hass,
+        store_factory=lambda k: stores.setdefault(k, _MemStore()),
+        restore=None,
+    )
+    await acct.async_load(auto_import=False, allow_session=False)
+    assert "1089505014" not in acct.data["ble_mesh_keys"]
+    assert acct.data["ble_mesh_keys"]["__family__"]["net_key"] == net_hex
+    assert len(saved_snaps) == 1
+
+    # 3. EspHomeMeshTransport._ingest_key_provider evicts cloud-deleted DID from MeshStateStore.
+    state = MeshStateStore(tmp_path / "mesh_state.json", auto_load=False)
+    state._loaded = True
+    state.register_device(
+        MeshDeviceSpec(
+            did="1089505014",
+            mac="B8:50:D8:16:E8:25",
+            pri_address=84,
+            ele_num=1,
+            pdid=16415,
+            model="",
+            category="switch",
+            dev_key=bytes.fromhex(dev_hex),
+        )
+    )
+    fake_prov = SimpleNamespace(
+        devices=lambda: [DeviceInfo(did="2001", model="yeelink.light.ml2", name="筒灯")],
+        ble_mesh_keys=lambda: {
+            "1089505014": {
+                "net_key": net_hex,
+                "app_key": app_hex,
+                "dev_key": dev_hex,
+                "unicast_addr": 84,
+            }
+        },
+    )
+    mesh_tr = EspHomeMeshTransport(EventBus(), state, key_provider=fake_prov)
+    mesh_tr.sync_keys(persist=False)
+    assert "1089505014" not in mesh_tr.state.devices
+    assert mesh_tr.state.net_key == bytes.fromhex(net_hex)
+
+    # 4. async_reconcile_cloud_deleted_devices drops unconfirmed cloud-deleted Mesh ghost during boot window.
+    monkeypatch.setattr(
+        dr,
+        "async_entries_for_config_entry",
+        lambda _reg, _eid: [SimpleNamespace(id="reg_ghost", identifiers={("unihome", "1089505014")})],
+        raising=False,
+    )
+    from custom_components.unihome.core.device_notices import DeviceNotices
+
+    rt, hub, _bus, router = _make_issue138_runtime(hass, cloud_devices=[{"did": "2001"}])
+    rt._started_at = time.monotonic()
+    rt.notices = DeviceNotices(rt)
+    rt.notices.loaded = True
+    rt.notices.known["1089505014"] = {"name": "厨余垃圾清理器", "model": "giot.plug.v6shsm", "sources": ["esphome_mesh"]}
+
+    ghost_state = MeshStateStore(None, auto_load=False)
+    ghost_state._loaded = True
+    ghost_state.register_device(
+        MeshDeviceSpec(did="1089505014", mac="B8:50:D8:16:E8:25", pri_address=84)
+    )
+    fake_mesh_tr = SimpleNamespace(
+        kind=TransportKind.ESPHOME_MESH,
+        state=ghost_state,
+        health=SimpleNamespace(connected=True),
+        _reset_dids=set(),
+        _unreachable_dids=set(),
+        is_device_confirmed_online=lambda _d: False,
+        remove_device=lambda d: ghost_state.devices.pop(d, None),
+    )
+    router.transports = [fake_mesh_tr]
+    rt.stack.transports = [fake_mesh_tr]
+    hub.merge_devices(
+        TransportKind.ESPHOME_MESH,
+        [DeviceInfo(did="1089505014", model="giot.plug.v6shsm", name="厨余垃圾清理器", online=False)],
+    )
+    rt.async_drop_device = AsyncMock(return_value=1)
+
+    removed_n = await rt.async_reconcile_cloud_deleted_devices()
+    assert removed_n == 1
+    rt.async_drop_device.assert_awaited_once_with("1089505014", keep_hub_device=False)
+
+    rt.notices.forget("1089505014")
+    assert "1089505014" not in rt.notices.known
+
+

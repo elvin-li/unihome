@@ -2630,9 +2630,13 @@ class EspHomeHaBridge(ManagedBridge):
                         pending = True
                 continue
             for mem_ent in mems:
+                if hasattr(mem_ent, "_last_snap"):
+                    mem_ent._last_snap = None
                 if getattr(mem_ent, "hass", None) is None:
                     mem_ent.entity_id = base_eid
             reclaimed += 1
+        if reclaimed > 0:
+            self._push_panel_rows()
         return reclaimed, pending
     def _reclaim_suffixed_step(self, domain: str | None = None) -> bool:
         """Reclaim available suffixed entities and return whether any remain pending."""
@@ -3080,13 +3084,40 @@ class EspHomeHaBridge(ManagedBridge):
             else:
                 pending_adopt.append(("update", "update", upd_info, existing_upd))
 
+        live_by_uid: dict[str, _UniHomeEspEntity] = {
+            u: e
+            for e in self._entities_by_node.get(node_id, ())
+            if isinstance(e, _UniHomeEspEntity)
+            and not getattr(e, "_removed", False)
+            and (u := str(getattr(e, "unique_id", "") or ""))
+        }
+        valid_keys: set[int] = set()
         for int_key, info, domain, esp_kind, uid in parsed_infos:
+            valid_keys.add(int_key)
             if only_domain is not None and domain != only_domain:
                 continue
             existing_ent = self._entities_by_key.get((node_id, int_key))
             if existing_ent is not None and getattr(existing_ent, "_removed", False):
                 self.on_entity_removed(existing_ent)
                 existing_ent = None
+            if existing_ent is not None and str(getattr(existing_ent, "unique_id", "") or "") != uid:
+                self._entities_by_key.pop((node_id, int_key), None)
+                existing_ent = None
+            if existing_ent is None:
+                rebound_ent = live_by_uid.get(uid)
+                if rebound_ent is not None:
+                    old_key = getattr(rebound_ent, "_key", None)
+                    if isinstance(old_key, int) and self._entities_by_key.get((node_id, old_key)) is rebound_ent:
+                        self._entities_by_key.pop((node_id, old_key), None)
+                    cancel_fn = getattr(rebound_ent, "_cancel_coalesce", None)
+                    if callable(cancel_fn):
+                        cancel_fn()
+                    rebound_ent._key = int_key
+                    rebound_ent._last_snap = None
+                    if hasattr(rebound_ent, "_last_emit_ts"):
+                        rebound_ent._last_emit_ts = 0.0
+                    self._entities_by_key[(node_id, int_key)] = rebound_ent
+                    existing_ent = rebound_ent
             if existing_ent is None and uid in disabled_in_reg_uids:
                 continue
             pending_adopt.append((domain, esp_kind, info, existing_ent))
@@ -3105,6 +3136,10 @@ class EspHomeHaBridge(ManagedBridge):
             self._entities_by_node.setdefault(node_id, []).append(ent)
             to_add.setdefault(domain, []).append(ent)
             pending_adopt[-1] = (domain, esp_kind, info, ent)
+
+        if raw_infos and only_domain is None:
+            for kt in [kt for kt in self._entities_by_key if kt[0] == node_id and kt[1] not in valid_keys]:
+                self._entities_by_key.pop(kt, None)
 
         needs_reclaim = bool(to_add) or any(
             ent is None
@@ -3172,6 +3207,8 @@ class EspHomeHaBridge(ManagedBridge):
                             ent_reg.async_update_entity(reg_entry.entity_id, disabled_by=None)
                         except Exception as err:
                             _LOG.debug("Failed to re-enable ESPHome entity %s: %s", reg_entry.entity_id, err)
+        if added_total > 0:
+            self._push_panel_rows(node_id)
         return added_total
     def _on_state_frame(self, node_id: str, key: int, _state: Any) -> None:
         ent = self._entities_by_key.get((node_id, int(key)))
@@ -3192,6 +3229,58 @@ class EspHomeHaBridge(ManagedBridge):
         for ent in list(self._entities_by_node.get(node_id, ())):
             if hasattr(ent, "notify_state"):
                 ent.notify_state()
+        self._push_panel_rows(node_id)
+
+    def _push_panel_rows(self, node_id: str | None = None) -> None:
+        rt = self._rt
+        if rt is None or getattr(rt, "_stopped", False):
+            return
+        esp_en = getattr(rt, "is_esphome_enabled", None)
+        if callable(esp_en) and not esp_en():
+            return
+        try:
+            rows = self.collect_panel_device_rows(
+                excluded=getattr(rt, "excluded", frozenset()),
+                lang=str(getattr(rt, "language", "zh") or "zh"),
+            )
+        except Exception:
+            return
+        if not rows:
+            return
+        cache = getattr(rt, "_bridged_ha_cache", None)
+        home_ov_fn = getattr(rt, "_home_overrides", None)
+        home_ov = home_ov_fn() if callable(home_ov_fn) else {}
+        target_did = ""
+        if node_id:
+            spec = self._manager.get_spec(node_id)
+            dinfo = _mgr_device_info(self._manager, node_id)
+            mac = ((spec.mac if spec else "") or str(dinfo.get("mac_address") or "")).strip().upper()
+            target_did = f"esphome:{mac or node_id}"
+        pushed: list[dict[str, Any]] = []
+        for row in rows:
+            did = str(row.get("did") or "")
+            if not did:
+                continue
+            if home_ov and did in home_ov:
+                row["home"] = home_ov[did]
+            if isinstance(cache, dict):
+                cache[did] = row
+            if not row.get("excluded") and (not target_did or did == target_did):
+                pushed.append(dict(row))
+        subs = getattr(rt, "_panel_subs", None)
+        push_fn = getattr(rt, "_push_panel_event", None)
+        if not subs or not pushed or not callable(push_fn):
+            return
+        bump_fn = getattr(rt, "bump_devices_rev", None)
+        rev = bump_fn() if callable(bump_fn) else 0
+        if len(pushed) == 1:
+            item = pushed[0]
+            if rev:
+                item["_rev"] = rev
+            push_fn("device", item)
+        else:
+            push_fn("devices_delta", {"items": pushed, "_rev": rev})
+
     def _append_panel_entity(
         self,
         nid: str,
@@ -3201,23 +3290,41 @@ class EspHomeHaBridge(ManagedBridge):
         node_eids: set[str],
         src: Any,
         *,
+        seen_row_uids: set[str] | None = None,
+        ent_reg: Any = None,
         key_id: str = "",
         default_platform: str = "",
     ) -> bool:
-        eid = str(getattr(src, "entity_id", "") or "")
+        raw_eid = str(getattr(src, "entity_id", "") or "")
+        uid = str(getattr(src, "unique_id", "") or "").strip()
+        plat = str(
+            getattr(src, "domain", None)
+            or getattr(src, "platform_name", None)
+            or default_platform
+            or (raw_eid.split(".", 1)[0] if "." in raw_eid else "")
+            or "sensor"
+        ).lower()
+        eid = raw_eid
+        if uid and ent_reg is not None and callable(getattr(ent_reg, "async_get_entity_id", None)):
+            with contextlib.suppress(Exception):
+                reg_eid = str(ent_reg.async_get_entity_id(plat, DOMAIN, uid) or "")
+                if reg_eid:
+                    eid = reg_eid
+        if eid and _ESP_BACKUP_RE.match(eid):
+            return False
+        if seen_row_uids is not None and uid and uid in seen_row_uids:
+            return False
         if eid and eid in seen_row_eids:
             return False
+        if seen_row_uids is not None and uid:
+            seen_row_uids.add(uid)
         if eid:
             seen_row_eids.add(eid)
             node_eids.add(eid)
         st_obj = states.get(eid) if (states is not None and eid) else None
         attrs = getattr(st_obj, "attributes", None) or {}
-        plat = str(
-            getattr(src, "domain", None)
-            or (eid.split(".", 1)[0] if "." in eid else "")
-            or default_platform
-            or "sensor"
-        ).lower()
+        if "." in eid:
+            plat = eid.split(".", 1)[0].lower()
         raw_ec = getattr(src, "entity_category", None)
         ec = str(getattr(raw_ec, "value", raw_ec) or "").lower()
         dc = str(
@@ -3237,7 +3344,7 @@ class EspHomeHaBridge(ManagedBridge):
             key_id
             or getattr(src, "translation_key", None)
             or (eid.split(".", 1)[1] if "." in eid else "")
-            or getattr(src, "unique_id", "")
+            or uid
             or raw_name
         )
         unit = str(
@@ -3248,7 +3355,7 @@ class EspHomeHaBridge(ManagedBridge):
         )
         disabled = getattr(src, "disabled_by", None) is not None
         raw_state = getattr(st_obj, "state", None) if st_obj is not None else None
-        avail_hit = st_obj is not None and raw_state not in ("unavailable", None)
+        avail_hit = st_obj is not None and raw_state not in ("unavailable", "unknown", None)
         cur_val: Any = raw_state
         if raw_state is None and hasattr(src, "_key"):
             cur_val = self._manager.node_state(nid, src._key)
@@ -3263,6 +3370,8 @@ class EspHomeHaBridge(ManagedBridge):
             "disabled": disabled,
             "cur_val": cur_val,
         }
+        if raw_state is not None:
+            erow["state"] = str(raw_state)
         if plat == "number" and "min" in attrs and "max" in attrs:
             erow["vrange"] = [
                 float(attrs["min"]),
@@ -3326,7 +3435,9 @@ class EspHomeHaBridge(ManagedBridge):
             if did in seen_dids or (hex_mac and hex_mac in seen_macs) or (hex_bt_mac and hex_bt_mac in seen_macs):
                 continue
 
+            unihome_entry_id = str(getattr(getattr(self._rt, "entry", None), "entry_id", "") or "").strip()
             ha_dev = None
+            meta_ha_dev = None
             if dev_reg is not None and (
                 callable(getattr(dev_reg, "async_get_devices", None))
                 or callable(getattr(dev_reg, "async_get_device", None))
@@ -3340,10 +3451,21 @@ class EspHomeHaBridge(ManagedBridge):
                         continue
                     ha_dev = _util.get_device(dev_reg, identifiers={ident})
                     if ha_dev is not None:
+                        meta_ha_dev = ha_dev
                         break
                 if ha_dev is None and len(mac) == 17:
                     with contextlib.suppress(TypeError):
-                        ha_dev = _util.get_device(dev_reg, connections={("mac", mac.lower())})
+                        cand_dev = _util.get_device(dev_reg, connections={("mac", mac.lower())})
+                        if cand_dev is not None:
+                            meta_ha_dev = cand_dev
+                            if any(
+                                dom == DOMAIN
+                                for dom, _iv in _util.iter_pairs(getattr(cand_dev, "identifiers", ()) or ())
+                            ) or (
+                                unihome_entry_id
+                                and unihome_entry_id in set(_util.device_config_entry_ids(cand_dev))
+                            ):
+                                ha_dev = cand_dev
 
             reg_ents: list[Any] = []
             if ent_reg is not None and ha_dev is not None:
@@ -3351,50 +3473,67 @@ class EspHomeHaBridge(ManagedBridge):
 
                 for_dev = getattr(er, "async_entries_for_device", None)
                 if callable(for_dev):
-                    reg_ents = list(for_dev(ent_reg, ha_dev.id, include_disabled_entities=True))
+                    raw_reg_ents = list(for_dev(ent_reg, ha_dev.id, include_disabled_entities=True))
                 else:
-                    reg_ents = [
+                    raw_reg_ents = [
                         e
                         for e in _util.iter_entity_entries(ent_reg)
                         if getattr(e, "device_id", None) == ha_dev.id
                     ]
+                reg_ents = [
+                    e
+                    for e in raw_reg_ents
+                    if getattr(e, "platform", None) == DOMAIN
+                    or (unihome_entry_id and getattr(e, "config_entry_id", None) == unihome_entry_id)
+                ]
 
             ent_rows: list[dict[str, Any]] = []
             node_eids: set[str] = set()
             seen_row_eids: set[str] = set()
-            any_avail = False
+            seen_row_uids: set[str] = set()
 
             for er_ent in reg_ents:
-                if self._append_panel_entity(nid, states, ent_rows, seen_row_eids, node_eids, er_ent):
-                    any_avail = True
+                self._append_panel_entity(
+                    nid,
+                    states,
+                    ent_rows,
+                    seen_row_eids,
+                    node_eids,
+                    er_ent,
+                    seen_row_uids=seen_row_uids,
+                    ent_reg=ent_reg,
+                )
             for live_ent in self._entities_by_node.get(nid, ()):
-                if self._append_panel_entity(
+                self._append_panel_entity(
                     nid,
                     states,
                     ent_rows,
                     seen_row_eids,
                     node_eids,
                     live_ent,
+                    seen_row_uids=seen_row_uids,
+                    ent_reg=ent_reg,
                     key_id=str(getattr(live_ent, "_attr_suggested_object_id", None) or ""),
-                ):
-                    any_avail = True
+                )
             upd_ent = self._update_entities.get(nid)
-            if upd_ent is not None and self._append_panel_entity(
-                nid,
-                states,
-                ent_rows,
-                seen_row_eids,
-                node_eids,
-                upd_ent,
-                key_id="firmware_update",
-                default_platform="update",
-            ):
-                any_avail = True
+            if upd_ent is not None:
+                self._append_panel_entity(
+                    nid,
+                    states,
+                    ent_rows,
+                    seen_row_eids,
+                    node_eids,
+                    upd_ent,
+                    seen_row_uids=seen_row_uids,
+                    ent_reg=ent_reg,
+                    key_id="firmware_update",
+                    default_platform="update",
+                )
 
             if node_eids and (node_eids & seen_eids):
                 continue
 
-            user_name = str(getattr(ha_dev, "name_by_user", None) or "").strip() if ha_dev is not None else ""
+            user_name = str(getattr(meta_ha_dev, "name_by_user", None) or "").strip() if meta_ha_dev is not None else ""
             disp_name = (
                 user_name
                 or str(dinfo.get("friendly_name") or "").strip()
@@ -3402,7 +3541,7 @@ class EspHomeHaBridge(ManagedBridge):
                 or spec.name
                 or nid
             )
-            area_id = str(getattr(ha_dev, "area_id", "") or "") if ha_dev is not None else ""
+            area_id = str(getattr(meta_ha_dev, "area_id", "") or "") if meta_ha_dev is not None else ""
             area_obj = (
                 area_reg.async_get_area(area_id)
                 if (area_id and area_id not in area_map and area_reg is not None and callable(getattr(area_reg, "async_get_area", None)))
@@ -3504,8 +3643,12 @@ class EspHomeHaBridge(ManagedBridge):
                         sens0["primary"] = True
                 category = dev_type
 
-            connected = self._manager.is_connected(nid)
-            online = bool(connected or any_avail)
+            connected = (
+                bool(self._manager.is_connected(nid))
+                if callable(getattr(self._manager, "is_connected", None))
+                else self.is_node_connected(nid)
+            )
+            online = connected
             seen_dids.add(did)
             if hex_mac:
                 seen_macs.add(hex_mac)
@@ -3519,7 +3662,7 @@ class EspHomeHaBridge(ManagedBridge):
                     "room": room,
                     "home": "",
                     "model": model,
-                    "model_name": str(getattr(ha_dev, "manufacturer", None) or dinfo.get("manufacturer") or ""),
+                    "model_name": str(getattr(meta_ha_dev, "manufacturer", None) or dinfo.get("manufacturer") or ""),
                     "fw_version": str(dinfo.get("esphome_version") or ""),
                     "type": dev_type,
                     "category": category,

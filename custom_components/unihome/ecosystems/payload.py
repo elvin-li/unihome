@@ -71,16 +71,26 @@ def _sort_esp_card_entities(entities: list[dict[str, Any]]) -> list[dict[str, An
     return sorted(entities, key=_key)
 
 
+def _has_explicit_yaml_host(spec: EspHomeNodeSpec) -> bool:
+    if not getattr(spec, "yaml_path", ""):
+        return False
+    h = str(getattr(spec, "host", "") or "").strip()
+    if not h or "${" in h or h.lower().endswith(".local"):
+        return False
+    return True
+
+
 class _SpecIndex:
     """O(1) lookup index over ``by_id`` preserving first-match order of ``_match_spec_id``."""
 
-    __slots__ = ("_count", "_fname", "_host", "_mac", "_name")
+    __slots__ = ("_count", "_fname", "_host", "_mac", "_name", "_spec_mac")
 
     def __init__(self, by_id: Mapping[str, EspHomeNodeSpec]) -> None:
         self._name: dict[str, tuple[int, str]] = {}
         self._fname: dict[str, tuple[int, str]] = {}
         self._host: dict[str, str] = {}
         self._mac: dict[str, str] = {}
+        self._spec_mac: dict[str, str] = {}
         self._count = 0
         for node_id, spec in by_id.items():
             self.add(node_id, spec)
@@ -98,6 +108,7 @@ class _SpecIndex:
         nm = _norm_mac_colon(getattr(spec, "mac", ""))
         if nm:
             self._mac.setdefault(nm, node_id)
+            self._spec_mac[node_id] = nm
 
     def match(self, title: str, host: str, mac: str = "", *, entry_title: str = "") -> str | None:
         want_names = _name_variants(title, entry_title)
@@ -108,12 +119,15 @@ class _SpecIndex:
             hits = [self._fname[v] for v in want_names if v in self._fname]
             if hits:
                 return min(hits)[1]
-        want_host = _norm_host(host)
-        if want_host and want_host in self._host:
-            return self._host[want_host]
         want_mac = _norm_mac_colon(mac)
         if want_mac and want_mac in self._mac:
             return self._mac[want_mac]
+        want_host = _norm_host(host)
+        if want_host and want_host in self._host:
+            cand_id = self._host[want_host]
+            cand_mac = self._spec_mac.get(cand_id, "")
+            if not (want_mac and cand_mac and want_mac != cand_mac):
+                return cand_id
         return None
 
 
@@ -222,12 +236,13 @@ def sync_esphome_specs(
                 official_active = getattr(entry, "disabled_by", None) is None
                 existing = by_id.get(node_id)
                 if existing is not None:
-                    if host:
+                    if host and (official_active or not _has_explicit_yaml_host(existing)):
                         existing.host = host
-                    existing.port = port
-                    if noise_psk:
+                    if official_active or not existing.yaml_path:
+                        existing.port = port
+                    if noise_psk and (official_active or not existing.noise_psk):
                         existing.noise_psk = str(noise_psk)
-                    if password:
+                    if password and (official_active or not existing.password):
                         existing.password = password
                     if entry_mac and not existing.mac:
                         existing.mac = entry_mac
@@ -271,14 +286,16 @@ def _match_spec_id(
     for node_id, spec in by_id.items():
         if _name_variants(getattr(spec, "friendly_name", "")) & want_names:
             return node_id
-    if want_host:
-        for node_id, spec in by_id.items():
-            if _norm_host(getattr(spec, "host", "")) == want_host:
-                return node_id
     if want_mac:
         for node_id, spec in by_id.items():
             if _norm_mac_colon(getattr(spec, "mac", "")) == want_mac:
                 return node_id
+    if want_host:
+        for node_id, spec in by_id.items():
+            if _norm_host(getattr(spec, "host", "")) == want_host:
+                cand_mac = _norm_mac_colon(getattr(spec, "mac", ""))
+                if not (want_mac and cand_mac and want_mac != cand_mac):
+                    return node_id
     return None
 
 

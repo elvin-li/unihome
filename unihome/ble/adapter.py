@@ -1055,7 +1055,9 @@ class BleAdapter:
                 self._ingest_and_check_new_fn(proxy_id, mac_u64, pkt_id, int(rssi))
             if self._seed_v4_fn is not None and mac_u64:
                 self._seed_v4_fn(mac_u64, cnt, int(now * 1000), frame.payload)
-            return self._publish_objects(dev, parse_objects(plain), rssi, source, pdid=frame.product_id)
+            return self._publish_objects(
+                dev, parse_objects(plain, stop_on_zero_len=False), rssi, source, pdid=frame.product_id
+            )
         if cnt in dev.recent:
             return self._record_duplicate(dev, source_node, rssi, now)
         if source_node:
@@ -1063,7 +1065,9 @@ class BleAdapter:
         self._unknown_seen.pop(dev.mac, None)
         if frame.encrypted:
             self._note_registered_seen(dev.mac, now)
-        n = self._publish_objects(dev, parse_objects(plain), rssi, source, pdid=frame.product_id)
+        n = self._publish_objects(
+            dev, parse_objects(plain, stop_on_zero_len=False), rssi, source, pdid=frame.product_id
+        )
         if n > 0:
             dev.recent.append(cnt)
             if not rust_checked and mac_u64 and proxy_id:

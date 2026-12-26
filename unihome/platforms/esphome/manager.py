@@ -453,6 +453,7 @@ class _NodeRuntime:
     connected_event: asyncio.Event = field(default_factory=asyncio.Event)
     _by_name: dict[str, int] = field(default_factory=dict)
     _by_name_keys: set[int] | None = None
+    _yaml_mtime_ns: int = 0
     _entities_override: dict[int, dict[str, Any]] | None = field(default=None, repr=False, compare=False)
     _states_override: dict[int, Any] | None = field(default=None, repr=False, compare=False)
 
@@ -512,6 +513,7 @@ class _SimpleReconnectLoop:
         "_on_connect",
         "_on_connect_error",
         "_on_disconnect",
+        "_before_connect",
         "_retry_delay_s",
         "_runner",
     )
@@ -523,6 +525,7 @@ class _SimpleReconnectLoop:
         on_connect: Callable[[], Any],
         on_disconnect: Callable[[bool], Any],
         on_connect_error: Callable[[Exception], Any] | None = None,
+        before_connect: Callable[[], Any] | None = None,
         retry_delay_s: float = 5.0,
     ) -> None:
         from unihome.net.backoff import Backoff
@@ -534,6 +537,7 @@ class _SimpleReconnectLoop:
         self._on_connect = on_connect
         self._on_disconnect = on_disconnect
         self._on_connect_error = on_connect_error
+        self._before_connect = before_connect
         self._retry_delay_s = delay
         self._bind_disconnect_hook()
         self._runner = ReconnectingRunner(
@@ -569,6 +573,9 @@ class _SimpleReconnectLoop:
 
     async def _session(self) -> None:
         self._disconnect_ev.clear()
+        if self._before_connect is not None:
+            with contextlib.suppress(Exception):
+                self._before_connect()
         await asyncio.wait_for(self._client.connect(login=True), timeout=CONNECT_TIMEOUT_S)
         try:
             await self._on_connect()
@@ -727,6 +734,55 @@ class EspHomeManager:
                     self._spawn_bg(res, label=f"esphome node listener {node_id}")
             except Exception as err:
                 _LOG.debug("esphome node listener error for %s: %s", node_id, err)
+    @staticmethod
+    def _probe_yaml_mtime_ns(yaml_path: str) -> int:
+        yp = str(yaml_path or "").strip()
+        if not yp:
+            return 0
+        try:
+            return Path(yp).stat().st_mtime_ns
+        except OSError:
+            return 0
+
+    def _refresh_yaml_spec(self, rt: _NodeRuntime) -> bool:
+        """Re-parse ``rt.spec.yaml_path`` when edited on disk after ``set_specs``."""
+        yp = str(getattr(rt.spec, "yaml_path", "") or "").strip()
+        if not yp or rt.spec.official_active:
+            return False
+        cur_mtime = self._probe_yaml_mtime_ns(yp)
+        if cur_mtime <= 0:
+            return False
+        if rt._yaml_mtime_ns <= 0:
+            rt._yaml_mtime_ns = cur_mtime
+            return False
+        if cur_mtime == rt._yaml_mtime_ns:
+            return False
+        rt._yaml_mtime_ns = cur_mtime
+        fresh = parse_esphome_yaml(Path(yp))
+        if fresh is None:
+            return False
+        changed = False
+        if fresh.host and not is_fake_ip(fresh.host) and fresh.host != rt.spec.host:
+            rt.spec.host = fresh.host
+            changed = True
+        if fresh.port and fresh.port != rt.spec.port:
+            rt.spec.port = fresh.port
+            changed = True
+        if fresh.noise_psk and fresh.noise_psk != rt.spec.noise_psk:
+            rt.spec.noise_psk = fresh.noise_psk
+            changed = True
+        if fresh.password and fresh.password != rt.spec.password:
+            rt.spec.password = fresh.password
+            changed = True
+        if fresh.friendly_name and fresh.friendly_name != rt.spec.friendly_name:
+            rt.spec.friendly_name = fresh.friendly_name
+        if changed and rt.client is not None:
+            for attr, val in (("host", rt.spec.host), ("port", rt.spec.port), ("noise_psk", rt.spec.noise_psk)):
+                if hasattr(rt.client, attr):
+                    with contextlib.suppress(Exception):
+                        setattr(rt.client, attr, val)
+        return changed
+
     def set_specs(self, specs: list[EspHomeNodeSpec]) -> None:
         """Replace known specs while keeping any still-valid live connections."""
         seen: set[str] = set()
@@ -736,8 +792,9 @@ class EspHomeManager:
             seen.add(spec.node_id)
             cur = self._nodes.get(spec.node_id)
             can_start = persistent_active and not spec.official_active and not is_fake_ip(spec.host)
+            mtime_ns = self._probe_yaml_mtime_ns(spec.yaml_path)
             if cur is None:
-                cur = _NodeRuntime(spec=spec)
+                cur = _NodeRuntime(spec=spec, _yaml_mtime_ns=mtime_ns)
                 self._nodes[spec.node_id] = cur
                 if can_start:
                     to_start.append((spec.node_id, cur))
@@ -748,6 +805,7 @@ class EspHomeManager:
                     or cur.spec.noise_psk != spec.noise_psk
                 )
                 cur.spec = spec
+                cur._yaml_mtime_ns = mtime_ns
                 if can_start and (endpoint_changed or cur.reconnect_logic is None):
                     if endpoint_changed and cur.reconnect_logic is not None:
                         old_rl = cur.reconnect_logic
@@ -917,7 +975,11 @@ class EspHomeManager:
         rt._entities_override = None
         rt._states_override = None
         rt.raw_infos.clear()
+        rt.raw_states.clear()
         rt.services.clear()
+        gate = getattr(client, "_state_gate", None)
+        if gate is not None and callable(getattr(gate, "clear", None)):
+            gate.clear()
         for svc in services or ():
             sname = str(getattr(svc, "name", "") or "")
             if sname:
@@ -1192,6 +1254,7 @@ class EspHomeManager:
                 on_connect=_on_connect,
                 on_disconnect=_on_disconnect,
                 on_connect_error=_on_connect_error,
+                before_connect=lambda _rt=rt: self._refresh_yaml_spec(_rt),
                 retry_delay_s=self._reconnect_retry_s,
             )
         rl_holder[0] = rl
@@ -1226,11 +1289,12 @@ class EspHomeManager:
         rt = self._nodes.get(node_id)
         if rt is None:
             raise KeyError(f"unknown_esphome_node:{node_id}")
+        yaml_changed = self._refresh_yaml_spec(rt)
         if self._persistent and not rt.spec.official_active:
-            if self.is_connected(node_id):
+            if not yaml_changed and self.is_connected(node_id):
                 return self.snapshot_node(node_id)
             async with rt.lock:
-                if self.is_connected(node_id):
+                if not yaml_changed and self.is_connected(node_id):
                     return self.snapshot_node(node_id)
                 self._persistent_started = True
                 rt.connected_event.clear()
@@ -1324,8 +1388,26 @@ class EspHomeManager:
         rt = self._nodes.get(node_id)
         if rt is None:
             raise KeyError(f"unknown_esphome_node:{node_id}")
+        yaml_changed = self._refresh_yaml_spec(rt)
+        if yaml_changed and self._persistent and not rt.spec.official_active:
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(self.connect(node_id), timeout=min(CONNECT_TIMEOUT_S, 4.0))
         if not self._client_is_alive(rt):
             if rt.reconnect_logic is not None:
+                if (
+                    self._persistent
+                    and not rt.connected
+                    and isinstance(rt.reconnect_logic, _SimpleReconnectLoop)
+                    and not rt.spec.official_active
+                ):
+                    with contextlib.suppress(Exception):
+                        await asyncio.wait_for(self.connect(node_id), timeout=min(CONNECT_TIMEOUT_S, 4.0))
+                    if self._client_is_alive(rt):
+                        return rt
+                else:
+                    disc_ev = getattr(rt.reconnect_logic, "_disconnect_ev", None)
+                    if disc_ev is not None and callable(getattr(disc_ev, "set", None)):
+                        disc_ev.set()
                 raise RuntimeError(f"esphome_node_disconnected:{node_id}")
             await self.connect(node_id)
             if not self._client_is_alive(rt):

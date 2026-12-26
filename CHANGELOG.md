@@ -7,6 +7,13 @@ that matches the tag as the GitHub release notes.
 
 ## [Unreleased]
 
+## [1.2.9] - 2026-12-26
+
+### Fixed
+- **BLE zero-length button event TLVs (#140)**: Allowed MiBeacon v2/v3/v5 zero-payload button event TLVs (`0x560C`/`0x560D`/`0x560E`, `len=0`) across `mesh-core`, `unihome_core`, and Python `BleAdapter`, and fixed `Hub._bridge_ble_button_event` to decode MIoT `[{"piid", "value"}]` event argument lists and `(6, 1)`/`(6, 2)` virtual button events for devices such as `linp.sensor_ht.ks2bb` (`pdid=21003`).
+- **ESPHome power-strip toggle reliability & suffix-reclaim sync**: Protected explicit local YAML node IPs from being overwritten by disabled official Home Assistant `esphome` entries, added live YAML `mtime` hot-refresh and on-demand command reconnect during persistent backoff, invalidated `SmartCoreIoHub` deduplication state hashes on outbound ESPHome commands, pushed live panel rows on entity suffix reclaim (`*_2` -> base ID) and node state transitions, added `esphome:` delta cache resolution, and added frontend entity-ID auto-healing for reclaimed suffixes.
+- **Cloud & BLE Mesh stale key hygiene**: Pruned stale `bindkeys` and `ble_mesh_keys` absent from authoritative cloud device inventories and rebound dynamic ESPHome entity keys cleanly on firmware re-enumeration.
+
 ## [1.2.8] - 2026-12-25
 
 ### Performance & Architecture

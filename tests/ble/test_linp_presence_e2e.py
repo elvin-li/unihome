@@ -553,3 +553,97 @@ async def test_entity_manager_deduplicates_linp_catalog_overlays():
 
 async def _async_identity(val: Any) -> Any:
     return val
+
+
+
+
+
+def test_linp_ks2bb_zero_len_button_events_issue_140() -> None:
+    """Issue #140: linp.sensor_ht.ks2bb zero-length 0x560C/0x560D/0x560E BLE button events bridge to siid=5 & HA event."""
+    _ensure_ha_stubs()
+    from custom_components.unihome.event import resolve_event_type
+    from unihome.core.entities import Platform, build_entities
+
+    mac = "A4:C1:38:AA:BB:14"
+    did = "blt.3.1ks2bb140"
+    urn = "urn:miot-spec-v2:device:temperature-humidity-sensor:0000A00A:linp-ks2bb:1"
+    bindkey = bytes.fromhex("00112233445566778899aabbccddeeff")
+    bus = EventBus()
+    hub = Hub(bus, _DummyRouter())
+    hub.start()
+    spec = parse_spec(
+        {
+            "type": urn,
+            "description": "Temperature and Humidity Sensor",
+            "services": [
+                {
+                    "iid": 2,
+                    "type": "urn:miot-spec-v2:service:temperature-humidity-sensor:00007814:linp-ks2bb:1",
+                    "description": "Temperature Humidity Sensor",
+                    "properties": [
+                        {
+                            "iid": 1,
+                            "type": "urn:miot-spec-v2:property:temperature:00000020:linp-ks2bb:1",
+                            "description": "Temperature",
+                            "format": "float",
+                            "access": ["notify", "read"],
+                        }
+                    ],
+                },
+                {
+                    "iid": 5,
+                    "type": "urn:miot-spec-v2:service:switch-sensor-for-ble:000078B0:linp-ks2bb:1",
+                    "description": "Switch Sensor For BLE",
+                    "events": [
+                        {"iid": 1012, "type": "urn:miot-spec-v2:event:click:00005007:linp-ks2bb:1", "description": "Click", "arguments": []},
+                        {"iid": 1013, "type": "urn:miot-spec-v2:event:double-click:00005008:linp-ks2bb:1", "description": "Double Click", "arguments": []},
+                        {"iid": 1014, "type": "urn:miot-spec-v2:event:long-press:00005009:linp-ks2bb:1", "description": "Long Press", "arguments": []},
+                    ],
+                },
+            ],
+        }
+    )
+    prov = CachedKeyProvider(
+        [BleKeyInfo(mac=mac, bindkey=bindkey, did=did, model="linp.sensor_ht.ks2bb", name="领普温湿度计2")]
+    )
+    hub.merge_devices(
+        TransportKind.CENTRAL_MIPS,
+        [DeviceInfo(did=did, model="linp.sensor_ht.ks2bb", name="领普温湿度计2", mac=mac, urn=urn, protocol="ble")],
+    )
+    hub.set_spec(did, spec)
+    ev_descs = [d for d in build_entities(spec) if d.platform is Platform.EVENT]
+    assert ev_descs
+
+    bridged_events: list[Any] = []
+    bus.subscribe(topics.EVENT, lambda ev: bridged_events.append(ev) if ev.siid == 5 else None)
+
+    for use_fast in (True, False):
+        adp = BleAdapter(bus, prov, BleSettings(catalog=True, publish_rssi=False))
+        if not use_fast:
+            adp._fast_ingest_fn = None
+        base_cnt = 10 if use_fast else 30
+        for offset, (eid_bytes, expected_eiid, expected_type) in enumerate(
+            (
+                (b"\x0c\x56\x00", 1012, "click"),
+                (b"\x0d\x56\x00", 1013, "double-click"),
+                (b"\x0e\x56\x00", 1014, "long-press"),
+            )
+        ):
+            raw = build_frame(
+                version=5,
+                product_id=21003,
+                frame_cnt=base_cnt + offset,
+                ext_cnt=0,
+                mac=mac,
+                objects=eid_bytes,
+                bindkey=bindkey,
+                registered=True,
+            )
+            bridged_events.clear()
+            assert adp.ingest_mibeacon(raw, rssi=-58) >= 1
+            assert len(bridged_events) == 1
+            bev = bridged_events[0]
+            assert (bev.siid, bev.eiid) == (5, expected_eiid)
+            matched_types = [resolve_event_type(d, bev) for d in ev_descs]
+            assert expected_type in matched_types
+    hub.stop()

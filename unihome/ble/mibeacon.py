@@ -389,9 +389,25 @@ def frame_counter(frame: MiBeaconFrame) -> int | None:
     return frame.frame_cnt | (p[-4] << 8) | (p[-3] << 16) | (p[-2] << 24)
 
 
-def parse_objects(plain: bytes) -> list[MiBeaconObject]:
+_ZERO_LEN_EVENT_EIDS = frozenset({
+    0x0003, 0x101B,
+    0x4A0C, 0x4A0D, 0x4A0E, 0x4A1C,
+    0x4E01, 0x4E02, 0x4E0C, 0x4E0D, 0x4E0E, 0x4E16, 0x4E17,
+    0x5201, 0x5601, 0x5606, 0x560C, 0x560D, 0x560E, 0x561C,
+    0x5A01, 0x5A06, 0x5E01, 0x5E06,
+})
+
+
+def parse_objects(plain: bytes, *, stop_on_zero_len: bool = True) -> list[MiBeaconObject]:
     """Split plaintext into ``eid u16 | len u8 | data`` objects (stops at the first bad one)."""
-    return [MiBeaconObject(eid, data) for eid, data in _pc.parse_mibeacon_objects(plain, stop_on_zero_len=True)]
+    if stop_on_zero_len:
+        return [MiBeaconObject(eid, data) for eid, data in _pc.parse_mibeacon_objects(plain, stop_on_zero_len=True)]
+    out: list[MiBeaconObject] = []
+    for eid, data in _pc.parse_mibeacon_objects(plain, stop_on_zero_len=False):
+        if not data and eid not in _ZERO_LEN_EVENT_EIDS:
+            break
+        out.append(MiBeaconObject(eid, data))
+    return out
 
 
 # ---- builders (used by tests and by anyone replaying fixtures) ----------------

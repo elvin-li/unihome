@@ -1131,6 +1131,11 @@ class PanelStatusMixin:
                 self._bridged_ha_cache[str(row["did"])] = row
             if did in self._bridged_ha_cache:
                 return dict(self._bridged_ha_cache[did])
+        if did.startswith("esphome:") and self.is_esphome_enabled() and self.esphome_bridge is not None:
+            for row in self.esphome_bridge.collect_panel_device_rows(excluded=self.excluded, lang=self.language):
+                self._bridged_ha_cache[str(row["did"])] = row
+            if did in self._bridged_ha_cache:
+                return dict(self._bridged_ha_cache[did])
         if did.startswith("ha_ent:"):
             from ..core.ha_entity_cards import collect_panel_device_rows as collect_ha_entity_card_rows
 

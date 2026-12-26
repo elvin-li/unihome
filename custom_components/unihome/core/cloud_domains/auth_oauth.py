@@ -19,6 +19,7 @@ from ..cloud import (
     _extract_oauth_webhook_id,
     _oauth_callback_html,
     is_auth_error,
+    prune_stale_device_keys,
     snapshot_to_dict,
 )
 
@@ -97,6 +98,11 @@ class CloudAuthOAuthMixin:
                 merged["central"]["ca_pem"] = old_central["ca_pem"]
             elif not merged.get("central") and old_central.get("cert_pem") and old_central.get("key_pem"):
                 merged["central"] = old_central
+        fresh_keys: set[str] = set()
+        if isinstance(merged.get("bindkeys"), Mapping):
+            fresh_keys.update(str(k) for k in merged["bindkeys"])
+        if isinstance(merged.get("ble_mesh_keys"), Mapping):
+            fresh_keys.update(str(k) for k in merged["ble_mesh_keys"])
         old_bindkeys = old_data.get("bindkeys")
         if isinstance(old_bindkeys, Mapping) and old_bindkeys:
             merged["bindkeys"] = {**old_bindkeys, **(merged.get("bindkeys") or {})}
@@ -148,6 +154,7 @@ class CloudAuthOAuthMixin:
                 overrides = {k: v for k, v in overrides.items() if k in present_dids}
         if overrides:
             merged["room_overrides"] = overrides
+        prune_stale_device_keys(merged, keep_keys=fresh_keys)
 
     async def _gc_logins(self) -> None:
         for fid, (mgr, _region) in list(self._logins.items()):

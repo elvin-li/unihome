@@ -1545,7 +1545,12 @@ class UniHomeRuntime(PollingVrfMixin, BleMeshOpsMixin, CatalogFiltersBusMixin, P
                             and did not in (getattr(t, "_reset_dids", None) or ())
                             and did not in (getattr(t, "_unreachable_dids", None) or ())
                         ):
-                            if require_live_for_explicit_remove:
+                            need_live = require_live_for_explicit_remove
+                            if not need_live and _is_xiaomi_cloud_did(did):
+                                cloud_dids = self._authoritative_cloud_dids()
+                                if cloud_dids is not None and did not in cloud_dids:
+                                    need_live = True
+                            if need_live:
                                 conf = getattr(t, "is_device_confirmed_online", None)
                                 if callable(conf) and not conf(did):
                                     continue
@@ -1629,6 +1634,21 @@ class UniHomeRuntime(PollingVrfMixin, BleMeshOpsMixin, CatalogFiltersBusMixin, P
                     and did not in t._devices
                 ):
                     continue
+                if k == "esphome_mesh" and (
+                    getattr(getattr(t, "state", None), "_loaded", False)
+                    or getattr(getattr(t, "health", None), "connected", False)
+                ):
+                    st_devs = getattr(getattr(t, "state", None), "devices", None)
+                    if isinstance(st_devs, Mapping):
+                        if did not in st_devs:
+                            continue
+                        conf = getattr(t, "is_device_confirmed_online", None)
+                        if (
+                            getattr(getattr(t, "health", None), "connected", False)
+                            and callable(conf)
+                            and not conf(did)
+                        ):
+                            continue
                 return True
         return False
 

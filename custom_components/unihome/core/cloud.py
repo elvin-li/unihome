@@ -1003,6 +1003,68 @@ def make_qr_fetcher(session: Any, *, timeout: float = QR_TIMEOUT_S) -> Callable[
     return fetch
 
 
+def prune_stale_device_keys(data: dict[str, Any], *, keep_keys: Collection[str] = ()) -> bool:
+    """Remove cached ``bindkeys`` and ``ble_mesh_keys`` for DIDs absent from ``data['devices']``."""
+    if not isinstance(data, dict):
+        return False
+    raw_devs = data.get("devices")
+    if not isinstance(raw_devs, Iterable) or isinstance(raw_devs, (str, bytes)):
+        return False
+    present_dids = {
+        str(r.get("did") or "").strip()
+        for r in raw_devs
+        if isinstance(r, Mapping) and str(r.get("did") or "").strip()
+    }
+    if not present_dids:
+        return False
+    keep = {str(k).strip() for k in (keep_keys or ()) if str(k).strip()}
+    changed = False
+
+    bks = data.get("bindkeys")
+    if isinstance(bks, dict) and bks:
+        stale_bks = [
+            k
+            for k in list(bks)
+            if not str(k).startswith("__") and str(k) not in present_dids and str(k) not in keep
+        ]
+        if stale_bks:
+            for k in stale_bks:
+                bks.pop(k, None)
+            changed = True
+
+    mks = data.get("ble_mesh_keys")
+    if isinstance(mks, dict) and mks:
+        stale_mks = [
+            k
+            for k in list(mks)
+            if not str(k).startswith("__") and str(k) not in present_dids and str(k) not in keep
+        ]
+        if stale_mks:
+            fam_seed: dict[str, Any] | None = None
+            if "__family__" not in mks and len(stale_mks) >= len(mks):
+                for k in stale_mks:
+                    rec = mks.get(k)
+                    if isinstance(rec, Mapping):
+                        nk = _extract_mesh_key_hex(rec.get("net_key"))
+                        ak = _extract_mesh_key_hex(rec.get("app_key"))
+                        if nk and ak:
+                            fam_seed = {"net_key": nk, "app_key": ak}
+                            nid = _mesh_network_id(nk)
+                            if nid:
+                                fam_seed["network_id"] = nid
+                            iv = _mesh_iv_index(rec.get("iv_index"))
+                            if iv is not None:
+                                fam_seed["iv_index"] = iv
+                            break
+            for k in stale_mks:
+                mks.pop(k, None)
+            if fam_seed and not mks:
+                mks["__family__"] = fam_seed
+            changed = True
+
+    return changed
+
+
 from .cloud_domains import (  # noqa: E402
     CloudAuthOAuthMixin,
     CloudKeysSyncMixin,
@@ -1216,11 +1278,15 @@ class CloudAccountManager(CloudRoomMetadataMixin, CloudKeysSyncMixin, CloudAuthO
             self._logged_out_marker = True
         else:
             self.data = raw
+            pruned = prune_stale_device_keys(self.data)
             sig = _snapshot_sig(self.data) if raw else None
-            self._saved_sig = sig
-            self._confirmed_sig = sig
-            self._dirty_snapshot = False
+            self._saved_sig = None if pruned else sig
+            self._confirmed_sig = None if pruned else sig
+            self._dirty_snapshot = bool(pruned)
             self._logged_out_marker = False
+            if pruned:
+                with contextlib.suppress(Exception):
+                    await self._async_save_snapshot(force=True)
         if not allow_session:
             old, self.api = self.api, None
             if old is not None:

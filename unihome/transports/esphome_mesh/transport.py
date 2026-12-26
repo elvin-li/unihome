@@ -1772,17 +1772,6 @@ class EspHomeMeshTransport(Transport):
         prov = self._key_provider
         if prov is None:
             return False
-        raw_fn = getattr(prov, "ble_mesh_keys", None)
-        if callable(raw_fn):
-            raw_keys = raw_fn()
-        elif callable(prov):
-            raw_keys = prov()
-        elif isinstance(prov, Mapping):
-            raw_keys = prov
-        else:
-            return False
-        if not isinstance(raw_keys, Mapping) or not raw_keys:
-            return False
 
         devs_by_did: dict[str, DeviceInfo] = {}
         dev_fn = getattr(prov, "devices", None)
@@ -1791,8 +1780,32 @@ class EspHomeMeshTransport(Transport):
                 for d in dev_fn() or ():
                     if isinstance(d, DeviceInfo) and d.did:
                         devs_by_did[d.did] = d
+        has_authoritative_devs = bool(devs_by_did)
 
         changed = False
+        if has_authoritative_devs:
+            for stale_did in [
+                d
+                for d in list(self.state.devices)
+                if d not in devs_by_did and ":" not in d and (d.isdigit() or d.startswith("blt."))
+            ]:
+                self.remove_device(stale_did)
+                self.state._meta_dirty = True
+                self.state._dirty = True
+                changed = True
+
+        raw_fn = getattr(prov, "ble_mesh_keys", None)
+        if callable(raw_fn):
+            raw_keys = raw_fn()
+        elif callable(prov):
+            raw_keys = prov()
+        elif isinstance(prov, Mapping):
+            raw_keys = prov
+        else:
+            return changed
+        if not isinstance(raw_keys, Mapping) or not raw_keys:
+            return changed
+
         for did_raw, rec in raw_keys.items():
             if not isinstance(rec, Mapping):
                 continue
@@ -1813,6 +1826,8 @@ class EspHomeMeshTransport(Transport):
                     changed = True
 
             if not did or did.startswith("__"):
+                continue
+            if has_authoritative_devs and did not in devs_by_did:
                 continue
             dinfo = devs_by_did.get(did)
             addr_raw = rec.get("unicast_addr") or rec.get("mesh_addr") or rec.get("pri_address")

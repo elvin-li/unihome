@@ -212,6 +212,19 @@ class DeviceNotices:
         if self.loaded:
             await self._flush()
 
+    def forget(self, did: str) -> None:
+        """Purge ``did`` from tracked known-device state when explicitly dropped."""
+        d = str(did or "").strip()
+        if not d:
+            return
+        removed_known = self.known.pop(d, None) is not None
+        self.added.pop(d, None)
+        if removed_known:
+            self._dirty = True
+            if self.loaded and not self._stopped and getattr(self.hass, "loop", None) is not None:
+                with contextlib.suppress(Exception):
+                    self._schedule()
+
     # ------------------------------------------------------------ input
     def on_devices(self, payload: Any) -> None:
         """Bus ``DEVICES`` subscriber: ``(kind, [DeviceInfo])``, the kind's full list."""

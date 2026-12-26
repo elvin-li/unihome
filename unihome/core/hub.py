@@ -143,10 +143,21 @@ _VIRTUAL_PROP_NAMES: dict[int, tuple[str, ...]] = {
 # so BLE-only virtual props use 20..24 to avoid RSSI/action collisions.
 _BLE_BUTTON_VIRTUAL_SIID = 6
 _BLE_BUTTON_VIRTUAL_EIID = 1
+_BLE_BUTTON_VIRTUAL_EIIDS = (1, 2)
+_BLE_BUTTON_PRESS_CODES: dict[int, str] = {0: "single", 1: "double", 2: "long", 5: "hold"}
+_BLE_BUTTON_COMPOUND_RE = re.compile(r"^(?:button|btn|key)_(\d+)_([a-z0-9_-]+)$")
 _BLE_BUTTON_EVENT_NAMES: dict[str, tuple[str, ...]] = {
-    "single": ("click", "press", "single-click"),
+    "single": ("click", "press", "single-click", "single_click"),
+    "click": ("click", "press", "single-click", "single_click"),
+    "press": ("click", "press", "single-click", "single_click"),
+    "single_click": ("click", "press", "single-click", "single_click"),
+    "single-click": ("click", "press", "single-click", "single_click"),
     "double": ("double-click", "double_click"),
-    "long": ("long-press", "long_press"),
+    "double_click": ("double-click", "double_click"),
+    "double-click": ("double-click", "double_click"),
+    "long": ("long-press", "long_press", "hold"),
+    "long_press": ("long-press", "long_press", "hold"),
+    "long-press": ("long-press", "long_press", "hold"),
     "hold": ("long-press", "long_press", "hold"),
 }
 
@@ -1035,7 +1046,9 @@ class Hub:
         if self._set_avail(rec, source, bool(online), origin=origin) and self._device_listeners:
             self._emit_device(rec.info, False)
     def _bridge_ble_button_event(self, did: str, ev: Any) -> None:
-        ev_key = (did, _BLE_BUTTON_VIRTUAL_SIID, _BLE_BUTTON_VIRTUAL_EIID)
+        ev_siid = int(getattr(ev, "siid", _BLE_BUTTON_VIRTUAL_SIID) or _BLE_BUTTON_VIRTUAL_SIID)
+        ev_eiid = int(getattr(ev, "eiid", _BLE_BUTTON_VIRTUAL_EIID) or _BLE_BUTTON_VIRTUAL_EIID)
+        ev_key = (did, ev_siid, ev_eiid)
         if ev_key in self._bridging_events:
             return
         spec = self._dev_specs.get(did)
@@ -1043,6 +1056,7 @@ class Hub:
             return
         press: str | None = None
         button: int | None = None
+        fallback_code: int | None = None
         for a in getattr(ev, "args", None) or ():
             if not isinstance(a, Mapping):
                 continue
@@ -1054,6 +1068,26 @@ class Hub:
                 raw_b = a.get("button")
                 if isinstance(raw_b, int) and not isinstance(raw_b, bool):
                     button = raw_b
+            piid = a.get("piid")
+            if isinstance(piid, int) and not isinstance(piid, bool):
+                val = a.get("value")
+                if ev_eiid == 2:
+                    if piid == 1 and press is None and isinstance(val, str) and val.strip():
+                        press = val.strip().lower()
+                elif piid == 1 and button is None and isinstance(val, int) and not isinstance(val, bool):
+                    button = val
+                elif piid == 3 and press is None and isinstance(val, str) and val.strip():
+                    press = val.strip().lower()
+                elif piid == 2 and fallback_code is None and isinstance(val, int) and not isinstance(val, bool):
+                    fallback_code = val
+        if press is None and fallback_code is not None:
+            press = _BLE_BUTTON_PRESS_CODES.get(fallback_code)
+        if press:
+            m_comp = _BLE_BUTTON_COMPOUND_RE.match(press)
+            if m_comp is not None:
+                if button is None:
+                    button = int(m_comp.group(1))
+                press = m_comp.group(2)
         if not press:
             return
         want_names = _BLE_BUTTON_EVENT_NAMES.get(press)
@@ -1062,13 +1096,16 @@ class Hub:
         primary_svcs = [
             svc for svc in spec.services.values() if svc.name in ("switch-sensor-for-ble", "switch-sensor")
         ]
+        if button is not None and 1 <= button <= len(primary_svcs) and len(primary_svcs) > 1:
+            idx = button - 1
+            primary_svcs = [primary_svcs[idx], *primary_svcs[:idx], *primary_svcs[idx + 1 :]]
         other_svcs = [
             svc for svc in spec.services.values() if svc.name not in ("switch-sensor-for-ble", "switch-sensor")
         ]
         target = None
         for svc in (*primary_svcs, *other_svcs):
             for e in svc.events.values():
-                if (e.siid, e.eiid) == (_BLE_BUTTON_VIRTUAL_SIID, _BLE_BUTTON_VIRTUAL_EIID):
+                if e.siid == _BLE_BUTTON_VIRTUAL_SIID and e.eiid in _BLE_BUTTON_VIRTUAL_EIIDS:
                     continue
                 if e.name.lower() in want_names:
                     target = e
@@ -1076,6 +1113,9 @@ class Hub:
             if target is not None:
                 break
         if target is None:
+            return
+        target_key = (did, target.siid, target.eiid)
+        if target_key in self._bridging_events:
             return
         bridged_args = (
             [{"piid": target.arguments[0], "value": button}]
@@ -1085,6 +1125,7 @@ class Hub:
         ts = getattr(ev, "ts", None)
         eff_ts = time.monotonic() if ts is None else float(ts)
         self._bridging_events.add(ev_key)
+        self._bridging_events.add(target_key)
         try:
             self.bus.publish(
                 topics.EVENT,
@@ -1098,6 +1139,7 @@ class Hub:
                 ),
             )
         finally:
+            self._bridging_events.discard(target_key)
             self._bridging_events.discard(ev_key)
 
     def _on_event(self, ev: Any) -> None:
@@ -1106,7 +1148,7 @@ class Hub:
             return
         ev_siid = getattr(ev, "siid", None)
         ev_eiid = getattr(ev, "eiid", None)
-        if ev_siid == _BLE_BUTTON_VIRTUAL_SIID and ev_eiid == _BLE_BUTTON_VIRTUAL_EIID:
+        if ev_siid == _BLE_BUTTON_VIRTUAL_SIID and ev_eiid in _BLE_BUTTON_VIRTUAL_EIIDS:
             self._bridge_ble_button_event(did, ev)
             return
         if ev_siid != S400_EVENT_SIID or ev_eiid != S400_EVENT_EIID:

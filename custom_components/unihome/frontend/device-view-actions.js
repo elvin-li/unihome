@@ -41,7 +41,7 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
     draft.rtc_eid = ""; draft.rtc_state = ""; draft.rtc_err = "";
   };
   const actSpec = _ACT_SVC[fn];
-  if (actSpec) return panel._hass.callService(actSpec[0], actSpec[1], { entity_id: ds.eid, ...actSpec[2](ds) });
+  if (actSpec) return panel._hass.callService(actSpec[0], actSpec[1], { entity_id: panel._resolveEid ? panel._resolveEid(ds.eid) : ds.eid, ...actSpec[2](ds) });
   switch (fn) {
     case "tab": {
       stopAllHaWebRtc("dlg:", panel); draft.rtc_eid = "";

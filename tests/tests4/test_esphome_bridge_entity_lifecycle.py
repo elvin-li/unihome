@@ -276,3 +276,243 @@ def test_ws_esphome_action_accepts_ble_discover_alias() -> None:
         schema = vol.Schema(schema)
     assert schema({"type": "unihome/esphome_action", "action": "ble_discover"})["action"] == "ble_discover"
     assert schema({"type": "unihome/esphome_action", "action": "ble_discover_join"})["action"] == "ble_discover_join"
+
+
+async def test_ota_key_rebind_updates_live_entities_and_clears_stale_raw_states() -> None:
+    """OTA firmware upgrade changing 32-bit ESPHome entity keys rebinds HA entities in place."""
+    from unihome.platforms.esphome.manager import EspHomeManager, EspHomeNodeSpec
+
+    # 1. Verify EspHomeManager._populate_runtime purges stale pre-OTA raw_states and _state_gate.
+    real_mgr = EspHomeManager()
+    real_mgr.set_specs(
+        [
+            EspHomeNodeSpec(
+                node_id="cmpower-205",
+                name="cmpower-205",
+                friendly_name="厨余垃圾清理器开关",
+                host="192.168.1.121",
+                mac=MAC,
+            )
+        ]
+    )
+    rt_node = real_mgr._nodes["cmpower-205"]
+    rt_node.raw_states[101] = SimpleNamespace(key=101, state=True)
+    cleared_gates: list[int] = []
+
+    class _FakeClient:
+        services: dict[str, Any] = {}
+        _state_gate = SimpleNamespace(clear=lambda: cleared_gates.append(1))
+
+        async def device_info(self) -> Any:
+            return SimpleNamespace(mac_address=MAC, esphome_version="2026.12.2")
+
+        async def list_entities_services(self) -> tuple[list[Any], list[Any]]:
+            return [type("SwitchInfo", (), {"key": 102, "name": "A1.开关", "object_id": "a1_switch"})()], []
+
+        def subscribe_states(self, cb: Any) -> Any:
+            cb(SimpleNamespace(key=102, state=False))
+            return lambda: None
+
+    await real_mgr._populate_runtime("cmpower-205", rt_node, _FakeClient())
+    assert 101 not in rt_node.raw_states
+    assert rt_node.raw_states[102].state is False
+    assert cleared_gates == [1]
+
+    # 2. Verify EspHomeHaBridge.sync_node_entities rebinds _key and _entities_by_key across OTA.
+    hass = HomeAssistant()
+    mgr = _FakeManager()
+    sent_switches: list[tuple[str, int, bool]] = []
+
+    async def _send_switch(nid: str, key: int, state: bool) -> None:
+        sent_switches.append((nid, key, state))
+
+    mgr.send_switch = _send_switch  # type: ignore[attr-defined]
+    mgr.infos = {
+        101: type("SwitchInfo", (), {"key": 101, "name": "A1.开关", "object_id": "a1_switch"})(),
+        201: type("SensorInfo", (), {"key": 201, "name": "M9.运行时间", "object_id": "m9_uptime"})(),
+    }
+    mgr.states = {
+        101: SimpleNamespace(key=101, state=True),
+        201: SimpleNamespace(key=201, state=466500.0, missing_state=False),
+    }
+
+    entry = SimpleNamespace(entry_id="ce_unihome_ota")
+    rt = SimpleNamespace(esphome=mgr, hass=hass, entry=entry, option=lambda _k: None)
+    bridge = EspHomeHaBridge(rt)
+    added: dict[str, list[Any]] = {}
+    ent_reg = er.async_get(hass)
+
+    def make_adder(domain: str):
+        def _adder(ents: list[Any]) -> None:
+            added.setdefault(domain, []).extend(ents)
+            for ent in ents:
+                reg = ent_reg.async_get_or_create(
+                    domain,
+                    "unihome",
+                    ent.unique_id,
+                    config_entry=entry,
+                    suggested_object_id=getattr(ent, "_attr_suggested_object_id", None) or "obj",
+                )
+                ent.hass = hass
+                ent.entity_id = reg.entity_id
+                ent.registry_entry = reg
+
+        return _adder
+
+    for dom in ("switch", "sensor", "update"):
+        bridge.register_platform(dom, make_adder(dom))
+
+    sw_ent = bridge._entities_by_key[("n1", 101)]
+    sens_ent = bridge._entities_by_key[("n1", 201)]
+    assert sw_ent.is_on is True
+    assert sens_ent.native_value == 466500.0
+
+    sw_writes: list[bool | None] = []
+    sens_writes: list[Any] = []
+    sw_ent.async_write_ha_state = lambda: sw_writes.append(sw_ent.is_on)  # type: ignore[method-assign]
+    sens_ent.async_write_ha_state = lambda: sens_writes.append(sens_ent.native_value)  # type: ignore[method-assign]
+
+    # Simulate ESPHome 2026.12.2 OTA reconnect with new 32-bit keys 102 & 202 for identical unique_ids.
+    mgr.dinfo["esphome_version"] = "2026.12.2"
+    mgr.infos = {
+        102: type("SwitchInfo", (), {"key": 102, "name": "A1.开关", "object_id": "a1_switch"})(),
+        202: type("SensorInfo", (), {"key": 202, "name": "M9.运行时间", "object_id": "m9_uptime"})(),
+    }
+    mgr.states = {
+        102: SimpleNamespace(key=102, state=False),
+        202: SimpleNamespace(key=202, state=28500.0, missing_state=False),
+    }
+
+    assert bridge.sync_node_entities("n1") == 0
+    assert len(added["switch"]) == 1
+    assert len(added["sensor"]) == 1
+    assert ("n1", 101) not in bridge._entities_by_key
+    assert ("n1", 201) not in bridge._entities_by_key
+    assert bridge._entities_by_key[("n1", 102)] is sw_ent
+    assert bridge._entities_by_key[("n1", 202)] is sens_ent
+    assert sw_ent._key == 102
+    assert sens_ent._key == 202
+    assert sw_ent.is_on is False
+    assert sens_ent.native_value == 28500.0
+
+    # Live state push on new key 102 and switch actuation MUST use rebound key 102.
+    mgr.states[102] = SimpleNamespace(key=102, state=True)
+    mgr.state_cb("n1", 102, mgr.states[102])
+    assert sw_writes[-1] is True
+
+    await sw_ent.async_turn_off()
+    assert sent_switches == [("n1", 102, False)]
+
+
+
+
+
+
+@pytest.mark.asyncio
+async def test_disabled_official_entry_preserves_yaml_host_and_reclaim_pushes_panel(tmp_path) -> None:
+    """Disabled official HA esphome entries must not clobber explicit YAML IPs, MAC beats swapped host, and suffix reclaim pushes panel rows."""
+    import os
+    from custom_components.unihome.ecosystems.payload import sync_esphome_specs
+    from unihome.platforms.esphome.manager import EspHomeManager, EspHomeNodeSpec, _SimpleReconnectLoop
+
+    yp = tmp_path / "cmpower-w2.yaml"
+    yp.write_text(
+        "esphome:\n  name: study-printer\n  friendly_name: 书房打印机插线板\nwifi:\n  use_address: 192.168.1.195\n",
+        encoding="utf-8",
+    )
+    yaml_spec = EspHomeNodeSpec(
+        node_id="study-printer",
+        name="study-printer",
+        friendly_name="书房打印机插线板",
+        host="192.168.1.195",
+        mac="AA:BB:CC:11:22:95",
+        yaml_path=str(yp),
+    )
+    other_spec = EspHomeNodeSpec(
+        node_id="3d-printer-strip",
+        name="3d-printer-strip",
+        friendly_name="3D打印机插线板",
+        host="192.168.1.175",
+        mac="AA:BB:CC:11:22:48",
+        yaml_path=str(tmp_path / "3d.yaml"),
+    )
+    # Disabled entry has study-printer's MAC, a custom title, and an old IP matching 3d-printer-strip:
+    # MAC identity must match study-printer and must NOT overwrite 192.168.1.195 with 192.168.1.175.
+    disabled_entry = SimpleNamespace(
+        entry_id="off_disabled_1",
+        domain="esphome",
+        title="Old Custom Name",
+        unique_id="aa:bb:cc:11:22:95",
+        disabled_by="user",
+        source="user",
+        data={"host": "192.168.1.175", "port": 6053, "device_name": ""},
+    )
+    fake_hass = SimpleNamespace(
+        config_entries=SimpleNamespace(
+            async_entries=lambda domain=None: [disabled_entry] if domain == "esphome" else []
+        )
+    )
+    mgr = EspHomeManager(persistent=False)
+    synced = {s.node_id: s for s in sync_esphome_specs(fake_hass, mgr, yaml_specs=[yaml_spec, other_spec], options={})}
+    assert synced["study-printer"].host == "192.168.1.195"
+    assert synced["study-printer"].ha_entry_id == "off_disabled_1"
+    assert synced["3d-printer-strip"].ha_entry_id == ""
+
+    # Editing YAML IP on disk hot-refreshes runtime spec.
+    yp.write_text(
+        "esphome:\n  name: study-printer\n  friendly_name: 书房打印机插线板\nwifi:\n  use_address: 192.168.1.196\n",
+        encoding="utf-8",
+    )
+    st = yp.stat()
+    os.utime(yp, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000))
+    rt_node = mgr._nodes["study-printer"]
+    assert mgr._refresh_yaml_spec(rt_node) is True
+    assert rt_node.spec.host == "192.168.1.196"
+
+    # Persistent node sitting disconnected in _SimpleReconnectLoop backoff reconnects on demand for a command.
+    toggled: list[tuple[int, bool]] = []
+
+    class _FakeCli:
+        def __init__(self, spec: EspHomeNodeSpec) -> None:
+            self.host = spec.host
+            self.port = spec.port
+            self.connected = False
+            self._connection: Any = None
+            self._on_disconnect: Any = None
+
+        async def connect(self, login: bool = True) -> None:
+            del login
+            self.connected = True
+            self._connection = object()
+
+        async def disconnect(self) -> None:
+            self.connected = False
+            self._connection = None
+
+        async def device_info(self) -> Any:
+            return SimpleNamespace(name="study-printer", friendly_name="书房打印机插线板", mac_address="AA:BB:CC:11:22:95")
+
+        async def list_entities_services(self) -> tuple[list[Any], list[Any]]:
+            return ([], [])
+
+        def subscribe_states(self, _cb: Any) -> Any:
+            return lambda: None
+
+        def switch_command(self, key: int, state: bool) -> None:
+            toggled.append((key, state))
+
+    pmgr = EspHomeManager(persistent=True, client_factory=_FakeCli, reconnect_retry_s=30.0)
+    pmgr.set_specs([synced["study-printer"]])
+    prt = pmgr._nodes["study-printer"]
+    idle_cli = _FakeCli(prt.spec)
+    prt.client = idle_cli
+    prt.connected = False
+    prt.reconnect_logic = _SimpleReconnectLoop(
+        client=idle_cli,
+        on_connect=lambda: None,
+        on_disconnect=lambda _e: None,
+        retry_delay_s=30.0,
+    )
+    await pmgr.send_switch("study-printer", 11, False)
+    assert toggled == [(11, False)]
+    await pmgr.async_close()
