@@ -3195,3 +3195,238 @@ async def test_wave14_ha_select_entity_bridges_ws_spatial_and_lan_transports(
     with pytest.raises(ValueError, match="port cannot be bool"):
         lan_direct_command(1884, False)  # type: ignore[arg-type]
 
+
+def test_wave15_rust_esphome_api_strict_ffi() -> None:
+    """Wave 15: strict non-bool u32 and finite f32 guards across all esphome_api.rs encoders."""
+    from unihome.core.native import get_native_core
+
+    n = get_native_core()
+    assert n is not None
+    assert str(getattr(n, "SMARTHOME_CORE_VERSION", "")).startswith("0.1.0+")
+
+    with pytest.raises(TypeError):
+        n.esphome_encode_hello("UniHome", True, 10)
+    with pytest.raises(TypeError):
+        n.esphome_encode_get_time_resp(False, "UTC")
+    with pytest.raises(TypeError):
+        n.esphome_encode_switch_cmd(True, True)
+    with pytest.raises(TypeError):
+        n.esphome_encode_button_cmd(False)
+    with pytest.raises(TypeError):
+        n.esphome_encode_select_cmd(True, "auto")
+    with pytest.raises(TypeError):
+        n.esphome_encode_text_cmd(False, "hi")
+    with pytest.raises(TypeError):
+        n.esphome_encode_number_cmd(True, 1.0)
+    with pytest.raises(TypeError):
+        n.esphome_encode_number_cmd(1, True)
+    with pytest.raises(ValueError):
+        n.esphome_encode_number_cmd(1, float("nan"))
+    with pytest.raises(ValueError):
+        n.esphome_encode_number_cmd(1, float("inf"))
+    with pytest.raises(ValueError):
+        n.esphome_encode_number_cmd(1, 1e308)
+
+    with pytest.raises(TypeError):
+        n.esphome_encode_light_cmd(True, {})
+    with pytest.raises(TypeError):
+        n.esphome_encode_light_cmd(1, {"brightness": True})
+    with pytest.raises(ValueError):
+        n.esphome_encode_light_cmd(1, {"brightness": float("nan")})
+    with pytest.raises(ValueError):
+        n.esphome_encode_light_cmd(1, {"rgb": (1.0, float("nan"), 0.5)})
+    with pytest.raises(TypeError):
+        n.esphome_encode_light_cmd(1, {"rgb": (True, 0.5, 0.5)})
+    assert isinstance(n.esphome_encode_light_cmd(1, {"brightness": 0.5, "rgb": (1.0, 0.5, 0.25)}), bytes)
+
+    with pytest.raises(ValueError):
+        n.esphome_encode_climate_cmd(1, {"target_temperature": float("inf")})
+    with pytest.raises(ValueError):
+        n.esphome_encode_cover_cmd(1, {"position": float("nan")})
+    with pytest.raises(TypeError):
+        n.esphome_encode_fan_cmd(True, {})
+    with pytest.raises(ValueError):
+        n.esphome_encode_water_heater_cmd(1, {"target_temperature": float("nan")})
+    with pytest.raises(TypeError):
+        n.esphome_encode_water_heater_cmd(1, {"target_temperature": True})
+
+
+@pytest.mark.asyncio
+async def test_wave15_spatial_go2rtc_daemon_transports_and_all_lan_platforms() -> None:
+    """Wave 15: spatial stream eviction & UTF-8 cap, go2rtc close race & inf ttl, daemon/transport/LAN guards."""
+    import asyncio
+    import math
+    from types import SimpleNamespace
+
+    import voluptuous as vol
+
+    from custom_components.unihome.spatial.manager import (
+        bind_ws_spatial_stream,
+        parse_spatial_history_args,
+    )
+    from custom_components.unihome.spatial.rmm_schemas import (
+        RMM_SERVICE_SCHEMAS,
+        validate_rmm_import_payload,
+    )
+    from custom_components.unihome.video.go2rtc import Go2RtcSupervisor, _FallbackGo2RtcWsClient
+    from unihome.core.bus import EventBus
+    from unihome.daemon.bridge import EntityError, _build_rich_entity, _dict_props_and_actions, _pair_from
+    from unihome.daemon.config import ConfigError, parse_config
+    from unihome.platforms.daikin import DaikinPlatform, _normalize_device_entry as norm_daikin
+    from unihome.platforms.hue import HuePlatform, _normalize_bridge_entry as norm_hue
+    from unihome.platforms.panasonic import PanasonicPlatform
+    from unihome.platforms.shelly import ShellyPlatform
+    from unihome.platforms.tplink import TpLinkPlatform
+    from unihome.platforms.tuya import TuyaPlatform
+    from unihome.platforms.wiz import WizPlatform
+    from unihome.platforms.yeelight import YeelightPlatform
+    from unihome.transports.cloud.http_transport import CloudHttpTransport
+    from unihome.transports.cloud.rc4 import make_nonce
+    from unihome.transports.gateway_root.mqtt_bridge import GatewayRootTransport
+
+    # 1. Spatial history strict parsing, RMM max_targets non-bool int & UTF-8 2MB cap, dead stream auto-eviction
+    for bad_msg in (
+        {"max_points": True},
+        {"start_ts": True},
+        {"start_ts": float("nan")},
+        {"end_ts": float("inf")},
+    ):
+        with pytest.raises(ValueError):
+            parse_spatial_history_args(bad_msg)
+    assert parse_spatial_history_args({"max_points": 50, "start_ts": 10.5}) == (10.5, None, 50)
+
+    for bad_mt in (True, False, 3.5, 0, 129):
+        with pytest.raises(vol.Invalid):
+            RMM_SERVICE_SCHEMAS["update_map_config"]({"max_targets": bad_mt})
+    assert RMM_SERVICE_SCHEMAS["update_map_config"]({"max_targets": 8})["max_targets"] == 8
+
+    with pytest.raises(ValueError, match="2MB"):
+        validate_rmm_import_payload({"k": "中" * 800_000})
+
+    subs_list: list[object] = []
+
+    class _DummyMgr:
+        def subscribe_stream(self, cb: object) -> object:
+            subs_list.append(cb)
+            return lambda: subs_list.remove(cb) if cb in subs_list else None
+
+    dead_conn = SimpleNamespace(
+        subscriptions={},
+        send_message=lambda _m: (_ for _ in ()).throw(RuntimeError("ws dead")),
+    )
+    bind_ws_spatial_stream(_DummyMgr(), dead_conn, 77, is_admin=True, scrub_fn=lambda x: x)  # type: ignore[arg-type]
+    assert len(subs_list) == 1 and 77 in dead_conn.subscriptions
+    subs_list[0]({"maps": {}})  # type: ignore[operator]
+    assert subs_list == [] and 77 not in dead_conn.subscriptions
+
+    # 2. go2rtc _FallbackGo2RtcWsClient close-during-connect race & Go2RtcSupervisor Inf idle_ttl_s
+    gate = asyncio.Event()
+    ws_closed: list[bool] = []
+
+    class _MockWs:
+        closed = False
+
+        async def close(self) -> None:
+            self.closed = True
+            ws_closed.append(True)
+
+    class _MockSess:
+        async def ws_connect(self, *_a: object, **_kw: object) -> _MockWs:
+            await gate.wait()
+            return _MockWs()
+
+    ws_cli = _FallbackGo2RtcWsClient(_MockSess(), "unix_ws_stub", source="cam1")  # type: ignore[arg-type]
+    connect_task = asyncio.create_task(ws_cli._ensure_connected())
+    await asyncio.sleep(0)
+    await ws_cli.close()
+    gate.set()
+    with pytest.raises(ConnectionError, match="closed"):
+        await connect_task
+    assert ws_closed == [True] and ws_cli._ws is None and ws_cli._rx_task is None
+
+    sup = Go2RtcSupervisor(SimpleNamespace(), idle_ttl_s=float("inf"))  # type: ignore[arg-type]
+    assert sup.status_dict()["idle_ttl_s"] == 45
+
+    # 3. Daemon config non-ASCII port guard & bridge bool/NaN/Inf range rejection
+    for env_key in ("UNIHOME_MQTT_PORT", "UNIHOME_HTTP_PORT"):
+        with pytest.raises(ConfigError):
+            parse_config({}, env={env_key: "\u00b2"})
+
+    with pytest.raises(EntityError):
+        _pair_from({"on_siid": True, "on_piid": 1}, "on", None)
+    with pytest.raises(EntityError):
+        _dict_props_and_actions("switch", {"siid": True, "props": {"on": (2, 1)}})
+    with pytest.raises(EntityError):
+        _build_rich_entity(
+            component="climate",
+            object_id="ac1",
+            name="AC",
+            props={"on": (2, 1), "target_temperature": (2, 2)},
+            actions={},
+            options={"min_temp": float("nan"), "max_temp": 30},
+        )
+    with pytest.raises(EntityError):
+        _build_rich_entity(
+            component="cover",
+            object_id="cov1",
+            name="Cover",
+            props={"motor": (2, 1), "position": (2, 2)},
+            actions={},
+            options={"position_range": [0, float("inf")]},
+        )
+
+    # 4. Cloud rc4.make_nonce, CloudHttpTransport finite intervals & GatewayRootTransport._start_collect cancel
+    for bad_now in (True, -10.0, float("nan"), float("inf"), float(2**33 * 60)):
+        with pytest.raises(ValueError):
+            make_nonce(now=bad_now)  # type: ignore[arg-type]
+
+    cht = CloudHttpTransport(
+        EventBus(),
+        SimpleNamespace(),  # type: ignore[arg-type]
+        retry_delay_s=float("nan"),
+        refresh_interval_s=float("inf"),
+    )
+    assert math.isfinite(cht._retry_delay_s) and math.isfinite(cht._refresh_interval_s)
+
+    bus = EventBus()
+    grt = object.__new__(GatewayRootTransport)
+    grt.bus = bus
+    grt.bridge = None  # type: ignore[assignment]
+    res_fut, cancel_fn = grt._start_collect({("d1", 2, 1)}, timeout=5.0)
+    cancel_fn()
+    await asyncio.sleep(0)
+    assert res_fut.cancelled()
+
+    # 5. All 8 remaining LAN platforms enforce strict port / finite floats / coerce_bool("false")
+    assert norm_daikin({"host": "192.0.2.1", "use_ssl": "false"})["port"] == 80  # type: ignore[index]
+    assert norm_hue({"host": "192.0.2.2", "key": "k1", "use_ssl": "false"})["use_ssl"] is False  # type: ignore[index]
+
+    for plat, extra in (
+        (DaikinPlatform(), {}),
+        (HuePlatform(), {"key": "k1"}),
+        (PanasonicPlatform(), {}),
+        (ShellyPlatform(), {}),
+        (TpLinkPlatform(), {}),
+        (WizPlatform(), {}),
+        (YeelightPlatform(), {}),
+    ):
+        with pytest.raises(ValueError):
+            plat._make_lan(bus, {"host": "192.0.2.9", "timeout": float("nan"), **extra}, {})
+        with pytest.raises(ValueError):
+            plat._make_lan(bus, {"host": "192.0.2.9", "poll_interval": True, **extra}, {})
+
+    with pytest.raises(ValueError):
+        ShellyPlatform()._make_lan(bus, {"host": "192.0.2.9", "gen": True}, {})
+    with pytest.raises(ValueError):
+        PanasonicPlatform()._make_lan(bus, {"host": "192.0.2.9", "type_id": True}, {})
+    with pytest.raises(ValueError):
+        TuyaPlatform()._make_lan(
+            bus, {"host": "192.0.2.9", "device_id": "d1", "local_key": "k1", "port": 70000}, {}
+        )
+    with pytest.raises(ValueError):
+        TuyaPlatform()._make_lan(
+            bus,
+            {"host": "192.0.2.9", "device_id": "d1", "local_key": "k1", "connect_timeout": float("nan")},
+            {},
+        )
+

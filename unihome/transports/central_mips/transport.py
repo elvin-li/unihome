@@ -39,6 +39,7 @@ from unihome.net.engine import (
     spawn_bg_task,
     tcp_probe,
 )
+from unihome.platforms._lan_common import coerce_port
 from unihome.transports._common import (
     is_presence_model,
     is_strict_int,
@@ -262,7 +263,7 @@ class CentralMipsTransport(Transport):
         self._hub_pool: list[tuple[str, int]] = []
         for h in cfg.hubs:
             if isinstance(h, dict) and h.get("host"):
-                ep = (str(h["host"]), int(h.get("port") or mdns.DEFAULT_PORT))
+                ep = (str(h["host"]), coerce_port(h.get("port"), mdns.DEFAULT_PORT))
                 if ep not in self._hub_pool:
                     self._hub_pool.append(ep)
         if self._host and (self._host, self._port or mdns.DEFAULT_PORT) not in self._hub_pool and self._hubs_seeded:
@@ -982,8 +983,11 @@ class CentralMipsTransport(Transport):
                 t_wire = time.monotonic()
                 fut = asyncio.get_running_loop().create_future()
                 prev_fut = self._pending.pop(rid, None)
-                if prev_fut is not None and not prev_fut.done():
-                    prev_fut.cancel()
+                if prev_fut is not None:
+                    if not prev_fut.done():
+                        prev_fut.cancel()
+                    elif not prev_fut.cancelled():
+                        prev_fut.exception()
                 self._pending[rid] = fut
                 if rid_sink is not None:
                     rid_sink.add(rid)
@@ -1002,6 +1006,8 @@ class CentralMipsTransport(Transport):
                     stale = self._pending.pop(rid, None)
                     if stale is not None and not stale.done():
                         stale.cancel()
+                    elif fut.done() and not fut.cancelled():
+                        fut.exception()
         except TimeoutError as exc:
             if count_error:
                 self._record_error(f"{method} timeout")

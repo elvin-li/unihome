@@ -273,6 +273,27 @@ def _desc_to_entity_spec(desc: EntityDesc, dev_spec: DeviceSpec | None) -> Entit
     )
 
 
+def _as_miid(val: Any, label: str) -> int:
+    if isinstance(val, bool) or not isinstance(val, (int, str)):
+        raise EntityError(f"{label} must be an integer")
+    try:
+        return int(val)
+    except ValueError as exc:
+        raise EntityError(f"{label} must be an integer") from exc
+
+
+def _finite_num(val: Any, label: str) -> float:
+    if isinstance(val, bool):
+        raise EntityError(f"{label} must be a finite number")
+    try:
+        num = float(val)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise EntityError(f"{label} must be a finite number") from exc
+    if not math.isfinite(num):
+        raise EntityError(f"{label} must be a finite number")
+    return num
+
+
 def _pair_from(data: Mapping[str, Any], prefix: str, default_siid: int | None,
                piid_name: str = "piid") -> tuple[int, int] | None:
     piid = data.get(f"{prefix}_{piid_name}")
@@ -283,13 +304,13 @@ def _pair_from(data: Mapping[str, Any], prefix: str, default_siid: int | None,
         siid = default_siid
     if siid is None:
         raise EntityError(f"{prefix}_{piid_name} requires {prefix}_siid or siid")
-    return (int(siid), int(piid))
+    return (_as_miid(siid, f"{prefix}_siid"), _as_miid(piid, f"{prefix}_{piid_name}"))
 
 
 def _dict_props_and_actions(
     comp: str, data: Mapping[str, Any]
 ) -> tuple[dict[str, tuple[int, int]], dict[str, tuple[int, int, tuple[Any, ...]]], dict[str, Any]]:
-    default_siid = int(data["siid"]) if data.get("siid") is not None else None
+    default_siid = _as_miid(data["siid"], "siid") if data.get("siid") is not None else None
     props: dict[str, tuple[int, int]] = {}
     actions: dict[str, tuple[int, int, tuple[Any, ...]]] = {}
     opts = dict(data.get("options") or {})
@@ -298,9 +319,9 @@ def _dict_props_and_actions(
     if isinstance(raw_props, Mapping):
         for role, ref in raw_props.items():
             if isinstance(ref, (list, tuple)) and len(ref) >= 2:
-                props[str(role)] = (int(ref[0]), int(ref[1]))
+                props[str(role)] = (_as_miid(ref[0], "siid"), _as_miid(ref[1], "piid"))
             elif isinstance(ref, Mapping) and "siid" in ref and "piid" in ref:
-                props[str(role)] = (int(ref["siid"]), int(ref["piid"]))
+                props[str(role)] = (_as_miid(ref["siid"], "siid"), _as_miid(ref["piid"], "piid"))
 
     raw_actions = data.get("actions")
     if isinstance(raw_actions, Mapping):
@@ -308,9 +329,9 @@ def _dict_props_and_actions(
             rname = "return_to_base" if role == "dock" else str(role)
             if isinstance(ref, (list, tuple)) and len(ref) >= 2:
                 params = tuple(ref[2]) if len(ref) > 2 else ()
-                actions[rname] = (int(ref[0]), int(ref[1]), params)
+                actions[rname] = (_as_miid(ref[0], "siid"), _as_miid(ref[1], "aiid"), params)
             elif isinstance(ref, Mapping) and "siid" in ref and "aiid" in ref:
-                actions[rname] = (int(ref["siid"]), int(ref["aiid"]), tuple(ref.get("params") or ()))
+                actions[rname] = (_as_miid(ref["siid"], "siid"), _as_miid(ref["aiid"], "aiid"), tuple(ref.get("params") or ()))
 
     def take_prop(role: str, *prefixes: str, allow_bare: bool = False) -> None:
         if role in props:
@@ -477,15 +498,23 @@ def _build_rich_entity(
         tt_prop = dev_spec.prop(*tt_ref) if (dev_spec and tt_ref) else None
         tr = options.get("temp_range")
         if tr is not None:
-            ent.temp_range = (float(tr[0]), float(tr[1]), float(tr[2]) if len(tr) > 2 and tr[2] is not None else None)
+            ent.temp_range = (
+                _finite_num(tr[0], "temp_range[0]"),
+                _finite_num(tr[1], "temp_range[1]"),
+                _finite_num(tr[2], "temp_range[2]") if len(tr) > 2 and tr[2] is not None else None,
+            )
         elif tt_prop is not None and tt_prop.value_range is not None:
             vr = tt_prop.value_range
             ent.temp_range = (float(vr.min), float(vr.max), float(vr.step) if vr.step is not None else None)
         elif options.get("min_temp") is not None and options.get("max_temp") is not None:
             step = options.get("temp_step")
-            ent.temp_range = (float(options["min_temp"]), float(options["max_temp"]), float(step) if step is not None else None)
+            ent.temp_range = (
+                _finite_num(options["min_temp"], "min_temp"),
+                _finite_num(options["max_temp"], "max_temp"),
+                _finite_num(step, "temp_step") if step is not None else None,
+            )
         elif options.get("temp_step") is not None:
-            ent.temp_range = (16.0, 30.0, float(options["temp_step"]))
+            ent.temp_range = (16.0, 30.0, _finite_num(options["temp_step"], "temp_step"))
         if "temp_is_int" in options:
             ent.temp_is_int = bool(options["temp_is_int"])
         elif tt_prop is not None:
@@ -501,12 +530,12 @@ def _build_rich_entity(
         sp_prop = dev_spec.prop(*sp_ref) if (dev_spec and sp_ref) else None
         sr = options.get("speed_range")
         if sr is not None:
-            step = float(sr[2]) if len(sr) > 2 and sr[2] is not None else (
+            step = _finite_num(sr[2], "speed_range[2]") if len(sr) > 2 and sr[2] is not None else (
                 float(sp_prop.value_range.step) if sp_prop and sp_prop.value_range and sp_prop.value_range.step else 1.0
             )
             if not math.isfinite(step) or step <= 0:
                 raise EntityError("speed_range step must be > 0")
-            ent.speed_range = (float(sr[0]), float(sr[1]), step)
+            ent.speed_range = (_finite_num(sr[0], "speed_range[0]"), _finite_num(sr[1], "speed_range[1]"), step)
         elif sp_prop is not None and sp_prop.value_range is not None:
             vr = sp_prop.value_range
             vr_step = float(vr.step) if vr.step is not None else 1.0
@@ -514,12 +543,12 @@ def _build_rich_entity(
                 vr_step = 1.0
             ent.speed_range = (float(vr.min), float(vr.max), vr_step)
         elif sp_ref is not None:
-            step = float(options.get("speed_step", 1))
-            if not math.isfinite(step) or step <= 0:
+            step = _finite_num(options.get("speed_step", 1), "speed_step")
+            if step <= 0:
                 raise EntityError("speed_step must be > 0")
             ent.speed_range = (
-                float(options.get("speed_min", 1)),
-                float(options.get("speed_max", 100)),
+                _finite_num(options.get("speed_min", 1), "speed_min"),
+                _finite_num(options.get("speed_max", 100), "speed_max"),
                 step,
             )
 
@@ -565,10 +594,13 @@ def _build_rich_entity(
 
         pr = options.get("position_range")
         if pr is not None:
-            ent.pos_range = (float(pr[0]), float(pr[1]))
+            ent.pos_range = (_finite_num(pr[0], "position_range[0]"), _finite_num(pr[1], "position_range[1]"))
             ent.target_pos_range = ent.pos_range
         elif options.get("position_min") is not None or options.get("position_max") is not None:
-            ent.pos_range = (float(options.get("position_min", 0)), float(options.get("position_max", 100)))
+            ent.pos_range = (
+                _finite_num(options.get("position_min", 0), "position_min"),
+                _finite_num(options.get("position_max", 100), "position_max"),
+            )
             ent.target_pos_range = ent.pos_range
         else:
             pos_prop = dev_spec.prop(*props["position"]) if (dev_spec and "position" in props) else None

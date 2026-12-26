@@ -5,6 +5,7 @@ import asyncio
 import contextlib
 import inspect
 import logging
+import math
 import time
 from collections.abc import Awaitable, Callable, Iterable
 from typing import Any, TypeVar
@@ -75,8 +76,10 @@ class CloudHttpTransport(Transport):
         super().__init__(bus)
         self.api = api
         self._list_on_start = list_on_start
-        self._retry_delay_s = float(retry_delay_s)
-        self._refresh_interval_s = float(refresh_interval_s)
+        rd = 5.0 if isinstance(retry_delay_s, bool) else float(retry_delay_s)
+        ri = 300.0 if isinstance(refresh_interval_s, bool) else float(refresh_interval_s)
+        self._retry_delay_s = rd if math.isfinite(rd) and rd >= 0.0 else 5.0
+        self._refresh_interval_s = ri if math.isfinite(ri) and ri >= 0.0 else 300.0
         self._retry_task: asyncio.Task[None] | None = None
         self._refresh_task: asyncio.Task[None] | None = None
         self._stopping = False

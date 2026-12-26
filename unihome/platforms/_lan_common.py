@@ -295,6 +295,26 @@ def coerce_finite_float(
     if max_value is not None and val > max_value:
         val = max_value
     return val
+
+
+def extract_lan_timing_opts(
+    opts: Mapping[str, Any],
+    name: str,
+    *,
+    timeout: float = 4.0,
+    poll_interval: float = 4.0,
+    confirm_window: float = 6.0,
+) -> dict[str, float]:
+    """Validate and extract ``timeout``, ``poll_interval``, and ``confirm_window`` kwargs for LAN configs."""
+    return {
+        "timeout": coerce_finite_float(opts.get("timeout"), timeout, min_value=0.1, name=f"{name} timeout"),
+        "poll_interval": coerce_finite_float(
+            opts.get("poll_interval"), poll_interval, min_value=0.5, name=f"{name} poll_interval"
+        ),
+        "confirm_window": coerce_finite_float(
+            opts.get("confirm_window"), confirm_window, min_value=0.0, name=f"{name} confirm_window"
+        ),
+    }
 class SimpleLanPlatformMixin:
     """Shared static accessors for LAN Platform subclasses."""
 

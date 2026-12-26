@@ -276,7 +276,7 @@ def _apply_env(cfg: Config, env: Mapping[str, str]) -> None:
     if (v := get("UNIHOME_MQTT_HOST")):
         cfg.mqtt.host = v
     if (v := get("UNIHOME_MQTT_PORT")):
-        if not v.isdigit() or not 1 <= int(v) <= 65535:
+        if not v.isascii() or not v.isdigit() or not 1 <= int(v) <= 65535:
             raise ConfigError("UNIHOME_MQTT_PORT must be a port number")
         cfg.mqtt.port = int(v)
     if (v := get("UNIHOME_MQTT_USERNAME")):
@@ -288,7 +288,7 @@ def _apply_env(cfg: Config, env: Mapping[str, str]) -> None:
     if (v := get("UNIHOME_HTTP_HOST")):
         cfg.http.host = v
     if (v := get("UNIHOME_HTTP_PORT")):
-        if not v.isdigit() or not 0 <= int(v) <= 65535:
+        if not v.isascii() or not v.isdigit() or not 0 <= int(v) <= 65535:
             raise ConfigError("UNIHOME_HTTP_PORT must be a port number")
         cfg.http.port = int(v)
     if (v := get("UNIHOME_LOG_LEVEL")):

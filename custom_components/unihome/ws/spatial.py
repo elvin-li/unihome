@@ -1,7 +1,6 @@
 """Admin WebSocket endpoints for the UniHome Spatial Radar & Floorplan Studio."""
 from __future__ import annotations
 
-import json
 import math
 import re
 from typing import Any
@@ -14,12 +13,17 @@ from unihome.spatial import auto_layout_rooms, generate_auto_floorplan_svg
 from .. import _util
 from ..core.redact import scrub
 from ..spatial.discovery import floorplan_storage_dir
-from ..spatial.manager import SpatialRadarManager, get_spatial_manager
+from ..spatial.manager import (
+    SpatialRadarManager,
+    bind_ws_spatial_stream,
+    get_spatial_manager,
+    parse_spatial_history_args,
+)
+from ..spatial.rmm_schemas import validate_rmm_import_payload
 from ..spatial.vacuum_map import async_build_floorplan_from_vacuum, sanitize_map_slug
 from .common import _runtime, make_ws_cmd
 
 _MAX_B64_CHARS = 18 * 1024 * 1024
-_MAX_JSON_CHARS = 2 * 1024 * 1024
 
 
 def _err_msg(exc: BaseException) -> str:
@@ -384,11 +388,7 @@ async def ws_spatial_import_rmm(hass: HomeAssistant, connection: Any, msg: dict[
     if mgr is None:
         return
     try:
-        raw = msg["config_json"]
-        txt = raw if isinstance(raw, str) else json.dumps(raw, ensure_ascii=False)
-        if len(txt) > _MAX_JSON_CHARS:
-            raise ValueError("RMM config JSON exceeds 2MB size limit")
-        tmap = sanitize_map_slug(msg["target_map"]) if msg.get("target_map") else None
+        txt, tmap = validate_rmm_import_payload(msg["config_json"], msg.get("target_map"))
         mgr.facade.engine.import_rmm_json(txt, tmap)
         mgr._sync_ha_entities()
         if mgr.facade.engine.stream_payload().get("radars"):
@@ -433,16 +433,7 @@ def ws_spatial_history(hass: HomeAssistant, connection: Any, msg: dict[str, Any]
                 return
             mgr.facade.history.clear(mid)
             mgr.facade.engine.reset_history()
-        raw_cap = msg.get("max_points")
-        if isinstance(raw_cap, bool):
-            connection.send_error(msg["id"], "spatial_history_failed", "max_points must be an integer")
-            return
-        cap = max(1, min(5000, int(1200 if raw_cap is None else raw_cap)))
-        s_ts, e_ts = msg.get("start_ts"), msg.get("end_ts")
-        for label, ts in (("start_ts", s_ts), ("end_ts", e_ts)):
-            if ts is not None and (isinstance(ts, bool) or not math.isfinite(float(ts))):
-                connection.send_error(msg["id"], "spatial_history_failed", f"{label} must be a finite timestamp")
-                return
+        s_ts, e_ts, cap = parse_spatial_history_args(msg)
         res = mgr.facade.history.query(mid, s_ts, e_ts, cap)
         if not is_admin:
             res = _scrub_spatial_for_viewer(res)
@@ -546,8 +537,6 @@ def _scrub_spatial_for_viewer(obj: Any) -> Any:
 
 @make_ws_cmd("unihome/spatial_stream", require_admin=False)
 def ws_spatial_stream(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) -> None:
-    from homeassistant.components import websocket_api
-
     mgr = _need_mgr(hass, connection, msg)
     if mgr is None:
         return
@@ -558,13 +547,8 @@ def ws_spatial_stream(hass: HomeAssistant, connection: Any, msg: dict[str, Any])
     if not is_admin:
         init_payload = _scrub_spatial_for_viewer(init_payload)
     connection.send_result(mid, init_payload)
-    connection.subscriptions[mid] = mgr.subscribe_stream(
-        lambda payload: connection.send_message(
-            websocket_api.event_message(
-                mid,
-                {"data": payload if is_admin else _scrub_spatial_for_viewer(payload)},
-            )
-        )
+    bind_ws_spatial_stream(
+        mgr, connection, mid, is_admin=is_admin, scrub_fn=_scrub_spatial_for_viewer
     )
 
 

@@ -196,12 +196,12 @@ pub fn opt_int_item<'py, T: FromPyObject<'py>>(
 }
 
 #[inline]
-pub fn opt_float_item<'py, T: FromPyObject<'py>>(
+pub fn opt_float_item<'py>(
     d: &Bound<'py, PyDict>,
     key: &Bound<'py, PyString>,
-) -> PyResult<Option<T>> {
+) -> PyResult<Option<f32>> {
     match d.get_item(key)? {
-        Some(v) if !v.is_none() => Ok(Some(extract_float_strict(&v)?)),
+        Some(v) if !v.is_none() => Ok(Some(extract_finite_f32_strict(&v)?)),
         _ => Ok(None),
     }
 }
@@ -374,15 +374,30 @@ pub fn extract_opt_finite_f64_strict(v: &Bound<'_, PyAny>) -> PyResult<Option<f6
 }
 
 #[inline]
-pub fn extract_opt_finite_f32_strict(v: &Bound<'_, PyAny>) -> PyResult<Option<f32>> {
-    if v.is_none() {
-        return Ok(None);
-    }
+pub fn extract_finite_f32_strict(v: &Bound<'_, PyAny>) -> PyResult<f32> {
     let f = extract_finite_f64_strict(v)? as f32;
     if !f.is_finite() {
         return Err(PyValueError::new_err("float field out of finite f32 range"));
     }
-    Ok(Some(f))
+    Ok(f)
+}
+
+#[inline]
+pub fn extract_opt_finite_f32_strict(v: &Bound<'_, PyAny>) -> PyResult<Option<f32>> {
+    if v.is_none() {
+        return Ok(None);
+    }
+    extract_finite_f32_strict(v).map(Some)
+}
+
+#[inline]
+pub fn extract_f32_tuple3_strict(v: &Bound<'_, PyAny>) -> PyResult<(f32, f32, f32)> {
+    let (a, b, c): (Bound<'_, PyAny>, Bound<'_, PyAny>, Bound<'_, PyAny>) = v.extract()?;
+    Ok((
+        extract_finite_f32_strict(&a)?,
+        extract_finite_f32_strict(&b)?,
+        extract_finite_f32_strict(&c)?,
+    ))
 }
 
 #[inline]

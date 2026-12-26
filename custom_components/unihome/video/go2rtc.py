@@ -12,6 +12,7 @@ import inspect
 import ipaddress
 import json
 import logging
+import math
 import os
 from pathlib import Path
 import re
@@ -405,11 +406,20 @@ class _FallbackGo2RtcWsClient:
         self._cb = cb
 
     async def _ensure_connected(self) -> aiohttp.ClientWebSocketResponse:
+        if self._closed:
+            raise ConnectionError("WebSocket client closed")
         if self._ws is not None and not self._ws.closed:
             return self._ws
         async with self._connect_lock:
+            if self._closed:
+                raise ConnectionError("WebSocket client closed")
             if self._ws is None or self._ws.closed:
-                self._ws = await self._session.ws_connect(self._ws_url, params={"src": self._source})
+                ws = await self._session.ws_connect(self._ws_url, params={"src": self._source})
+                if self._closed:
+                    with contextlib.suppress(Exception):
+                        await ws.close()
+                    raise ConnectionError("WebSocket client closed")
+                self._ws = ws
                 if self._rx_task is None or self._rx_task.done():
                     self._rx_task = asyncio.create_task(self._recv_loop())
             return self._ws
@@ -466,9 +476,10 @@ class _FallbackGo2RtcWsClient:
                 rx_task.cancel()
             with contextlib.suppress(BaseException):
                 await rx_task
-        if self._ws is not None and not self._ws.closed:
+        ws, self._ws = self._ws, None
+        if ws is not None and not ws.closed:
             with contextlib.suppress(Exception):
-                await self._ws.close()
+                await ws.close()
 def _get_ws_primitives() -> tuple[Any, ...]:
     try:
         from go2rtc_client.ws import (
@@ -500,7 +511,8 @@ class Go2RtcSupervisor:
         ffmpeg_path: str | None = None,
     ) -> None:
         self.hass = hass
-        self.idle_ttl_s = max(15.0, float(idle_ttl_s))
+        raw_ttl = 45.0 if isinstance(idle_ttl_s, bool) else float(idle_ttl_s)
+        self.idle_ttl_s = 45.0 if not math.isfinite(raw_ttl) else max(15.0, min(86400.0, raw_ttl))
         self._binary_override = binary_path
         self._ffmpeg_override = ffmpeg_path
         self._binary: str | None = None

@@ -763,8 +763,8 @@ impl PyNativeEspHomeProxyPool {
 pub fn esphome_encode_hello<'py>(
     py: Python<'py>,
     client_info: &str,
-    api_major: u32,
-    api_minor: u32,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] api_major: u32,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] api_minor: u32,
 ) -> Bound<'py, PyBytes> {
     PyBytes::new_bound(py, &rust_encode_hello(client_info, api_major, api_minor))
 }
@@ -778,7 +778,7 @@ pub fn esphome_encode_auth<'py>(py: Python<'py>, password: &str) -> Bound<'py, P
 #[pyo3(signature = (epoch_seconds, timezone = ""))]
 pub fn esphome_encode_get_time_resp<'py>(
     py: Python<'py>,
-    epoch_seconds: u32,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] epoch_seconds: u32,
     timezone: &str,
 ) -> Bound<'py, PyBytes> {
     PyBytes::new_bound(py, &rust_encode_get_time(epoch_seconds, timezone))
@@ -822,7 +822,7 @@ pub fn esphome_encode_execute_service<'py>(
 #[pyfunction]
 pub fn esphome_encode_switch_cmd<'py>(
     py: Python<'py>,
-    key: u32,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] key: u32,
     state: bool,
 ) -> Bound<'py, PyBytes> {
     PyBytes::new_bound(py, &rust_encode_switch(key, state))
@@ -831,42 +831,46 @@ pub fn esphome_encode_switch_cmd<'py>(
 #[pyfunction]
 pub fn esphome_encode_number_cmd<'py>(
     py: Python<'py>,
-    key: u32,
-    state: f32,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] key: u32,
+    #[pyo3(from_py_with = "crate::py_util::extract_finite_f32_strict")] state: f32,
 ) -> Bound<'py, PyBytes> {
     PyBytes::new_bound(py, &rust_encode_number(key, state))
 }
 
 #[pyfunction]
-pub fn esphome_encode_button_cmd<'py>(py: Python<'py>, key: u32) -> Bound<'py, PyBytes> {
+pub fn esphome_encode_button_cmd<'py>(
+    py: Python<'py>,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] key: u32,
+) -> Bound<'py, PyBytes> {
     PyBytes::new_bound(py, &rust_encode_button(key))
 }
 
 #[pyfunction]
 pub fn esphome_encode_select_cmd<'py>(
     py: Python<'py>,
-    key: u32,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] key: u32,
     state: &str,
 ) -> Bound<'py, PyBytes> {
     PyBytes::new_bound(py, &rust_encode_select(key, state))
 }
 
 #[pyfunction]
-pub fn esphome_encode_text_cmd<'py>(py: Python<'py>, key: u32, state: &str) -> Bound<'py, PyBytes> {
+pub fn esphome_encode_text_cmd<'py>(
+    py: Python<'py>,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] key: u32,
+    state: &str,
+) -> Bound<'py, PyBytes> {
     PyBytes::new_bound(py, &rust_encode_text(key, state))
 }
 
 #[pyfunction]
 pub fn esphome_encode_light_cmd<'py>(
     py: Python<'py>,
-    key: u32,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] key: u32,
     params: &Bound<'py, PyDict>,
 ) -> PyResult<Bound<'py, PyBytes>> {
     let rgb = match params.get_item(pyo3::intern!(py, "rgb"))? {
-        Some(v) if !v.is_none() => {
-            let tup: (f32, f32, f32) = v.extract()?;
-            Some(tup)
-        }
+        Some(v) if !v.is_none() => Some(crate::py_util::extract_f32_tuple3_strict(&v)?),
         _ => None,
     };
     let cmd = LightCmd {
@@ -891,7 +895,7 @@ pub fn esphome_encode_light_cmd<'py>(
 #[pyfunction]
 pub fn esphome_encode_climate_cmd<'py>(
     py: Python<'py>,
-    key: u32,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] key: u32,
     params: &Bound<'py, PyDict>,
 ) -> PyResult<Bound<'py, PyBytes>> {
     let cmd = ClimateCmd {
@@ -914,7 +918,7 @@ pub fn esphome_encode_climate_cmd<'py>(
 #[pyfunction]
 pub fn esphome_encode_cover_cmd<'py>(
     py: Python<'py>,
-    key: u32,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] key: u32,
     params: &Bound<'py, PyDict>,
 ) -> PyResult<Bound<'py, PyBytes>> {
     let cmd = CoverCmd {
@@ -933,7 +937,7 @@ pub fn esphome_encode_cover_cmd<'py>(
 #[pyfunction]
 pub fn esphome_encode_fan_cmd<'py>(
     py: Python<'py>,
-    key: u32,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] key: u32,
     params: &Bound<'py, PyDict>,
 ) -> PyResult<Bound<'py, PyBytes>> {
     let cmd = FanCmd {
@@ -970,15 +974,15 @@ pub fn esphome_encode_lock_cmd<'py>(
 #[pyfunction]
 pub fn esphome_encode_water_heater_cmd<'py>(
     py: Python<'py>,
-    key: u32,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] key: u32,
     params: &Bound<'py, PyDict>,
 ) -> PyResult<Bound<'py, PyBytes>> {
     let cmd = WaterHeaterCmd {
         key,
         mode: dict_get_int_opt!(py, params, "mode"),
-        target_temperature: dict_get_opt!(py, params, "target_temperature"),
-        target_temperature_low: dict_get_opt!(py, params, "target_temperature_low"),
-        target_temperature_high: dict_get_opt!(py, params, "target_temperature_high"),
+        target_temperature: dict_get_float_opt!(py, params, "target_temperature"),
+        target_temperature_low: dict_get_float_opt!(py, params, "target_temperature_low"),
+        target_temperature_high: dict_get_float_opt!(py, params, "target_temperature_high"),
         on: dict_get_opt!(py, params, "on"),
         away: dict_get_opt!(py, params, "away"),
         device_id: dict_get_int_opt!(py, params, "device_id"),

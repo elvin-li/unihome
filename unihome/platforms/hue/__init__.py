@@ -8,9 +8,11 @@ from typing import Any
 from unihome.core.bus import EventBus
 from unihome.platforms._lan_common import (
     SimpleLanPlatformMixin,
+    coerce_bool,
     coerce_port,
     coerce_strict_port,
     expand_exports,
+    extract_lan_timing_opts,
     extract_spec_loader,
     norm_mac_colon,
     normalize_lan_device_entry,
@@ -159,14 +161,8 @@ class HuePlatform(SimpleLanPlatformMixin, Platform):
         from .transport import HueTransport
 
         raw_port = opts.get("port")
-        use_ssl = bool(
-            opts.get(
-                "use_ssl",
-                coerce_port(raw_port, DEFAULT_PORT) != DEFAULT_HTTP_PORT
-                if raw_port is not None
-                else True,
-            )
-        )
+        default_ssl = coerce_port(raw_port, DEFAULT_PORT) != DEFAULT_HTTP_PORT if raw_port is not None else True
+        use_ssl = coerce_bool(opts.get("use_ssl", default_ssl))
         default_port = DEFAULT_PORT if use_ssl else DEFAULT_HTTP_PORT
         port = coerce_strict_port(raw_port, default_port, "hue")
 
@@ -180,9 +176,7 @@ class HuePlatform(SimpleLanPlatformMixin, Platform):
             model=str(opts.get("model") or "").strip(),
             name=str(opts.get("name") or "").strip(),
             use_ssl=use_ssl,
-            timeout=float(opts.get("timeout", 5.0)),
-            poll_interval=float(opts.get("poll_interval", 15.0)),
-            confirm_window=float(opts.get("confirm_window", 6.0)),
+            **extract_lan_timing_opts(opts, "hue", timeout=5.0, poll_interval=15.0, confirm_window=6.0),
         )
         return HueTransport(bus, [cfg], spec_loader=extract_spec_loader(providers))
 
@@ -194,14 +188,8 @@ def _normalize_bridge_entry(raw: Mapping[str, Any]) -> dict[str, Any] | None:
     if not key:
         return None
     raw_port = raw.get("port")
-    use_ssl = bool(
-        raw.get(
-            "use_ssl",
-            coerce_port(raw_port, DEFAULT_PORT) != DEFAULT_HTTP_PORT
-            if raw_port is not None
-            else True,
-        )
-    )
+    default_ssl = coerce_port(raw_port, DEFAULT_PORT) != DEFAULT_HTTP_PORT if raw_port is not None else True
+    use_ssl = coerce_bool(raw.get("use_ssl", default_ssl))
     entry = normalize_lan_device_entry(
         raw,
         default_port=DEFAULT_PORT if use_ssl else DEFAULT_HTTP_PORT,

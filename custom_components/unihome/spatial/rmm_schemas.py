@@ -160,6 +160,17 @@ def _strict_bool(val: Any) -> bool:
     return val
 
 
+def _bounded_int(field: str, lo: int, hi: int) -> Any:
+    def _validate(val: Any) -> int:
+        if isinstance(val, bool) or not isinstance(val, int):
+            raise vol.Invalid(f"{field} must be an integer")
+        if not (lo <= val <= hi):
+            raise vol.Invalid(f"{field} must be between {lo} and {hi}")
+        return val
+
+    return _validate
+
+
 _RADAR_NAME = _non_empty_str(128)
 _ZONES_MAP_SCHEMA = vol.Schema(
     {vol.Optional(zt): validate_rmm_zones for zt in sorted(RMM_ZONE_TYPES)},
@@ -217,7 +228,7 @@ RMM_SERVICE_SCHEMAS: dict[str, vol.Schema] = {
             vol.Optional("map_group", default="default"): _map_group_validator,
             vol.Optional("ppm"): _bounded_float("ppm", 1.0, 10000.0),
             vol.Optional("fall_detect_enabled"): _strict_bool,
-            vol.Optional("max_targets"): vol.All(vol.Coerce(int), vol.Range(min=1, max=128)),
+            vol.Optional("max_targets"): _bounded_int("max_targets", 1, 128),
             vol.Optional("assoc_gate_m"): _bounded_float("assoc_gate_m", 0.05, 50.0),
             vol.Optional("stale_timeout_secs"): _bounded_float("stale_timeout_secs", 0.1, 300.0),
             vol.Optional("scale"): _bounded_float("scale", 0.01, 1000.0),

@@ -2405,12 +2405,22 @@ class GatewayRootTransport(Transport):
             res_fut.set_result(got)
             return res_fut, lambda: None
 
+        safe_timeout = (
+            float(timeout)
+            if not isinstance(timeout, bool) and math.isfinite(float(timeout)) and float(timeout) >= 0.0
+            else 0.0
+        )
+        cancelled = False
+
         def _finish() -> None:
             unsub()
             if not res_fut.done():
-                res_fut.set_result(got)
+                if cancelled:
+                    res_fut.cancel()
+                else:
+                    res_fut.set_result(got)
 
-        timeout_handle = loop.call_later(timeout, _finish)
+        timeout_handle = loop.call_later(safe_timeout, _finish)
 
         def _on_done(_f: asyncio.Future[None]) -> None:
             timeout_handle.cancel()
@@ -2419,6 +2429,8 @@ class GatewayRootTransport(Transport):
         done.add_done_callback(_on_done)
 
         def _cancel_and_unsub() -> None:
+            nonlocal cancelled
+            cancelled = True
             timeout_handle.cancel()
             if not done.done():
                 done.cancel()

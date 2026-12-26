@@ -7,8 +7,10 @@ from typing import Any
 from unihome.core.bus import EventBus
 from unihome.core.types import TransportKind
 from unihome.platforms._lan_common import (
+    coerce_finite_float,
     coerce_strict_port,
     expand_exports,
+    extract_lan_timing_opts,
     extract_spec_loader,
     normalize_lan_device_entry,
     resolve_lazy_export,
@@ -217,6 +219,8 @@ class PanasonicPlatform(Platform):
         default_port = 57223 if proto == "taiseia" else 3610
         port = coerce_strict_port(opts.get("port"), default_port, "panasonic") if opts.get("port") not in (None, "") else None
         raw_tid = opts.get("type_id")
+        if isinstance(raw_tid, bool):
+            raise ValueError("panasonic type_id cannot be bool")
         cfg = PanasonicLanConfig(
             host=str(opts["host"]).strip(),
             port=port,
@@ -227,9 +231,7 @@ class PanasonicPlatform(Platform):
             name=str(opts.get("name") or "").strip(),
             eoj=opts.get("eoj"),
             type_id=int(raw_tid) if raw_tid not in (None, "") else None,
-            timeout=float(opts.get("timeout", 3.0)),
-            poll_interval=float(opts.get("poll_interval", 5.0)),
-            confirm_window=float(opts.get("confirm_window", 6.0)),
+            **extract_lan_timing_opts(opts, "panasonic", timeout=3.0, poll_interval=5.0, confirm_window=6.0),
         )
         return PanasonicLanTransport(bus, [cfg], spec_loader=extract_spec_loader(providers))
 
@@ -261,7 +263,9 @@ class PanasonicPlatform(Platform):
             cfgs,
             session_provider=provider_fn,
             spec_loader=extract_spec_loader(providers),
-            poll_interval=float(opts.get("poll_interval", 30.0)),
+            poll_interval=coerce_finite_float(
+                opts.get("poll_interval"), 30.0, min_value=1.0, name="panasonic cloud poll_interval"
+            ),
         )
 
 
@@ -300,9 +304,14 @@ def entry_platform_options(options: Mapping[str, Any]) -> dict[str, Any] | None:
             continue
         cloud_devs.append(dict(item))
     if cloud_devs:
+        raw_cpi = raw.get("poll_interval")
+        try:
+            cpi = coerce_finite_float(raw_cpi, 30.0, min_value=1.0, name="panasonic cloud poll_interval")
+        except (TypeError, ValueError):
+            cpi = 30.0
         transports["cloud"] = {
             "devices": cloud_devs,
-            "poll_interval": float(raw.get("poll_interval") or 30.0),
+            "poll_interval": cpi,
         }
 
     if not transports:

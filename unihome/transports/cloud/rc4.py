@@ -13,6 +13,7 @@ Scheme (as implemented by python-miio / hass-xiaomi-miot):
 from __future__ import annotations
 
 import base64
+import math
 import os
 import time
 from collections.abc import Callable, Mapping
@@ -60,7 +61,14 @@ def _crypt_raw(key: bytes, data: bytes) -> bytes:
 
 
 def make_nonce(now: float | None = None, rand: Callable[[int], bytes] = os.urandom) -> str:
-    minutes = int((time.time() if now is None else now) // 60)
+    if isinstance(now, bool):
+        raise ValueError("now cannot be bool")
+    ts = time.time() if now is None else float(now)
+    if not math.isfinite(ts) or ts < 0.0:
+        raise ValueError("now must be a finite non-negative timestamp")
+    minutes = int(ts // 60)
+    if minutes > 0xFFFF_FFFF:
+        raise ValueError("timestamp exceeds 32-bit minute range")
     return base64.b64encode(rand(8) + minutes.to_bytes(4, "big")).decode()
 
 

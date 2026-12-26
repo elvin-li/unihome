@@ -7,7 +7,9 @@ from typing import Any
 from unihome.core.bus import EventBus
 from unihome.platforms._lan_common import (
     SimpleLanPlatformMixin,
+    coerce_finite_float,
     coerce_port,
+    coerce_strict_port,
     expand_exports,
     extract_spec_loader,
     normalize_lan_platform_options,
@@ -134,16 +136,24 @@ class TuyaPlatform(SimpleLanPlatformMixin, Platform):
             host=str(opts["host"]).strip(),
             device_id=str(opts["device_id"]).strip(),
             local_key=str(opts["local_key"]),
-            port=coerce_port(opts.get("port"), TUYA_TCP_PORT),
+            port=coerce_strict_port(opts.get("port"), TUYA_TCP_PORT, "tuya"),
             version=str(opts.get("version") or "3.3"),
             model=str(opts.get("model") or MODEL_SWITCH),
             name=str(opts.get("name") or ""),
             product_key=str(opts.get("product_key") or ""),
-            connect_timeout=float(opts.get("connect_timeout", 3.0)),
-            read_timeout=float(opts.get("read_timeout", 3.0)),
-            heartbeat_interval=float(opts.get("heartbeat_interval", 15.0)),
+            connect_timeout=coerce_finite_float(
+                opts.get("connect_timeout"), 3.0, min_value=0.1, name="tuya connect_timeout"
+            ),
+            read_timeout=coerce_finite_float(
+                opts.get("read_timeout"), 3.0, min_value=0.1, name="tuya read_timeout"
+            ),
+            heartbeat_interval=coerce_finite_float(
+                opts.get("heartbeat_interval"), 15.0, min_value=1.0, name="tuya heartbeat_interval"
+            ),
             dp_map={str(k): str(v) for k, v in (opts.get("dp_map") or {}).items()},
-            temp_scale=float(opts.get("temp_scale", 1.0)),
+            temp_scale=coerce_finite_float(
+                opts.get("temp_scale"), 1.0, min_value=0.001, name="tuya temp_scale"
+            ),
         )
         return TuyaTransport(bus, [cfg], spec_loader=loader)
 
@@ -170,8 +180,13 @@ def _normalize_device_entry(raw: Mapping[str, Any]) -> dict[str, Any] | None:
         out["product_key"] = str(raw.get("product_key") or raw.get("productKey"))
     if isinstance(raw.get("dp_map"), Mapping):
         out["dp_map"] = {str(k): str(v) for k, v in raw["dp_map"].items()}
-    if raw.get("temp_scale") not in (None, ""):
-        out["temp_scale"] = float(raw["temp_scale"])
+    if raw.get("temp_scale") not in (None, "") and not isinstance(raw.get("temp_scale"), bool):
+        try:
+            out["temp_scale"] = coerce_finite_float(
+                raw["temp_scale"], 1.0, min_value=0.001, name="tuya temp_scale"
+            )
+        except (TypeError, ValueError):
+            pass
     return out
 
 

@@ -8,8 +8,10 @@ from typing import Any
 from unihome.core.bus import EventBus
 from unihome.platforms._lan_common import (
     SimpleLanPlatformMixin,
+    coerce_bool,
     coerce_strict_port,
     expand_exports,
+    extract_lan_timing_opts,
     extract_spec_loader,
     normalize_lan_device_entry,
     normalize_lan_platform_options,
@@ -107,7 +109,7 @@ class DaikinPlatform(SimpleLanPlatformMixin, Platform):
         from .transport import DaikinTransport
 
         use_ssl_raw = opts.get("use_ssl")
-        use_ssl = None if use_ssl_raw is None else bool(use_ssl_raw)
+        use_ssl = None if use_ssl_raw is None else coerce_bool(use_ssl_raw)
         default_port = P.DEFAULT_HTTPS_PORT if use_ssl else P.DEFAULT_HTTP_PORT
         port = coerce_strict_port(opts.get("port"), default_port, "daikin")
 
@@ -120,15 +122,13 @@ class DaikinPlatform(SimpleLanPlatformMixin, Platform):
             uuid=str(opts.get("uuid") or "").strip(),
             key=str(opts.get("key") or "").strip(),
             use_ssl=use_ssl,
-            timeout=float(opts.get("timeout", 5.0)),
-            poll_interval=float(opts.get("poll_interval", 4.0)),
-            confirm_window=float(opts.get("confirm_window", 6.0)),
+            **extract_lan_timing_opts(opts, "daikin", timeout=5.0, poll_interval=4.0, confirm_window=6.0),
         )
         return DaikinTransport(bus, [cfg], spec_loader=extract_spec_loader(providers))
 
 
 def _normalize_device_entry(raw: Mapping[str, Any]) -> dict[str, Any] | None:
-    default_port = _DEFAULT_HTTPS_PORT if raw.get("use_ssl") else _DEFAULT_HTTP_PORT
+    default_port = _DEFAULT_HTTPS_PORT if coerce_bool(raw.get("use_ssl", False)) else _DEFAULT_HTTP_PORT
     return normalize_lan_device_entry(
         raw,
         default_port=default_port,

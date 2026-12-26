@@ -10,6 +10,7 @@ from unihome.platforms._lan_common import (
     SimpleLanPlatformMixin,
     coerce_strict_port,
     expand_exports,
+    extract_lan_timing_opts,
     extract_spec_loader,
     normalize_lan_device_entry,
     normalize_lan_platform_options,
@@ -100,9 +101,7 @@ class YeelightPlatform(SimpleLanPlatformMixin, Platform):
             device_id=str(opts.get("device_id") or "").strip(),
             model=str(opts.get("model") or "").strip(),
             name=str(opts.get("name") or "").strip(),
-            timeout=float(opts.get("timeout", 4.0)),
-            poll_interval=float(opts.get("poll_interval", 6.0)),
-            confirm_window=float(opts.get("confirm_window", 6.0)),
+            **extract_lan_timing_opts(opts, "yeelight", timeout=4.0, poll_interval=6.0, confirm_window=6.0),
         )
         return YeelightTransport(
             bus,

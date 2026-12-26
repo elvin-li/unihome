@@ -72,6 +72,54 @@ def get_spatial_manager(hass: HomeAssistant) -> SpatialRadarManager | None:
     return bucket.get("spatial_manager") if isinstance(bucket, dict) else None
 
 
+def parse_spatial_history_args(msg: dict[str, Any]) -> tuple[float | None, float | None, int]:
+    """Validate ``max_points``, ``start_ts``, and ``end_ts`` for spatial history queries."""
+    raw_cap = msg.get("max_points")
+    if isinstance(raw_cap, bool):
+        raise ValueError("max_points must be an integer")
+    cap = max(1, min(5000, int(1200 if raw_cap is None else raw_cap)))
+    s_ts = msg.get("start_ts")
+    e_ts = msg.get("end_ts")
+    out_s: float | None = None
+    out_e: float | None = None
+    if s_ts is not None:
+        if isinstance(s_ts, bool) or not math.isfinite(float(s_ts)):
+            raise ValueError("start_ts must be a finite timestamp")
+        out_s = float(s_ts)
+    if e_ts is not None:
+        if isinstance(e_ts, bool) or not math.isfinite(float(e_ts)):
+            raise ValueError("end_ts must be a finite timestamp")
+        out_e = float(e_ts)
+    return out_s, out_e, cap
+
+
+def bind_ws_spatial_stream(
+    mgr: SpatialRadarManager,
+    connection: Any,
+    mid: int,
+    *,
+    is_admin: bool,
+    scrub_fn: Callable[[Any], Any],
+) -> None:
+    """Subscribe *connection* to *mgr* stream and auto-evict when ``send_message`` fails."""
+    unsub_holder: list[Callable[[], None]] = []
+
+    def _push(payload: dict[str, Any]) -> None:
+        data = payload if is_admin else scrub_fn(payload)
+        try:
+            connection.send_message(websocket_api.event_message(mid, {"data": data}))
+        except Exception:
+            subs = getattr(connection, "subscriptions", None)
+            if isinstance(subs, dict):
+                subs.pop(mid, None)
+            if unsub_holder:
+                unsub_holder.pop()()
+
+    unsub = mgr.subscribe_stream(_push)
+    unsub_holder.append(unsub)
+    connection.subscriptions[mid] = unsub
+
+
 class SpatialRadarManager:
     """High-frequency zero-Recorder spatial tracker & multi-floor floorplan manager."""
 
@@ -118,7 +166,15 @@ class SpatialRadarManager:
             if isinstance(saved.get("bindings"), dict):
                 self._bindings = {str(k): dict(v) for k, v in saved["bindings"].items() if isinstance(v, dict)}
             self._udp_enabled = bool(saved.get("udp_enabled", False))
-            self._udp_port = int(saved.get("udp_port", 18888) or 18888)
+            raw_udp_p = saved.get("udp_port", 18888)
+            if isinstance(raw_udp_p, bool) or raw_udp_p in (None, ""):
+                self._udp_port = 18888
+            else:
+                try:
+                    cand_p = int(raw_udp_p)
+                    self._udp_port = cand_p if 1 <= cand_p <= 65535 else 18888
+                except (TypeError, ValueError, OverflowError):
+                    self._udp_port = 18888
 
         self._seed_default_floorplan_if_empty()
         self._rebuild_entity_watch_index()
@@ -666,13 +722,8 @@ class SpatialRadarManager:
                 if not is_admin:
                     init_payload = _scrub_spatial_for_viewer(init_payload)
                 connection.send_message(websocket_api.event_message(mid, {"data": init_payload}))
-                connection.subscriptions[mid] = mgr.subscribe_stream(
-                    lambda payload: connection.send_message(
-                        websocket_api.event_message(
-                            mid,
-                            {"data": payload if is_admin else _scrub_spatial_for_viewer(payload)},
-                        )
-                    )
+                bind_ws_spatial_stream(
+                    mgr, connection, mid, is_admin=is_admin, scrub_fn=_scrub_spatial_for_viewer
                 )
 
             @websocket_api.websocket_command(
@@ -694,8 +745,8 @@ class SpatialRadarManager:
                     user = getattr(connection, "user", None)
                     is_admin = bool(user is not None and getattr(user, "is_admin", False))
                     mid = sanitize_map_slug(msg.get("map_group") or "default")
-                    cap = max(1, min(5000, int(msg.get("max_points") or 1200)))
-                    res = mgr.facade.history.query(mid, msg.get("start_ts"), msg.get("end_ts"), cap)
+                    s_ts, e_ts, cap = parse_spatial_history_args(msg)
+                    res = mgr.facade.history.query(mid, s_ts, e_ts, cap)
                     if not is_admin:
                         res = _scrub_spatial_for_viewer(res)
                     connection.send_result(msg["id"], res)
@@ -739,10 +790,10 @@ class SpatialRadarManager:
                 if not mgr or not (rn := str(call.data.get("radar_name") or "").strip()):
                     return
                 layout = {k: call.data[k] for k in RMM_LAYOUT_KEYS if k in call.data}
-                if "scale" in call.data and "scale_x" not in layout:
+                if "scale" in call.data:
                     sc = finite_float(call.data["scale"], field="scale", lo=0.01, hi=1000.0)
-                    layout["scale_x"] = sc
-                    layout["scale_y"] = sc
+                    layout.setdefault("scale_x", sc)
+                    layout.setdefault("scale_y", sc)
                 node: dict[str, Any] = {"layout": layout}
                 if "map_group" in call.data:
                     node["map_group"] = sanitize_map_slug(str(call.data["map_group"]))
