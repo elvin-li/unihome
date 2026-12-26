@@ -51,7 +51,9 @@ _LUMI_ID_MAC_RE = re.compile(r"^lumi\d*\.([0-9a-f]{12})$", re.IGNORECASE)
 _DIGEST_KV_RE = re.compile(r'(\w+)\s*=\s*(?:"([^"]*)"|([^\s,]+))')
 _MD5_HEX_RE = re.compile(r"[0-9a-fA-F]{32}")
 def _safe_port(value: Any, default: int = 554) -> int:
-    with contextlib.suppress(TypeError, ValueError):
+    if isinstance(value, bool):
+        return default
+    with contextlib.suppress(TypeError, ValueError, OverflowError):
         port = int(value or 0)
         if 1 <= port <= 65535:
             return port

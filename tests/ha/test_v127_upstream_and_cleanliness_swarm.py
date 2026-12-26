@@ -2330,3 +2330,194 @@ async def test_wave10_esphome_xiaomihub_video_and_zero_prod_dup_funcs() -> None:
     assert non_protected == [], f"Unexpected non-protected duplicate functions: {non_protected}"
 
 
+def test_wave11_pyo3_proxy_pool_telemetry_and_zigbee_guards() -> None:
+    """Wave 11: PyO3 & Rust guards on NativeEspHomeProxyPool, TelemetryGate, NativeRouteOrderEngine, NativeZigbeeTelemetryGate."""
+    from custom_components.unihome.native import try_native_core
+
+    m = try_native_core()
+    assert m is not None
+
+    # 1. NativeEspHomeProxyPool strict int/finite checks
+    for bad in (True, float("nan"), float("inf")):
+        with pytest.raises((TypeError, ValueError)):
+            m.NativeEspHomeProxyPool(bad, 0.3, 3, 15.0, 120.0)
+        with pytest.raises((TypeError, ValueError)):
+            m.NativeEspHomeProxyPool(180.0, bad, 3, 15.0, 120.0)
+    with pytest.raises((TypeError, ValueError)):
+        m.NativeEspHomeProxyPool(180.0, 0.3, True, 15.0, 120.0)
+    pool = m.NativeEspHomeProxyPool(180.0, 0.3, 3, 15.0, 120.0)
+    with pytest.raises((TypeError, ValueError)):
+        pool.upsert_proxy("p1", True, True, True, 3, 1.0, 0.0)
+    with pytest.raises((TypeError, ValueError)):
+        pool.upsert_proxy("p1", True, True, 3, 3, float("nan"), 0.0)
+    with pytest.raises((TypeError, ValueError)):
+        pool.observe_rssi("A4:C1:38:00:00:01", "p1", True, 1.0)
+    with pytest.raises((TypeError, ValueError)):
+        pool.observe_rssi("A4:C1:38:00:00:01", "p1", -60, float("nan"))
+    with pytest.raises((TypeError, ValueError)):
+        pool.trip_breaker("p1", 10.0, float("inf"), "err")
+    pool.upsert_proxy("p1", True, True, 3, 3, 0.95, 0.0)
+    assert pool.observe_rssi("A4:C1:38:00:00:01", "p1", -55, 10.0) == -55.0
+
+    # 2. TelemetryGate & NativeZigbeeTelemetryGate & NativeRouteOrderEngine
+    with pytest.raises((TypeError, ValueError)):
+        m.TelemetryGate(True, 60.0)
+    with pytest.raises((TypeError, ValueError)):
+        m.TelemetryGate(256, float("nan"))
+    tg = m.TelemetryGate(256, 60.0)
+    with pytest.raises((TypeError, ValueError)):
+        tg.window_s = float("inf")
+    with pytest.raises((TypeError, ValueError)):
+        tg.should_emit("k1", "temperature", float("nan"), 1.0)
+
+    with pytest.raises((TypeError, ValueError)):
+        m.NativeRouteOrderEngine(True)
+    roe = m.NativeRouteOrderEngine(64)
+    tk = roe.issue_ticket("d1")
+    with pytest.raises((TypeError, ValueError)):
+        roe.is_latest_ticket("d1", True)
+    assert roe.is_latest_ticket("d1", tk)
+
+    with pytest.raises((TypeError, ValueError)):
+        m.NativeZigbeeTelemetryGate(True)
+    zg = m.NativeZigbeeTelemetryGate(64)
+    with pytest.raises((TypeError, ValueError)):
+        zg.should_emit_numeric("lumi.1", 3, 2, 100.0, 1000, float("nan"), 30_000)
+    with pytest.raises((TypeError, ValueError)):
+        zg.should_emit_numeric("lumi.1", 3, 2, 100.0, 1000, True, 30_000)
+
+
+@pytest.mark.asyncio
+async def test_wave11_ws_spatial_ecosystems_video_and_core_ble_guards(tmp_path: object, monkeypatch: object) -> None:
+    """Wave 11: Spatial floorplan sibling protection, physical_width_m validation, proxy port guards, CircuitBreaker & BLE/spec guards."""
+    import time
+
+    from custom_components.unihome.video.manager import _merge_source_row
+    from custom_components.unihome.ws import spatial as ws_spatial
+    from unihome.ble.protocol_core import encode_miot_value
+    from unihome.ble.router_ssh_proxy import RouterBleProxyConfig
+    from unihome.core._io import atomic_write_bytes
+    from unihome.core.customizes.names import clean_spec_label
+    from unihome.core.spec import _best_models_from_items
+    from unihome.core.spec_i18n import _elements
+    from unihome.router.breaker import CircuitBreaker
+    from unihome.router.metrics import PathStats
+
+    # 1. Spatial floorplan prefix deletion safety & physical_width_m / physical_height_m validation
+    (tmp_path / "floor_0123456789.png").write_bytes(b"a")
+    (tmp_path / "floor_slam_abcdef0123.png").write_bytes(b"b")
+    (tmp_path / "floor_2_0123456789.png").write_bytes(b"c")
+    (tmp_path / "floor_plan_slam_abcdef0123.png").write_bytes(b"d")
+
+    for bad in (True, float("nan"), float("inf"), -1.0, 0.0, 999.0):
+        with pytest.raises(ValueError):
+            ws_spatial._norm_meta({"physical_width_m": bad})
+        with pytest.raises(ValueError):
+            ws_spatial._norm_meta({"physical_height_m": bad})
+    norm_ok = ws_spatial._norm_meta({"physical_width_m": 8.5, "physical_height_m": 6.0})
+    assert norm_ok["physical_width_m"] == 8.5 and norm_ok["physical_height_m"] == 6.0
+
+    class _FakeEngine:
+        def delete_map(self, mid: str) -> bool:
+            return mid == "floor"
+
+    class _FakeHist:
+        def clear(self, _mid: str) -> None:
+            pass
+
+    class _FakeFacade:
+        engine = _FakeEngine()
+        history = _FakeHist()
+
+    class _FakeMgr:
+        facade = _FakeFacade()
+
+        def _sync_ha_entities(self) -> None:
+            pass
+
+        async def async_save(self) -> None:
+            pass
+
+        def status_dict(self) -> dict[str, object]:
+            return {"maps": []}
+
+    class _FakeConn:
+        def __init__(self) -> None:
+            self.results: list[object] = []
+            self.errors: list[object] = []
+            self.tasks: list[object] = []
+
+        def send_result(self, msg_id: int, res: object) -> None:
+            self.results.append((msg_id, res))
+
+        def send_error(self, msg_id: int, code: str, message: str) -> None:
+            self.errors.append((msg_id, code, message))
+
+    import asyncio
+
+    monkeypatch.setattr(ws_spatial, "get_spatial_manager", lambda _hass: _FakeMgr())
+    monkeypatch.setattr(ws_spatial, "floorplan_storage_dir", lambda _hass: tmp_path)
+
+    async def _run_sync(_hass: object, fn: object, *a: object) -> object:
+        return fn(*a)  # type: ignore[operator]
+
+    monkeypatch.setattr(ws_spatial._util, "run_blocking", _run_sync)
+    conn = _FakeConn()
+    ws_spatial.ws_spatial_map_delete.__wrapped__(
+        object(), conn, {"id": 7, "type": "unihome/spatial_map_delete", "map_id": "floor"}
+    )
+    if conn.tasks:
+        await asyncio.gather(*conn.tasks)  # type: ignore[arg-type]
+    assert not (tmp_path / "floor_0123456789.png").exists()
+    assert not (tmp_path / "floor_slam_abcdef0123.png").exists()
+    assert (tmp_path / "floor_2_0123456789.png").exists()
+    assert (tmp_path / "floor_plan_slam_abcdef0123.png").exists()
+
+    # 2. RouterBleProxyConfig port bounds, g2h._safe_port & video _merge_source_row
+    from custom_components.unihome.video.g2h import _safe_port
+
+    assert _safe_port(True) == 554 and _safe_port(float("inf")) == 554 and _safe_port("8554") == 8554
+    cfg_bad = RouterBleProxyConfig.from_dict({"host": "192.168.1.1", "port": True, "lan_port": 70000})
+    assert cfg_bad.port == 22 and cfg_bad.lan_port == 18890
+    merged = _merge_source_row({"name": "Living Room", "host": "1.2.3.4"}, {"name": "Camera-Hub-G2H-ABCD", "host": ""}, "s1")
+    assert merged["id"] == "s1" and merged["name"] == "Living Room" and merged["host"] == "1.2.3.4"
+
+    # 3. Core spec_i18n, spec URN version, CircuitBreaker NaN/bool, BLE strict float, PathStats.p50 & atomic_write_bytes
+    assert _elements("temp_²") == (None, None)
+    assert _elements("sensor_٣") == (None, None)
+    assert _elements("light_2_1") == (2, "p:2:1")
+
+    best = _best_models_from_items(
+        [
+            {"model": "m.a", "type": "urn:miot-spec-v2:device:light:0000A001:m-a:٢", "status": "released"},
+            {"model": "m.a", "type": "urn:miot-spec-v2:device:light:0000A001:m-a:1", "status": "released"},
+        ]
+    )
+    assert best["m.a"].endswith(":1")
+    assert clean_spec_label("A²foo") == "A²foo"
+
+    for bad_cb in (True, float("nan"), float("inf")):
+        with pytest.raises((TypeError, ValueError)):
+            CircuitBreaker(3, bad_cb, 60.0, time.monotonic)
+        with pytest.raises((TypeError, ValueError)):
+            CircuitBreaker(3, 1.0, 60.0, time.monotonic, jitter=bad_cb)
+
+    with pytest.raises(ValueError):
+        encode_miot_value("float", float("nan"), strict=True)
+    with pytest.raises(ValueError):
+        encode_miot_value("float", True, strict=True)
+
+    ps = PathStats()
+    ps._native_ps = None
+    for v in (10.0, 2.0, 7.0, 1.0):
+        ps.lat_ms.append(v)
+    ps._sorted = None
+    assert ps.p50() == ps._percentile(0.5) == 2.0
+
+    fbin = tmp_path / "atomic.bin"
+    atomic_write_bytes(fbin, b"hello", fsync=False)
+    atomic_write_bytes(fbin, b"hello", fsync=False)
+    assert fbin.read_bytes() == b"hello"
+
+
+

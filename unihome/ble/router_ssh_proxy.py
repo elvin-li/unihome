@@ -1516,15 +1516,19 @@ class RouterBleProxyConfig:
             return cls(host="")
         host = str(raw.get("host") or "").strip()
         port_raw = raw.get("port", 22)
-        try:
-            port = int(port_raw) if port_raw not in (None, "") else 22
-        except (TypeError, ValueError):
-            port = 22
+        port = 22
+        if port_raw not in (None, "") and not isinstance(port_raw, bool):
+            with contextlib.suppress(TypeError, ValueError, OverflowError):
+                p_val = int(port_raw)
+                if 1 <= p_val <= 65535:
+                    port = p_val
         lan_port_raw = raw.get("lan_port", _DEFAULT_DIRECT_PORT)
-        try:
-            lan_port = int(lan_port_raw) if lan_port_raw not in (None, "") else _DEFAULT_DIRECT_PORT
-        except (TypeError, ValueError):
-            lan_port = _DEFAULT_DIRECT_PORT
+        lan_port = _DEFAULT_DIRECT_PORT
+        if lan_port_raw not in (None, "") and not isinstance(lan_port_raw, bool):
+            with contextlib.suppress(TypeError, ValueError, OverflowError):
+                lp_val = int(lan_port_raw)
+                if 1 <= lp_val <= 65535:
+                    lan_port = lp_val
         raw_mode = str(raw.get("mode") or "ssh_tunnel").strip().lower() or "ssh_tunnel"
         pid = str(raw.get("proxy_id") or raw.get("id") or "").strip()
         if not pid and host:

@@ -306,22 +306,7 @@ class PathStats:
         if self._is_native():
             q = self._native_table.quantiles(*self._native_key)
             return None if q is None or q[3] == 0 else q[0] / 1000.0
-        lat = self.lat_ms
-        n = len(lat)
-        if n == 0:
-            return None
-        s = self._sorted
-        if s is None:
-            if n == 1:
-                v = lat[0]
-                self._sorted = [v]
-                return v
-            if n == 2:
-                a, b = lat[0], lat[1]
-                s = self._sorted = [b, a] if b < a else [a, b]
-                return s[0]
-            s = self._sorted = sorted(lat)
-        return s[(len(s) - 1) >> 1]
+        return self._percentile(0.5)
 
     def p95(self) -> float | None:
         if self._native_ps is not None:

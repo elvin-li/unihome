@@ -127,7 +127,7 @@ def clean_spec_label(text: str) -> str:
     if not s:
         return ""
     orig = s
-    if len(s) >= 3 and "A" <= s[0] <= "Z" and s[1].isdigit():
+    if len(s) >= 3 and "A" <= s[0] <= "Z" and s[1].isascii() and s[1].isdigit():
         s = _LABEL_CODE_PREFIX_RE.sub("", s).strip()
     if "(" in s or "（" in s:
         s = _LABEL_PAREN_RE.sub(lambda m: "" if _is_noisy_paren(m.group(1).strip()) else m.group(0), s).strip()

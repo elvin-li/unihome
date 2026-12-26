@@ -439,7 +439,7 @@ def _elements(key: str) -> tuple[int | None, str | None]:
     parts = key.split("_")
     nums: list[int] = []
     for p in reversed(parts):
-        if p.isdigit():
+        if p.isascii() and p.isdigit():
             nums.append(int(p))
         else:
             break

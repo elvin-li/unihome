@@ -262,6 +262,24 @@ def normalize_video_options(raw: Any) -> dict[str, Any]:
     }
 
 
+def _merge_source_row(base: Mapping[str, Any], incoming: Mapping[str, Any], sid: str) -> dict[str, Any]:
+    merged = dict(base)
+    for mk, mv in incoming.items():
+        if mk == "name":
+            mv_str = str(mv or "")
+            pv_str = str(merged.get("name") or "")
+            if mv_str and (
+                not pv_str
+                or not _RAW_G2H_NAME_RE.match(mv_str)
+                or _RAW_G2H_NAME_RE.match(pv_str)
+            ):
+                merged["name"] = mv_str
+        elif mv not in (None, "") or not merged.get(mk):
+            merged[mk] = mv
+    merged["id"] = sid
+    return merged
+
+
 def redact_video_options(raw: Any) -> dict[str, Any]:
     """Return a copy of video options safe for UI / diagnostics (secrets replaced with has_password)."""
     norm = normalize_video_options(raw)
@@ -917,21 +935,7 @@ class VideoManager:
                     changed = True
             prev_saved = new_sources.get(target_sid)
             if prev_saved is not None:
-                merged_dup = dict(prev_saved)
-                for mk, mv in cur.items():
-                    if mk == "name":
-                        mv_str = str(mv or "")
-                        pv_str = str(merged_dup.get("name") or "")
-                        if mv_str and (
-                            not pv_str
-                            or not _RAW_G2H_NAME_RE.match(mv_str)
-                            or _RAW_G2H_NAME_RE.match(pv_str)
-                        ):
-                            merged_dup["name"] = mv_str
-                    elif mv not in (None, "") or not merged_dup.get(mk):
-                        merged_dup[mk] = mv
-                merged_dup["id"] = target_sid
-                new_sources[target_sid] = merged_dup
+                new_sources[target_sid] = _merge_source_row(prev_saved, cur, target_sid)
                 changed = True
             else:
                 new_sources[target_sid] = cur
@@ -1999,20 +2003,7 @@ class VideoManager:
             clean = _strip_source_password(row)
             disc_sid = _match_unconfigured_sid(merged, sid, clean)
             prev = merged.pop(disc_sid, {}) if disc_sid else merged.get(sid, {})
-            merged_row = dict(prev)
-            for mk, mv in clean.items():
-                if mk == "name":
-                    val_name = str(mv or "")
-                    prev_name = str(prev.get("name") or "")
-                    if val_name and (
-                        not prev_name
-                        or not _RAW_G2H_NAME_RE.match(val_name)
-                        or _RAW_G2H_NAME_RE.match(prev_name)
-                    ):
-                        merged_row["name"] = val_name
-                elif mv not in (None, "") or not merged_row.get(mk):
-                    merged_row[mk] = mv
-            merged_row["id"] = sid
+            merged_row = _merge_source_row(prev, clean, sid)
             merged_row["configured"] = True
             merged[sid] = merged_row
 
@@ -2029,10 +2020,12 @@ class VideoManager:
                 continue
             kind = str(item.get("kind") or "rtsp")
             cfg_port = 0
-            with contextlib.suppress(TypeError, ValueError):
-                p_val = int(item.get("port") or 0)
-                if 1 <= p_val <= 65535:
-                    cfg_port = p_val
+            raw_p = item.get("port")
+            if not isinstance(raw_p, bool):
+                with contextlib.suppress(TypeError, ValueError, OverflowError):
+                    p_val = int(raw_p or 0)
+                    if 1 <= p_val <= 65535:
+                        cfg_port = p_val
             eff_port = cfg_port or _default_port(kind)
             norm_h = _norm_host(host_str)
             raw_host_by_norm.setdefault(norm_h, host_str)

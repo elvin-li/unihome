@@ -505,19 +505,25 @@ pub struct PyNativeEsphomeEntityStateGate {
 impl PyNativeEsphomeEntityStateGate {
     #[new]
     #[pyo3(signature = (float_eps = 1e-5, max_entries = 2048))]
-    pub fn new(float_eps: f32, max_entries: usize) -> Self {
-        Self {
+    pub fn new(
+        float_eps: f32,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<usize>")] max_entries: usize,
+    ) -> PyResult<Self> {
+        if !float_eps.is_finite() || float_eps < 0.0 {
+            return Err(PyValueError::new_err("float_eps must be finite and >= 0"));
+        }
+        Ok(Self {
             inner: std::sync::Mutex::new(protocols_core::esphome_proto::EsphomeEntityStateGate::new(
                 float_eps,
                 max_entries,
             )),
-        }
+        })
     }
 
     pub fn decode_and_filter<'py>(
         &self,
         py: Python<'py>,
-        msg_type: u32,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] msg_type: u32,
         payload: BytesLike,
     ) -> PyResult<Option<Bound<'py, PyDict>>> {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -528,7 +534,10 @@ impl PyNativeEsphomeEntityStateGate {
         st.map(|s| entity_state_to_py_dict(py, s)).transpose()
     }
 
-    pub fn invalidate_key(&self, key: u32) {
+    pub fn invalidate_key(
+        &self,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] key: u32,
+    ) {
         self.inner
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -554,11 +563,11 @@ impl PyNativeEspHomeProxyPool {
     #[new]
     #[pyo3(signature = (rssi_ttl_s = 180.0, ema_alpha = 0.30, breaker_threshold = 3, breaker_base_cooldown_s = 15.0, breaker_max_cooldown_s = 120.0))]
     pub fn new(
-        rssi_ttl_s: f64,
-        ema_alpha: f64,
-        breaker_threshold: u32,
-        breaker_base_cooldown_s: f64,
-        breaker_max_cooldown_s: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] rssi_ttl_s: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] ema_alpha: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] breaker_threshold: u32,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] breaker_base_cooldown_s: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] breaker_max_cooldown_s: f64,
     ) -> Self {
         Self {
             inner: std::sync::Mutex::new(mesh_core::EspHomeProxyPoolCore::new(
@@ -578,10 +587,10 @@ impl PyNativeEspHomeProxyPool {
         proxy_key: &str,
         connected: bool,
         supports_adv_tx: bool,
-        free_slots: u8,
-        max_slots: u8,
-        success_rate: f64,
-        link_penalty: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] free_slots: u8,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] max_slots: u8,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] success_rate: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] link_penalty: f64,
     ) {
         self.inner.lock().unwrap_or_else(|e| e.into_inner()).upsert_proxy(
             proxy_key,
@@ -598,21 +607,38 @@ impl PyNativeEspHomeProxyPool {
         self.inner.lock().unwrap_or_else(|e| e.into_inner()).remove_proxy(proxy_key);
     }
 
-    pub fn observe_rssi(&self, mac: &str, proxy_key: &str, rssi: i32, now: f64) -> f64 {
+    pub fn observe_rssi(
+        &self,
+        mac: &str,
+        proxy_key: &str,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i32>")] rssi: i32,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] now: f64,
+    ) -> f64 {
         self.inner
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .observe_rssi(mac, proxy_key, rssi, now)
     }
 
-    pub fn set_rssi_snapshot(&self, mac: &str, proxy_key: &str, ema_rssi: f64, last_seen: f64) {
+    pub fn set_rssi_snapshot(
+        &self,
+        mac: &str,
+        proxy_key: &str,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] ema_rssi: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] last_seen: f64,
+    ) {
         self.inner
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .set_rssi_snapshot(mac, proxy_key, ema_rssi, last_seen);
     }
 
-    pub fn set_breaker_state(&self, proxy_key: &str, state: &str, now: f64) {
+    pub fn set_breaker_state(
+        &self,
+        proxy_key: &str,
+        state: &str,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] now: f64,
+    ) {
         let parsed = mesh_core::ProxyBreakerState::from_mode_str(state);
         self.inner
             .lock()
@@ -625,7 +651,12 @@ impl PyNativeEspHomeProxyPool {
     }
 
     #[pyo3(signature = (proxy_key, now, reason = "tx_failed"))]
-    pub fn record_tx_failure(&self, proxy_key: &str, now: f64, reason: &str) -> &'static str {
+    pub fn record_tx_failure(
+        &self,
+        proxy_key: &str,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] now: f64,
+        reason: &str,
+    ) -> &'static str {
         self.inner
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -634,14 +665,24 @@ impl PyNativeEspHomeProxyPool {
     }
 
     #[pyo3(signature = (proxy_key, now, cooldown_s = 30.0, reason = "tripped"))]
-    pub fn trip_breaker(&self, proxy_key: &str, now: f64, cooldown_s: f64, reason: &str) {
+    pub fn trip_breaker(
+        &self,
+        proxy_key: &str,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] now: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] cooldown_s: f64,
+        reason: &str,
+    ) {
         self.inner
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .trip_breaker(proxy_key, now, cooldown_s, reason);
     }
 
-    pub fn breaker_state(&self, proxy_key: &str, now: f64) -> &'static str {
+    pub fn breaker_state(
+        &self,
+        proxy_key: &str,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] now: f64,
+    ) -> &'static str {
         self.inner
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -649,7 +690,10 @@ impl PyNativeEspHomeProxyPool {
             .as_str()
     }
 
-    pub fn elect_cluster_roles(&self, now: f64) -> (Option<String>, Option<String>) {
+    pub fn elect_cluster_roles(
+        &self,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] now: f64,
+    ) -> (Option<String>, Option<String>) {
         self.inner.lock().unwrap_or_else(|e| e.into_inner()).elect_cluster_roles(now)
     }
 
@@ -659,7 +703,7 @@ impl PyNativeEspHomeProxyPool {
         mac: &str,
         require_adv_tx: bool,
         require_free_slot: bool,
-        now: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] now: f64,
     ) -> (Option<String>, Option<String>) {
         self.inner
             .lock()
@@ -672,7 +716,7 @@ impl PyNativeEspHomeProxyPool {
         &self,
         target_mac: &str,
         sessions: Vec<(usize, String, String, f64)>,
-        now: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] now: f64,
         owner_override: Option<&str>,
     ) -> Vec<usize> {
         let cands: Vec<mesh_core::GattSessionCandidate<'_>> = sessions
@@ -681,7 +725,7 @@ impl PyNativeEspHomeProxyPool {
                 index: *idx,
                 proxy_key: pk.as_str(),
                 ble_mac: bmac.as_str(),
-                session_rssi: *rssi,
+                session_rssi: if rssi.is_finite() { *rssi } else { -127.0 },
             })
             .collect();
         self.inner
@@ -694,8 +738,8 @@ impl PyNativeEspHomeProxyPool {
     pub fn rank_adv_tx_proxies(
         &self,
         target_mac: &str,
-        retry_attempt: u32,
-        now: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] retry_attempt: u32,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] now: f64,
         owner_override: Option<&str>,
         backup_override: Option<&str>,
         include_open_on_attempt_zero: bool,

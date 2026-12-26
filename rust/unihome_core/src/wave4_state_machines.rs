@@ -175,7 +175,9 @@ pub struct PyNativeRouteOrderEngine {
 impl PyNativeRouteOrderEngine {
     #[new]
     #[pyo3(signature = (max_holds=4096))]
-    fn new(max_holds: usize) -> Self {
+    fn new(
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<usize>")] max_holds: usize,
+    ) -> Self {
         Self {
             inner: Mutex::new(RouteOrderCore::new(max_holds)),
         }
@@ -185,7 +187,11 @@ impl PyNativeRouteOrderEngine {
         lock_inner(&self.inner).issue_ticket(did)
     }
 
-    fn is_latest_ticket(&self, did: &str, seq: u64) -> bool {
+    fn is_latest_ticket(
+        &self,
+        did: &str,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] seq: u64,
+    ) -> bool {
         lock_inner(&self.inner).is_latest_ticket(did, seq)
     }
 
@@ -305,7 +311,9 @@ pub struct PyNativeZigbeeTelemetryGate {
 impl PyNativeZigbeeTelemetryGate {
     #[new]
     #[pyo3(signature = (max_entries=16384))]
-    fn new(max_entries: usize) -> Self {
+    fn new(
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<usize>")] max_entries: usize,
+    ) -> Self {
         Self {
             inner: Mutex::new(ZigbeeTelemetryGate::new(max_entries)),
         }
@@ -318,7 +326,7 @@ impl PyNativeZigbeeTelemetryGate {
         #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i32>")] piid: i32,
         value: f64,
         #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] now_ms: u64,
-        deadband: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] deadband: f64,
         #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] force_interval_ms: u64,
     ) -> bool {
         lock_inner(&self.inner).should_emit_numeric(

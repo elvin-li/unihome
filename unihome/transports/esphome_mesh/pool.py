@@ -2719,13 +2719,8 @@ class EspHomeProxyPool:
                             if best is not None and self.should_roam(best, now=now):
                                 old_sess = self._session
                                 if best.proxy_key != old_sess.proxy_key:
-                                    # Make-before-break for cross-proxy roam
-                                    roamed = await self.connect_gatt_candidate(best, replace_primary=True)
-                                    if roamed:
-                                        old_cl = self._clients.get(old_sess.proxy_key)
-                                        if old_cl is not None and getattr(old_cl, "connected", False):
-                                            with contextlib.suppress(Exception):
-                                                await asyncio.wait_for(old_cl.ble_disconnect(old_sess.ble_addr_int), timeout=2.0)
+                                    # Make-before-break for cross-proxy roam (disconnects prev_primary inside _connect_lock)
+                                    await self.connect_gatt_candidate(best, replace_primary=True)
                                 else:
                                     old = self._clear_session(
                                         proxy_key=old_sess.proxy_key,

@@ -21,7 +21,6 @@ def _matches_existing_nofollow(
     raw: bytes,
     *,
     mode: int,
-    fsync: bool,
 ) -> bool:
     """Return True if regular non-symlink *path* already has identical bytes."""
     expected_len = len(raw)
@@ -82,7 +81,7 @@ def atomic_write_bytes(
     if st is not None and stat.S_ISLNK(st.st_mode):
         raise OSError(f"refusing to overwrite symlink: {target}")
     if st is not None and stat.S_ISREG(st.st_mode) and st.st_size == len(raw):
-        if _matches_existing_nofollow(target, raw, mode=mode, fsync=fsync):
+        if _matches_existing_nofollow(target, raw, mode=mode):
             return target
     if st is None:
         target.parent.mkdir(parents=True, exist_ok=True)

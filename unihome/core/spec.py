@@ -1331,7 +1331,7 @@ def _best_models_from_items(items: list[dict[str, Any]] | dict[str, str]) -> dic
         raw_ver = it.get("version")
         if not raw_ver:
             parts = urn.split(":")
-            raw_ver = parts[6] if len(parts) > 6 and parts[0] == "urn" and parts[6].isdigit() else 0
+            raw_ver = parts[6] if len(parts) > 6 and parts[0] == "urn" and parts[6].isascii() and parts[6].isdigit() else 0
         try:
             ver = int(raw_ver)
         except (TypeError, ValueError, OverflowError):

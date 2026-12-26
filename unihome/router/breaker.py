@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import enum
+import math
 import random
 import time
 from collections.abc import Callable
@@ -43,18 +44,27 @@ class CircuitBreaker:
         jitter: float | None = None,
         rng: Callable[[], float] = random.random,
     ) -> None:
-        resolved_jitter = (
-            (0.25 if clock is time.monotonic else 0.0)
-            if jitter is None
-            else max(0.0, min(0.95, float(jitter)))
-        )
+        if isinstance(failures, bool):
+            raise TypeError("failures must be an int, not bool")
+        if isinstance(cooldown, bool) or not math.isfinite(float(cooldown)) or float(cooldown) < 0.0:
+            raise ValueError(f"cooldown must be finite and >= 0, got {cooldown!r}")
+        if isinstance(max_cooldown, bool) or not math.isfinite(float(max_cooldown)) or float(max_cooldown) < 0.0:
+            raise ValueError(f"max_cooldown must be finite and >= 0, got {max_cooldown!r}")
+        cd = float(cooldown)
+        mcd = float(max_cooldown)
+        if jitter is None:
+            resolved_jitter = 0.25 if clock is time.monotonic else 0.0
+        else:
+            if isinstance(jitter, bool) or not math.isfinite(float(jitter)):
+                raise ValueError(f"jitter must be finite, got {jitter!r}")
+            resolved_jitter = max(0.0, min(0.95, float(jitter)))
         self._clock = clock
         self._rng = rng
         self._core = _NATIVE_BREAKER_CLS(
             max(1, int(failures)),
-            float(cooldown),
-            float(max(cooldown, max_cooldown)),
-            float(resolved_jitter),
+            cd,
+            max(cd, mcd),
+            resolved_jitter,
         )
 
     @property
@@ -63,6 +73,8 @@ class CircuitBreaker:
 
     @failures.setter
     def failures(self, v: int) -> None:
+        if isinstance(v, bool):
+            raise TypeError("failures must be an int, not bool")
         self._core.failures = max(1, int(v))
 
     @property
@@ -71,6 +83,8 @@ class CircuitBreaker:
 
     @cooldown.setter
     def cooldown(self, v: float) -> None:
+        if isinstance(v, bool) or not math.isfinite(float(v)) or float(v) < 0.0:
+            raise ValueError(f"cooldown must be finite and >= 0, got {v!r}")
         self._core.cooldown = float(v)
 
     @property
@@ -79,6 +93,8 @@ class CircuitBreaker:
 
     @max_cooldown.setter
     def max_cooldown(self, v: float) -> None:
+        if isinstance(v, bool) or not math.isfinite(float(v)) or float(v) < 0.0:
+            raise ValueError(f"max_cooldown must be finite and >= 0, got {v!r}")
         self._core.max_cooldown = float(v)
 
     @property
@@ -87,6 +103,8 @@ class CircuitBreaker:
 
     @jitter.setter
     def jitter(self, v: float) -> None:
+        if isinstance(v, bool) or not math.isfinite(float(v)):
+            raise ValueError(f"jitter must be finite, got {v!r}")
         self._core.jitter = float(v)
 
     @property

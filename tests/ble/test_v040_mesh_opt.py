@@ -445,7 +445,6 @@ async def test_pool_make_before_break_roam_and_passive_seg_ack_flush() -> None:
     assert await pool.connect_gatt_candidate(c_new, replace_primary=True) is True
     assert pool.active_session is not None and pool.active_session.proxy_key == "px_new"
     assert pool.active_session.ema_rssi == -40.0
-    await old_cl.ble_disconnect(old_sess.ble_addr_int)
     assert old_cl.disc_addrs == [old_sess.ble_addr_int]
 
     # Passive 0x2A segment retransmit flush when _session is None and has_adv_tx=True

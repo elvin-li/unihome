@@ -333,6 +333,8 @@ def encode_miot_value(fmt: str, value: Any, *, strict: bool = False) -> bytes | 
         if f == "bool":
             return b"\x01" if value else b"\x00"
         if f == "float":
+            if isinstance(value, bool) or not math.isfinite(float(value)):
+                raise ValueError(f"non-finite float value: {value!r}")
             return _ST_F32_LE.pack(value)
         spec = _INT_SPECS.get(f)
         if spec is None:

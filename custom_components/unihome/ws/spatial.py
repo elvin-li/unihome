@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from typing import Any
 
 from homeassistant.core import HomeAssistant
@@ -46,10 +47,14 @@ def _norm_meta(meta: dict[str, Any] | None) -> dict[str, Any] | None:
         wm = _pos_finite(out["width_m"], "width_m")
         out["width_m"] = wm
         out.setdefault("physical_width_m", wm)
+    if "physical_width_m" in out:
+        out["physical_width_m"] = _pos_finite(out["physical_width_m"], "physical_width_m")
     if "height_m" in out:
         hm = _pos_finite(out["height_m"], "height_m")
         out["height_m"] = hm
         out.setdefault("physical_height_m", hm)
+    if "physical_height_m" in out:
+        out["physical_height_m"] = _pos_finite(out["physical_height_m"], "physical_height_m")
     if "aspect_ratio" in out:
         out["aspect_ratio"] = _pos_finite(out["aspect_ratio"], "aspect_ratio", lo=0.1, hi=20.0)
     return out
@@ -135,8 +140,9 @@ async def ws_spatial_map_delete(hass: HomeAssistant, connection: Any, msg: dict[
 
             def _cleanup_assets() -> None:
                 if sdir.is_dir():
+                    pat = re.compile(rf"^{re.escape(mid)}_(?:slam_)?[0-9a-f]+\.[a-z0-9]+$")
                     for f in sdir.glob(f"{mid}_*"):
-                        if f.is_file() and not f.is_symlink():
+                        if f.is_file() and not f.is_symlink() and pat.match(f.name):
                             f.unlink(missing_ok=True)
 
             await _util.run_blocking(hass, _cleanup_assets)

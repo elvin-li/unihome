@@ -1175,10 +1175,21 @@ class BleAdapter:
                                 )
                                 n += 1
                 n += 1
+        return self._finalize_ble_publish(dev, n, rssi, source)
+
+    def _finalize_ble_publish(
+        self,
+        dev: _Dev,
+        n: int,
+        rssi: int | None,
+        source: TransportKind | None,
+    ) -> int:
         if n and self.settings.publish_rssi and rssi is not None:
             siid, piid = PROPS["rssi"]
-            self.bus.publish(busmod.PROP, PropValue(PropKey(dev.did, siid, piid), rssi, source=source,
-                                                    origin=BLE_VIRTUAL_ORIGIN))
+            self.bus.publish(
+                busmod.PROP,
+                PropValue(PropKey(dev.did, siid, piid), rssi, source=source, origin=BLE_VIRTUAL_ORIGIN),
+            )
             n += 1
         if n > 0:
             self._emit_avail_online(dev.did, source)
@@ -1287,15 +1298,7 @@ class BleAdapter:
         for ev in events:
             self.bus.publish(busmod.EVENT, ev)
         n = len(props) + len(events)
-        if n and self.settings.publish_rssi and rssi is not None:
-            siid, piid = PROPS["rssi"]
-            self.bus.publish(busmod.PROP, PropValue(PropKey(dev.did, siid, piid), rssi, source=src,
-                                                    origin=BLE_VIRTUAL_ORIGIN))
-            n += 1
-        if n > 0:
-            self._emit_avail_online(dev.did, src)
-        self.stats["published"] += n
-        return n
+        return self._finalize_ble_publish(dev, n, rssi, src)
     def ingest_passive_ble(
         self,
         frame: PassiveBleFrame,
@@ -1341,15 +1344,7 @@ class BleAdapter:
             self.bus.publish(busmod.PROP, PropValue(PropKey(dev.did, siid, piid), r.value, source=src,
                                                     origin=BLE_VIRTUAL_ORIGIN))
             n += 1
-        if n and self.settings.publish_rssi and rssi is not None:
-            siid, piid = PROPS["rssi"]
-            self.bus.publish(busmod.PROP, PropValue(PropKey(dev.did, siid, piid), rssi, source=src,
-                                                    origin=BLE_VIRTUAL_ORIGIN))
-            n += 1
-        if n > 0:
-            self._emit_avail_online(dev.did, src)
-        self.stats["published"] += n
-        return n
+        return self._finalize_ble_publish(dev, n, rssi, src)
     def ingest_advertisement(
         self,
         adv: Advertisement,

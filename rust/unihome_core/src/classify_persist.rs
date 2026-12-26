@@ -17,7 +17,10 @@ pub struct PyTelemetryGate {
 impl PyTelemetryGate {
     #[new]
     #[pyo3(signature = (min_capacity = 1024, window_s = 60.0))]
-    pub fn new(min_capacity: usize, window_s: f64) -> Self {
+    pub fn new(
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<usize>")] min_capacity: usize,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] window_s: f64,
+    ) -> Self {
         Self {
             inner: Mutex::new(mesh_core::telemetry::TelemetryGate::new(min_capacity, window_s)),
         }
@@ -29,11 +32,20 @@ impl PyTelemetryGate {
     }
 
     #[setter]
-    pub fn set_window_s(&self, window_s: f64) {
+    pub fn set_window_s(
+        &self,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] window_s: f64,
+    ) {
         self.inner.lock().unwrap_or_else(|e| e.into_inner()).set_window_s(window_s);
     }
 
-    pub fn should_emit(&self, key: &str, device_class: &str, new_val: f64, now_s: f64) -> bool {
+    pub fn should_emit(
+        &self,
+        key: &str,
+        device_class: &str,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] new_val: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] now_s: f64,
+    ) -> bool {
         self.inner
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -147,7 +159,10 @@ pub fn is_sleepy_device_meta(
 
 #[pyfunction]
 #[pyo3(signature = (device_class, prev_val = 0.0))]
-pub fn deadband_threshold_for_class(device_class: &str, prev_val: f64) -> Option<f64> {
+pub fn deadband_threshold_for_class(
+    device_class: &str,
+    #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] prev_val: f64,
+) -> Option<f64> {
     mesh_core::classify::deadband_threshold_for_class(device_class, prev_val)
 }
 
@@ -155,10 +170,10 @@ pub fn deadband_threshold_for_class(device_class: &str, prev_val: f64) -> Option
 #[pyo3(signature = (device_class, prev_val, new_val, elapsed_s, window_s = 60.0))]
 pub fn should_suppress_jitter(
     device_class: &str,
-    prev_val: f64,
-    new_val: f64,
-    elapsed_s: f64,
-    window_s: f64,
+    #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] prev_val: f64,
+    #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] new_val: f64,
+    #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] elapsed_s: f64,
+    #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] window_s: f64,
 ) -> bool {
     mesh_core::classify::should_suppress_jitter(device_class, prev_val, new_val, elapsed_s, window_s)
 }

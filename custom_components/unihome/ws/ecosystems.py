@@ -1111,7 +1111,12 @@ async def _handle_router_ble_action(
     def _merged_cfg(*, default_port: int = 22) -> RouterBleProxyConfig:
         base = dict(existing or {})
         raw_port = msg.get("port") if msg.get("port") is not None else raw_cfg.get("port")
-        port = int(raw_port) if raw_port is not None else int(base.get("port") or default_port)
+        if raw_port is not None:
+            if not _is_valid_port(raw_port):
+                raise ValueError("port must be an integer between 1 and 65535")
+            port = raw_port
+        else:
+            port = int(base.get("port") or default_port)
         raw_pw = msg.get("password") if "password" in msg else raw_cfg.get("password")
         pw = _resolve_masked_secret(raw_pw, base.get("password"), keep=True) or ""
         host = raw_host or str(base.get("host") or "").strip()
@@ -1119,7 +1124,12 @@ async def _handle_router_ble_action(
         raw_mode = msg.get("mode") if msg.get("mode") is not None else raw_cfg.get("mode")
         mode = str(raw_mode if raw_mode is not None else (base.get("mode") or "ssh_tunnel")).strip() or "ssh_tunnel"
         raw_lan_port = msg.get("lan_port") if msg.get("lan_port") is not None else raw_cfg.get("lan_port")
-        lan_port = int(raw_lan_port) if raw_lan_port is not None else int(base.get("lan_port") or 18890)
+        if raw_lan_port is not None:
+            if not _is_valid_port(raw_lan_port):
+                raise ValueError("lan_port must be an integer between 1 and 65535")
+            lan_port = raw_lan_port
+        else:
+            lan_port = int(base.get("lan_port") or 18890)
         return cfg_cls.from_dict(
             {
                 "proxy_id": eff_pid,
@@ -1943,13 +1953,27 @@ async def ws_csg_qr_poll(hass: HomeAssistant, connection: Any, msg: dict, rt: An
     if not done:
         connection.send_result(msg["id"], {"done": False})
         return
+    await _finish_csg_login(hass, connection, msg, rt, token, flag_key="done")
+
+
+async def _finish_csg_login(
+    hass: HomeAssistant,
+    connection: Any,
+    msg: dict[str, Any],
+    rt: Any,
+    token: str,
+    *,
+    flag_key: str,
+) -> None:
     try:
         _save_csg_token(hass, rt, token)
         status = await rt.sgcc.async_status_payload()
     except Exception as err:
         _fail(connection, msg, err)
         return
-    connection.send_result(msg["id"], {"done": True, "sgcc": status})
+    connection.send_result(msg["id"], {flag_key: True, "sgcc": status})
+
+
 @make_ws_cmd("unihome/csg_sms_send", {vol.Required("phone"): str}, pass_rt=True)
 async def ws_csg_sms_send(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Send CSG SMS verification code."""
@@ -1976,13 +2000,7 @@ async def ws_csg_sms_login(hass: HomeAssistant, connection: Any, msg: dict, rt: 
     except Exception as err:
         _fail(connection, msg, err)
         return
-    try:
-        _save_csg_token(hass, rt, token)
-        status = await rt.sgcc.async_status_payload()
-    except Exception as err:
-        _fail(connection, msg, err)
-        return
-    connection.send_result(msg["id"], {"ok": True, "sgcc": status})
+    await _finish_csg_login(hass, connection, msg, rt, token, flag_key="ok")
 @make_ws_cmd("unihome/sgcc_sms_send", {vol.Required("phone"): str}, pass_rt=True)
 async def ws_sgcc_sms_send(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Send 95598 native App SMS verification code."""
