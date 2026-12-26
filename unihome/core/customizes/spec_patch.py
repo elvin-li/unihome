@@ -98,7 +98,8 @@ def _check_transform(t: Any, where: str, errs: list[str]) -> None:
                 or (
                     k == "round"
                     and (
-                        not isinstance(t[k], int)
+                        isinstance(t[k], bool)
+                        or not isinstance(t[k], int)
                         or not (-MAX_ROUND_DIGITS <= t[k] <= MAX_ROUND_DIGITS)
                     )
                 )
@@ -114,7 +115,12 @@ def _check_transform(t: Any, where: str, errs: list[str]) -> None:
 
 
 def _check_service(sd: Any, where: str, errs: list[str]) -> None:
-    if not isinstance(sd, Mapping) or not isinstance(sd.get("iid"), int) or not isinstance(sd.get("type"), str):
+    if (
+        not isinstance(sd, Mapping)
+        or isinstance(sd.get("iid"), bool)
+        or not isinstance(sd.get("iid"), int)
+        or not isinstance(sd.get("type"), str)
+    ):
         errs.append(f"{where}: an added service needs integer iid and a type")
         return
     for kind in ("properties", "actions", "events"):
@@ -123,7 +129,12 @@ def _check_service(sd: Any, where: str, errs: list[str]) -> None:
             errs.append(f"{where}.{kind}: must be a list")
             continue
         for i, d in enumerate(items):
-            if not isinstance(d, Mapping) or not isinstance(d.get("iid"), int) or not isinstance(d.get("type"), str):
+            if (
+                not isinstance(d, Mapping)
+                or isinstance(d.get("iid"), bool)
+                or not isinstance(d.get("iid"), int)
+                or not isinstance(d.get("type"), str)
+            ):
                 errs.append(f"{where}.{kind}[{i}]: needs integer iid and a type")
 
 

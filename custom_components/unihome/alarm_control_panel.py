@@ -52,7 +52,7 @@ class UniHomeAlarm(UniHomeEntity, AlarmControlPanelEntity):
         raise ValueError(f"{state} is not supported by this device")
 
     async def async_alarm_disarm(self, code: str | None = None) -> None:
-        extra = {"trigger": False} if self.has("trigger") and bool(self.pv("trigger")) else None
+        extra = {"trigger": False} if self.has("trigger") and safe_bool(self.pv("trigger")) else None
         await self._arm("disarmed", extra)
 
     async def async_alarm_trigger(self, code: str | None = None) -> None:

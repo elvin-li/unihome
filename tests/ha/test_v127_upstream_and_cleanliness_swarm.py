@@ -1008,3 +1008,323 @@ def test_wave4_meteorjson_ha2026_device_reg_bthome_and_camera_mixin(
     asyncio.run(_check_hue_err_and_haier_cancel_and_keepalive())
 
 
+def test_wave5_hub_unconfirmed_expire_metrics_and_runner() -> None:
+    """Wave 5: Hub.unconfirmed_write_keys rollback & prev cleanup, 1e308 latency clamp, ReconnectingRunner restart."""
+    from unihome.core.bus import PROP, EventBus
+    from unihome.core.hub import Hub
+    from unihome.core.types import CLIENT_FILLED_ORIGIN, PropKey, PropValue
+    from unihome.net.engine import ReconnectingRunner
+    from unihome.router.metrics import PathStats
+
+    hub = Hub(EventBus(), SimpleNamespace())
+    published: list[PropValue] = []
+    hub.bus.subscribe(PROP, published.append)
+
+    sk = PropKey("did_w5", 2, 1)
+    prev_pv = PropValue(key=sk, value=False, ts=100.0, origin="device")
+    opt_pv = PropValue(key=sk, value=True, ts=110.0, origin=CLIENT_FILLED_ORIGIN)
+    hub._did_values.setdefault("did_w5", {})[(2, 1)] = opt_pv
+    hub._unconfirmed_prev[sk] = prev_pv
+    hub._unconfirmed_writes[sk] = (110.0, True)
+    hub._unconfirmed_by_did.setdefault("did_w5", set()).add(sk)
+    hub._unconfirmed_indexed_len = 1
+
+    # Query after max_age_s expires the entry via unconfirmed_write_keys (without waiting for 30s sweep)
+    rem = hub.unconfirmed_write_keys("did_w5", grace_s=1.0, max_age_s=5.0, now=120.0)
+    assert rem == []
+    assert sk not in hub._unconfirmed_prev
+    assert sk not in hub._unconfirmed_writes
+    assert hub._did_values["did_w5"][(2, 1)] == prev_pv
+    assert published and published[-1] == prev_pv
+
+    # Extreme latency clamp does not raise OverflowError
+    ps = PathStats()
+    ps.add_latency(1e308, now=1.0)
+    assert ps.samples >= 1
+
+    # ReconnectingRunner can restart after its task is cancelled externally without stop()
+    async def _check_runner_restart() -> None:
+        runs = 0
+        gate = asyncio.Event()
+
+        async def _step() -> None:
+            nonlocal runs
+            runs += 1
+            gate.set()
+            await asyncio.sleep(60)
+
+        runner = ReconnectingRunner(_step, name="w5_runner")
+        await runner.start()
+        await asyncio.wait_for(gate.wait(), timeout=2.0)
+        assert runner.running is True
+        assert runner._task is not None
+        runner._task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await runner._task
+        assert runner.running is False
+
+        gate.clear()
+        await runner.start()
+        await asyncio.wait_for(gate.wait(), timeout=2.0)
+        assert runs == 2
+        await runner.stop()
+        assert runner.running is False
+
+    asyncio.run(_check_runner_restart())
+
+
+def test_wave5_spec_patch_io_hub_sgcc_midea_and_passive_ble(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Wave 5: spec_patch bool guard, AsyncIoHub._close_entry, SGCC CST/bool, Midea >256B, passive BLE spoof guard."""
+    from unihome.ble import BleAdapter, BleKeyInfo, BleSettings, CachedKeyProvider
+    from unihome.ble.objects import Reading
+    from unihome.ble.passive import PassiveBleFrame
+    from unihome.core import bus as busmod
+    from unihome.core.bus import EventBus
+    from unihome.core.customizes import spec_patch
+    from unihome.net.io_hub import AsyncIoHub
+    from unihome.platforms.midea import protocol as midea_proto
+    from unihome.platforms.sgcc import budget as sgcc_budget
+    from unihome.platforms.sgcc import tariff as sgcc_tariff
+
+    # 1. spec_patch rejects bool for round and iid
+    def _wrap_patch(entry: dict[str, object]) -> dict[str, object]:
+        return {
+            "format": spec_patch.FORMAT_TAG,
+            "version": spec_patch.VERSION,
+            "patches": {"urn:miot-spec-v2:device:switch:0000A003:x:1": entry},
+        }
+
+    errs_round = spec_patch.validate(_wrap_patch({"modify": {"p:2.1": {"transform": {"round": True}}}}))
+    assert any("round" in e for e in errs_round)
+    errs_svc = spec_patch.validate(
+        _wrap_patch({"add": [{"iid": True, "type": "urn:miot-spec-v2:service:switch:0000780C:x:1"}]})
+    )
+    assert any("integer iid" in e for e in errs_svc)
+    errs_prop = spec_patch.validate(
+        _wrap_patch(
+            {
+                "add": [
+                    {
+                        "iid": 9,
+                        "type": "urn:miot-spec-v2:service:switch:0000780C:x:1",
+                        "properties": [{"iid": False, "type": "urn:miot-spec-v2:property:on:00000006:x:1"}],
+                    }
+                ]
+            }
+        )
+    )
+    assert any("integer iid" in e for e in errs_prop)
+
+    # 2. AsyncIoHub._close_entry unifies close_mqtt / close_tcp / close_ws / close_link
+    async def _check_io_hub_close() -> None:
+        closed_calls: list[tuple[str, tuple[object, ...]]] = []
+        hub_obj = object.__new__(AsyncIoHub)
+        hub_obj._closed = False
+        hub_obj._mqtts = {}
+        hub_obj._tcps = {}
+        hub_obj._wss = {}
+        hub_obj._links = {}
+        hub_obj._native = SimpleNamespace(
+            close_mqtt=lambda *a: closed_calls.append(("mqtt", a)),
+            close_tcp=lambda *a: closed_calls.append(("tcp", a)),
+            close_ws=lambda *a: closed_calls.append(("ws", a)),
+            close_link=lambda *a: closed_calls.append(("link", a)),
+        )
+        loop = asyncio.get_running_loop()
+        futs = [loop.create_future() for _ in range(4)]
+        hub_obj._mqtts[1] = SimpleNamespace(conn_fut=futs[0])
+        hub_obj._tcps[2] = SimpleNamespace(conn_fut=futs[1])
+        hub_obj._wss[3] = SimpleNamespace(conn_fut=futs[2])
+        hub_obj._links[4] = SimpleNamespace(conn_fut=futs[3])
+
+        hub_obj.close_mqtt(1)
+        hub_obj.close_tcp(2)
+        hub_obj.close_ws(3)
+        hub_obj.close_link(4, graceful_bye=False)
+
+        for f in futs:
+            assert f.done() and isinstance(f.exception(), OSError)
+        assert closed_calls == [
+            ("mqtt", (1,)),
+            ("tcp", (2,)),
+            ("ws", (3,)),
+            ("link", (4, False)),
+        ]
+
+    asyncio.run(_check_io_hub_close())
+
+    # 3. SGCC budget CST midnight rollover (16:00 UTC == 00:00 CST) & bool count guard
+    assert sgcc_budget._today(57599.0) == "1970-01-01"
+    assert sgcc_budget._today(57600.0) == "1970-01-02"
+    assert sgcc_budget._normalize({"date": "1970-01-02", "count": True}, "1970-01-02") == {
+        "date": "1970-01-02",
+        "count": 0,
+    }
+
+    # 4. SGCC tariff _scale_month_rows preserves bool flags
+    scale, scaled = sgcc_tariff._scale_month_rows(
+        [{"total_usage": 10.0, "valley_usage": 4.0, "estimated": True, "flat": False}],
+        25.0,
+    )
+    assert scale == pytest.approx(2.5)
+    assert scaled[0]["total_usage"] == pytest.approx(25.0)
+    assert scaled[0]["estimated"] is True
+    assert scaled[0]["flat"] is False
+
+    # 5. Midea build_uart_frame rejects >256-byte frames on both native and fallback paths
+    ok_256 = midea_proto.build_uart_frame(0xAC, 0x02, b"x" * 244)
+    assert len(ok_256) == 256 and ok_256[1] == 255
+    with pytest.raises(midea_proto.MideaProtocolError):
+        midea_proto.build_uart_frame(0xAC, 0x02, b"x" * 245)
+    monkeypatch.setattr(midea_proto, "_NATIVE_BUILD_UART", None)
+    ok_py = midea_proto.build_uart_frame(0xAC, 0x02, b"x" * 244)
+    assert len(ok_py) == 256 and ok_py[1] == 255
+    with pytest.raises(midea_proto.MideaProtocolError):
+        midea_proto.build_uart_frame(0xAC, 0x02, b"x" * 245)
+
+    # 6. Passive BLE plaintext spoof guard for keyed MACs
+    mac = "54:48:E6:8F:80:A5"
+    key = bytes.fromhex("231d39c1d7cc1ab1aee224cd096db932")
+    bus = EventBus()
+    got: list[object] = []
+    bus.subscribe(busmod.PROP, got.append)
+    ad = BleAdapter(
+        bus,
+        CachedKeyProvider([BleKeyInfo(mac=mac, bindkey=key, did="ble_sensor_1")]),
+        BleSettings(publish_rssi=False, accept_unknown_plain=True),
+    )
+    spoof_frame = PassiveBleFrame(
+        mac=mac,
+        brand="Qingping",
+        model="cgllc.sensor_ht.dk2",
+        protocol="qingping",
+        frame_cnt=7,
+        readings=(Reading("temperature", 99.0),),
+        encrypted=False,
+    )
+    assert ad.ingest_passive_ble(spoof_frame) == 0
+    assert ad.stats["plain_rejected"] == 1
+    assert got == []
+
+
+def test_wave5_ha_spatial_rmm_redaction_and_platform_helpers() -> None:
+    """Wave 5: rmm/stream & rmm/history viewer redaction, role_int_prop, archive, parse_time, alarm, lower_set."""
+    import datetime as dt
+
+    from custom_components.unihome import _platform_helpers as ph
+    from custom_components.unihome.alarm_control_panel import UniHomeAlarm
+    from custom_components.unihome.bridges import _common as br_common
+    from custom_components.unihome.bridges import hamh_migrator, smartcore_hap
+    from custom_components.unihome.const import DOMAIN
+    from custom_components.unihome.spatial.manager import SpatialRadarManager
+    from custom_components.unihome.time import parse_time
+    from custom_components.unihome.video.archive import normalize_archive_options
+
+    # 1. rmm/stream & rmm/history scrub sensitive keys for non-admin viewers
+    registered: dict[str, object] = {}
+    live_subs: list[object] = []
+
+    mgr = object.__new__(SpatialRadarManager)
+    mgr.hass = SimpleNamespace(data={DOMAIN: {"spatial_manager": mgr}})
+    mgr.facade = SimpleNamespace(
+        engine=SimpleNamespace(
+            stream_payload=lambda: {"zones": [], "token": "tok_secret_999", "nested": {"password": "pw1"}}
+        ),
+        history=SimpleNamespace(
+            query=lambda *_a: {"frames": [{"bindkey": "00112233445566778899aabbccddeeff", "x": 1.5}], "total_frames": 1}
+        ),
+    )
+    mgr.subscribe_stream = lambda cb: (live_subs.append(cb) or (lambda: None))
+
+    from homeassistant.components import websocket_api
+
+    orig_reg = websocket_api.async_register_command
+    websocket_api.async_register_command = lambda _hass, fn: registered.__setitem__(fn.__name__, fn)
+    try:
+        mgr._register_stream_ws_commands()
+    finally:
+        websocket_api.async_register_command = orig_reg
+
+    viewer_msgs: list[object] = []
+    viewer_results: list[object] = []
+    viewer_conn = SimpleNamespace(
+        user=SimpleNamespace(is_admin=False),
+        subscriptions={},
+        send_result=lambda mid, res: viewer_results.append((mid, res)),
+        send_message=lambda m: viewer_msgs.append(m),
+        send_error=lambda *_a: None,
+    )
+    registered["_ws_rmm_stream"](mgr.hass, viewer_conn, {"id": 11, "type": "rmm/stream"})
+    assert viewer_msgs[0]["event"]["data"]["token"] == "***"
+    assert viewer_msgs[0]["event"]["data"]["nested"]["password"] == "***"
+    live_subs[-1]({"api_key": "k_live", "ok": 1})
+    assert viewer_msgs[1]["event"]["data"] == {"api_key": "***", "ok": 1}
+
+    registered["_ws_rmm_history"](mgr.hass, viewer_conn, {"id": 12, "type": "rmm/history"})
+    assert viewer_results[-1][1]["frames"][0]["bindkey"] == "***"
+    assert viewer_results[-1][1]["frames"][0]["x"] == 1.5
+
+    admin_results: list[object] = []
+    admin_conn = SimpleNamespace(
+        user=SimpleNamespace(is_admin=True),
+        subscriptions={},
+        send_result=lambda mid, res: admin_results.append((mid, res)),
+        send_message=lambda _m: None,
+        send_error=lambda *_a: None,
+    )
+    registered["_ws_rmm_history"](mgr.hass, admin_conn, {"id": 13, "type": "rmm/history"})
+    assert admin_results[-1][1]["frames"][0]["bindkey"] == "00112233445566778899aabbccddeeff"
+
+    # 2. role_int_prop rejects bool / non-finite / bad strings
+    class _DummyEnt:
+        raw: object = None
+        val = ph.role_int_prop("v")
+
+        def pv(self, _role: str) -> object:
+            return self.raw
+
+    ent = _DummyEnt()
+    for bad in (None, True, False, "not_int", float("inf"), float("nan")):
+        ent.raw = bad
+        assert ent.val is None
+    ent.raw = "42"
+    assert ent.val == 42
+
+    # 3. normalize_archive_options rejects bool
+    opts = normalize_archive_options({"max_mb": True, "poll_interval_s": True})
+    assert opts["max_mb"] == 2048
+    assert opts["poll_interval_s"] == 300
+    assert normalize_archive_options({"poll_interval_s": 0})["poll_interval_s"] == 0
+    assert normalize_archive_options({"poll_interval_s": 10})["poll_interval_s"] == 60
+
+    # 4. parse_time rejects bool
+    assert parse_time(True, "minutes") is None
+    assert parse_time(False, None) is None
+    assert parse_time(90, "minutes") == dt.time(1, 30)
+
+    # 5. UniHomeAlarm.async_alarm_disarm uses safe_bool("false") -> False
+    async def _check_alarm() -> None:
+        armed_calls: list[tuple[str, object]] = []
+        al = object.__new__(UniHomeAlarm)
+        al.has = lambda k: k == "trigger"
+        al.pv = lambda _k: "false"
+        al._arm = lambda st, extra: (armed_calls.append((st, extra)) or asyncio.sleep(0))
+        await al.async_alarm_disarm()
+        assert armed_calls[-1] == ("disarmed", None)
+        al.pv = lambda _k: "true"
+        await al.async_alarm_disarm()
+        assert armed_calls[-1] == ("disarmed", {"trigger": False})
+
+    asyncio.run(_check_alarm())
+
+    # 6. bridges._common.lower_set & lower_tuple guard scalar strings in both smartcore_hap & hamh_migrator
+    for fn_set in (br_common.lower_set, hamh_migrator._lower_set, smartcore_hap._lower_set):
+        assert fn_set("light.kitchen") == frozenset()
+        assert fn_set({"a": 1}) == frozenset()
+        assert fn_set([" Light.Kitchen ", ""]) == frozenset({"light.kitchen"})
+    for fn_tup in (br_common.lower_tuple, hamh_migrator._lower_tuple, smartcore_hap._lower_globs):
+        assert fn_tup("light.*") == ()
+        assert fn_tup([" Light.* ", "  "]) == ("light.*",)
+
+
+

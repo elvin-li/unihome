@@ -24,13 +24,8 @@ the reader decodes only gateway replies and pushes.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from struct import Struct
 
 from unihome.core.native import get_native_core
-
-_STATUS_REC_STRUCT = Struct("9Bx")
-_PRESENCE_REC_STRUCT = Struct("3B")
-_ADDR_REC_STRUCT = Struct("2B")
 
 DEFAULT_PORT = 9999
 DEFAULT_UDP_PORT = 43708
@@ -54,7 +49,6 @@ ST_ALL = 0xFF
 ONLINE_OK = 0x01
 ONLINE_OFF = 0x02
 _STATUS_RECORD = {ST_ONE: 10, ST_FAULT: 10, ST_SOME: 10, ST_ALL: 10, ST_BUS: 3}
-_CLIMATE_CONTROLS = frozenset({ST_ONE, ST_SOME, ST_ALL})
 _ADDR_RECORD = 2
 
 #: mode byte -> name, as the gateway reports it (V2.37 spec + B17 firmware)
@@ -79,9 +73,6 @@ TEMP_MAX = 32
 
 HEADER_LEN = 4
 GW_UID_LEN = 16
-_HEARTBEAT_BYTES = b"\x12\x34"
-_HB0 = _HEARTBEAT_BYTES[0]
-_HB1 = _HEARTBEAT_BYTES[1]
 #: largest frame we accept: 255 status records plus header and checksum
 MAX_FRAME = HEADER_LEN + 10 * 255 + 1
 _QUERY_GW_ID = b"\xff\xb0\x00\x00\x00\x00\xaf"
@@ -305,68 +296,9 @@ def payload_len(function: int, control: int, count: int) -> int | None:
     return None
 
 
-def _starts_valid_frame(
-    view: memoryview, start: int, rem: int, gateway: int | None
-) -> bool:
-    """Return True when ``view[start : start + rem]`` begins with a complete valid frame."""
-    if rem < 5:
-        return False
-    gw, fn, ctl, n = view[start], view[start + 1], view[start + 2], view[start + 3]
-    if gateway is not None and gw != gateway:
-        return False
-    if n == 0:
-        return (
-            fn == FN_STATUS
-            and ctl in _STATUS_RECORD
-            and view[start + 4] == ((gw + FN_STATUS + ctl) & 0xFF)
-        )
-    if rem < 7:
-        return False
-    if (
-        n == 0xFF
-        and (fn == FN_STATUS or fn in CONTROL_FUNCTIONS)
-        and view[start + 4] == 0xFF
-        and view[start + 5] == 0xFF
-    ):
-        return view[start + 6] == ((gw + fn + ctl + n - 2) & 0xFF)
-    if n == 0xFF and fn in CONTROL_FUNCTIONS:
-        return False
-    plen = payload_len(fn, ctl, n)
-    if plen is None:
-        return False
-    total = HEADER_LEN + plen + 1
-    if rem < total:
-        return False
-    return (sum(view[start : start + total - 1]) & 0xFF) == view[start + total - 1]
-
-
 def is_empty_status_frame(data: bytes | bytearray, gateway: int | None = None) -> int | None:
     """Return gateway byte if *data* contains a valid 5-byte empty status reply (count == 0) via Rust."""
     return get_native_core().zhonghong_is_empty_status_frame(data, gateway)
-
-
-def _is_heartbeat_head(view: memoryview, pos: int, rem: int, gateway: int | None) -> bool | None:
-    """Disambiguate leading ``0x12 0x34`` between TCP heartbeat and ``gw=0x12 FN_FAN``."""
-    if gateway is not None and gateway != _HB0:
-        return True
-    if rem < 4:
-        return True if rem == 3 and view[pos + 2] not in _FANS else None
-    ctl, n = view[pos + 2], view[pos + 3]
-    if ctl not in _FANS or n == 0:
-        return True
-    if n > 1:
-        if _starts_valid_frame(view, pos + 2, rem - 2, gateway):
-            return True
-        if rem >= 7 and view[pos + 4] == 0xFF and view[pos + 5] == 0xFF:
-            return ((ctl + n + 0x44) & 0xFF) != view[pos + 6]
-        if n == 0xFF:
-            if rem < 7 and (rem < 5 or view[pos + 4] == 0xFF) and (rem < 6 or view[pos + 5] == 0xFF):
-                return None
-            return True
-    need = HEADER_LEN + _ADDR_RECORD * n + 1
-    if rem < need:
-        return None
-    return (sum(view[pos : pos + need - 1]) & 0xFF) != view[pos + need - 1]
 
 
 def _scan_frames(

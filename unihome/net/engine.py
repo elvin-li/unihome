@@ -444,7 +444,7 @@ class ReconnectingRunner:
         self._backoff.reset()
 
     async def start(self) -> None:
-        if not self._stopped:
+        if self.running:
             return
         self._stopped = False
         self._task = asyncio.get_running_loop().create_task(self._run(), name=self._name)

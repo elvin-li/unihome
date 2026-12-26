@@ -108,9 +108,11 @@ class HlsSegment:
     iv: bytes
     sequence: int
 def _clamp_int(raw: Any, default: int, lo: int, hi: int) -> int:
+    if isinstance(raw, bool):
+        return default
     try:
         val = int(raw)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
     return max(lo, min(hi, val))
 def normalize_archive_options(raw: Any) -> dict[str, Any]:
@@ -120,12 +122,9 @@ def normalize_archive_options(raw: Any) -> dict[str, Any]:
     max_mb = _clamp_int(src.get("max_mb", DEFAULT_ARCHIVE_OPTIONS["max_mb"]), 2048, 50, 1_048_576)
     max_days = _clamp_int(src.get("max_days", DEFAULT_ARCHIVE_OPTIONS["max_days"]), 30, 0, 3650)
     max_files = _clamp_int(src.get("max_files", DEFAULT_ARCHIVE_OPTIONS["max_files"]), 0, 0, 100_000)
-    raw_poll = src.get("poll_interval_s", DEFAULT_ARCHIVE_OPTIONS["poll_interval_s"])
-    try:
-        poll_val = int(raw_poll)
-    except (TypeError, ValueError):
-        poll_val = int(DEFAULT_ARCHIVE_OPTIONS["poll_interval_s"])
-    poll_s = 0 if poll_val <= 0 else max(60, min(86400, poll_val))
+    poll_default = int(DEFAULT_ARCHIVE_OPTIONS["poll_interval_s"])
+    poll_val = _clamp_int(src.get("poll_interval_s", poll_default), poll_default, -1, 86400)
+    poll_s = 0 if poll_val <= 0 else max(60, poll_val)
 
     raw_devs = src.get("devices")
     devices: list[str] = []

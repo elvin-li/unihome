@@ -2892,7 +2892,9 @@ def integration_version() -> str:
     import json
 
     try:
-        _INTEGRATION_VERSION = str(json.loads((Path(__file__).parent / "manifest.json").read_text())["version"])
+        _INTEGRATION_VERSION = str(
+            json.loads((Path(__file__).parent / "manifest.json").read_text(encoding="utf-8"))["version"]
+        )
         _STALE_INTEGRATION_VERSION = _INTEGRATION_VERSION
     except Exception:
         _INTEGRATION_VERSION = "0"

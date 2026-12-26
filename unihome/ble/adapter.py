@@ -1312,6 +1312,9 @@ class BleAdapter:
         if frame.encrypted:
             self.stats["no_key"] += 1
             return 0
+        if self._expects_encryption(frame.mac, None):
+            self.stats["plain_rejected"] += 1
+            return 0
         dev = self._resolve(
             frame.mac,
             plain=True,

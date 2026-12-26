@@ -11,7 +11,7 @@ from .entity import UniHomeEntity
 
 
 def parse_time(v: Any, fmt: str | None) -> dt.time | None:
-    if v is None:
+    if v is None or isinstance(v, bool):
         return None
     try:
         if fmt == "minutes":
@@ -22,7 +22,7 @@ def parse_time(v: Any, fmt: str | None) -> dt.time | None:
         parts = str(v).strip().split(":")
         return dt.time(int(parts[0]) % 24, int(parts[1]) if len(parts) > 1 else 0,
                        int(parts[2]) if len(parts) > 2 else 0)
-    except (TypeError, ValueError, IndexError):
+    except (TypeError, ValueError, IndexError, OverflowError):
         return None
 
 

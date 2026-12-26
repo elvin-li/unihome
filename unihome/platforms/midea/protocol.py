@@ -105,6 +105,10 @@ def build_uart_frame(
     append_crc8: bool = True,
 ) -> bytes:
     """Build a Midea 0xAA UART frame with header, optional payload CRC8, and frame checksum."""
+    body_len = len(body)
+    total_len = 11 + body_len + (1 if append_crc8 else 0)
+    if total_len - 1 > 0xFF:
+        raise MideaProtocolError(f"UART frame too large: {total_len} bytes (max 256)")
     if _NATIVE_BUILD_UART is not None:
         return _NATIVE_BUILD_UART(
             int(device_type),
@@ -113,12 +117,9 @@ def build_uart_frame(
             int(protocol_version),
             bool(append_crc8),
         )
-    body_len = len(body)
-    payload_len = body_len + (1 if append_crc8 else 0)
-    total_len = 11 + payload_len
     frame = bytearray(total_len)
     frame[0] = 0xAA
-    frame[1] = (total_len - 1) & 0xFF
+    frame[1] = total_len - 1
     frame[2] = device_type & 0xFF
     frame[8] = protocol_version & 0xFF
     frame[9] = frame_type & 0xFF

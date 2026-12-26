@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 from pathlib import Path
 import time
@@ -10,10 +11,12 @@ from typing import Any
 from unihome.core._io import atomic_write_json
 
 DEFAULT_BUDGET = 2
+_CHINA_TZ = dt.timezone(dt.timedelta(hours=8))
 
 
 def _today(now: float | None = None) -> str:
-    return time.strftime("%Y-%m-%d", time.localtime(now if now is not None else time.time()))
+    ts = now if now is not None else time.time()
+    return dt.datetime.fromtimestamp(ts, tz=_CHINA_TZ).strftime("%Y-%m-%d")
 
 
 def _normalize(state: object, today: str) -> dict[str, Any]:
@@ -21,7 +24,7 @@ def _normalize(state: object, today: str) -> dict[str, Any]:
         return {"date": today, "count": 0}
     date = state.get("date")
     count = state.get("count")
-    if date != today or not isinstance(count, int) or count < 0:
+    if date != today or isinstance(count, bool) or not isinstance(count, int) or count < 0:
         return {"date": today, "count": 0}
     return {"date": today, "count": count}
 

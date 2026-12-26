@@ -105,9 +105,18 @@ def role_bool_prop(role: str = "value") -> property:
     return property(lambda self: self.pv_bool(role))
 
 
+def _safe_role_int(v: Any) -> int | None:
+    if v is None or isinstance(v, bool):
+        return None
+    try:
+        return int(v)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
 def role_int_prop(role: str = "value") -> property:
     """Entity property reading *role* as ``int | None``."""
-    return property(lambda self: None if (v := self.pv(role)) is None else int(v))
+    return property(lambda self: _safe_role_int(self.pv(role)))
 
 
 def role_str_prop(role: str = "value") -> property:

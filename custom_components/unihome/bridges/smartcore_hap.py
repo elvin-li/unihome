@@ -24,7 +24,13 @@ from unihome.net.jsonwire import dumps_compact as _json_dumps, loads as _json_lo
 
 from .._util import run_blocking
 from ..native import get_native_core
-from ._common import async_register_mdns_service, atomic_write_json, read_json_file
+from ._common import (
+    async_register_mdns_service,
+    atomic_write_json,
+    lower_set as _lower_set,
+    lower_tuple as _lower_globs,
+    read_json_file,
+)
 from .hap_storage import (
     collect_ha_entity_registry_records,
     parse_ha_homekit_storage,
@@ -83,17 +89,6 @@ def _parse_client_permission(val: Any) -> int:
     except (TypeError, ValueError):
         return 1
 
-
-def _lower_set(vals: Any) -> frozenset[str]:
-    if not isinstance(vals, Iterable) or isinstance(vals, (str, bytes, Mapping)):
-        return frozenset()
-    return frozenset(str(x).strip().lower() for x in vals if str(x).strip())
-
-
-def _lower_globs(vals: Any) -> tuple[str, ...]:
-    if not isinstance(vals, Iterable) or isinstance(vals, (str, bytes, Mapping)):
-        return ()
-    return tuple(str(x).strip().lower() for x in vals if str(x).strip())
 
 
 def _sanitize_entity_config(raw: Any) -> dict[str, dict[str, str]]:

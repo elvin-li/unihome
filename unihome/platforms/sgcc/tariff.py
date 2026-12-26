@@ -520,7 +520,10 @@ def _scale_month_rows(rows: list[dict[str, Any]], bill_kwh: float) -> tuple[floa
     total = sum(float(r.get("total_usage") or 0.0) for r in rows) or 1.0
     scale = bill_kwh / total
     scaled = [
-        {k: (v * scale if isinstance(v, (int, float)) else v) for k, v in r.items()}
+        {
+            k: (v * scale if isinstance(v, (int, float)) and not isinstance(v, bool) else v)
+            for k, v in r.items()
+        }
         for r in rows
     ]
     return scale, scaled

@@ -650,6 +650,8 @@ class SpatialRadarManager:
         ws_map = self.hass.data.get("websocket_api") or self.hass.data.get("_ws") or {}
         existing_ws = ws_map if isinstance(ws_map, dict) else {}
         if _RMM_DOMAIN not in getattr(self.hass, "data", {}) and "rmm/stream" not in existing_ws:
+            from ..ws.spatial import _scrub_spatial_for_viewer
+
             @websocket_api.websocket_command({vol.Required("type"): "rmm/stream"})
             @callback
             def _ws_rmm_stream(hass: HomeAssistant, connection: Any, msg: dict[str, Any]) -> None:
@@ -658,9 +660,19 @@ class SpatialRadarManager:
                 connection.send_result(mid, {})
                 if mgr is None:
                     return
-                connection.send_message(websocket_api.event_message(mid, {"data": mgr.facade.engine.stream_payload()}))
+                user = getattr(connection, "user", None)
+                is_admin = bool(user is not None and getattr(user, "is_admin", False))
+                init_payload = mgr.facade.engine.stream_payload()
+                if not is_admin:
+                    init_payload = _scrub_spatial_for_viewer(init_payload)
+                connection.send_message(websocket_api.event_message(mid, {"data": init_payload}))
                 connection.subscriptions[mid] = mgr.subscribe_stream(
-                    lambda payload: connection.send_message(websocket_api.event_message(mid, {"data": payload}))
+                    lambda payload: connection.send_message(
+                        websocket_api.event_message(
+                            mid,
+                            {"data": payload if is_admin else _scrub_spatial_for_viewer(payload)},
+                        )
+                    )
                 )
 
             @websocket_api.websocket_command(
@@ -679,9 +691,13 @@ class SpatialRadarManager:
                     connection.send_result(msg["id"], {"frames": [], "total_frames": 0})
                     return
                 try:
+                    user = getattr(connection, "user", None)
+                    is_admin = bool(user is not None and getattr(user, "is_admin", False))
                     mid = sanitize_map_slug(msg.get("map_group") or "default")
                     cap = max(1, min(5000, int(msg.get("max_points") or 1200)))
                     res = mgr.facade.history.query(mid, msg.get("start_ts"), msg.get("end_ts"), cap)
+                    if not is_admin:
+                        res = _scrub_spatial_for_viewer(res)
                     connection.send_result(msg["id"], res)
                 except Exception as exc:
                     connection.send_error(msg["id"], "spatial_history_failed", scrub(str(exc))[:200])

@@ -111,9 +111,25 @@ async def async_register_mdns_service(
     return (azc, info)
 
 
+def lower_set(vals: Any) -> frozenset[str]:
+    """Normalize an iterable of strings (rejecting scalar str/bytes/Mapping) to a lowercase frozenset."""
+    if not isinstance(vals, Iterable) or isinstance(vals, (str, bytes, Mapping)):
+        return frozenset()
+    return frozenset(s for x in vals if (s := str(x).strip().lower()))
+
+
+def lower_tuple(vals: Any) -> tuple[str, ...]:
+    """Normalize an iterable of strings (rejecting scalar str/bytes/Mapping) to a lowercase tuple."""
+    if not isinstance(vals, Iterable) or isinstance(vals, (str, bytes, Mapping)):
+        return ()
+    return tuple(s for x in vals if (s := str(x).strip().lower()))
+
+
 __all__ = [
     "async_get_ha_zeroconf",
     "async_register_mdns_service",
     "atomic_write_json",
+    "lower_set",
+    "lower_tuple",
     "read_json_file",
 ]

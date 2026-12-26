@@ -175,8 +175,7 @@ class DeviceCapabilities:
             should_set = (
                 not cur_proto
                 or (cur_proto == "ble" and v_proto != "ble")
-                or (v_proto != "ble" and cur_proto != v_proto and v_proto == "mesh")
-                or cur_proto == v_proto
+                or (v_proto == "mesh" and cur_proto != "mesh")
             )
             if should_set and v_proto != cur_proto:
                 interned_p = sys.intern(v_proto) if type(v_proto) is str else v_proto

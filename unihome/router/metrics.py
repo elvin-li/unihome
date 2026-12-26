@@ -196,7 +196,7 @@ class PathStats:
         v = 0.0 if ms < 0.0 else ms
         ts = time.monotonic() if now is None else (now if type(now) is float else float(now))
         if self._is_native() and _record_native:
-            rtt_us = min(0xFFFFFFFF, int(v * 1000.0))
+            rtt_us = min(0xFFFFFFFF, int(min(4294967.295, v) * 1000.0))
             self._native_table.record(*self._native_key, rtt_us, True)
         if self._native_ps is not None:
             self._native_ps.add_latency(v, ts)

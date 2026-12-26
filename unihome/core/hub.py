@@ -1579,30 +1579,33 @@ class Hub:
                 for k, _ in oldest:
                     store_map.pop(k, None)
 
+    def _expire_unconfirmed(self, sk: PropKey, wts: float) -> None:
+        had_prev = sk in self._unconfirmed_prev
+        prev_pv = self._unconfirmed_prev.get(sk)
+        self._discard_unconfirmed(sk)
+        if not had_prev:
+            return
+        cur_pv = self._get_pv(sk)
+        if cur_pv is not None and cur_pv.origin == CLIENT_FILLED_ORIGIN and cur_pv.ts <= wts + 1e-6:
+            dmap = self._did_values.get(sk.did)
+            nps = getattr(self, "_native_prop_store", None)
+            if dmap is not None:
+                if prev_pv is None:
+                    dmap.pop((sk.siid, sk.piid), None)
+                    if nps is not None:
+                        nps.invalidate_key(sk.did, sk.siid, sk.piid)
+                else:
+                    dmap[(sk.siid, sk.piid)] = prev_pv
+                    if nps is not None:
+                        nps.invalidate_key(sk.did, sk.siid, sk.piid)
+                        nps.ingest(sk.did, sk.siid, sk.piid, prev_pv.value, float(prev_pv.ts))
+                    self.bus.publish(topics.PROP, prev_pv)
+
     def _sweep_unconfirmed(self, now: float, max_age_s: float = _UNCONFIRMED_DEFAULT_MAX_AGE_S) -> None:
         self._last_unconfirmed_sweep_ts = now
         stale_all = [(k, wts) for k, (wts, _) in self._unconfirmed_writes.items() if (now - wts) > max_age_s]
         for sk, wts in stale_all:
-            had_prev = sk in self._unconfirmed_prev
-            prev_pv = self._unconfirmed_prev.get(sk)
-            self._discard_unconfirmed(sk)
-            if not had_prev:
-                continue
-            cur_pv = self._get_pv(sk)
-            if cur_pv is not None and cur_pv.origin == CLIENT_FILLED_ORIGIN and cur_pv.ts <= wts + 1e-6:
-                dmap = self._did_values.get(sk.did)
-                nps = getattr(self, "_native_prop_store", None)
-                if dmap is not None:
-                    if prev_pv is None:
-                        dmap.pop((sk.siid, sk.piid), None)
-                        if nps is not None:
-                            nps.invalidate_key(sk.did, sk.siid, sk.piid)
-                    else:
-                        dmap[(sk.siid, sk.piid)] = prev_pv
-                        if nps is not None:
-                            nps.invalidate_key(sk.did, sk.siid, sk.piid)
-                            nps.ingest(sk.did, sk.siid, sk.piid, prev_pv.value, float(prev_pv.ts))
-                        self.bus.publish(topics.PROP, prev_pv)
+            self._expire_unconfirmed(sk, wts)
 
     def _discard_unconfirmed(self, key: PropKey) -> None:
         self._unconfirmed_prev.pop(key, None)
@@ -1985,7 +1988,7 @@ class Hub:
         if not keys_for_did:
             return []
         out: list[PropKey] = []
-        expired: list[PropKey] = []
+        expired: list[tuple[PropKey, float]] = []
         for k in tuple(keys_for_did):
             entry = self._unconfirmed_writes.get(k)
             if entry is None:
@@ -1993,14 +1996,11 @@ class Hub:
                 continue
             age = cur_now - entry[0]
             if age > max_age_s:
-                expired.append(k)
+                expired.append((k, entry[0]))
             elif age >= grace_s:
                 out.append(k)
-        if expired:
-            for k in expired:
-                self._unconfirmed_writes.pop(k, None)
-                keys_for_did.discard(k)
-            self._unconfirmed_indexed_len = len(self._unconfirmed_writes)
+        for k, wts in expired:
+            self._expire_unconfirmed(k, wts)
         if not keys_for_did:
             self._unconfirmed_by_did.pop(did, None)
         return out

@@ -333,7 +333,11 @@ class RouterHealthStatsMixin:
         self, path: str, did: str, op: str, ms: float | None, ok: bool, *, model: str = ""
     ) -> None:
         op_code = _OP_CODES.get(op, 0)
-        rtt_us = 0 if ms is None or not math.isfinite(ms) else min(0xFFFFFFFF, int(max(0.0, ms) * 1000.0))
+        rtt_us = (
+            0
+            if ms is None or not math.isfinite(ms)
+            else min(0xFFFFFFFF, int(min(4294967.295, max(0.0, ms)) * 1000.0))
+        )
         self._latency_table.record_4level(path, did, model, op_code, rtt_us, ok)
         self._latency_table.record(path, "", op_code, rtt_us, ok)
 

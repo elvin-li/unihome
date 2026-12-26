@@ -19,7 +19,7 @@ import socket
 import subprocess
 from typing import Any
 
-from ._common import read_json_file
+from ._common import lower_set as _lower_set, lower_tuple as _lower_tuple, read_json_file
 from .hap_storage import resolve_config_dir
 
 _FLAG_STORAGE_RE = re.compile(r"""--storage-location(?:=|\s+)(?:"([^"]+)"|'([^']+)'|([^\s\\]+))""")
@@ -180,17 +180,6 @@ def _convert_hamh_filter(raw_filter: Any) -> dict[str, Any]:
         "raw_hamh_filter": dict(flt),
     }
 
-
-def _lower_set(items: Any) -> frozenset[str]:
-    if not items:
-        return frozenset()
-    return frozenset(str(x).strip().lower() for x in items if str(x).strip())
-
-
-def _lower_tuple(items: Any) -> tuple[str, ...]:
-    if not items:
-        return ()
-    return tuple(str(x).strip().lower() for x in items if str(x).strip())
 
 
 _NATIVE_HAMH_FILTER_CLS: Any = False

@@ -721,9 +721,9 @@ class AsyncIoHub:
     def send_mqtt(self, conn_id: int, data: bytes) -> None:
         native_send = self._require_native("send_mqtt")
         native_send(int(conn_id), data)
-    def close_mqtt(self, conn_id: int) -> None:
+    def _close_entry(self, table: dict[int, Any], conn_id: int, native_method: str, *extra: Any) -> None:
         cid = int(conn_id)
-        entry = self._mqtts.pop(cid, None)
+        entry = table.pop(cid, None)
         if entry is not None:
             fut = entry.conn_fut
             entry.conn_fut = None
@@ -731,10 +731,13 @@ class AsyncIoHub:
                 fut.set_exception(OSError("connection closed"))
         if self._closed:
             return
-        fn = getattr(self._native, "close_mqtt", None)
+        fn = getattr(self._native, native_method, None)
         if callable(fn):
             with contextlib.suppress(Exception):
-                fn(cid)
+                fn(cid, *extra)
+
+    def close_mqtt(self, conn_id: int) -> None:
+        self._close_entry(self._mqtts, conn_id, "close_mqtt")
     def mqtt_rtt_ms(self, conn_id: int) -> float | None:
         fn = self._require_native("mqtt_rtt_ms")
         return fn(int(conn_id))
@@ -788,19 +791,7 @@ class AsyncIoHub:
         fn = self._require_native("send_tcp")
         fn(int(conn_id), data)
     def close_tcp(self, conn_id: int) -> None:
-        cid = int(conn_id)
-        entry = self._tcps.pop(cid, None)
-        if entry is not None:
-            fut = entry.conn_fut
-            entry.conn_fut = None
-            if fut is not None and not fut.done():
-                fut.set_exception(OSError("connection closed"))
-        if self._closed:
-            return
-        fn = getattr(self._native, "close_tcp", None)
-        if callable(fn):
-            with contextlib.suppress(Exception):
-                fn(cid)
+        self._close_entry(self._tcps, conn_id, "close_tcp")
     def open_udp(
         self,
         host: str,
@@ -911,19 +902,7 @@ class AsyncIoHub:
         fn = self._require_native("send_ws")
         fn(int(conn_id), str(kind), data)
     def close_ws(self, conn_id: int) -> None:
-        cid = int(conn_id)
-        entry = self._wss.pop(cid, None)
-        if entry is not None:
-            fut = entry.conn_fut
-            entry.conn_fut = None
-            if fut is not None and not fut.done():
-                fut.set_exception(OSError("connection closed"))
-        if self._closed:
-            return
-        fn = getattr(self._native, "close_ws", None)
-        if callable(fn):
-            with contextlib.suppress(Exception):
-                fn(cid)
+        self._close_entry(self._wss, conn_id, "close_ws")
     def ws_rtt_ms(self, conn_id: int) -> float | None:
         fn = self._require_native("ws_rtt_ms")
         return fn(int(conn_id))
@@ -984,19 +963,7 @@ class AsyncIoHub:
         fn = self._require_native("send_link")
         fn(int(conn_id), inner)
     def close_link(self, conn_id: int, *, graceful_bye: bool = True) -> None:
-        cid = int(conn_id)
-        entry = self._links.pop(cid, None)
-        if entry is not None:
-            fut = entry.conn_fut
-            entry.conn_fut = None
-            if fut is not None and not fut.done():
-                fut.set_exception(OSError("connection closed"))
-        if self._closed:
-            return
-        fn = getattr(self._native, "close_link", None)
-        if callable(fn):
-            with contextlib.suppress(Exception):
-                fn(cid, bool(graceful_bye))
+        self._close_entry(self._links, conn_id, "close_link", bool(graceful_bye))
     def link_set_prop_diff(self, conn_id: int, enabled: bool = True) -> None:
         fn = self._require_native("link_set_prop_diff")
         fn(int(conn_id), bool(enabled))

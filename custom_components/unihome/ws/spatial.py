@@ -462,7 +462,22 @@ async def ws_spatial_import_vacuum(hass: HomeAssistant, connection: Any, msg: di
 
 
 _SENSITIVE_SPATIAL_KEYS = frozenset(
-    {"token", "password", "secret", "api_key", "apikey", "psk", "noise_psk", "access_token", "auth"}
+    {
+        "token",
+        "password",
+        "secret",
+        "api_key",
+        "apikey",
+        "app_key",
+        "bindkey",
+        "bind_key",
+        "local_key",
+        "psk",
+        "noise_psk",
+        "access_token",
+        "refresh_token",
+        "auth",
+    }
 )
 
 
