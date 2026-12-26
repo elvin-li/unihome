@@ -2330,16 +2330,10 @@ class EspHomeHaBridge(ManagedBridge):
         if entry is None:
             return False
         return getattr(entry, "disabled_by", None) is None and getattr(entry, "source", None) != "ignore"
-    def _cleanup_stale_duplicate_entities(self, node_id: str, spec: Any) -> int:
-        """Remove UniHome-owned ``esphome:{MAC}:*`` entities and clear node cache for clean re-enable."""
-        if node_id in self._cleaned_dup_nodes:
-            return 0
-        self._cleaned_dup_nodes.add(node_id)
-        hass = getattr(self._rt, "hass", None)
-        dinfo = _mgr_device_info(self._manager, node_id)
-        mac = ((spec.mac if spec else "") or str(dinfo.get("mac_address") or "") or node_id).strip().upper()
-        prefix = f"ESPHOME:{mac}:"
 
+    def _remove_mem_entities(
+        self, hass: Any, node_id: str, prefixes: tuple[str, ...]
+    ) -> int:
         old_ents = self._entities_by_node.pop(node_id, [])
         old_upd = self._update_entities.pop(node_id, None)
         for key_tup in [kt for kt in self._entities_by_key if kt[0] == node_id]:
@@ -2356,8 +2350,21 @@ class EspHomeHaBridge(ManagedBridge):
                 _remove_hass_state(hass, eid)
             if getattr(mem_ent, "hass", None) is not None and callable(getattr(mem_ent, "async_remove", None)):
                 _schedule_hass_task(hass, lambda e=mem_ent: e.async_remove())
-        for uid in [u for u in self._added_uids if u.upper().startswith(prefix)]:
-            self._added_uids.discard(uid)
+        if prefixes:
+            for uid in [u for u in self._added_uids if u.upper().startswith(prefixes)]:
+                self._added_uids.discard(uid)
+        return len(mem_items)
+
+    def _cleanup_stale_duplicate_entities(self, node_id: str, spec: Any) -> int:
+        """Remove UniHome-owned ``esphome:{MAC}:*`` entities and clear node cache for clean re-enable."""
+        if node_id in self._cleaned_dup_nodes:
+            return 0
+        self._cleaned_dup_nodes.add(node_id)
+        hass = getattr(self._rt, "hass", None)
+        dinfo = _mgr_device_info(self._manager, node_id)
+        mac = ((spec.mac if spec else "") or str(dinfo.get("mac_address") or "") or node_id).strip().upper()
+        prefix = f"ESPHOME:{mac}:"
+        self._remove_mem_entities(hass, node_id, (prefix,) if mac else ())
 
         if hass is None or not mac:
             return 0
@@ -2439,14 +2446,6 @@ class EspHomeHaBridge(ManagedBridge):
     def cleanup_removed_node(self, node_id: str, spec: Any = None) -> int:
         """Remove UniHome-owned HA entities, states, and empty device for a deleted ESPHome node."""
         self._cleaned_dup_nodes.discard(node_id)
-        old_ents = self._entities_by_node.pop(node_id, [])
-        old_upd = self._update_entities.pop(node_id, None)
-        for key_tup in [kt for kt in self._entities_by_key if kt[0] == node_id]:
-            self._entities_by_key.pop(key_tup, None)
-        mem_items = list(old_ents)
-        if old_upd is not None and old_upd not in mem_items:
-            mem_items.append(old_upd)
-
         hass = getattr(self._rt, "hass", None)
         dinfo = _mgr_device_info(self._manager, node_id)
         raw_mac = ((getattr(spec, "mac", "") if spec else "") or str(dinfo.get("mac_address") or "")).strip().upper()
@@ -2456,22 +2455,10 @@ class EspHomeHaBridge(ManagedBridge):
             if tok and tok not in key_tokens:
                 key_tokens.append(tok)
         prefixes = tuple(f"ESPHOME:{tok}:" for tok in key_tokens)
-
-        for mem_ent in mem_items:
-            uid = str(getattr(mem_ent, "unique_id", "") or "")
-            if uid:
-                self._added_uids.discard(uid)
-            eid = str(getattr(mem_ent, "entity_id", "") or "")
-            if eid:
-                _remove_hass_state(hass, eid)
-            if getattr(mem_ent, "hass", None) is not None and callable(getattr(mem_ent, "async_remove", None)):
-                _schedule_hass_task(hass, lambda e=mem_ent: e.async_remove())
-        if prefixes:
-            for uid in [u for u in self._added_uids if u.upper().startswith(prefixes)]:
-                self._added_uids.discard(uid)
+        mem_count = self._remove_mem_entities(hass, node_id, prefixes)
 
         if hass is None or not prefixes:
-            return len(mem_items)
+            return mem_count
 
         unihome_entry_id = str(getattr(getattr(self._rt, "entry", None), "entry_id", "") or "").strip()
         removed = 0
@@ -2533,8 +2520,8 @@ class EspHomeHaBridge(ManagedBridge):
                 if not rem_ents:
                     dev_reg.async_remove_device(dev.id)
         except Exception:
-            return len(mem_items)
-        return removed or len(mem_items)
+            return mem_count
+        return removed or mem_count
     @staticmethod
     def _reclaim_base_entity_id(
         hass: Any,

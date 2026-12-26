@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import math
 import os
 import time
 from collections.abc import Callable, Iterable
@@ -20,6 +21,21 @@ _MAX_DRAIN_BATCHES = 4
 _TRUTHY = ("1", "true", "yes", "on")
 
 TrackedProvider = Callable[[], Iterable[str | int] | None]
+
+
+def _timeout_s_and_ms(val: float, floor_s: float) -> tuple[float, int]:
+    if isinstance(val, bool):
+        raise ValueError(f"invalid timeout: {val!r}")
+    f = float(val)
+    if not math.isfinite(f):
+        raise ValueError(f"non-finite timeout: {val!r}")
+    return f, int(max(floor_s, f) * 1000.0)
+
+
+def _port_int(port: int) -> int:
+    if isinstance(port, bool):
+        raise ValueError(f"invalid port: {port!r}")
+    return int(port)
 
 
 def io_hub_enabled(kind: str | None = None) -> bool:
@@ -492,8 +508,10 @@ class AsyncIoHub:
         on_disconnected: Callable[[str], Any],
         tracked_provider: TrackedProvider | None = None,
     ) -> int:
-        if self._closed:
-            raise RuntimeError("io_hub closed")
+        native_open = self._require_native("open_esphome")
+        port_i = _port_int(port)
+        ct_s, timeout_ms = _timeout_s_and_ms(connect_timeout, 0.5)
+        psk = noise_psk.strip() if isinstance(noise_psk, str) and noise_psk.strip() else None
         cid = self._alloc_id()
         conn_fut: asyncio.Future[int] = self._loop.create_future()
         self._conns[cid] = _ConnEntry(
@@ -505,11 +523,9 @@ class AsyncIoHub:
         if tracked_provider is not None:
             self._tracked_providers[("conn", cid)] = tracked_provider
         self.refresh_tracked_macs()
-        timeout_ms = int(max(0.5, float(connect_timeout)) * 1000.0)
-        psk = noise_psk.strip() if isinstance(noise_psk, str) and noise_psk.strip() else None
         try:
-            self._native.open_esphome(cid, str(host), int(port), psk, timeout_ms)
-            return await asyncio.wait_for(conn_fut, timeout=float(connect_timeout) + 1.0)
+            native_open(cid, str(host), port_i, psk, timeout_ms)
+            return await asyncio.wait_for(conn_fut, timeout=ct_s + 1.0)
         except BaseException:
             self.close_esphome(cid)
             raise
@@ -678,6 +694,16 @@ class AsyncIoHub:
         on_closed: Callable[[str], Any],
     ) -> tuple[int, bytes]:
         native_open = self._require_native("open_mqtt")
+        port_i = _port_int(port)
+        ct_s, timeout_ms = _timeout_s_and_ms(connect_timeout, 0.2)
+        _, keepalive_ms = _timeout_s_and_ms(keepalive, 0.0)
+        _, ping_tick_ms = _timeout_s_and_ms(ping_tick, 0.0)
+        ping_idle_ms = _timeout_s_and_ms(ping_idle, 0.0)[1] if ping_idle is not None else None
+        dead_after_ms = _timeout_s_and_ms(dead_after, 0.0)[1] if dead_after is not None else None
+        _, ack_timeout_ms = _timeout_s_and_ms(ack_timeout, 1.0)
+        pins_list = list(pins_sha256) if pins_sha256 is not None else None
+        proto_i = int(protocol_version)
+        max_pkt_i = int(max_packet)
         cid = self._alloc_id()
         conn_fut: asyncio.Future[bytes] = self._loop.create_future()
         self._mqtts[cid] = _MqttEntry(
@@ -686,34 +712,27 @@ class AsyncIoHub:
             on_ping_rtt=on_ping_rtt,
             on_closed=on_closed,
         )
-        timeout_ms = int(max(0.2, float(connect_timeout)) * 1000.0)
-        keepalive_ms = int(max(0.0, float(keepalive)) * 1000.0)
-        ping_tick_ms = int(max(0.0, float(ping_tick)) * 1000.0)
-        ping_idle_ms = int(max(0.0, float(ping_idle)) * 1000.0) if ping_idle is not None else None
-        dead_after_ms = int(max(0.0, float(dead_after)) * 1000.0) if dead_after is not None else None
-        ack_timeout_ms = int(max(1.0, float(ack_timeout)) * 1000.0)
-        pins_list = list(pins_sha256) if pins_sha256 is not None else None
         try:
             native_open(
                 cid,
                 str(host),
-                int(port),
+                port_i,
                 tls_mode,
                 cert_pem,
                 key_pem,
                 pins_list,
                 sni_host,
                 timeout_ms,
-                int(protocol_version),
-                int(max_packet),
+                proto_i,
+                max_pkt_i,
                 keepalive_ms,
                 ping_tick_ms,
                 ping_idle_ms,
                 dead_after_ms,
                 ack_timeout_ms,
             )
-            peer_der = await asyncio.wait_for(conn_fut, timeout=float(connect_timeout) + 1.0)
-            _LOG.info("SmartCoreIoHub opened native mqtt conn#%d (%s:%d, tls=%s)", cid, host, port, tls_mode)
+            peer_der = await asyncio.wait_for(conn_fut, timeout=ct_s + 1.0)
+            _LOG.info("SmartCoreIoHub opened native mqtt conn#%d (%s:%d, tls=%s)", cid, host, port_i, tls_mode)
             return cid, peer_der
         except BaseException:
             self.close_mqtt(cid)
@@ -775,14 +794,15 @@ class AsyncIoHub:
         on_closed: Callable[[str], Any],
     ) -> int:
         native_open = self._require_native("open_tcp")
+        port_i = _port_int(port)
+        ct_s, timeout_ms = _timeout_s_and_ms(connect_timeout, 0.2)
         cid = self._alloc_id()
         conn_fut: asyncio.Future[int] = self._loop.create_future()
         self._tcps[cid] = _TcpEntry(conn_fut=conn_fut, on_data=on_data, on_closed=on_closed)
-        timeout_ms = int(max(0.2, float(connect_timeout)) * 1000.0)
         try:
-            native_open(cid, str(host), int(port), timeout_ms)
-            res_cid = await asyncio.wait_for(conn_fut, timeout=float(connect_timeout) + 1.0)
-            _LOG.info("SmartCoreIoHub opened native tcp conn#%d (%s:%d)", cid, host, port)
+            native_open(cid, str(host), port_i, timeout_ms)
+            res_cid = await asyncio.wait_for(conn_fut, timeout=ct_s + 1.0)
+            _LOG.info("SmartCoreIoHub opened native tcp conn#%d (%s:%d)", cid, host, port_i)
             return res_cid
         except BaseException:
             self.close_tcp(cid)
@@ -865,6 +885,9 @@ class AsyncIoHub:
         on_closed: Callable[[str], Any],
     ) -> int:
         native_open = self._require_native("open_ws")
+        port_i = _port_int(port)
+        ct_s, timeout_ms = _timeout_s_and_ms(connect_timeout, 0.2)
+        max_msg_i = int(max_message_bytes)
         cid = self._alloc_id()
         conn_fut: asyncio.Future[int] = self._loop.create_future()
         self._wss[cid] = _WsEntry(
@@ -873,20 +896,19 @@ class AsyncIoHub:
             on_pong=on_pong,
             on_closed=on_closed,
         )
-        timeout_ms = int(max(0.2, float(connect_timeout)) * 1000.0)
         try:
             native_open(
                 cid,
                 str(host),
-                int(port),
+                port_i,
                 str(path or "/"),
                 psk_identity,
                 psk_bytes,
                 sni_host,
                 timeout_ms,
-                int(max_message_bytes),
+                max_msg_i,
             )
-            res_cid = await asyncio.wait_for(conn_fut, timeout=float(connect_timeout) + 1.0)
+            res_cid = await asyncio.wait_for(conn_fut, timeout=ct_s + 1.0)
             _LOG.info(
                 "SmartCoreIoHub opened native ws conn#%d (%s:%d, tls_psk=%s)",
                 cid,
@@ -923,6 +945,11 @@ class AsyncIoHub:
         on_closed: Callable[[str], Any],
     ) -> tuple[int, str, bool, bool]:
         native_open = self._require_native("open_link")
+        port_i = _port_int(port)
+        ct_s, timeout_ms = _timeout_s_and_ms(connect_timeout, 0.05)
+        _, keepalive_ms = _timeout_s_and_ms(keepalive, 0.0)
+        _, write_timeout_ms = _timeout_s_and_ms(write_timeout, 0.1)
+        key_b = bytes(key) if key else None
         cid = self._alloc_id()
         conn_fut: asyncio.Future[tuple[int, str, bool, bool]] = self._loop.create_future()
         self._links[cid] = _LinkEntry(
@@ -931,23 +958,20 @@ class AsyncIoHub:
             on_ping_rtt=on_ping_rtt,
             on_closed=on_closed,
         )
-        timeout_ms = int(max(0.05, float(connect_timeout)) * 1000.0)
-        keepalive_ms = int(max(0.0, float(keepalive)) * 1000.0)
-        write_timeout_ms = int(max(0.1, float(write_timeout)) * 1000.0)
         try:
             native_open(
                 cid,
                 bool(is_unix),
                 str(address),
-                int(port),
+                port_i,
                 bool(is_local),
-                bytes(key) if key else None,
+                key_b,
                 str(client_name or "unihome"),
                 timeout_ms,
                 keepalive_ms,
                 write_timeout_ms,
             )
-            res = await asyncio.wait_for(conn_fut, timeout=float(connect_timeout) + 1.0)
+            res = await asyncio.wait_for(conn_fut, timeout=ct_s + 1.0)
             _LOG.info(
                 "SmartCoreIoHub opened native LINK-01 conn#%d (%s, auth=%s, frame_auth=%s)",
                 cid,
@@ -996,6 +1020,10 @@ class AsyncIoHub:
         on_closed: Callable[[str], Any],
     ) -> tuple[int, tuple[str, int]]:
         native_open = self._require_native("open_miio_bus")
+        port_i = _port_int(port)
+        if isinstance(subscriber, bool):
+            raise ValueError(f"invalid subscriber: {subscriber!r}")
+        sub_u64 = (int(subscriber) & 0xFFFFFFFFFFFFFFFF) if subscriber is not None else None
         bid = self._alloc_id()
         self._miios[bid] = _MiioBusEntry(
             on_hello=on_hello,
@@ -1003,9 +1031,8 @@ class AsyncIoHub:
             on_raw=on_raw,
             on_closed=on_closed,
         )
-        sub_u64 = (int(subscriber) & 0xFFFFFFFFFFFFFFFF) if subscriber is not None else None
         try:
-            ip_s, port_n = native_open(bid, str(bind_host or "0.0.0.0"), int(port), sub_u64)
+            ip_s, port_n = native_open(bid, str(bind_host or "0.0.0.0"), port_i, sub_u64)
         except BaseException:
             self._miios.pop(bid, None)
             raise

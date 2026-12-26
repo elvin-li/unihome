@@ -16,6 +16,7 @@ from unihome.platforms._lan_common import (
     make_mac_or_raw_did,
     norm_mac_colon,
     norm_mac_compact,
+    opt_int,
     plug_spec_doc,
 )
 
@@ -151,11 +152,20 @@ def hsv_to_rgb_int(hue: int, saturation: int) -> int:
 def rgb_int_to_hsv(value: Any) -> tuple[int, int]:
     """Convert packed 24-bit RGB int, hex string, or ``(r, g, b)`` sequence to ``(hue, saturation)``."""
     if isinstance(value, (tuple, list)) and len(value) == 3:
-        r_i, g_i, b_i = (max(0, min(255, int(c))) for c in value)
+        ch = [opt_int(c, allow_bool=False, round_float=True) for c in value]
+        if any(c is None for c in ch):
+            raise ValueError(f"invalid RGB color value: {value!r}")
+        r_i = max(0, min(255, int(ch[0])))  # type: ignore[arg-type]
+        g_i = max(0, min(255, int(ch[1])))  # type: ignore[arg-type]
+        b_i = max(0, min(255, int(ch[2])))  # type: ignore[arg-type]
     elif isinstance(value, str):
-        text = value.strip().lstrip("#")
-        if text.lower().startswith("0x"):
+        text = value.strip()
+        if text.startswith("#"):
+            text = text[1:]
+        elif text.lower().startswith("0x"):
             text = text[2:]
+        if len(text) != 6 or not all(ch in "0123456789abcdefABCDEF" for ch in text):
+            raise ValueError(f"invalid RGB color value: {value!r}")
         rgb = int(text, 16)
         r_i, g_i, b_i = (rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF
     elif isinstance(value, bool):

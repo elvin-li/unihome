@@ -1,6 +1,7 @@
 """Humidifier platform: humidifiers and dehumidifiers."""
 from __future__ import annotations
 
+import math
 import re
 from typing import Any
 
@@ -64,8 +65,11 @@ class UniHomeHumidifier(UniHomeEntity, HumidifierEntity):
                 lo = safe_float(hr[0])
                 hi = safe_float(hr[1])
                 if lo is not None and hi is not None:
-                    self._attr_min_humidity = float(round(lo * self._ratio))
-                    self._attr_max_humidity = float(round(hi * self._ratio))
+                    lo_s = lo * self._ratio
+                    hi_s = hi * self._ratio
+                    if math.isfinite(lo_s) and math.isfinite(hi_s):
+                        self._attr_min_humidity = float(round(lo_s))
+                        self._attr_max_humidity = float(round(hi_s))
         modes = self.vlist_descriptions("mode")
         if modes and self.desc_opts.get("without_mode_off"):
             modes = [m for m in modes if str(m).strip().lower() != "off"]
@@ -90,7 +94,10 @@ class UniHomeHumidifier(UniHomeEntity, HumidifierEntity):
         fv = safe_float(raw)
         if fv is None:
             return None
-        return float(round(fv * self._ratio)) if self._ratio != 1.0 else fv
+        if self._ratio == 1.0:
+            return fv
+        scaled = fv * self._ratio
+        return float(round(scaled)) if math.isfinite(scaled) else None
 
     @property
     def current_humidity(self) -> float | None:

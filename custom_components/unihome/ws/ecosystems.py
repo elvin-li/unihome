@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 import voluptuous as vol
 from homeassistant.core import HomeAssistant
 
+from unihome.core.values import safe_int
 from unihome.platforms import haier as _haier_platform
 from unihome.platforms.haier.cloud import HaierCloudError
 from unihome.platforms.matter_bridge import MatterBridgeClientError
@@ -629,7 +630,7 @@ def _collect_proxies(hass: HomeAssistant, rt: Any) -> list[dict[str, Any]]:
             "proxy_id": pid,
             "node_id": str(raw.get("node_id") or pid),
             "host": host,
-            "port": int(raw.get("port") or 6053),
+            "port": p if (p := safe_int(raw.get("port"))) is not None and 1 <= p <= 65535 else 6053,
             "source": "configured",
         }
 
@@ -647,7 +648,7 @@ def _collect_proxies(hass: HomeAssistant, rt: Any) -> list[dict[str, Any]]:
             "node_id": nid,
             "name": str(node.get("friendly_name") or node.get("name") or nid),
             "host": str(node.get("host") or ""),
-            "port": int(node.get("port") or 6053),
+            "port": p if (p := safe_int(node.get("port"))) is not None and 1 <= p <= 65535 else 6053,
             "mac": str(node.get("mac") or ""),
             "connected": bool(node.get("connected")),
             "supports_adv_tx": bool(node.get("supports_mesh_service")),

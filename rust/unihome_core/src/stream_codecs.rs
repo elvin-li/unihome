@@ -120,7 +120,7 @@ impl PyEsphomeStreamCodec {
     pub fn encode_frame<'py>(
         &self,
         py: Python<'py>,
-        msg_type: u32,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] msg_type: u32,
         payload: BytesLike,
     ) -> PyResult<Bound<'py, PyBytes>> {
         let wire = maybe_allow_threads!(
@@ -140,7 +140,9 @@ impl PyEsphomeStreamCodec {
 impl PyMqttStreamDecoder {
     #[new]
     #[pyo3(signature = (max_packet = 1048576))]
-    pub fn new(max_packet: usize) -> Self {
+    pub fn new(
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<usize>")] max_packet: usize,
+    ) -> Self {
         Self {
             inner: Mutex::new(MqttStreamDecoder::new(max_packet)),
         }
@@ -188,7 +190,7 @@ impl PyMqttStreamDecoder {
 #[pyo3(signature = (msg_id, payload, reply_topic = None, version = "local"))]
 pub fn mips_pack<'py>(
     py: Python<'py>,
-    msg_id: u32,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] msg_id: u32,
     payload: BytesLike,
     reply_topic: Option<&str>,
     version: &str,
@@ -222,7 +224,9 @@ pub fn mips_unpack<'py>(
 impl PyPropDiffCache {
     #[new]
     #[pyo3(signature = (max_entries = 32768))]
-    pub fn new(max_entries: usize) -> Self {
+    pub fn new(
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<usize>")] max_entries: usize,
+    ) -> Self {
         Self {
             inner: Mutex::new(PropDiffCache::new(max_entries)),
         }
@@ -294,7 +298,13 @@ impl PyPropDiffCache {
         Ok(out)
     }
 
-    pub fn check_and_update(&self, did: &str, siid: i32, piid: i32, val_repr: &str) -> bool {
+    pub fn check_and_update(
+        &self,
+        did: &str,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i32>")] siid: i32,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i32>")] piid: i32,
+        val_repr: &str,
+    ) -> bool {
         self.inner
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -304,8 +314,8 @@ impl PyPropDiffCache {
     pub fn check_and_update_py(
         &self,
         did: &str,
-        siid: i32,
-        piid: i32,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i32>")] siid: i32,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i32>")] piid: i32,
         val: &Bound<'_, PyAny>,
     ) -> PyResult<bool> {
         let hash_opt = py_scalar_fnv1a64(val)?;
@@ -324,7 +334,12 @@ impl PyPropDiffCache {
             .invalidate_device(did);
     }
 
-    pub fn invalidate_key(&self, did: &str, siid: i32, piid: i32) {
+    pub fn invalidate_key(
+        &self,
+        did: &str,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i32>")] siid: i32,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i32>")] piid: i32,
+    ) {
         self.inner
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -347,20 +362,34 @@ impl PyPropDiffCache {
 impl PyRouteLatencyTable {
     #[new]
     #[pyo3(signature = (max_series = 4096))]
-    pub fn new(max_series: usize) -> Self {
+    pub fn new(
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<usize>")] max_series: usize,
+    ) -> Self {
         Self {
             inner: Mutex::new(RouteLatencyTable::new(max_series)),
         }
     }
 
-    pub fn record(&self, path: &str, scope: &str, op: u8, rtt_us: u32, ok: bool) {
+    pub fn record(
+        &self,
+        path: &str,
+        scope: &str,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] op: u8,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] rtt_us: u32,
+        ok: bool,
+    ) {
         self.inner
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .record(path, scope, op, rtt_us, ok);
     }
 
-    pub fn quantiles(&self, path: &str, scope: &str, op: u8) -> Option<(u32, u32, u32, usize, f64)> {
+    pub fn quantiles(
+        &self,
+        path: &str,
+        scope: &str,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] op: u8,
+    ) -> Option<(u32, u32, u32, usize, f64)> {
         self.inner
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -372,8 +401,8 @@ impl PyRouteLatencyTable {
         path: &str,
         did: &str,
         model: &str,
-        op: u8,
-        rtt_us: u32,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] op: u8,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] rtt_us: u32,
         ok: bool,
     ) {
         self.inner
@@ -387,7 +416,7 @@ impl PyRouteLatencyTable {
         path: &str,
         did: &str,
         model: &str,
-        op: u8,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] op: u8,
     ) -> Option<(u32, u32, u32, usize, f64)> {
         self.inner
             .lock()
@@ -417,17 +446,10 @@ impl PyRouteLatencyTable {
     }
 }
 
-#[inline]
-fn fnv1a_update(mut h: u64, bytes: &[u8]) -> u64 {
-    for &b in bytes {
-        h ^= b as u64;
-        h = h.wrapping_mul(0x100000001b3);
-    }
-    h
-}
+use crate::py_util::{fnv1a64_update as fnv1a_update, FNV1A64_INIT};
 
 fn py_scalar_fnv1a64(val: &Bound<'_, PyAny>) -> PyResult<Option<u64>> {
-    const INIT: u64 = 0xcbf29ce484222325;
+    const INIT: u64 = FNV1A64_INIT;
     if val.is_none() {
         return Ok(Some(fnv1a_update(INIT, &[0x00])));
     }
@@ -649,7 +671,9 @@ pub fn link_encode_frame<'py>(
 impl PyLinkFrameDecoder {
     #[new]
     #[pyo3(signature = (max_frame = LINK_MAX_FRAME))]
-    pub fn new(max_frame: usize) -> Self {
+    pub fn new(
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<usize>")] max_frame: usize,
+    ) -> Self {
         Self {
             state: Mutex::new(LinkDecoderState {
                 buf: Vec::new(),
@@ -744,7 +768,7 @@ impl LinkDecoderState {
             if self.buf.capacity() > 65_536 {
                 self.buf.shrink_to(16_384);
             }
-        } else if self.pos > GIL_RELEASE_MIN_BYTES || self.pos * 2 >= self.buf.len() {
+        } else if self.pos > GIL_RELEASE_MIN_BYTES || self.pos >= self.buf.len() / 2 {
             let rem = self.buf.len() - self.pos;
             self.buf.copy_within(self.pos.., 0);
             self.buf.truncate(rem);
@@ -761,7 +785,7 @@ pub fn link_server_proof_features<'py>(
     key: BytesLike,
     cnonce: BytesLike,
     snonce: BytesLike,
-    features: u64,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] features: u64,
 ) -> Bound<'py, PyBytes> {
     let tag = protocols_core::unihome_link::link_server_proof_features(&key, &cnonce, &snonce, features);
     PyBytes::new_bound(py, &tag)
@@ -774,7 +798,7 @@ pub fn link_client_proof_features<'py>(
     key: BytesLike,
     cnonce: BytesLike,
     snonce: BytesLike,
-    features: u64,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] features: u64,
 ) -> Bound<'py, PyBytes> {
     let tag = protocols_core::unihome_link::link_client_proof_features(&key, &cnonce, &snonce, features);
     PyBytes::new_bound(py, &tag)
@@ -874,18 +898,11 @@ pub fn link_encode_auth_frame<'py>(
             out[6..14].copy_from_slice(&mac_seq.to_be_bytes());
             let tag = mesh_core::crypto::hmac_sha256_parts(k32, &[&out[5..]]);
             out.extend_from_slice(&tag);
-            let mut len_hdr = [0u8; 5];
-            let mut v = payload_len as u64;
-            let mut hlen = 0usize;
-            while v >= 0x80 {
-                len_hdr[hlen] = ((v & 0x7F) as u8) | 0x80;
-                v >>= 7;
-                hlen += 1;
-            }
-            len_hdr[hlen] = v as u8;
-            hlen += 1;
+            let mut len_hdr = Vec::with_capacity(5);
+            ul::enc_uvarint_into(payload_len as u64, &mut len_hdr);
+            let hlen = len_hdr.len();
             let start = 5 - hlen;
-            out[start..5].copy_from_slice(&len_hdr[..hlen]);
+            out[start..5].copy_from_slice(&len_hdr);
             if start > 0 {
                 out.copy_within(start.., 0);
                 out.truncate(out.len() - start);
@@ -940,7 +957,9 @@ pub fn link_decode_frame_inner(
 impl PyLinkRawFrameDecoder {
     #[new]
     #[pyo3(signature = (max_frame = LINK_MAX_FRAME + protocols_core::unihome_link::MAC_OVERHEAD))]
-    pub fn new(max_frame: usize) -> Self {
+    pub fn new(
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<usize>")] max_frame: usize,
+    ) -> Self {
         Self {
             state: Mutex::new(LinkDecoderState {
                 buf: Vec::new(),

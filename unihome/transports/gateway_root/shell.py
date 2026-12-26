@@ -406,7 +406,11 @@ class SshShell:
         ),
     ) -> None:
         self.host = validate_host(host)
-        self.port = port
+        port_i = coerce_int(port)
+        if not is_valid_port(port_i):
+            raise ValueError("bad port")
+        assert port_i is not None
+        self.port = port_i
         self.username = validate_username(username)
         self.ssh_path = ssh_path
         self.options = options

@@ -27,6 +27,8 @@ from homeassistant.components.device_automation.exceptions import (
 from homeassistant.core import HassJob, callback
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 
+from unihome.core.values import safe_bool
+
 from .const import DOMAIN
 from .core.stack_adapter import kind_str
 from .entity import binary_invert_flag
@@ -174,15 +176,18 @@ def _resolve_state_bool(rt: Any, did: str, desc: Any, plat: str, raw: Any) -> bo
     if raw is None:
         return None
     if plat == "binary_sensor":
+        b = safe_bool(raw)
+        if b is None:
+            return None
         invert = binary_invert_flag(desc)
         disp_fn = getattr(rt, "display", None)
         if callable(disp_fn):
             invert = bool(disp_fn(f"{did}_{desc.key}", "binary_sensor").get("invert", invert))
-        return (not bool(raw)) if invert else bool(raw)
+        return (not b) if invert else b
     if isinstance(raw, bool):
         return raw
     if "locked" in (getattr(desc, "props", None) or {}):
-        return bool(raw)
+        return safe_bool(raw)
     spec = rt.hub.spec_for(did)
     ref = (getattr(desc, "props", None) or {}).get("state")
     prop = spec.prop(ref.siid, ref.piid) if (spec is not None and ref is not None) else None

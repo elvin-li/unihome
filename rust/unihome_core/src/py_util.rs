@@ -400,3 +400,14 @@ where
         InitErr::Init(msg) => PyRuntimeError::new_err(msg),
     })
 }
+
+pub const FNV1A64_INIT: u64 = 0xcbf29ce484222325;
+
+#[inline]
+pub fn fnv1a64_update(mut h: u64, bytes: &[u8]) -> u64 {
+    for &b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}

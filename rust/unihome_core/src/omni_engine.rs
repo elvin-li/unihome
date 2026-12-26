@@ -1057,12 +1057,9 @@ fn py_to_prop_scalar(val: &Bound<'_, PyAny>) -> smartcore_omni::PropScalar {
             PropScalar::ComplexHash(0)
         }
     } else if let Ok(repr_s) = val.repr() {
-        let mut h: u64 = 0xcbf29ce484222325;
+        let mut h = crate::py_util::FNV1A64_INIT;
         if let Ok(rs) = repr_s.to_str() {
-            for &b in rs.as_bytes() {
-                h ^= u64::from(b);
-                h = h.wrapping_mul(0x100000001b3);
-            }
+            h = crate::py_util::fnv1a64_update(h, rs.as_bytes());
         }
         PropScalar::ComplexHash(h)
     } else {

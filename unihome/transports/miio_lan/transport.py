@@ -1163,6 +1163,23 @@ class MiioLanTransport(Transport):
                 if d.did_int == hdr_did:
                     return d
         return None
+
+    @staticmethod
+    def _touch_reply_header(
+        dev: _Dev, hdr_did: int, dev_stamp: int, now: float, *, check_rehello: bool = True
+    ) -> None:
+        need_rehello = False
+        if hdr_did:
+            if check_rehello and dev.hdr_did and hdr_did != dev.hdr_did:
+                dev.last_hello = None
+                need_rehello = True
+            dev.hdr_did = hdr_did
+        if dev_stamp > 0:
+            dev.dev_stamp = dev_stamp
+            dev.stamp_base = now
+            if dev.hdr_did and not need_rehello:
+                dev.last_hello = now
+
     def _on_datagram(self, data: bytes, addr: tuple[str, int]) -> None:
         dlen = len(data)
         if dlen == HEADER_LEN:
@@ -1265,13 +1282,7 @@ class MiioLanTransport(Transport):
             msg = decode_json(plain)
         except FrameError as exc:
             now = time.monotonic()
-            if hdr_did:
-                dev.hdr_did = hdr_did
-            if dev_stamp > 0:
-                dev.dev_stamp = dev_stamp
-                dev.stamp_base = now
-                if dev.hdr_did:
-                    dev.last_hello = now
+            self._touch_reply_header(dev, hdr_did, dev_stamp, now, check_rehello=False)
             dev.last_seen = now
             dev.seen_ev.set()
             fut: asyncio.Future[Any] | None = None
@@ -1296,17 +1307,7 @@ class MiioLanTransport(Transport):
         if type(mid) is not int:
             return  # ids are ints we chose; anything else is noise or spoofed
         now = time.monotonic()
-        need_rehello = False
-        if hdr_did:
-            if dev.hdr_did and hdr_did != dev.hdr_did:
-                dev.last_hello = None
-                need_rehello = True
-            dev.hdr_did = hdr_did
-        if dev_stamp > 0:
-            dev.dev_stamp = dev_stamp
-            dev.stamp_base = now
-            if dev.hdr_did and not need_rehello:
-                dev.last_hello = now
+        self._touch_reply_header(dev, hdr_did, dev_stamp, now)
         dev.rpc_misses = 0
         if self.subscribe and PU.is_uplink(msg):
             self._on_uplink(dev, mid, msg, now=now)
@@ -1490,17 +1491,7 @@ class MiioLanTransport(Transport):
         if type(mid) is not int:
             return
         now = time.monotonic()
-        need_rehello = False
-        if hdr_did:
-            if dev.hdr_did and hdr_did != dev.hdr_did:
-                dev.last_hello = None
-                need_rehello = True
-            dev.hdr_did = hdr_did
-        if dev_stamp > 0:
-            dev.dev_stamp = dev_stamp
-            dev.stamp_base = now
-            if dev.hdr_did and not need_rehello:
-                dev.last_hello = now
+        self._touch_reply_header(dev, hdr_did, dev_stamp, now)
         dev.rpc_misses = 0
         if self.subscribe and PU.is_uplink(msg):
             self._on_uplink(dev, mid, msg, now=now, already_acked=acked_uplink, skip_dup_check=acked_uplink)

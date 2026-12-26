@@ -188,19 +188,28 @@ class HueConverter(BaseLanConverter):
                 else:
                     body["on"] = {"on": bool(pv.value)}
             elif prop == PROP_BRIGHTNESS:
-                pct = max(1.0, min(100.0, float(pv.value)))
+                raw_bri = _safe_float(pv.value)
+                if raw_bri is None:
+                    raise ValueError(f"hue: invalid brightness: {pv.value!r}")
+                pct = max(1.0, min(100.0, raw_bri))
                 if ver == "v1":
                     body["bri"] = max(1, min(254, round(pct * 254.0 / 100.0)))
                 else:
                     body["dimming"] = {"brightness": round(pct, 2)}
             elif prop == PROP_CT:
-                mirek = P.kelvin_to_mirek(int(pv.value))
+                raw_ct = _safe_float(pv.value)
+                if raw_ct is None:
+                    raise ValueError(f"hue: invalid color temperature: {pv.value!r}")
+                mirek = P.kelvin_to_mirek(round(raw_ct))
                 if ver == "v1":
                     body["ct"] = mirek
                 else:
                     body["color_temperature"] = {"mirek": mirek}
             elif prop == PROP_COLOR:
-                x, y = P.rgb_to_xy(int(pv.value))
+                raw_rgb = _safe_float(pv.value)
+                if raw_rgb is None:
+                    raise ValueError(f"hue: invalid RGB color: {pv.value!r}")
+                x, y = P.rgb_to_xy(int(raw_rgb))
                 if ver == "v1":
                     body["xy"] = [x, y]
                 else:

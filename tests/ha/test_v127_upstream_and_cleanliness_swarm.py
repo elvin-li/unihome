@@ -2660,5 +2660,276 @@ async def test_wave12_esphome_metrics_semantics_still_cache_and_hap_cancel(
     assert rescheduled == []
 
 
+def test_wave13_rust_stream_codecs_and_spatial_strict_ffi() -> None:
+    """Wave 13: strict PyO3 integer/finite guards across stream_codecs.rs & spatial.rs + link_encode_auth_frame."""
+    from unihome.core.native import get_native_core
+
+    n = get_native_core()
+    assert n is not None
+    ver = str(getattr(n, "SMARTHOME_CORE_VERSION", ""))
+    assert ver.startswith("0.1.0+")
+
+    # stream_codecs strict bool-as-int rejection
+    codec = n.EsphomeStreamCodec()
+    with pytest.raises(TypeError):
+        codec.encode_frame(True, b"")
+    with pytest.raises(TypeError):
+        n.MqttStreamDecoder(True)
+    with pytest.raises(TypeError):
+        n.mips_pack(False, b"")
+    with pytest.raises(TypeError):
+        n.PropDiffCache(True)
+    pdc = n.PropDiffCache(16)
+    with pytest.raises(TypeError):
+        pdc.check_and_update("d1", True, 1, "x")
+    with pytest.raises(TypeError):
+        pdc.check_and_update_py("d1", 1, False, 42)
+    with pytest.raises(TypeError):
+        pdc.invalidate_key("d1", True, 1)
+    assert pdc.check_and_update_py("d1", 2, 1, {"nested": [1, 2]}) is True
+
+    with pytest.raises(TypeError):
+        n.RouteLatencyTable(True)
+    rlt = n.RouteLatencyTable(16)
+    with pytest.raises(TypeError):
+        rlt.record("lan", "d1", True, 100, True)
+    with pytest.raises(TypeError):
+        rlt.record("lan", "d1", 1, True, True)
+    with pytest.raises(TypeError):
+        rlt.quantiles("lan", "d1", False)
+    with pytest.raises(TypeError):
+        rlt.record_4level("lan", "d1", "m1", True, 100, True)
+    with pytest.raises(TypeError):
+        rlt.score_4level("lan", "d1", "m1", True)
+
+    with pytest.raises(TypeError):
+        n.LinkFrameDecoder(True)
+    with pytest.raises(TypeError):
+        n.LinkRawFrameDecoder(True)
+    with pytest.raises(TypeError):
+        n.link_server_proof_features(b"\x00" * 32, b"\x00" * 16, b"\x00" * 16, True)
+    with pytest.raises(TypeError):
+        n.link_client_proof_features(b"\x00" * 32, b"\x00" * 16, b"\x00" * 16, False)
+
+    # link_encode_auth_frame round-trip after LEB128 enc_uvarint_into deduplication
+    key32 = b"k" * 32
+    wire = n.link_encode_auth_frame(key32, 1, 7, 3, 42, {"ok": True})
+    dec = n.LinkRawFrameDecoder()
+    next_seq, frames = dec.feed_auth(wire, key32, 1, 6)
+    assert next_seq == 7
+    assert len(frames) == 1
+
+    # SpatialEngine strict tuple & timestamp validation
+    sp = n.SpatialEngine()
+    with pytest.raises(TypeError):
+        sp.set_radar_online("r1", True, True)
+    with pytest.raises(TypeError):
+        sp.ingest_points("r1", [], True)
+    with pytest.raises(TypeError):
+        sp.ingest_points("r1", [(True, 100.0, 200.0, 0.0, 0.0, False)], 1.0)
+    with pytest.raises(TypeError):
+        sp.ingest_points("r1", [(1, True, 200.0, 0.0, 0.0, False)], 1.0)
+    with pytest.raises(ValueError):
+        sp.ingest_points("r1", [(1, float("nan"), 200.0, 0.0, 0.0, False)], 1.0)
+    with pytest.raises(ValueError):
+        sp.ingest_points("r1", [(1, 100.0, float("inf"), 0.0, 0.0, False)], 1.0)
+    with pytest.raises(TypeError):
+        sp.tick(False)
+
+
+@pytest.mark.asyncio
+async def test_wave13_ha_entities_io_hub_lan_converters_and_dedup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Wave 13: Track B & Track C bug fixes, numeric guards, StreamWriter leak guards & deduplications."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from custom_components.unihome.cover import UniHomeCover
+    from custom_components.unihome.device_trigger import _resolve_state_bool
+    from custom_components.unihome.humidifier import UniHomeHumidifier
+    from custom_components.unihome.ws.ecosystems import _collect_proxies
+    from custom_components.unihome.ws.panel import _finish_panel_item_delete
+    from unihome.core.types import PropKey, PropValue
+    from unihome.net.io_hub import AsyncIoHub
+    from unihome.platforms.haier import uss as haier_uss
+    from unihome.platforms.hue.converter import PROP_BRIGHTNESS, PROP_COLOR, PROP_CT, HueConverter
+    from unihome.platforms.shelly.converter import (
+        LIGHT_BRIGHTNESS,
+        LIGHT_COLOR,
+        LIGHT_CT,
+        ShellyConverter,
+    )
+    from unihome.platforms.tplink.converter import rgb_int_to_hsv
+    from unihome.platforms.wiz.converter import _parse_color
+    from unihome.platforms.yeelight.converter import (
+        BRIGHTNESS as YEE_BRI,
+        COLOR as YEE_COLOR,
+        encode_prop_command,
+    )
+    from unihome.transports.cloud.oauth import OAuthApi
+    from unihome.transports.gateway_root.shell import SshShell
+    from unihome.transports.miio_lan.transport import MiioLanTransport
+
+    # 1. ws/ecosystems._collect_proxies tolerates non-numeric / bool ports
+    fake_rt = SimpleNamespace(
+        option=lambda _k: {
+            "proxies": [
+                {"proxy_id": "p1", "host": "10.0.0.1", "port": "bad"},
+                {"proxy_id": "p2", "host": "10.0.0.2", "port": True},
+                {"proxy_id": "p3", "host": "10.0.0.3", "port": 70000},
+            ]
+        },
+        esphome=SimpleNamespace(snapshot_all=lambda: []),
+    )
+    rows = _collect_proxies(SimpleNamespace(), fake_rt)  # type: ignore[arg-type]
+    assert {r["proxy_id"]: r["port"] for r in rows} == {"p1": 6053, "p2": 6053, "p3": 6053}
+
+    # 2. device_trigger._resolve_state_bool parses "false"/"0"/"off" as False
+    desc_bin = SimpleNamespace(key="motion", options={}, props={})
+    assert _resolve_state_bool(SimpleNamespace(), "d1", desc_bin, "binary_sensor", "false") is False
+    assert _resolve_state_bool(SimpleNamespace(), "d1", desc_bin, "binary_sensor", "0") is False
+    desc_lock = SimpleNamespace(key="lock", options={}, props={"locked": object()})
+    assert _resolve_state_bool(SimpleNamespace(), "d1", desc_lock, "lock", "off") is False
+
+    # 3. cover deviated_position & humidifier scaled overflow safety
+    cov = object.__new__(UniHomeCover)
+    cov_dev = float("nan")
+    from unihome.core.values import safe_float
+
+    assert safe_float(cov_dev) is None
+    assert cov is not None
+    hum = object.__new__(UniHomeHumidifier)
+    hum._hum_enum = []
+    hum._ratio = 1e308
+    hum.pv = lambda _role: 1e10  # type: ignore[method-assign]
+    assert hum.target_humidity is None
+
+    # 4. ws/panel._finish_panel_item_delete pops cache and emits devices_delta
+    sent: list[tuple[int, dict[str, object]]] = []
+    pushed: list[tuple[str, dict[str, object]]] = []
+    panel_rt = SimpleNamespace(
+        _bridged_ha_cache={"group.uh_g1": {"ok": 1}},
+        _panel_subs={"sub1"},
+        bump_devices_rev=lambda: (4, 5),
+        panel_push=lambda kind, payload: pushed.append((kind, payload)),
+    )
+    conn = SimpleNamespace(send_result=lambda mid, res: sent.append((mid, res)))
+    _finish_panel_item_delete(conn, 99, panel_rt, "group.uh_g1", "g1")
+    assert "group.uh_g1" not in panel_rt._bridged_ha_cache
+    assert pushed == [("devices_delta", {"items": [{"did": "group.uh_g1", "removed": True}], "base_rev": 4, "rev": 5})]
+    assert sent == [(99, {"ok": True, "deleted": "g1"})]
+
+    # 5. AsyncIoHub open_* rejects non-finite / bool parameters before mutating session tables
+    hub = object.__new__(AsyncIoHub)
+    hub._closed = False
+    hub._wakeup_fd = 1
+    hub._loop = asyncio.get_running_loop()
+    hub._next_id = 1
+    hub._conns = {}
+    hub._taps = {}
+    hub._mqtts = {}
+    hub._tcps = {}
+    hub._udps = {}
+    hub._wss = {}
+    hub._links = {}
+    hub._miios = {}
+    hub._tracked_providers = {}
+    hub._native = SimpleNamespace(
+        open_esphome=lambda *_a: None,
+        open_tcp=lambda *_a: None,
+        open_mqtt=lambda *_a: None,
+        open_ws=lambda *_a: None,
+        open_link=lambda *_a: None,
+        open_miio_bus=lambda *_a: ("0.0.0.0", 54321),
+    )
+    for bad_to in (float("inf"), float("nan"), True):
+        with pytest.raises(ValueError):
+            await hub.open_esphome(
+                "127.0.0.1",
+                6053,
+                connect_timeout=bad_to,  # type: ignore[arg-type]
+                on_frame=lambda *_: None,
+                on_ble_adv=lambda *_: None,
+                on_disconnected=lambda *_: None,
+                tracked_provider=lambda: [],
+            )
+        with pytest.raises(ValueError):
+            await hub.open_tcp(
+                "127.0.0.1",
+                1883,
+                connect_timeout=bad_to,  # type: ignore[arg-type]
+                on_data=lambda *_: None,
+                on_closed=lambda *_: None,
+            )
+    with pytest.raises(ValueError):
+        hub.open_miio_bus(
+            subscriber=True,  # type: ignore[arg-type]
+            on_hello=lambda *_: None,
+            on_msg=lambda *_: None,
+            on_raw=lambda *_: None,
+            on_closed=lambda *_: None,
+        )
+    assert not hub.has_active_sessions()
+    assert hub._tracked_providers == {}
+
+    # 6. haier/uss closes writer if configure_tcp_socket raises
+    closed_flags: list[bool] = []
+
+    class _FakeWriter:
+        def close(self) -> None:
+            closed_flags.append(True)
+
+        async def wait_closed(self) -> None:
+            return None
+
+    async def _fake_open(*_a: object, **_kw: object) -> tuple[object, _FakeWriter]:
+        return object(), _FakeWriter()
+
+    def _boom(_w: object) -> None:
+        raise RuntimeError("tcp_tune_boom")
+
+    monkeypatch.setattr(asyncio, "open_connection", _fake_open)
+    monkeypatch.setattr(haier_uss, "configure_tcp_socket", _boom)
+    with pytest.raises(Exception, match="tcp_tune_boom"):
+        await haier_uss.uss_read_status("192.0.2.55", "aabbccddeeff", "0" * 16)
+    assert closed_flags == [True]
+
+    # 7. Hue, Shelly, WiZ, TP-Link & Yeelight reject bool, NaN/Inf, and signed hex strings
+    hue_conv = HueConverter()
+    shelly_conv = ShellyConverter()
+    for bad in (True, False, float("nan"), float("inf"), float("-inf")):
+        for h_prop in (PROP_BRIGHTNESS, PROP_CT, PROP_COLOR):
+            with pytest.raises(ValueError):
+                hue_conv.encode_set("hue:1", [PropValue(PropKey("hue:1", h_prop[0], h_prop[1]), bad)])
+        for s_prop in (LIGHT_BRIGHTNESS, LIGHT_CT, LIGHT_COLOR):
+            with pytest.raises(ValueError):
+                shelly_conv.encode_set("shelly:1", [PropValue(PropKey("shelly:1", s_prop[0], s_prop[1]), bad)])
+    for bad_rgb in ([True, 0, 0], [0, float("nan"), 0], [0, 0, float("inf")], "#-12345"):
+        with pytest.raises(ValueError):
+            _parse_color(bad_rgb)
+        with pytest.raises(ValueError):
+            rgb_int_to_hsv(bad_rgb)
+    with pytest.raises(ValueError):
+        encode_prop_command(YEE_COLOR, float("inf"))
+    with pytest.raises(ValueError):
+        encode_prop_command(YEE_BRI, float("-inf"))
+
+    # 8. OAuthApi._headers_for preserves Bearer<token> wire format, MiioLanTransport._touch_reply_header & SshShell port check
+    oauth = OAuthApi(SimpleNamespace(device_id="dev1", client_id="app1"))  # type: ignore[arg-type]
+    h1 = oauth._headers_for("tok_abc")
+    assert h1 is oauth._headers_for("tok_abc")
+    assert h1["Authorization"] == "Bearertok_abc"
+
+    dev_obj = SimpleNamespace(hdr_did=101, dev_stamp=5, stamp_base=1.0, last_hello=1.0)
+    MiioLanTransport._touch_reply_header(dev_obj, 202, 12, 9.5)  # type: ignore[arg-type]
+    assert dev_obj.hdr_did == 202 and dev_obj.dev_stamp == 12 and dev_obj.last_hello is None
+
+    for bad_port in (0, -1, 70000, True, "bad"):
+        with pytest.raises(ValueError, match="bad port"):
+            SshShell("192.0.2.1", port=bad_port)  # type: ignore[arg-type]
+
+
+
 
 

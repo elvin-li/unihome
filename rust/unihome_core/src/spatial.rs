@@ -179,11 +179,8 @@ impl SpatialEnginePy {
         &self,
         radar_name: &str,
         is_online: bool,
-        now_ts: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] now_ts: f64,
     ) -> PyResult<()> {
-        if !now_ts.is_finite() {
-            return Err(PyValueError::new_err("now_ts must be finite"));
-        }
         self.lock().set_radar_online(radar_name, is_online, now_ts);
         Ok(())
     }
@@ -255,24 +252,33 @@ impl SpatialEnginePy {
         &self,
         py: Python<'_>,
         radar_name: &str,
-        points: Vec<(u8, f64, f64, f64, f64, bool)>,
-        now_ts: f64,
+        points: Vec<(
+            Bound<'_, PyAny>,
+            Bound<'_, PyAny>,
+            Bound<'_, PyAny>,
+            Bound<'_, PyAny>,
+            Bound<'_, PyAny>,
+            bool,
+        )>,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] now_ts: f64,
     ) -> PyResult<()> {
-        if !now_ts.is_finite() {
-            return Err(PyValueError::new_err("now_ts must be finite"));
+        let mut pts = Vec::with_capacity(points.len());
+        for (slot_ob, x_ob, y_ob, z_ob, spd_ob, is_1d) in &points {
+            let slot = crate::py_util::extract_u8_strict(slot_ob)?;
+            let x_mm = crate::py_util::extract_finite_f64_strict(x_ob)?;
+            let y_mm = crate::py_util::extract_finite_f64_strict(y_ob)?;
+            let z_mm = crate::py_util::extract_finite_f64_strict(z_ob)?;
+            let speed_mps = crate::py_util::extract_finite_f64_strict(spd_ob)?;
+            pts.push(RawRadarPoint {
+                slot,
+                x_mm,
+                y_mm,
+                z_mm,
+                speed_mps,
+                is_1d: *is_1d,
+            });
         }
         py.allow_threads(|| {
-            let pts: Vec<RawRadarPoint> = points
-                .into_iter()
-                .map(|(slot, x_mm, y_mm, z_mm, speed_mps, is_1d)| RawRadarPoint {
-                    slot,
-                    x_mm,
-                    y_mm,
-                    z_mm,
-                    speed_mps,
-                    is_1d,
-                })
-                .collect();
             self.lock().ingest_points(radar_name, pts, now_ts);
         });
         Ok(())
@@ -282,11 +288,8 @@ impl SpatialEnginePy {
         &self,
         py: Python<'_>,
         payload: BytesLike,
-        now_ts: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] now_ts: f64,
     ) -> PyResult<String> {
-        if !now_ts.is_finite() {
-            return Err(PyValueError::new_err("now_ts must be finite"));
-        }
         py.allow_threads(|| self.lock().ingest_udp_datagram(payload.as_slice(), now_ts))
             .map_err(|e| PyValueError::new_err(e.to_string()))
     }
@@ -296,11 +299,8 @@ impl SpatialEnginePy {
         py: Python<'_>,
         radar_name: &str,
         buf: BytesLike,
-        now_ts: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] now_ts: f64,
     ) -> PyResult<usize> {
-        if !now_ts.is_finite() {
-            return Err(PyValueError::new_err("now_ts must be finite"));
-        }
         py.allow_threads(|| self.lock().ingest_ld2450_raw(radar_name, buf.as_slice(), now_ts))
             .map_err(|e| PyValueError::new_err(e.to_string()))
     }
@@ -312,11 +312,8 @@ impl SpatialEnginePy {
         py: Python<'_>,
         radar_name: &str,
         xy_texts: Vec<Option<String>>,
-        now_ts: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] now_ts: f64,
     ) -> PyResult<&'static str> {
-        if !now_ts.is_finite() {
-            return Err(PyValueError::new_err("now_ts must be finite"));
-        }
         let status = py.allow_threads(|| {
             let mut pts = Vec::with_capacity(xy_texts.len().min(u8::MAX as usize));
             let mut saw_link_lost = false;
@@ -373,11 +370,8 @@ impl SpatialEnginePy {
         door_id: &str,
         area_id: &str,
         is_open: bool,
-        now_ts: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] now_ts: f64,
     ) -> PyResult<()> {
-        if !now_ts.is_finite() {
-            return Err(PyValueError::new_err("now_ts must be finite"));
-        }
         py.allow_threads(|| {
             self.lock()
                 .notify_door_event(door_id, area_id, is_open, now_ts);
@@ -476,10 +470,11 @@ impl SpatialEnginePy {
         }
     }
 
-    pub fn tick(&self, py: Python<'_>, now_ts: f64) -> PyResult<PyObject> {
-        if !now_ts.is_finite() {
-            return Err(PyValueError::new_err("now_ts must be finite"));
-        }
+    pub fn tick(
+        &self,
+        py: Python<'_>,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] now_ts: f64,
+    ) -> PyResult<PyObject> {
         let val = py
             .allow_threads(|| {
                 let rep = self.lock().tick(now_ts);

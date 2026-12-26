@@ -103,7 +103,7 @@ def decode_payload(payload: Mapping[str, Any]) -> dict[tuple[int, int], Any]:
 def _round_int(value: Any, label: str) -> int:
     try:
         return round(float(value))
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, OverflowError) as exc:
         raise ValueError(f"invalid {label}: {value!r}") from exc
 
 
@@ -127,7 +127,7 @@ def encode_prop_command(prop: tuple[int, int], value: Any) -> tuple[str, tuple[A
     if prop == COLOR:
         try:
             rgb = int(value)
-        except (TypeError, ValueError) as exc:
+        except (TypeError, ValueError, OverflowError) as exc:
             raise ValueError(f"invalid RGB color: {value!r}") from exc
         return ("set_rgb", (max(0, min(0xFFFFFF, rgb)), "smooth", 500))
 

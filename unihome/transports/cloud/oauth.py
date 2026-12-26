@@ -320,13 +320,17 @@ class OAuthApi(CloudApi):
     async def close(self) -> None:
         await self.auth.close()
 
-    async def _post(self, path: str, payload: dict[str, Any], token: str):
+    def _headers_for(self, token: str) -> dict[str, str]:
         cached = self._auth_headers
         if cached is None or cached[0] != token:
+            # Xiaomi OAuth wire format omits the space after "Bearer".
             headers = {**self._base_headers, "Authorization": f"Bearer{token}"}
             self._auth_headers = (token, headers)
-        else:
-            headers = cached[1]
+            return headers
+        return cached[1]
+
+    async def _post(self, path: str, payload: dict[str, Any], token: str):
+        headers = self._headers_for(token)
         url = self.auth.endpoints.oauth_api_base + path
         async with self.auth.session().post(url, json=payload, headers=headers) as r:
             if r.status == 401:
@@ -341,12 +345,7 @@ class OAuthApi(CloudApi):
         payload: dict[str, Any],
         token: str,
     ) -> tuple[int, bytes | None]:
-        cached = self._auth_headers
-        if cached is None or cached[0] != token:
-            headers = {**self._base_headers, "Authorization": f"Bearer{token}"}
-            self._auth_headers = (token, headers)
-        else:
-            headers = cached[1]
+        headers = self._headers_for(token)
         url = self.auth.endpoints.oauth_api_base + path
         async with self.auth.session().post(url, json=payload, headers=headers) as r:
             if r.status == 401:

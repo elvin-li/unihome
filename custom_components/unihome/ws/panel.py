@@ -533,17 +533,25 @@ def ws_light_group_delete(hass: HomeAssistant, connection: Any, msg: dict, rt: A
         apply_fn = getattr(lg_mgr, "apply_options_if_needed", None) or getattr(lg_mgr, "apply_options", None)
         if callable(apply_fn):
             apply_fn()
+    _finish_panel_item_delete(connection, msg["id"], rt, f"group.uh_{gid}", gid)
+
+
+def _finish_panel_item_delete(
+    connection: Any, msg_id: int, rt: Any, did: str, deleted: str
+) -> None:
     if isinstance(getattr(rt, "_bridged_ha_cache", None), dict):
-        rt._bridged_ha_cache.pop(f"group.uh_{gid}", None)
+        rt._bridged_ha_cache.pop(did, None)
     bump_fn = getattr(rt, "bump_devices_rev", None)
     base_rev, rev = bump_fn() if callable(bump_fn) else (0, 0)
     push_fn = getattr(rt, "panel_push", None)
     if callable(push_fn) and getattr(rt, "_panel_subs", None):
         push_fn(
             "devices_delta",
-            {"items": [{"did": f"group.uh_{gid}", "removed": True}], "base_rev": base_rev, "rev": rev},
+            {"items": [{"did": did, "removed": True}], "base_rev": base_rev, "rev": rev},
         )
-    connection.send_result(msg["id"], {"ok": True, "deleted": gid})
+    connection.send_result(msg_id, {"ok": True, "deleted": deleted})
+
+
 def _device_model_counts(rt: Any) -> dict[str, dict[str, Any]]:
     """Aggregate loaded hub device counts and localized names keyed by model."""
     pname_fn = getattr(rt, "product_name", None)
@@ -861,15 +869,4 @@ def ws_ha_entity_card_delete(hass: HomeAssistant, connection: Any, msg: dict, rt
     if isinstance(getattr(rt, "applied_options", None), dict):
         rt.applied_options["ha_entity_cards"] = fast_copy(nxt)
     update_entry_options(hass, rt.entry, ha_entity_cards=nxt)
-    did = f"{HA_ENTITY_DID_PREFIX}{raw}"
-    if isinstance(getattr(rt, "_bridged_ha_cache", None), dict):
-        rt._bridged_ha_cache.pop(did, None)
-    bump_fn = getattr(rt, "bump_devices_rev", None)
-    base_rev, rev = bump_fn() if callable(bump_fn) else (0, 0)
-    push_fn = getattr(rt, "panel_push", None)
-    if callable(push_fn) and getattr(rt, "_panel_subs", None):
-        push_fn(
-            "devices_delta",
-            {"items": [{"did": did, "removed": True}], "base_rev": base_rev, "rev": rev},
-        )
-    connection.send_result(msg["id"], {"ok": True, "deleted": raw})
+    _finish_panel_item_delete(connection, msg["id"], rt, f"{HA_ENTITY_DID_PREFIX}{raw}", raw)

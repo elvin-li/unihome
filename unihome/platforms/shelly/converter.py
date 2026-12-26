@@ -289,15 +289,27 @@ class ShellyConverter(BaseLanConverter):
             if prop == LIGHT_ON:
                 light_params["on"] = coerce_bool(pv.value, strict=True)
             elif prop == LIGHT_BRIGHTNESS:
-                light_params["brightness"] = max(0, min(100, round(float(pv.value))))
+                bri = opt_int(pv.value, allow_bool=False, round_float=True)
+                if bri is None:
+                    raise ValueError(f"invalid brightness: {pv.value!r}")
+                light_params["brightness"] = max(0, min(100, bri))
             elif prop == LIGHT_CT:
-                light_params["color_temp"] = round(float(pv.value))
+                ct = opt_int(pv.value, allow_bool=False, round_float=True)
+                if ct is None:
+                    raise ValueError(f"invalid color_temp: {pv.value!r}")
+                light_params["color_temp"] = ct
             elif prop == LIGHT_COLOR:
                 val = pv.value
                 if isinstance(val, Sequence) and not isinstance(val, (str, bytes)) and len(val) >= 3:
-                    light_params["rgb"] = [max(0, min(255, int(c))) for c in val[:3]]
+                    ch = [opt_int(c, allow_bool=False, round_float=True) for c in val[:3]]
+                    if any(c is None for c in ch):
+                        raise ValueError(f"invalid rgb color: {val!r}")
+                    light_params["rgb"] = [max(0, min(255, int(c))) for c in ch if c is not None]
                 else:
-                    rgb_int = int(val) & 0xFFFFFF
+                    rgb_val = opt_int(val, allow_bool=False, round_float=True)
+                    if rgb_val is None:
+                        raise ValueError(f"invalid rgb color: {val!r}")
+                    rgb_int = rgb_val & 0xFFFFFF
                     light_params["rgb"] = [
                         (rgb_int >> 16) & 0xFF,
                         (rgb_int >> 8) & 0xFF,

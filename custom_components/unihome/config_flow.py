@@ -379,12 +379,14 @@ class UniHomeConfigFlow(CloudLoginSteps, ReauthSteps, ConfigFlow, domain=DOMAIN)
         central = _central_from_discovery(discovery_info)
         if central is None:
             return self.async_abort(reason="no_host")
+        from unihome.core.values import safe_int
+
         for entry in self._async_current_entries():
             hosts = list(entry.options.get("central_hosts") or [])
             already = any(
                 isinstance(h, dict)
                 and h.get("host") == central["host"]
-                and int(h.get("port") or 8883) == central["port"]
+                and (safe_int(h.get("port"), 8883) or 8883) == central["port"]
                 for h in hosts
             )
             if not already:

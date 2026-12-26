@@ -99,8 +99,8 @@ class UniHomeCover(UniHomeEntity, CoverEntity):
                     pos_map[int(kf)] = mv
         self._pos_map = pos_map
         self._target2current = bool(o.get("target2current_position"))
-        dev = o.get("deviated_position")
-        self._deviated = int(dev) if isinstance(dev, (int, float)) and not isinstance(dev, bool) else 0
+        dev_f = safe_float(o.get("deviated_position"))
+        self._deviated = int(dev_f) if dev_f is not None else 0
         pr = o.get("position_range") or (0, 100)
         self._range = (float(pr[0]), float(pr[1]))
         pr_pos = self.prange("position")

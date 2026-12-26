@@ -649,9 +649,9 @@ async def _uss_session(
             reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port), timeout=timeout)
         except Exception as err:
             _reraise_redacted(err, host)
-        configure_tcp_socket(writer)
         buf = bytearray()
         try:
+            configure_tcp_socket(writer)
             session, speak, biz_sn, kv = await _perform_uss_handshake(
                 reader,
                 writer,
@@ -1238,10 +1238,10 @@ class HaierUssSession:
                     reader, writer = await asyncio.wait_for(
                         asyncio.open_connection(self.host, self.port), timeout=self.timeout
                     )
-                    configure_tcp_socket(writer)
-                    buf = bytearray()
                     self._writer = writer
                     self._reader = reader
+                    configure_tcp_socket(writer)
+                    buf = bytearray()
 
                     session, speak, biz_sn, kv = await _perform_uss_handshake(
                         reader,

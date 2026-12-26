@@ -165,15 +165,21 @@ def _parse_color(value: Any) -> tuple[int, int, int]:
         return (rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF
     if isinstance(value, str):
         text = value.strip()
-        if text.startswith("#") and len(text) == 7:
+        if text.startswith("#") and len(text) == 7 and all(ch in "0123456789abcdefABCDEF" for ch in text[1:]):
             rgb = int(text[1:], 16)
             return (rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF
         if text.isascii() and text.isdigit():
             rgb = max(0, min(0xFFFFFF, int(text)))
             return (rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF
     if isinstance(value, Sequence) and not isinstance(value, (bytes, bytearray, str)) and len(value) == 3:
-        r, g, b = (max(0, min(255, int(c))) for c in value)
-        return r, g, b
+        ch = [opt_int(c, allow_bool=False, round_float=True) for c in value]
+        if any(c is None for c in ch):
+            raise ValueError(f"invalid RGB color: {value!r}")
+        return (
+            max(0, min(255, int(ch[0]))),  # type: ignore[arg-type]
+            max(0, min(255, int(ch[1]))),  # type: ignore[arg-type]
+            max(0, min(255, int(ch[2]))),  # type: ignore[arg-type]
+        )
     raise ValueError(f"invalid RGB color: {value!r}")
 
 
