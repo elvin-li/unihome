@@ -21,7 +21,7 @@ from typing import Any
 
 from unihome.core.bus import EventBus
 from unihome.core.types import DeviceInfo, TransportKind
-from unihome.platforms._lan_common import expand_exports
+from unihome.platforms._lan_common import expand_exports, resolve_lazy_export
 from unihome.platforms.base import DeviceCatalog, Platform, TransportSpec
 from unihome.transports.base import Transport
 
@@ -148,25 +148,7 @@ class AqaraPlatform(Platform):
 
 
 def __getattr__(name: str) -> Any:
-    if name == "platform":
-        val = AqaraPlatform()
-        globals()["platform"] = val
-        return val
-    target = _EXPORTS.get(name)
-    if target is None:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    sub, attr = target
-    if sub == ".cloud":
-        from . import cloud as mod
-    elif sub == ".converters":
-        from . import converters as mod
-    elif sub == ".lan":
-        from . import lan as mod
-    else:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    val = getattr(mod, attr)
-    globals()[name] = val
-    return val
+    return resolve_lazy_export(__name__, globals(), name, _EXPORTS, lambda: AqaraPlatform)
 
 
 def __dir__() -> list[str]:

@@ -203,28 +203,12 @@ def entry_platform_options(options: Mapping[str, Any]) -> dict[str, Any] | None:
     return {"enabled": True, "transports": {mode: [t]}}
 
 
-def _import_sub(sub: str) -> Any:
-    if sub == ".client":
-        from . import client as mod
-    elif sub == ".converter":
-        from . import converter as mod
-    elif sub == ".protocol":
-        from . import protocol as mod
-    elif sub == ".transport":
-        from . import transport as mod
-    else:
-        raise AttributeError(f"module {__name__!r} has no attribute {sub!r}")
-    return mod
-
-
 def __getattr__(name: str) -> Any:
     if name == "protocol":
         from .protocol import DEFAULT_PORT as _  # noqa: F401
 
         return globals()["protocol"]
-    return resolve_lazy_export(
-        __name__, globals(), name, _EXPORTS, lambda: ZhongHongPlatform, _import_sub
-    )
+    return resolve_lazy_export(__name__, globals(), name, _EXPORTS, lambda: ZhongHongPlatform)
 
 
 def __dir__() -> list[str]:

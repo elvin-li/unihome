@@ -33,6 +33,16 @@ def test_keyword_mappers_match_golden(name):
     if name == "activity_word":
         # Station/mop washing states map to cleaning beyond the historical baseline.
         expected["Washing"] = "cleaning"
+    elif name == "hvac_for":
+        # Chinese MIoT HVAC mode descriptions align with hvac_mode_from_text.
+        expected.update({
+            "制冷": "cool",
+            "制热": "heat",
+            "送风": "fan_only",
+            "除湿": "dry",
+            "自动": "auto",
+            "智能": "auto",
+        })
     assert make_golden._mappers()[name] == expected
 
 

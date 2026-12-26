@@ -507,3 +507,138 @@ def test_ha2026_make_private_store_headless_fallback() -> None:
         assert mm.is_ecosystem_active is False
 
     asyncio.run(_roundtrip())
+
+
+def test_wave2_climate_chinese_keywords_and_no_on_active_preset() -> None:
+    from custom_components.unihome.climate import hvac_for
+    from unihome.core.customizes.converters import hvac_mode_from_text
+
+    for label, expected_hm, expected_str in (
+        ("自动", HVACMode.AUTO, "auto"),
+        ("制冷", HVACMode.COOL, "cool"),
+        ("制热", HVACMode.HEAT, "heat"),
+        ("暖风", HVACMode.HEAT, "heat"),
+        ("Warm wind", HVACMode.HEAT, "heat"),
+        ("除雾", HVACMode.DRY, "dry"),
+        ("干燥", HVACMode.DRY, "dry"),
+        ("换气", HVACMode.FAN_ONLY, "fan_only"),
+        ("待机", HVACMode.OFF, "off"),
+    ):
+        assert hvac_for(label) == expected_hm
+        assert hvac_mode_from_text(label) == expected_str
+
+    # Bath heater without `on` role running an active non-OFF preset ("杀菌" = 7)
+    rt = FakeRt()
+    rt.lists[(3, 1)] = [(0, "待机"), (1, "暖风"), (2, "换气"), (3, "除雾"), (7, "杀菌")]
+    desc = EntityDesc(
+        platform=Platform.CLIMATE,
+        key="climate_3",
+        name="Bath Heater",
+        siid=3,
+        props={"mode": PropRef(3, 1)},
+    )
+    ent = UniHomeClimate(
+        rt,
+        SimpleNamespace(did="did_bh_zh", name="Bath", model="yeelink.bhf_light.v11"),
+        desc,
+    )
+    assert ent.hvac_mode is None
+    rt.values[(3, 1)] = 0
+    assert ent.hvac_mode == HVACMode.OFF
+    rt.values[(3, 1)] = 3
+    assert ent.hvac_mode == HVACMode.DRY
+    # Valid active preset in vlist falls back to active non-OFF HVAC mode instead of None
+    rt.values[(3, 1)] = 7
+    assert ent.hvac_mode == HVACMode.HEAT
+    # Out-of-range bogus enum code still returns None
+    rt.values[(3, 1)] = 99
+    assert ent.hvac_mode is None
+
+
+def test_wave2_scales_ble_minutes_miio_rpc_did_and_lazy_exports(monkeypatch: pytest.MonkeyPatch) -> None:
+    import importlib
+
+    from unihome.ble.objects import Reading, _dec_has_someone_min, _dec_no_motion_minutes, _dec_no_one_min
+    from unihome.core.scale_s400 import is_s400_model
+    from unihome.transports.miio_lan.transport import MiioLanTransport
+
+    for m in ("xiaomi.scales.400pgj", "xiaomi.scales.ms110", "xiaomi.scales.ms112", "xiaomi.scales.ms116"):
+        assert is_s400_model(m) is True
+    assert is_s400_model("chuangmi.plug.m1") is False
+
+    assert _dec_no_one_min(0x484F, (0).to_bytes(2, "little"), 2) == [Reading("no_one_minutes", 0, "prop")]
+    assert _dec_no_one_min(0x484F, (5).to_bytes(2, "little"), 2) == [
+        Reading("no_one_minutes", 5, "prop"),
+        Reading("motion", False, "prop"),
+    ]
+    assert _dec_has_someone_min(0x4850, (3).to_bytes(2, "little"), 2) == [
+        Reading("has_someone_minutes", 3, "prop"),
+        Reading("motion", True, "prop"),
+    ]
+    assert _dec_no_motion_minutes(0x4835, (0).to_bytes(2, "little"), 2) == [
+        Reading("no_motion_seconds", 0, "prop"),
+        Reading("motion", True, "prop"),
+    ]
+    assert _dec_no_motion_minutes(0x4835, (2).to_bytes(2, "little"), 2) == [
+        Reading("no_motion_seconds", 120, "prop"),
+        Reading("motion", False, "prop"),
+    ]
+    assert _dec_no_one_min(0x484F, (200_000).to_bytes(4, "little"), 4) == []
+
+    async def _check_rpc_did() -> None:
+        tp = MiioLanTransport(EventBus())
+        hellos = 0
+
+        async def _fake_hello(dev: object, _to: float) -> None:
+            nonlocal hellos
+            hellos += 1
+            dev.hdr_did = 88776655  # type: ignore[attr-defined]
+
+        tp._hello = _fake_hello  # type: ignore[method-assign]
+        dev = SimpleNamespace(hdr_did=0)
+        assert await tp._resolve_rpc_did(dev, "lan-192-168-1-5") == "88776655"
+        assert hellos == 1
+        assert await tp._resolve_rpc_did(dev, "0") == "88776655"
+        assert hellos == 1
+        assert await tp._resolve_rpc_did(dev, "123456789") == "123456789"
+
+    asyncio.run(_check_rpc_did())
+
+    # Verify all unified lazy platform exports resolve without importlib.import_module
+    lazy_targets = (
+        ("unihome.platforms.aqara", "AqaraLanConfig"),
+        ("unihome.platforms.broadlink", "BroadlinkConfig"),
+        ("unihome.platforms.daikin", "DaikinConfig"),
+        ("unihome.platforms.esphome", "YAML_TEMPLATES"),
+        ("unihome.platforms.gree", "GreeConfig"),
+        ("unihome.platforms.haier", "HaierLanConfig"),
+        ("unihome.platforms.homeconnect", "HomeConnectConfig"),
+        ("unihome.platforms.hue", "HueConfig"),
+        ("unihome.platforms.matter_bridge", "MatterBridgeClient"),
+        ("unihome.platforms.midea", "MideaConfig"),
+        ("unihome.platforms.panasonic", "EchonetClient"),
+        ("unihome.platforms.sgcc", "SGCCAppApi"),
+        ("unihome.platforms.shelly", "ShellyConfig"),
+        ("unihome.platforms.tplink", "TpLinkProtocolError"),
+        ("unihome.platforms.tuya", "TuyaDeviceConfig"),
+        ("unihome.platforms.wiz", "WizConfig"),
+        ("unihome.platforms.yeelight", "YeelightConfig"),
+        ("unihome.platforms.zhonghong", "ZhongHongConfig"),
+    )
+    loaded = [(importlib.import_module(pkg), sym) for pkg, sym in lazy_targets]
+    for mod, sym in loaded:
+        mod.__dict__.pop(sym, None)
+        mod.__dict__.pop("platform", None)
+
+    importlib_calls: list[str] = []
+    orig_im = importlib.import_module
+    monkeypatch.setattr(
+        importlib,
+        "import_module",
+        lambda name, pkg=None: (importlib_calls.append(name), orig_im(name, pkg))[1],
+    )
+    for mod, sym in loaded:
+        assert getattr(mod, sym) is not None
+        if "platform" in getattr(mod, "__all__", ()):
+            assert mod.platform is not None
+    assert importlib_calls == []

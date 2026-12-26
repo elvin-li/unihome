@@ -21,11 +21,11 @@ _CELSIUS_UNITS = frozenset({str(UnitOfTemperature.CELSIUS), "°C", "℃", "C"})
 _FAHRENHEIT_UNITS = frozenset({str(UnitOfTemperature.FAHRENHEIT), "°F", "℉", "F"})
 
 _KEYWORDS: tuple[tuple[tuple[str, ...], HVACMode], ...] = (
-    (("auto",), HVACMode.AUTO),
-    (("cool",), HVACMode.COOL),
-    (("heat", "warm"), HVACMode.HEAT),
-    (("dry", "dehumid", "defog", "demist"), HVACMode.DRY),
-    (("fan", "wind", "ventilat"), HVACMode.FAN_ONLY),
+    (("auto", "自动", "智能"), HVACMode.AUTO),
+    (("cool", "制冷"), HVACMode.COOL),
+    (("heat", "warm", "制热", "取暖", "供暖", "暖风"), HVACMode.HEAT),
+    (("dry", "dehumid", "defog", "demist", "除湿", "干燥", "除雾"), HVACMode.DRY),
+    (("fan", "wind", "ventilat", "送风", "吹风", "换气", "通风"), HVACMode.FAN_ONLY),
 )
 SWING_ON, SWING_OFF = "on", "off"
 _OFF_RE = re.compile(r"^(?:off|idle|stop|power ?off|shut ?down|关闭|关机|关|待机|空闲|停止)$")
@@ -69,6 +69,7 @@ class UniHomeClimate(UniHomeEntity, ClimateEntity):
     __slots__ = (
         "_fan_range_items",
         "_has_fan_vlist",
+        "_known_mode_vals",
         "_last_bound_temp",
         "_mode_map",
         "_mode_val_to_hvac",
@@ -90,8 +91,10 @@ class UniHomeClimate(UniHomeEntity, ClimateEntity):
         self.init_temperature_range(ClimateEntity, desc, with_step=True)
         # HVAC mode -> MIoT mode value (first match wins for writes; all matching values map on read)
         self._mode_map = {}
+        mode_vlist = self.vlist("mode")
+        self._known_mode_vals = tuple(v for v, _ in mode_vlist)
         val_to_hvac: list[tuple[Any, HVACMode]] = []
-        for v, d in self.vlist("mode"):
+        for v, d in mode_vlist:
             m = hvac_for(d)
             if m is not None:
                 val_to_hvac.append((v, m))
@@ -283,12 +286,11 @@ class UniHomeClimate(UniHomeEntity, ClimateEntity):
             for mv, m in getattr(self, "_mode_val_to_hvac", ()):
                 if _value_matches(mv, v):
                     return m
-            for m, mv in self._mode_map.items():
-                if _value_matches(mv, v):
-                    return m
+        known_vals = getattr(self, "_known_mode_vals", ())
+        valid_preset = v is not None and (not known_vals or any(_value_matches(kv, v) for kv in known_vals))
         if (
             (self.has("on") and on_b is None)
-            or (HVACMode.OFF in self._mode_map and (v is None or not self.has("on")))
+            or (HVACMode.OFF in self._mode_map and not valid_preset)
         ):
             return None
         if not self._attr_hvac_modes:

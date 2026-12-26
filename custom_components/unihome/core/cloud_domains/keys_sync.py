@@ -335,19 +335,25 @@ class CloudKeysSyncMixin:
         except Exception as exc:
             primary_err = exc
 
-        if missing_ble and callable(direct_bk_fn := getattr(api_obj, "ble_bindkey", None)):
-            sem_bk_direct = asyncio.Semaphore(4)
+        async def _gather_bks(
+            bk_fn: Callable[[str], Awaitable[Any]],
+            targets: Iterable[str],
+        ) -> None:
+            sem_bk = asyncio.Semaphore(4)
 
-            async def _get_direct_bk(d: str) -> tuple[str, str | None]:
-                async with sem_bk_direct:
+            async def _fetch_one(d: str) -> tuple[str, Any]:
+                async with sem_bk:
                     try:
-                        return d, await direct_bk_fn(d)
+                        return d, await bk_fn(d)
                     except Exception:
                         return d, None
 
-            for d, bk_val in await asyncio.gather(*(_get_direct_bk(d) for d in missing_ble)):
+            for d, bk_val in await asyncio.gather(*(_fetch_one(d) for d in targets)):
                 if isinstance(bk_val, str) and bk_val and not _is_ph_bk(bk_val):
                     extra_bindkeys[d] = bk_val
+
+        if missing_ble and callable(direct_bk_fn := getattr(api_obj, "ble_bindkey", None)):
+            await _gather_bks(direct_bk_fn, missing_ble)
 
         need_mesh_fallback = not parsed and (bool(target_dids) or dids is None)
         if need_mesh_fallback or (missing_ble and len(extra_bindkeys) < len(missing_ble)):
@@ -367,18 +373,7 @@ class CloudKeysSyncMixin:
                     l_bk_fn = getattr(leg_api, "ble_bindkey", None)
                     rem_ble = [d for d in missing_ble if d not in extra_bindkeys]
                     if rem_ble and callable(l_bk_fn):
-                        sem_bk = asyncio.Semaphore(4)
-
-                        async def _get_bk(d: str) -> tuple[str, str | None]:
-                            async with sem_bk:
-                                try:
-                                    return d, await l_bk_fn(d)
-                                except Exception:
-                                    return d, None
-
-                        for d, bk_val in await asyncio.gather(*(_get_bk(d) for d in rem_ble)):
-                            if isinstance(bk_val, str) and bk_val and not _is_ph_bk(bk_val):
-                                extra_bindkeys[d] = bk_val
+                        await _gather_bks(l_bk_fn, rem_ble)
                     if parsed or extra_bindkeys:
                         primary_err = None
                 except Exception as exc:

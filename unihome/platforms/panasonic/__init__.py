@@ -310,26 +310,8 @@ def entry_platform_options(options: Mapping[str, Any]) -> dict[str, Any] | None:
     return {"enabled": True, "transports": transports}
 
 
-def _import_sub(sub: str) -> Any:
-    if sub == ".echonet":
-        from . import echonet as mod
-    elif sub == ".taiseia":
-        from . import taiseia as mod
-    elif sub == ".china_protocols":
-        from . import china_protocols as mod
-    elif sub == ".china_cloud":
-        from . import china_cloud as mod
-    elif sub == ".converter":
-        from . import converter as mod
-    elif sub == ".transport":
-        from . import transport as mod
-    else:
-        raise AttributeError(f"module {__name__!r} has no attribute {sub!r}")
-    return mod
-
-
 def __getattr__(name: str) -> Any:
-    return resolve_lazy_export(__name__, globals(), name, _EXPORTS, lambda: PanasonicPlatform, _import_sub)
+    return resolve_lazy_export(__name__, globals(), name, _EXPORTS, lambda: PanasonicPlatform)
 
 
 def __dir__() -> list[str]:

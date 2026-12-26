@@ -2492,6 +2492,19 @@ class MiioLanTransport(Transport):
             )
             res.append(PropValue(key=v.key, value=v.value, code=0 if ok else -1, source=self.kind))
         return res
+    @staticmethod
+    def _is_synthetic_rpc_did(did: str | None) -> bool:
+        s = (did or "").strip()
+        return not s or s == "0" or s.startswith(("miio-", "lan-"))
+
+    async def _resolve_rpc_did(self, dev: _Dev, raw_did: str) -> str:
+        if self._is_synthetic_rpc_did(raw_did):
+            if not dev.hdr_did:
+                await self._hello(dev, self.timeout)
+            if dev.hdr_did:
+                return str(dev.hdr_did)
+        return raw_did
+
     async def set_props(self, values: Iterable[PropValue]) -> list[PropValue]:
         values = list(values)
         nhub = getattr(self, "_native_hub", None)
@@ -2538,11 +2551,9 @@ class MiioLanTransport(Transport):
                 return await self._set_legacy(dev, vals)
             res: list[PropValue] = []
             step = min(max(1, dev.batch_size), _SET_BATCH)
+            rpc_did = await self._resolve_rpc_did(dev, dev.info.did)
             for i in range(0, len(vals), step):
                 chunk = vals[i:i + step]
-                if not dev.hdr_did and (not dev.info.did or dev.info.did.startswith(("miio-", "lan-"))):
-                    await self._hello(dev, self.timeout)
-                rpc_did = str(dev.hdr_did) if (dev.hdr_did and (not dev.info.did or dev.info.did.startswith(("miio-", "lan-")))) else dev.info.did
                 params = [{"did": rpc_did, "siid": v.key.siid, "piid": v.key.piid,
                            "value": v.value} for v in chunk]
                 try:
@@ -2619,9 +2630,7 @@ class MiioLanTransport(Transport):
             if dev.is_roborock:
                 return await self._call_roborock_action(dev, call)
             return await self._call_legacy_action(dev, call)
-        if child is None and not dev.hdr_did and (not call.did or call.did.startswith(("miio-", "lan-"))):
-            await self._hello(dev, self.timeout)
-        act_did = str(dev.hdr_did) if (child is None and dev.hdr_did and (not call.did or call.did.startswith(("miio-", "lan-")))) else call.did
+        act_did = await self._resolve_rpc_did(dev, call.did) if child is None else call.did
         params = {"did": act_did, "siid": call.siid, "aiid": call.aiid, "in": list(call.params)}
         try:
             result = await self._request(dev, "action", params, retry=False, high_prio=True)

@@ -62,6 +62,7 @@ from unihome.platforms.esphome.updater import (
 from .. import _util
 from .._platform_helpers import alias_legacy_temperature_props, set_temperature_unit
 from ..const import DOMAIN
+from ..entity import merge_unrecorded_attributes
 from .base import ManagedBridge
 _ESP_BACKUP_RE = re.compile(r"^(.+?)_esphome_backup(?:_\d+)?$")
 _ESP_SUFFIX_RE = re.compile(r"^(.+)_(\d+)$")
@@ -371,16 +372,7 @@ class _EspBaseEntity(Entity):
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
-        own = cls.__dict__.get("_unrecorded_attributes")
-        if own is not None and not _EspBaseEntity._unrecorded_attributes.issubset(own):
-            return
-        merged: set[str] = set()
-        for base in cls.__mro__:
-            attrs = getattr(base, "_unrecorded_attributes", None)
-            if attrs:
-                merged.update(attrs)
-        if merged:
-            cls._unrecorded_attributes = frozenset(merged)
+        merge_unrecorded_attributes(cls, _EspBaseEntity)
 
     __slots__ = ("_bridge", "_cached_device_info", "_mac", "_node_id", "_removed")
 

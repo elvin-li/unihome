@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from unihome.platforms._lan_common import expand_exports
+from unihome.platforms._lan_common import expand_exports, resolve_lazy_export
 
 _EXPORTS = expand_exports({
     ".app_client": ("SGCCAppApi", "has_valid_app_session"),
@@ -20,29 +20,7 @@ __all__ = sorted(_EXPORTS)
 
 
 def __getattr__(name: str) -> Any:
-    target = _EXPORTS.get(name)
-    if target is None:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    sub = target[0]
-    if sub == ".app_client":
-        from . import app_client as mod
-    elif sub == ".budget":
-        from . import budget as mod
-    elif sub == ".client":
-        from . import client as mod
-    elif sub == ".csg_client":
-        from . import csg_client as mod
-    elif sub == ".statistics":
-        from . import statistics as mod
-    elif sub == ".store":
-        from . import store as mod
-    elif sub == ".tariff":
-        from . import tariff as mod
-    else:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    val = getattr(mod, target[1])
-    globals()[name] = val
-    return val
+    return resolve_lazy_export(__name__, globals(), name, _EXPORTS)
 
 
 def __dir__() -> list[str]:

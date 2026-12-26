@@ -8,7 +8,10 @@ S400_MODELS: frozenset[str] = frozenset({
     "yunmai.scales.ms103",
     "yunmai.scales.ms104",
     "yunmai.scales.ms107",
+    "xiaomi.scales.400pgj",
     "xiaomi.scales.ms110",
+    "xiaomi.scales.ms112",
+    "xiaomi.scales.ms116",
 })
 
 S400_VIRTUAL_SIID = 90

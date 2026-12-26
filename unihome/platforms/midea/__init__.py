@@ -194,24 +194,8 @@ def entry_platform_options(options: Mapping[str, Any]) -> dict[str, Any] | None:
     return normalize_lan_platform_options(options, "midea", _normalize_device_entry)
 
 
-def _import_sub(sub: str) -> Any:
-    if sub == ".client":
-        from . import client as mod
-    elif sub == ".converter":
-        from . import converter as mod
-    elif sub == ".protocol":
-        from . import protocol as mod
-    elif sub == ".security":
-        from . import security as mod
-    elif sub == ".transport":
-        from . import transport as mod
-    else:
-        raise AttributeError(f"module {__name__!r} has no attribute {sub!r}")
-    return mod
-
-
 def __getattr__(name: str) -> Any:
-    return resolve_lazy_export(__name__, globals(), name, _EXPORTS, lambda: MideaPlatform, _import_sub)
+    return resolve_lazy_export(__name__, globals(), name, _EXPORTS, lambda: MideaPlatform)
 
 
 def __dir__() -> list[str]:

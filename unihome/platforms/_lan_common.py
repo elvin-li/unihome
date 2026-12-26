@@ -397,19 +397,24 @@ def resolve_lazy_export(
     pkg_globals: dict[str, Any],
     name: str,
     exports: Mapping[str, tuple[str, str]],
-    platform_cls_getter: Callable[[], type[Any]],
-    import_sub: Callable[[str], Any],
+    platform_cls_getter: Callable[[], type[Any]] | None = None,
+    import_sub: Callable[[str], Any] | None = None,
 ) -> Any:
-    """Resolve package lazy attribute via static relative import callback (no ``importlib``)."""
-    if name == "platform":
+    """Resolve package lazy attribute via CPython relative ``__import__`` (no ``importlib``)."""
+    if name == "platform" and platform_cls_getter is not None:
         val = platform_cls_getter()()
         pkg_globals["platform"] = val
         return val
     target = exports.get(name)
     if target is None:
         raise AttributeError(f"module {pkg_name!r} has no attribute {name!r}")
-    mod = import_sub(target[0])
-    val = getattr(mod, target[1])
+    sub, attr = target
+    if import_sub is not None:
+        mod = import_sub(sub)
+    else:
+        sub_name = sub.lstrip(".")
+        mod = getattr(__import__("", pkg_globals, None, (sub_name,), 1), sub_name)
+    val = getattr(mod, attr)
     pkg_globals[name] = val
     return val
 _PKCS7_PADS = tuple(bytes([i]) * i for i in range(17))

@@ -130,10 +130,10 @@ class Converter:
 _HVAC_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("off", re.compile(r"^(off|power ?off|shut ?down|idle|stop|关闭|关机|关|待机|空闲|停止)$")),
     ("heat_cool", re.compile(r"heat[ _-]?cool")),
-    ("dry", re.compile(r"dry|dehumid|除湿|干燥")),
-    ("fan_only", re.compile(r"fan|wind|blow|ventilat|送风|通风|吹风")),
-    ("heat", re.compile(r"heat|warm|hot|制热|供暖|暖")),
+    ("dry", re.compile(r"dry|dehumid|defog|demist|除湿|干燥|除雾")),
+    ("heat", re.compile(r"heat|warm|hot|制热|取暖|供暖|暖")),
     ("cool", re.compile(r"cool|cold|refriger|制冷|冷")),
+    ("fan_only", re.compile(r"fan|wind|blow|ventilat|送风|通风|换气|吹风")),
     ("auto", re.compile(r"auto|自动|智能")),
 )
 def _first_pattern(text: Any, patterns: tuple[tuple[str, re.Pattern[str]], ...]) -> str | None:

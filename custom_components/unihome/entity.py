@@ -105,6 +105,20 @@ def spec_missing_desc() -> Any:
                       options={"diagnostic": SPEC_MISSING_KEY})
 
 
+def merge_unrecorded_attributes(cls: type[Any], root_cls: type[Any]) -> None:
+    """Merge ``_unrecorded_attributes`` across ``cls.__mro__`` unless explicitly narrowed."""
+    own = cls.__dict__.get("_unrecorded_attributes")
+    if own is not None and not root_cls._unrecorded_attributes.issubset(own):
+        return
+    merged: set[str] = set()
+    for base in cls.__mro__:
+        attrs = getattr(base, "_unrecorded_attributes", None)
+        if attrs:
+            merged.update(attrs)
+    if merged:
+        cls._unrecorded_attributes = frozenset(merged)
+
+
 def first_keyword(description: str, table: tuple[tuple[tuple[str, ...], _V], ...]) -> _V | None:
     """Value of the first ``(words, value)`` row with a word inside ``description`` (any case)."""
     d = description.lower()
@@ -486,16 +500,7 @@ class UniHomeEntity(Entity):
     })
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
-        own = cls.__dict__.get("_unrecorded_attributes")
-        if own is not None and not UniHomeEntity._unrecorded_attributes.issubset(own):
-            return
-        merged: set[str] = set()
-        for base in cls.__mro__:
-            attrs = getattr(base, "_unrecorded_attributes", None)
-            if attrs:
-                merged.update(attrs)
-        if merged:
-            cls._unrecorded_attributes = frozenset(merged)
+        merge_unrecorded_attributes(cls, UniHomeEntity)
     def __init__(self, rt: UniHomeRuntime, info: Any, desc: Any, use_device_name: bool = False) -> None:
         self.rt = rt
         self.did: str = info.did

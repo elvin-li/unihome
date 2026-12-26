@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from unihome.platforms._lan_common import expand_exports
+from unihome.platforms._lan_common import expand_exports, resolve_lazy_export
 
 _EXPORTS = expand_exports({
     ".client": ("DEFAULT_HAMH_URL", "DEFAULT_MATTERBRIDGE_URL", "BridgeEndpointProbe", "MatterBridgeClient", "MatterBridgeClientError", "detect_local_bridge_servers", "normalize_bridge_url"),
@@ -16,21 +16,7 @@ __all__ = sorted(_EXPORTS)
 
 
 def __getattr__(name: str) -> Any:
-    target = _EXPORTS.get(name)
-    if target is None:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    sub = target[0]
-    if sub == ".client":
-        from . import client as mod
-    elif sub == ".commissioning":
-        from . import commissioning as mod
-    elif sub == ".mapper":
-        from . import mapper as mod
-    else:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    val = getattr(mod, target[1])
-    globals()[name] = val
-    return val
+    return resolve_lazy_export(__name__, globals(), name, _EXPORTS)
 
 
 def __dir__() -> list[str]:

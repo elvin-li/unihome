@@ -13,6 +13,7 @@ from unihome.platforms._lan_common import (
     extract_spec_loader,
     normalize_lan_device_entry,
     normalize_lan_platform_options,
+    resolve_lazy_export,
 )
 from unihome.platforms.base import (
     DiscoveredHub,
@@ -134,27 +135,7 @@ def entry_platform_options(options: Mapping[str, Any]) -> dict[str, Any] | None:
 
 
 def __getattr__(name: str) -> Any:
-    if name == "platform":
-        val = WizPlatform()
-        globals()["platform"] = val
-        return val
-    target = _EXPORTS.get(name)
-    if target is None:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    sub, attr = target
-    if sub == ".client":
-        from . import client as mod
-    elif sub == ".converter":
-        from . import converter as mod
-    elif sub == ".protocol":
-        from . import protocol as mod
-    elif sub == ".transport":
-        from . import transport as mod
-    else:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    val = getattr(mod, attr)
-    globals()[name] = val
-    return val
+    return resolve_lazy_export(__name__, globals(), name, _EXPORTS, lambda: WizPlatform)
 
 
 def __dir__() -> list[str]:

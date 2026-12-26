@@ -1987,6 +1987,27 @@ class RouterBleProxyClient:
             msg = (err or out or f"direct setup exited {rc}").strip().splitlines()[-1][:240]
             raise ConnectionError(msg)
         raise ConnectionError("router BLE direct setup retries exhausted")
+    def _ingest_native_adv_tuple(self, adv_tuple: tuple[Any, ...]) -> None:
+        now = time.monotonic()
+        mac, rssi, atype, name, svc, mfr, mesh_msgs, mesh_bcns = adv_tuple
+        self.last_heartbeat_ts = now
+        adv = Advertisement(
+            mac=mac,
+            rssi=rssi,
+            address_type=atype,
+            name=name,
+            service_data=svc,
+            manufacturer_data=mfr,
+            mesh_messages=mesh_msgs,
+            mesh_beacons=mesh_bcns,
+            source_node=self.proxy_id,
+            rx_mono=now,
+        )
+        self.adv_count += 1
+        self.last_adv_ts = now
+        self.last_rssi = rssi
+        self._on_adv(adv, self.proxy_id)
+
     async def _stream_hci(
         self,
         reader: Any,
@@ -2012,27 +2033,6 @@ class RouterBleProxyClient:
                     buf.clear()
                 closed_fut: asyncio.Future[str] = asyncio.get_running_loop().create_future()
 
-                def _on_native_adv(adv_tuple: tuple[Any, ...]) -> None:
-                    now = time.monotonic()
-                    mac, rssi, atype, name, svc, mfr, mesh_msgs, mesh_bcns = adv_tuple
-                    self.last_heartbeat_ts = now
-                    adv = Advertisement(
-                        mac=mac,
-                        rssi=rssi,
-                        address_type=atype,
-                        name=name,
-                        service_data=svc,
-                        manufacturer_data=mfr,
-                        mesh_messages=mesh_msgs,
-                        mesh_beacons=mesh_bcns,
-                        source_node=self.proxy_id,
-                        rx_mono=now,
-                    )
-                    self.adv_count += 1
-                    self.last_adv_ts = now
-                    self.last_rssi = rssi
-                    self._on_adv(adv, self.proxy_id)
-
                 def _on_native_hb() -> None:
                     self.last_heartbeat_ts = time.monotonic()
 
@@ -2045,7 +2045,7 @@ class RouterBleProxyClient:
                     dup_fd,
                     leftover,
                     int(_HEARTBEAT_TIMEOUT_S * 1000),
-                    on_adv=_on_native_adv,
+                    on_adv=self._ingest_native_adv_tuple,
                     on_hb=_on_native_hb,
                     on_closed=_on_native_closed,
                     tracked_provider=self._resolve_tracked_macs_or_none,
@@ -2169,27 +2169,6 @@ class RouterBleProxyClient:
                     nonlocal reached_connected
                     closed_fut: asyncio.Future[str] = asyncio.get_running_loop().create_future()
 
-                    def _on_native_adv(adv_tuple: tuple[Any, ...]) -> None:
-                        now = time.monotonic()
-                        mac, rssi, atype, name, svc, mfr, mesh_msgs, mesh_bcns = adv_tuple
-                        self.last_heartbeat_ts = now
-                        adv = Advertisement(
-                            mac=mac,
-                            rssi=rssi,
-                            address_type=atype,
-                            name=name,
-                            service_data=svc,
-                            manufacturer_data=mfr,
-                            mesh_messages=mesh_msgs,
-                            mesh_beacons=mesh_bcns,
-                            source_node=self.proxy_id,
-                            rx_mono=now,
-                        )
-                        self.adv_count += 1
-                        self.last_adv_ts = now
-                        self.last_rssi = rssi
-                        self._on_adv(adv, self.proxy_id)
-
                     def _on_native_hb() -> None:
                         nonlocal reached_connected
                         self.last_heartbeat_ts = time.monotonic()
@@ -2210,7 +2189,7 @@ class RouterBleProxyClient:
                         cfg.lan_port,
                         auth_token=token,
                         heartbeat_timeout_ms=int(_HEARTBEAT_TIMEOUT_S * 1000),
-                        on_adv=_on_native_adv,
+                        on_adv=self._ingest_native_adv_tuple,
                         on_hb=_on_native_hb,
                         on_closed=_on_native_closed,
                         tracked_provider=self._resolve_tracked_macs_or_none,

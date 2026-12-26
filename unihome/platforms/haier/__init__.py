@@ -102,22 +102,8 @@ class HaierPlatform(Platform):
         )
 
 
-def _import_sub(sub: str) -> Any:
-    if sub == ".profiles":
-        from . import profiles as mod
-    elif sub == ".protocol":
-        from . import protocol as mod
-    elif sub == ".transport":
-        from . import transport as mod
-    elif sub == ".uss":
-        from . import uss as mod
-    else:
-        raise AttributeError(f"module {__name__!r} has no attribute {sub!r}")
-    return mod
-
-
 def __getattr__(name: str) -> Any:
-    return resolve_lazy_export(__name__, globals(), name, _EXPORTS, lambda: HaierPlatform, _import_sub)
+    return resolve_lazy_export(__name__, globals(), name, _EXPORTS, lambda: HaierPlatform)
 
 
 def __dir__() -> list[str]:

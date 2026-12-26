@@ -359,26 +359,29 @@ def _unpack_uint_le_strict(d: bytes, n: int) -> int | None:
     if n == 1:
         return d[0]
     return None
+def _dec_bounded_minutes(
+    d: bytes,
+    n: int,
+    key: str,
+    active_reading: Reading,
+    *,
+    scale: int = 1,
+    zero_reading: Reading | None = None,
+) -> list[Reading]:
+    mins = _unpack_uint_le_strict(d, n)
+    if mins is None or mins > 100_000:
+        return []
+    base = Reading(key, mins * scale, "prop")
+    if mins > 0:
+        return [base, active_reading]
+    return [base, zero_reading] if zero_reading is not None else [base]
 def _dec_no_one_min(eid: int, d: bytes, n: int) -> list[Reading]:
-    mins = _unpack_uint_le_strict(d, n)
-    if mins is None or mins > 100_000:
-        return []
-    if mins > 0:
-        return [Reading("no_one_minutes", mins, "prop"), _R_MOTION_F]
-    return [Reading("no_one_minutes", 0, "prop")]
+    return _dec_bounded_minutes(d, n, "no_one_minutes", _R_MOTION_F)
 def _dec_has_someone_min(eid: int, d: bytes, n: int) -> list[Reading]:
-    mins = _unpack_uint_le_strict(d, n)
-    if mins is None or mins > 100_000:
-        return []
-    if mins > 0:
-        return [Reading("has_someone_minutes", mins, "prop"), _R_MOTION_T]
-    return [Reading("has_someone_minutes", 0, "prop")]
+    return _dec_bounded_minutes(d, n, "has_someone_minutes", _R_MOTION_T)
 def _dec_no_motion_minutes(eid: int, d: bytes, n: int) -> list[Reading]:
     """Decode `0x4835` (2.p.1053 custom-no-motion-time in minutes, Linptech HS1BB2)."""
-    mins = _unpack_uint_le_strict(d, n)
-    if mins is None or mins > 100_000:
-        return []
-    return [Reading("no_motion_seconds", mins * 60, "prop"), _R_MOTION_F if mins > 0 else _R_MOTION_T]
+    return _dec_bounded_minutes(d, n, "no_motion_seconds", _R_MOTION_F, scale=60, zero_reading=_R_MOTION_T)
 def _dec_occ_close_5412(eid: int, d: bytes, n: int) -> list[Reading]:
     if n < 1:
         return []

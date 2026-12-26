@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from unihome.platforms._lan_common import resolve_lazy_export
+
 from .manager import (
     DEFAULT_IDLE_TTL_S,
     ESP_FIELDS,
@@ -56,19 +58,7 @@ __all__ = [
 ]
 
 def __getattr__(name: str) -> Any:
-    spec = _LAZY_EXPORTS.get(name)
-    if spec is None:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    mod_name, attr_name = spec
-    if mod_name == ".config_manager":
-        from . import config_manager as mod
-    elif mod_name == ".updater":
-        from . import updater as mod
-    else:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    val = getattr(mod, attr_name)
-    globals()[name] = val
-    return val
+    return resolve_lazy_export(__name__, globals(), name, _LAZY_EXPORTS)
 
 
 def __dir__() -> list[str]:

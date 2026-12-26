@@ -251,26 +251,8 @@ def entry_platform_options(options: Mapping[str, Any]) -> dict[str, Any] | None:
     return res
 
 
-def _import_sub(sub: str) -> Any:
-    if sub == ".client":
-        from . import client as mod
-    elif sub == ".cloud":
-        from . import cloud as mod
-    elif sub == ".converter":
-        from . import converter as mod
-    elif sub == ".protocol":
-        from . import protocol as mod
-    elif sub == ".transport":
-        from . import transport as mod
-    else:
-        raise AttributeError(f"module {__name__!r} has no attribute {sub!r}")
-    return mod
-
-
 def __getattr__(name: str) -> Any:
-    return resolve_lazy_export(
-        __name__, globals(), name, _EXPORTS, lambda: HomeConnectPlatform, _import_sub
-    )
+    return resolve_lazy_export(__name__, globals(), name, _EXPORTS, lambda: HomeConnectPlatform)
 
 
 def __dir__() -> list[str]:
