@@ -35,7 +35,7 @@ from unihome.platforms.haier.profiles import (
 from unihome.platforms.haier.transport import _prime_spec
 from unihome.platforms.haier.uss import USS_PORT, async_udiscovery_sweep
 from .payload import redact_haier_devices
-from .base import EcosystemAdapter
+from .base import EcosystemAdapter, make_private_store
 
 _LOG = logging.getLogger(__name__)
 STORE_VERSION = 1
@@ -200,7 +200,7 @@ class HaierAccountManager(EcosystemAdapter):
     def __init__(self, hass: HomeAssistant, entry: Any) -> None:
         self.hass = hass
         self.entry = entry
-        self._store: Store[dict[str, Any]] = Store(hass, STORE_VERSION, STORE_KEY, private=True)
+        self._store: Any = make_private_store(hass, STORE_VERSION, STORE_KEY)
         self._loaded = False
         self._creds: HaierCredentials | None = None
         self._locks: dict[str, asyncio.Lock] = {}

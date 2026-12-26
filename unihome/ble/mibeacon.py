@@ -223,9 +223,9 @@ def parse_frame(raw: bytes, fallback_mac: str = "") -> MiBeaconFrame:
         raise MiBeaconError("bad length")
     fctrl, pid, cnt = _HDR_STRUCT.unpack_from(raw, 0)
     version = (fctrl >> 12) & 0x0F
-    if version < 2:
-        raise MiBeaconError("unsupported version")
     encrypted = bool(fctrl & 0x0008)
+    if version < 2 and (encrypted or pid != 0x0153):
+        raise MiBeaconError("unsupported version")
     has_mac = bool(fctrl & 0x0010)
     has_cap = bool(fctrl & 0x0020)
     has_obj = bool(fctrl & 0x0040)

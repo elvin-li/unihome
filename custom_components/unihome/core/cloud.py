@@ -67,6 +67,19 @@ class _LazyKeyProvider:
         else:
             self._inner.replace(items)
 
+    @property
+    def _by_mac(self) -> dict[str, Any]:
+        inner = self._ensure()
+        return inner._by_mac if inner is not None else {}
+
+    @property
+    def _version(self) -> int:
+        inner = self._ensure()
+        return inner._version if inner is not None else 0
+
+    def tracked_macs(self) -> tuple[str, ...]:
+        return tuple(self._by_mac)
+
     def lookup(self, mac: str) -> Any:
         inner = self._ensure()
         return inner.lookup(mac) if inner is not None else None

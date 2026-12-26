@@ -203,10 +203,39 @@ def esphome_kind_for_info(info: Any) -> tuple[str, str] | None:
     return _INFO_KIND_MAP.get(type(info).__name__)
 _UPDATE_UNIQUE_ID_KEY = "firmware"
 _FIRMWARE_UID_NAME = _UPDATE_UNIQUE_ID_KEY
-def esphome_unique_id(mac: str, esp_kind: str, name_or_obj: str) -> str:
+_LEGACY_SUBDEV_TAIL_RE = re.compile(r"@\d+$")
+def esphome_unique_id(
+    mac: str,
+    esp_kind: str,
+    name_or_obj: str,
+    *,
+    sub_dev_id: int = 0,
+    disambiguate_subdev: bool = False,
+) -> str:
     """Return canonical HA entity unique_id matching migrated ESPHome entities."""
     clean_mac = str(mac or "").strip().upper()
-    return f"esphome:{clean_mac}:{esp_kind}:{name_or_obj}"
+    base = f"esphome:{clean_mac}:{esp_kind}:{name_or_obj}"
+    return f"{base}@{int(sub_dev_id)}" if (disambiguate_subdev and sub_dev_id) else base
+
+
+def _colliding_subdev_keys(raw_infos: Mapping[Any, Any]) -> set[tuple[str, str]]:
+    """Return ``(esp_kind, name)`` pairs shared across distinct sub-device IDs on one node."""
+    seen: dict[tuple[str, str], int] = {}
+    colliding: set[tuple[str, str]] = set()
+    for key, info in raw_infos.items():
+        mapping = esphome_kind_for_info(info)
+        if mapping is None:
+            continue
+        _, esp_kind = mapping
+        name = str(getattr(info, "name", "") or f"{esp_kind}_{key}")
+        sub_id = int(getattr(info, "device_id", 0) or 0)
+        pair = (esp_kind, name)
+        prev = seen.get(pair)
+        if prev is None:
+            seen[pair] = sub_id
+        elif prev != sub_id:
+            colliding.add(pair)
+    return colliding
 def _coerce_enum(enum_cls: Any, raw: Any) -> Any:
     if enum_cls is None or raw in (None, ""):
         return None
@@ -2175,7 +2204,8 @@ class EspHomeHaBridge(ManagedBridge):
             if not m_num:
                 continue
             base_eid = m_num.group(1)
-            uid_name = uid.split(":", 3)[-1] if uid.count(":") >= 3 else ""
+            raw_uid_name = uid.split(":", 3)[-1] if uid.count(":") >= 3 else ""
+            uid_name = _LEGACY_SUBDEV_TAIL_RE.sub("", raw_uid_name)
             if not _looks_like_collision_suffix(
                 eid, base_eid, m_num.group(2), uid_name, getattr(ent_entry, "original_name", None)
             ):
@@ -2732,6 +2762,8 @@ class EspHomeHaBridge(ManagedBridge):
         spec: Any,
         pending: list[tuple[str, str, Any, Entity | None]],
         dinfo: Mapping[str, Any] | None = None,
+        *,
+        colliding_subdevs: set[tuple[str, str]] | frozenset[tuple[str, str]] = frozenset(),
     ) -> int:
         """Park disabled official ``esphome`` entity IDs and inherit them onto UniHome entities."""
         hass = getattr(self._rt, "hass", None)
@@ -2816,11 +2848,18 @@ class EspHomeHaBridge(ManagedBridge):
             info_name = str(getattr(info, "name", "") or "")
             info_obj = str(getattr(info, "object_id", "") or "")
             info_key = int(getattr(info, "key", 0) or 0)
-            sub_dev_id = getattr(info, "device_id", 0) or 0
+            sub_dev_id = int(getattr(info, "device_id", 0) or 0)
+            eff_name = info_name or f"{esp_kind}_{info_key}"
             uid = (
                 getattr(ent, "unique_id", None)
                 if ent is not None
-                else esphome_unique_id(mac, esp_kind, info_name or f"{esp_kind}_{info_key}")
+                else esphome_unique_id(
+                    mac,
+                    esp_kind,
+                    eff_name,
+                    sub_dev_id=sub_dev_id,
+                    disambiguate_subdev=(esp_kind, eff_name) in colliding_subdevs,
+                )
             )
             if not uid:
                 continue
@@ -3013,6 +3052,7 @@ class EspHomeHaBridge(ManagedBridge):
                 has_mac = True
 
         raw_infos = self._manager.raw_infos(node_id)
+        colliding_subdevs = _colliding_subdev_keys(raw_infos)
         parsed_infos: list[tuple[int, Any, str, str, str]] = []
         upd_uid = esphome_unique_id(mac, "update", _UPDATE_UNIQUE_ID_KEY)
         present_uids: set[str] = {upd_uid} if has_mac else set()
@@ -3024,7 +3064,14 @@ class EspHomeHaBridge(ManagedBridge):
             domain, esp_kind = mapping
             int_key = int(key)
             name = str(getattr(info, "name", "") or f"{esp_kind}_{key}")
-            uid = esphome_unique_id(mac, esp_kind, name)
+            sub_dev_id = int(getattr(info, "device_id", 0) or 0)
+            uid = esphome_unique_id(
+                mac,
+                esp_kind,
+                name,
+                sub_dev_id=sub_dev_id,
+                disambiguate_subdev=(esp_kind, name) in colliding_subdevs,
+            )
             present_uids.add(uid)
             if bool(getattr(info, "disabled_by_default", False)):
                 disabled_default_uids.add(uid)
@@ -3105,10 +3152,18 @@ class EspHomeHaBridge(ManagedBridge):
                 if existing_uid != uid:
                     ent_mac = str(getattr(existing_ent, "_mac", "") or "").strip().upper()
                     name = str(getattr(info, "name", "") or f"{esp_kind}_{int_key}")
+                    sub_dev_id = int(getattr(info, "device_id", 0) or 0)
                     if (
                         ent_mac != mac
                         and ent_mac == str(node_id or "").strip().upper()
-                        and existing_uid == esphome_unique_id(ent_mac, esp_kind, name)
+                        and existing_uid
+                        == esphome_unique_id(
+                            ent_mac,
+                            esp_kind,
+                            name,
+                            sub_dev_id=sub_dev_id,
+                            disambiguate_subdev=(esp_kind, name) in colliding_subdevs,
+                        )
                     ):
                         existing_ent._mac = mac
                         existing_ent._cached_device_info = None
@@ -3147,6 +3202,8 @@ class EspHomeHaBridge(ManagedBridge):
             if uid in self._added_uids:
                 continue
             ent = cls(self, node_id, mac, info, esp_kind)
+            if ent.unique_id != uid:
+                ent._attr_unique_id = uid
             self._added_uids.add(uid)
             self._entities_by_key[(node_id, int_key)] = ent
             self._entities_by_node.setdefault(node_id, []).append(ent)
@@ -3173,7 +3230,14 @@ class EspHomeHaBridge(ManagedBridge):
             for _dom, _kind, info, ent in pending_adopt
         )
         if pending_adopt and needs_reclaim:
-            self._adopt_disabled_official_esphome_entities(node_id, mac, spec, pending_adopt, dinfo=dinfo)
+            self._adopt_disabled_official_esphome_entities(
+                node_id,
+                mac,
+                spec,
+                pending_adopt,
+                dinfo=dinfo,
+                colliding_subdevs=colliding_subdevs,
+            )
         if _reclaim_suffix and needs_reclaim:
             self.reclaim_suffixed_entities(domain=only_domain)
 

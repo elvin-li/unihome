@@ -14,7 +14,6 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.storage import Store
 
 from .._util import update_entry_options
 from ..const import DOMAIN
@@ -31,7 +30,7 @@ def _is_legacy_flat_panasonic(raw: Mapping[str, Any]) -> bool:
     return any(k in raw for k in ("ss_id", "username", "password", "device_tokens"))
 
 
-from .base import EcosystemAdapter
+from .base import EcosystemAdapter, make_private_store
 
 
 class PanasonicAccountManager(EcosystemAdapter):
@@ -48,7 +47,7 @@ class PanasonicAccountManager(EcosystemAdapter):
     def __init__(self, hass: HomeAssistant, entry: Any) -> None:
         self.hass = hass
         self.entry = entry
-        self._store: Store[dict[str, Any]] = Store(hass, STORE_VERSION, STORE_KEY, private=True)
+        self._store: Any = make_private_store(hass, STORE_VERSION, STORE_KEY)
         self._loaded = False
         self._creds: PanasonicChinaCredentials | None = None
         self._session_obj: PanasonicChinaSession | None = None

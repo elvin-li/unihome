@@ -24,7 +24,7 @@ _KEYWORDS: tuple[tuple[tuple[str, ...], HVACMode], ...] = (
     (("auto",), HVACMode.AUTO),
     (("cool",), HVACMode.COOL),
     (("heat", "warm"), HVACMode.HEAT),
-    (("dry", "dehumid"), HVACMode.DRY),
+    (("dry", "dehumid", "defog", "demist"), HVACMode.DRY),
     (("fan", "wind", "ventilat"), HVACMode.FAN_ONLY),
 )
 SWING_ON, SWING_OFF = "on", "off"
@@ -71,6 +71,7 @@ class UniHomeClimate(UniHomeEntity, ClimateEntity):
         "_has_fan_vlist",
         "_last_bound_temp",
         "_mode_map",
+        "_mode_val_to_hvac",
         "_swing_h_vlist",
         "_swing_vlist",
         "_temp_sensor_id",
@@ -87,12 +88,16 @@ class UniHomeClimate(UniHomeEntity, ClimateEntity):
         self._last_bound_temp: Any = self._UNSET_TEMP
         super().__init__(rt, info, desc, use_device_name)
         self.init_temperature_range(ClimateEntity, desc, with_step=True)
-        # HVAC mode -> MIoT mode value (first match wins)
+        # HVAC mode -> MIoT mode value (first match wins for writes; all matching values map on read)
         self._mode_map = {}
+        val_to_hvac: list[tuple[Any, HVACMode]] = []
         for v, d in self.vlist("mode"):
             m = hvac_for(d)
-            if m is not None and m not in self._mode_map:
-                self._mode_map[m] = v
+            if m is not None:
+                val_to_hvac.append((v, m))
+                if m not in self._mode_map:
+                    self._mode_map[m] = v
+        self._mode_val_to_hvac = tuple(val_to_hvac)
         has_off = self.has("on") or HVACMode.OFF in self._mode_map
         modes = [HVACMode.OFF] if has_off else []
         modes += [m for m in self._mode_map if m != HVACMode.OFF] or [HVACMode.AUTO]
@@ -275,6 +280,9 @@ class UniHomeClimate(UniHomeEntity, ClimateEntity):
             return HVACMode.OFF
         v = self.pv("mode")
         if v is not None:
+            for mv, m in getattr(self, "_mode_val_to_hvac", ()):
+                if _value_matches(mv, v):
+                    return m
             for m, mv in self._mode_map.items():
                 if _value_matches(mv, v):
                     return m

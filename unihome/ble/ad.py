@@ -36,6 +36,7 @@ QINGPING_UUID16 = 0xFDCD
 ATC_PVVX_UUID16 = 0x181A
 SWITCHBOT_UUID16 = 0xFD3D
 MFR_SWITCHBOT = 0x0969
+MFR_XIAOMI = 0x038F
 
 _RELEVANT_SVC_UUID16 = frozenset({
     0xFE95, 0x1828, 0x1827, 0xFCD2, 0x181C, 0x181E,
@@ -319,7 +320,13 @@ def _parse_legacy_adv(
     if not addr or addr >> 48:   # 0 = absent; a BLE address is 48 bits
         return None
     if relevant_only:
-        has_rel = MFR_SWITCHBOT in manufacturer_data
+        x_mfr = manufacturer_data.get(MFR_XIAOMI)
+        has_rel = MFR_SWITCHBOT in manufacturer_data or (
+            x_mfr is not None
+            and len(x_mfr) >= 11
+            and bool(x_mfr[0] & 0x10)
+            and 2 <= ((x_mfr[1] >> 4) & 0x0F) <= 5
+        )
         if not has_rel:
             for k in service_data:
                 if k in _RELEVANT_SVC_UUID16:

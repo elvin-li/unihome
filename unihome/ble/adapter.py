@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import sys
 import time
 from collections import OrderedDict, deque
 from collections.abc import Callable, Iterable
@@ -41,6 +42,7 @@ from . import mesh as meshmod
 from .ad import (
     ATC_PVVX_UUID16,
     MFR_SWITCHBOT,
+    MFR_XIAOMI,
     QINGPING_UUID16,
     SWITCHBOT_UUID16,
     Advertisement,
@@ -63,6 +65,7 @@ from .mibeacon import (
     decrypt_payload,
     frame_counter,
     is_fe95_provisioned_raw,
+    mac_str_from_le,
     normalize_mac,
     parse_frame,
     parse_objects,
@@ -78,7 +81,7 @@ BLE_VIRTUAL_ORIGIN = "ble_virtual"
 _MAX_PROXIES_PER_DEV = 32
 _MAX_UNKNOWN_SEEN = 64
 _AVAIL_REFRESH_S = 60.0
-_BLE_ONLINE_TTL_S = 1800.0
+_BLE_ONLINE_TTL_S = 3900.0
 _REBOOT_SILENCE_S = 600.0
 _BTHOME_PLAIN_FP_DEDUP_S = 1.5
 _MAX_BTHOME_PLAIN_FPS = 32
@@ -125,14 +128,28 @@ class KeyProvider(Protocol):
 class CachedKeyProvider:
     """In-memory provider. The cloud sync calls :meth:`replace` after each refresh."""
 
-    __slots__ = ("_by_mac",)
+    __slots__ = ("_by_mac", "_version")
 
     def __init__(self, entries: Iterable[BleKeyInfo] = ()) -> None:
         self._by_mac: dict[str, BleKeyInfo] = {}
+        self._version: int = 0
         self.replace(entries)
 
     def replace(self, entries: Iterable[BleKeyInfo]) -> None:
-        self._by_mac = {normalize_mac(e.mac): e for e in entries}
+        new_map = {normalize_mac(e.mac): e for e in entries}
+        self._version += 1
+        macs_changed = new_map.keys() != self._by_mac.keys()
+        self._by_mac = new_map
+        if (
+            macs_changed
+            and (mod := sys.modules.get("unihome.net.io_hub")) is not None
+            and (hub := mod.get_io_hub()) is not None
+        ):
+            with contextlib.suppress(Exception):
+                hub.refresh_tracked_macs()
+
+    def tracked_macs(self) -> tuple[str, ...]:
+        return tuple(self._by_mac)
 
     def lookup(self, mac: str) -> BleKeyInfo | None:
         return self._by_mac.get(mac)
@@ -572,6 +589,10 @@ class BleAdapter:
         entry = (cb, bool(relevant_only))
         self._adv_listeners.append(entry)
         return lambda: self._adv_listeners.remove(entry) if entry in self._adv_listeners else None
+    def is_known_mac(self, mac: str) -> bool:
+        """Return True when *mac* is an active or key-provider-tracked BLE device."""
+        nmac = try_normalize_mac(mac) if mac else ""
+        return bool(nmac and (nmac in self._devs or self.keys.lookup(nmac) is not None))
     def _can_prefilter_adv(self) -> bool:
         if not self._adv_listeners:
             return True
@@ -1336,7 +1357,18 @@ class BleAdapter:
         n = 0
         snode = source_node or adv.source_node
         ble_source = TransportKind.BLE if source is TransportKind.ESPHOME_MESH else source
-        raw = adv.mibeacon
+        fe95_raw = adv.mibeacon
+        mdata = adv.manufacturer_data
+        raw = fe95_raw
+        if raw is None and mdata and MFR_XIAOMI in mdata:
+            x_raw = mdata[MFR_XIAOMI]
+            x_mac = (
+                mac_str_from_le(x_raw[5:11])
+                if len(x_raw) >= 11 and (x_raw[0] & 0x10) and 2 <= ((x_raw[1] >> 4) & 0x0F) <= 5
+                else ""
+            )
+            if x_mac and self.is_known_mac(x_mac):
+                raw = x_raw
         sdata = adv.service_data
         now = time.monotonic()
         has_prov_svc = bool(sdata and 0x1827 in sdata)
@@ -1389,7 +1421,7 @@ class BleAdapter:
                 if unprov_beacon is not None and len(unprov_beacon) >= 5 and unprov_beacon[1:3] == b"\x03\x8f":
                     pdid = int.from_bytes(unprov_beacon[3:5], "big")
                 self._record_unprovisioned_adv(adv.mac, pdid, adv.rssi, snode, now)
-        if sdata and not (raw is not None and len(sdata) == 1):
+        if sdata and not (fe95_raw is not None and len(sdata) == 1):
             for uuid16 in (BTHOME_V2_UUID16, BTHOME_V1_UUID16, BTHOME_V1_ENC_UUID16):
                 bth_raw = sdata.get(uuid16)
                 if bth_raw is not None:
@@ -1402,10 +1434,9 @@ class BleAdapter:
                         source=ble_source,
                         source_node=snode,
                     )
-        mdata = adv.manufacturer_data
         if (mdata and MFR_SWITCHBOT in mdata) or (
             sdata
-            and not (len(sdata) == 1 and (raw is not None or BTHOME_V2_UUID16 in sdata))
+            and not (len(sdata) == 1 and (fe95_raw is not None or BTHOME_V2_UUID16 in sdata))
             and (QINGPING_UUID16 in sdata or ATC_PVVX_UUID16 in sdata or SWITCHBOT_UUID16 in sdata)
         ):
             for pframe in decode_passive_adv(adv):

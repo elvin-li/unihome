@@ -34,6 +34,13 @@ except NativeKernelUnavailableError:
     _N_IS_STATELESS_BLT = None
     _N_IS_SLEEPY_META = None
 
+MAINS_ACTUATOR_SERVICES: frozenset[str] = frozenset({
+    "switch", "light", "outlet", "curtain", "fan", "air-conditioner",
+    "thermostat", "heater", "humidifier", "dehumidifier", "air-purifier",
+    "airer", "vacuum", "water-heater", "kettle", "cooker", "washer",
+    "dishwasher", "oven", "microwave", "motor-controller", "valve",
+})
+
 MAINS_OCCUPANCY_MODELS: frozenset[str] = frozenset({
     "090615.sensor_occupy.mw",
     "090615.sensor_occupy.xw",
@@ -355,6 +362,7 @@ __all__ = [
     "G2H_PRO_MODELS",
     "LUMI_MOTION_MODEL_PREFIXES",
     "LUMI_PRESENCE_MODELS",
+    "MAINS_ACTUATOR_SERVICES",
     "MAINS_OCCUPANCY_MODELS",
     "MAINS_OCCUPANCY_PREFIXES",
     "MESH_MODEL_PREFIXES",

@@ -1036,7 +1036,7 @@ class CentralMipsTransport(Transport):
         out: dict[str, DeviceInfo] = {}
         for d in raw:
             did = str(getattr(d, "did", "") or "").strip()
-            if not did or did.startswith(_NON_MIOT_PREFIXES) or ":" in did:
+            if not _is_safe_mips_topic_did(did) or did.startswith(_NON_MIOT_PREFIXES) or ":" in did:
                 continue
             proto = str(getattr(d, "protocol", "") or "").strip().lower()
             if proto in _NON_MIOT_PROTOCOLS:
@@ -1234,7 +1234,9 @@ class CentralMipsTransport(Transport):
         # push only for non-excluded devices the hub says it can push for
         want = {
             did for did, d in self._devices.items()
-            if did not in self._excluded and _flag_enabled(d.extra.get("pushAvailable"))
+            if _is_safe_mips_topic_did(did)
+            and did not in self._excluded
+            and _flag_enabled(d.extra.get("pushAvailable"))
         }
         new = [did for did in want if did not in self._subscribed]
         for chunk in chunked(new, max(1, _SUB_CHUNK // 2)):
@@ -1676,6 +1678,16 @@ def _set_code(res: Any, did: str) -> int:
     return CODE_NO_RESULT
 
 
+def _is_safe_mips_topic_did(did: str) -> bool:
+    """Return True when *did* is a single safe MQTT topic token with no wildcards or whitespace."""
+    return (
+        bool(did)
+        and did.strip() == did
+        and not any(ch in did for ch in ("+", "#", "/", "\x00"))
+        and not any(ch.isspace() for ch in did)
+    )
+
+
 def _parse_devlist(result: Any) -> list[DeviceInfo]:
     raw = result.get("devList", result) if isinstance(result, dict) else result
     items: list[tuple[str, dict]] = []
@@ -1685,7 +1697,7 @@ def _parse_devlist(result: Any) -> list[DeviceInfo]:
         items = [(str(v.get("did", "")), v) for v in raw if isinstance(v, dict)]
     out = []
     for did, v in items:
-        if not did:
+        if not _is_safe_mips_topic_did(did):
             continue
         raw_urn = v.get("urn") if v.get("urn") is not None else v.get("spec_type")
         # Hub protocol fact (docs/central-protocol.md): an entry without name/urn/model is not usable

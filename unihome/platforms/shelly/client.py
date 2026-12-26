@@ -148,11 +148,27 @@ class ShellyLanClient(LanHttpSessionMixin):
             ) as resp:
                 status = resp.status
                 www_auth = resp.headers.get("WWW-Authenticate", "")
+                if status == 429 and used_challenge is not None:
+                    async with self._auth_lock:
+                        if self._digest_challenge is used_challenge:
+                            self._digest_challenge = None
+                            self._nc = 0
+                    if P.parse_digest_challenge(www_auth):
+                        status = 401
+                    else:
+                        async with session.request(
+                            method,
+                            url,
+                            json=json_body,
+                            timeout=self._req_timeout,
+                        ) as probe_resp:
+                            status = probe_resp.status
+                            www_auth = probe_resp.headers.get("WWW-Authenticate", "")
                 if status != 401:
                     if status == 404 and allow_404:
                         return 404, None
                     if status >= 400:
-                        text = await resp.text()
+                        text = await resp.text() if resp.status == status else ""
                         raise P.ShellyProtocolError(
                             f"HTTP {status} for {uri}: {text[:200]}"
                         )

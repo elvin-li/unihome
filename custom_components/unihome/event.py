@@ -58,7 +58,9 @@ def event_types(desc: Any) -> list[str]:
     if not types:
         et = opts.get("event_type")
         types = [str(et).strip() if not _is_na_event_type(et) else _urn_event_fallback(desc, opts)]
-    if getattr(desc, "device_class", None) == "doorbell" and "ring" not in types:
+    raw_dc = getattr(desc, "device_class", None) or opts.get("device_class")
+    dc_str = str(getattr(raw_dc, "value", raw_dc) or "").strip().lower()
+    if dc_str == "doorbell" and "ring" not in types:
         types.append("ring")
     return types
 
@@ -68,6 +70,7 @@ _ACTION_ALIASES: dict[str, tuple[str, ...]] = {
     "double": ("double-click", "double_click"),
     "long": ("long-press", "long_press", "hold", "long_click_press"),
     "hold": ("long-press", "long_press", "long_click_press"),
+    "doorbell": ("ring",),
 }
 
 

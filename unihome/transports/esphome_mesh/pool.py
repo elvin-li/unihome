@@ -855,7 +855,7 @@ class EspHomeProxyPool:
         self._running = False
         self._mgr_unsubs: list[Callable[[], None]] = []
         self._attached_managers: list[Any] = []
-        self._tracked_addr_cache_key: tuple[int, int, int, int] | None = None
+        self._tracked_addr_cache_key: tuple[int, int, int, int, int] | None = None
         self._tracked_addr_cache_val: frozenset[int] = frozenset()
         self._tracked_mac_cache_val: frozenset[str] = frozenset()
         self._mesh_unsub: Callable[[], None] | None = None
@@ -911,12 +911,14 @@ class EspHomeProxyPool:
     def _refresh_tracked_cache(self) -> tuple[frozenset[int], frozenset[str]]:
         keys_obj = getattr(self.adapter, "keys", None)
         by_mac = getattr(keys_obj, "_by_mac", None)
+        keys_ver = int(getattr(keys_obj, "_version", 0) or 0)
         devs_obj = getattr(self.adapter, "_devs", None)
         st_devs = self.state.devices
         st_rev = getattr(self.state, "_rev", len(st_devs))
         cache_key = (
-            id(by_mac) if isinstance(by_mac, Mapping) else 0,
+            id(by_mac) if isinstance(by_mac, Mapping) else id(keys_obj),
             len(by_mac) if isinstance(by_mac, Mapping) else 0,
+            keys_ver,
             len(devs_obj) if isinstance(devs_obj, Mapping) else 0,
             st_rev,
         )
@@ -924,12 +926,16 @@ class EspHomeProxyPool:
             return self._tracked_addr_cache_val, self._tracked_mac_cache_val
         addrs: set[int] = set()
         macs: set[str] = set()
+        raw_key_macs: Iterable[Any] = ()
         if isinstance(by_mac, Mapping):
-            for mac in by_mac:
-                if mac:
-                    macs.add(str(mac).strip().upper())
-                    with contextlib.suppress(ValueError):
-                        addrs.add(_mac_to_int(mac))
+            raw_key_macs = by_mac
+        elif callable(tracked_fn := getattr(keys_obj, "tracked_macs", None)):
+            raw_key_macs = tracked_fn()
+        for mac in raw_key_macs:
+            if mac:
+                macs.add(str(mac).strip().upper())
+                with contextlib.suppress(ValueError):
+                    addrs.add(_mac_to_int(mac))
         if isinstance(devs_obj, Mapping):
             for mac in devs_obj:
                 if mac:

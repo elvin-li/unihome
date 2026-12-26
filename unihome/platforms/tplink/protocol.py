@@ -125,6 +125,11 @@ def _wrap_i32(value: int) -> int:
     return ((value + 0x80000000) & 0xFFFFFFFF) - 0x80000000
 
 
+def _is_html_payload(payload: bytes | bytearray | memoryview) -> bool:
+    head = bytes(payload[:64]).lstrip()[:5].lower()
+    return head in (b"<html", b"<!doc")
+
+
 @dataclass(slots=True)
 class KlapSession:
     """Tapo KLAP v2 session cipher state for ``/app/handshake1``, ``/app/handshake2``, and ``/app/request``."""
@@ -176,6 +181,8 @@ class KlapSession:
                 self.local_seed, self.auth_hash, body
             )
         except ValueError as exc:
+            if _is_html_payload(body):
+                raise TpLinkProtocolError("KLAP device returned unexpected HTML response") from exc
             s = str(exc)
             if s.startswith("KLAP_AUTH:"):
                 raise TpLinkAuthError(s[len("KLAP_AUTH:") :]) from exc
@@ -236,12 +243,16 @@ class KlapSession:
         """Verify SHA-256 signature and decrypt an AES-128-CBC ``/app/request`` response."""
         self._require_ready()
         if len(payload) < 48 or (len(payload) - 32) % 16 != 0:
+            if _is_html_payload(payload):
+                raise TpLinkProtocolError("KLAP device returned unexpected HTML response")
             raise TpLinkProtocolError(f"invalid KLAP encrypted payload length: {len(payload)}")
         use_seq = _wrap_i32(self.seq if seq is None else int(seq))
         if _NATIVE_KLAP_DECRYPT is not None:
             try:
                 return _NATIVE_KLAP_DECRYPT(self.key, self.iv_prefix, self.sig_key, use_seq, payload)
             except ValueError as exc:
+                if _is_html_payload(payload):
+                    raise TpLinkProtocolError("KLAP device returned unexpected HTML response") from exc
                 msg = str(exc)
                 if "signature mismatch" in msg:
                     raise TpLinkAuthError(msg) from exc
@@ -256,6 +267,8 @@ class KlapSession:
         sig_hasher.update(seq_bytes)
         sig_hasher.update(ciphertext)
         if not hmac.compare_digest(signature, sig_hasher.digest()):
+            if _is_html_payload(payload):
+                raise TpLinkProtocolError("KLAP device returned unexpected HTML response")
             raise TpLinkAuthError("KLAP response signature mismatch")
 
         iv = self.iv_prefix + seq_bytes

@@ -5,6 +5,36 @@ from abc import ABC, abstractmethod
 from typing import Any
 
 
+class _InMemoryStore:
+    """In-memory Store fallback when *hass* has no ``config.path`` (headless/stub runtime)."""
+
+    __slots__ = ("_data",)
+
+    def __init__(self) -> None:
+        self._data: Any = None
+
+    async def async_load(self) -> Any:
+        return self._data
+
+    async def async_save(self, data: Any) -> None:
+        self._data = data
+
+    async def async_delay_save(self, data_func: Any, delay: float = 0.0) -> None:
+        self._data = data_func() if callable(data_func) else data_func
+
+    async def async_remove(self) -> None:
+        self._data = None
+
+
+def make_private_store(hass: Any, version: int, key: str) -> Any:
+    """Create a private HA ``Store`` or fall back to ``_InMemoryStore`` when ``hass.config`` is absent."""
+    if hass is not None and callable(getattr(getattr(hass, "config", None), "path", None)):
+        from homeassistant.helpers.storage import Store
+
+        return Store(hass, version, key, private=True)
+    return _InMemoryStore()
+
+
 class EcosystemAdapter(ABC):
     """Polymorphic lifecycle & health contract for managed ecosystem integrations (`__slots__ = ()`)."""
 

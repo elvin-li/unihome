@@ -17,6 +17,8 @@ from unihome.transports.base import TransportError
 from . import converter as C
 from .client import HueBridgeClient, HueConfig
 
+_SSE_RESYNC_OUTAGE_S = 60.0
+
 
 class HueTransport(BaseLanPlatformTransport):
     """Local LAN transport for one or more Philips Hue Bridges (CLIP v2/v1 + EventStream SSE)."""
@@ -43,11 +45,18 @@ class HueTransport(BaseLanPlatformTransport):
         self._external_session = session
         self._bridges: list[tuple[HueConfig, HueBridgeClient]] = []
         self._bridge_sync: list[tuple[int, float]] = []
-        for cfg in cfg_list:
-            client = HueBridgeClient(cfg, session=session)
+        self._bridge_sse_down_since: list[float | None] = []
+        for idx, cfg in enumerate(cfg_list):
+            client = HueBridgeClient(
+                cfg,
+                session=session,
+                on_connect=lambda _i=idx: self._on_bridge_sse_connect(_i),
+                on_disconnect=lambda _i=idx: self._on_bridge_sse_disconnect(_i),
+            )
             self._bridges.append((cfg, client))
             self._bridge_locks.append(asyncio.Lock())
             self._bridge_sync.append((0, 0.0))
+            self._bridge_sse_down_since.append(None)
 
     def _upsert_light(
         self,
@@ -223,11 +232,28 @@ class HueTransport(BaseLanPlatformTransport):
                 raise
             self._last_sync_at = self._clock()
 
+    def _on_bridge_sse_disconnect(self, idx: int) -> None:
+        if 0 <= idx < len(self._bridge_sse_down_since) and self._bridge_sse_down_since[idx] is None:
+            self._bridge_sse_down_since[idx] = self._clock()
+
+    def _on_bridge_sse_connect(self, idx: int) -> None:
+        if not (0 <= idx < len(self._bridge_sse_down_since)):
+            return
+        down_at = self._bridge_sse_down_since[idx]
+        self._bridge_sse_down_since[idx] = None
+        if down_at is not None and self._started and (self._clock() - down_at) >= _SSE_RESYNC_OUTAGE_S:
+            from unihome.net.engine import spawn_bg_task
+
+            cfg, client = self._bridges[idx]
+            self._bridge_sync[idx] = (0, 0.0)
+            spawn_bg_task(self._bg_tasks, self._sync_one_bridge(idx, cfg, client))
+
     async def stop(self) -> None:
         await super().stop()
         clients: list[HueBridgeClient] = []
         for idx, (_cfg, client) in enumerate(self._bridges):
             self._bridge_sync[idx] = (0, 0.0)
+            self._bridge_sse_down_since[idx] = None
             clients.append(client)
         await self._close_clients(clients, clear_external=True)
 

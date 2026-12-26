@@ -30,7 +30,10 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from unihome.core import bus as topics
 from unihome.core.bus import EventBus
-from unihome.core.device_classify import is_sleepy_device_info
+from unihome.core.device_classify import (
+    MAINS_ACTUATOR_SERVICES as _MAINS_ACTUATOR_SERVICES,
+    is_sleepy_device_info,
+)
 from unihome.core.device_state import (
     DeviceAvailability,
     DeviceCapabilities,
@@ -76,12 +79,6 @@ _LOG = logging.getLogger(__name__)
 _UNRANKED = 1000
 _LAN_VERIFY_TIMEOUT_S = 5.0
 _LAN_VERIFY_REPROBE_DELAY_S = 0.25
-_MAINS_ACTUATOR_SERVICES = frozenset({
-    "switch", "light", "outlet", "curtain", "fan", "air-conditioner",
-    "thermostat", "heater", "humidifier", "dehumidifier", "air-purifier",
-    "airer", "vacuum", "water-heater", "kettle", "cooker", "washer",
-    "dishwasher", "oven", "microwave", "motor-controller", "valve",
-})
 
 
 def _is_battery_only_spec(spec: DeviceSpec | None) -> bool:

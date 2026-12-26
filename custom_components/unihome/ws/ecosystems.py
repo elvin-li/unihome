@@ -34,7 +34,15 @@ from ..ecosystems import (
     router_wan as _router_wan_mod,
 )
 from ..ecosystems.payload import find_mesh_pool_and_transport as _find_mesh_pool_and_transport
-from .common import _answer, _fail, _is_valid_port, _LOG, _resolve_masked_secret, make_ws_cmd
+from .common import (
+    CURATE_COMMON_SCHEMA as _CURATE_COMMON_SCHEMA,
+    _answer,
+    _fail,
+    _is_valid_port,
+    _LOG,
+    _resolve_masked_secret,
+    make_ws_cmd,
+)
 
 if TYPE_CHECKING:
     from unihome.ble.router_ssh_proxy import RouterBleProxyConfig
@@ -2172,23 +2180,6 @@ async def ws_room_manage(hass: HomeAssistant, connection: Any, msg: dict) -> Non
         ),
         ((ValueError, "invalid_args"),),
     )
-
-
-_CURATE_COMMON_SCHEMA: dict[Any, Any] = {
-    vol.Optional("target", default="homekit"): vol.In(("homekit", "google_assistant", "matter_bridge")),
-    vol.Optional("entry_id", default=""): str,
-    vol.Optional("light_group_policy", default="prefer_individual"): vol.In(("prefer_individual", "prefer_group", "keep_both")),
-    vol.Optional("include_safety_sensors", default=False): bool,
-    vol.Optional("include_climate_sensors", default=False): bool,
-    vol.Optional("include_security_domains", default=False): bool,
-    vol.Optional("include_cameras", default=False): bool,
-    vol.Optional("include_media_players", default=False): bool,
-    vol.Optional("include_appliance_switches", default=False): bool,
-    vol.Optional("critical_power_guard", default=True): bool,
-    vol.Optional("bilingual_aliases", default=True): bool,
-    vol.Optional("name_prefix_policy", default=""): str,
-    vol.Optional("reset_changed_types", default=False): bool,
-}
 
 
 @make_ws_cmd("unihome/ecosystem_curate_plan", {

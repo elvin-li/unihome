@@ -21,6 +21,7 @@ import voluptuous as vol
 from .._util import run_blocking
 from ..const import CLOUD_REGIONS, DOMAIN
 from .common import (
+    CURATE_COMMON_SCHEMA as _CURATE_COMMON_SCHEMA,
     MAX_DID,
     _LOG,
     _activate_cloud_after_login,
@@ -143,21 +144,6 @@ __all__ = [
 ]
 _SUBMOD_CACHE: dict[str, Any] = {}
 _LAZY_STUBS: tuple[Any, ...] | None = None
-_CURATE_COMMON_SCHEMA: dict[Any, Any] = {
-    vol.Optional("target", default="homekit"): vol.In(("homekit", "google_assistant", "matter_bridge")),
-    vol.Optional("entry_id", default=""): str,
-    vol.Optional("light_group_policy", default="prefer_individual"): vol.In(("prefer_individual", "prefer_group", "keep_both")),
-    vol.Optional("include_safety_sensors", default=False): bool,
-    vol.Optional("include_climate_sensors", default=False): bool,
-    vol.Optional("include_security_domains", default=False): bool,
-    vol.Optional("include_cameras", default=False): bool,
-    vol.Optional("include_media_players", default=False): bool,
-    vol.Optional("include_appliance_switches", default=False): bool,
-    vol.Optional("critical_power_guard", default=True): bool,
-    vol.Optional("bilingual_aliases", default=True): bool,
-    vol.Optional("name_prefix_policy", default=""): str,
-    vol.Optional("reset_changed_types", default=False): bool,
-}
 # (submodule, handler_name, ws_command_type, schema_fields)
 _COMMAND_SPECS: tuple[tuple[str, str, str, dict[Any, Any] | None], ...] = (
     ("panel", "ws_devices", "unihome/devices", None),

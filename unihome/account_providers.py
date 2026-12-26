@@ -161,14 +161,21 @@ class AccountProviders:
     # -- BLE KeyProvider --------------------------------------------------
     def key_entries(self) -> list[Any]:
         from unihome.ble import BleKeyInfo
+        from unihome.ble.mibeacon import is_placeholder_bindkey
 
         keys = dict(getattr(self._snap, "ble_bindkeys", None) or {}) if self._snap is not None else {}
         out = []
         for d in self._devices:
-            if not d.mac or d.did not in keys:
+            if not d.mac:
                 continue
+            has_key = d.did in keys
+            is_ble = has_key or d.did.startswith("blt.") or str(d.protocol or "").strip().lower() in ("ble", "bt")
+            if not is_ble:
+                continue
+            raw_bk = str(keys.get(d.did) or "").strip() if has_key else ""
+            bk = "" if is_placeholder_bindkey(raw_bk) else raw_bk
             try:
-                out.append(BleKeyInfo.from_hex(d.mac, keys[d.did], did=d.did, model=d.model, name=d.name))
+                out.append(BleKeyInfo.from_hex(d.mac, bk, did=d.did, model=d.model, name=d.name))
             except ValueError:
                 _LOG.debug("skipping a malformed bindkey")
         return out

@@ -36,6 +36,7 @@ from .ad import (
     AD_SHORT_NAME,
     ATC_PVVX_UUID16,
     MFR_SWITCHBOT,
+    MFR_XIAOMI,
     QINGPING_UUID16,
     SWITCHBOT_UUID16,
     Advertisement,
@@ -50,8 +51,31 @@ if TYPE_CHECKING:
 _LOG = logging.getLogger(__name__)
 _EID_KEY = re.compile(r"^eid_([0-9a-fA-F]{4})$")
 _XHUB_BIN_HDR = struct.Struct("<BBbH")
-_UUID_META_TTL_S = 60.0
+_UUID_META_TTL_S = 3900.0
 _CB_FILTER_UUID_STRS = ("FE95", "FCD2", "181C", "181E", "1828", "1827", "FDCD", "181A", "FD3D")
+
+
+def _is_xiaomi_mfr_mac(raw: bytes | bytearray | memoryview) -> bool:
+    return len(raw) >= 11 and bool(raw[0] & 0x10) and 2 <= ((raw[1] >> 4) & 0x0F) <= 5
+
+
+def _extract_xiaomi_mfr_mac_pdid(mfr: Any) -> tuple[str, int]:
+    raw = mfr.get(MFR_XIAOMI) if isinstance(mfr, dict) else None
+    if raw is not None and _is_xiaomi_mfr_mac(raw):
+        return mac_str_from_le(bytes(raw[5:11])), int.from_bytes(raw[2:4], "little")
+    return "", 0
+
+
+def _cb_mfr_bytes_relevant(raw_mfr: Any) -> bool:
+    if raw_mfr is None:
+        return False
+    try:
+        b = bytes(raw_mfr)
+    except Exception:
+        return False
+    return (len(b) >= 2 and b[0] == 0x69 and b[1] == 0x09) or (
+        len(b) >= 13 and b[0] == 0x8F and b[1] == 0x03 and _is_xiaomi_mfr_mac(memoryview(b)[2:])
+    )
 MESH_PROXY_UUID128 = "00001828-0000-1000-8000-00805f9b34fb"
 MESH_PROV_UUID128 = "00001827-0000-1000-8000-00805f9b34fb"
 QINGPING_UUID128 = "0000fdcd-0000-1000-8000-00805f9b34fb"
@@ -167,40 +191,28 @@ def _install_cb_service_data_filter(scanner: Any) -> None:
             if obj_for_key is not None:
                 sd = obj_for_key("kCBAdvDataServiceData")
                 suuids = obj_for_key("kCBAdvDataServiceUUIDs")
-                if not sd and not suuids:
-                    return None
                 sd_get = getattr(sd, "objectForKey_", None) if sd else None
-                if sd_get is not None and _uuids is not None:
-                    matched = any(sd_get(u) is not None for u in _uuids)
+                if sd and (sd_get is None or _uuids is None):
+                    matched = True
+                else:
+                    matched = bool(
+                        sd_get is not None and _uuids is not None and any(sd_get(u) is not None for u in _uuids)
+                    )
                     if not matched and suuids is not None:
-                        matched = any(
-                            "1827" in str(u).upper() or "1828" in str(u).upper()
-                            for u in suuids
-                        )
-                    if not matched:
-                        return None
-                elif not sd and suuids is not None:
-                    if not any("1827" in str(u).upper() or "1828" in str(u).upper() for u in suuids):
-                        return None
+                        matched = any("1827" in str(u).upper() or "1828" in str(u).upper() for u in suuids)
+                if not matched and not _cb_mfr_bytes_relevant(obj_for_key("kCBAdvDataManufacturerData")):
+                    return None
                 return _orig(p, a, r)
             if isinstance(a, dict):
                 sd = a.get("kCBAdvDataServiceData")
                 suuids = a.get("kCBAdvDataServiceUUIDs") or ()
-                if not sd and not suuids:
-                    return None
-                matched = False
-                if isinstance(sd, dict):
-                    for k in sd:
-                        ks = str(k).upper()
-                        if any(t in ks for t in _CB_FILTER_UUID_STRS):
-                            matched = True
-                            break
+                matched = bool(
+                    isinstance(sd, dict)
+                    and any(any(t in str(k).upper() for t in _CB_FILTER_UUID_STRS) for k in sd)
+                )
                 if not matched and suuids:
-                    matched = any(
-                        "1827" in str(u).upper() or "1828" in str(u).upper()
-                        for u in suuids
-                    )
-                if not matched:
+                    matched = any("1827" in str(u).upper() or "1828" in str(u).upper() for u in suuids)
+                if not matched and not _cb_mfr_bytes_relevant(a.get("kCBAdvDataManufacturerData")):
                     return None
                 return _orig(p, a, r)
             return _orig(p, a, r)
@@ -516,7 +528,8 @@ class BleakSource:
         svc = adv.service_data or {}
         suuids = getattr(adv, "service_uuids", None) or ()
         mfr = getattr(adv, "manufacturer_data", None) or {}
-        if not svc and not suuids and MFR_SWITCHBOT not in mfr:
+        mfr_mac, mfr_pdid = _extract_xiaomi_mfr_mac_pdid(mfr)
+        if not svc and not suuids and MFR_SWITCHBOT not in mfr and not mfr_mac:
             return
         addr = str(getattr(device, "address", "") or "")
         mac = try_normalize_mac(addr) if addr else ""
@@ -548,6 +561,7 @@ class BleakSource:
         has_bare_1827 = (0x1827 in parsed_suuids) and (0x1827 not in mesh_sdata)
         if (
             raw_fe95 is None
+            and not mfr_mac
             and not bthome_items
             and not mesh_sdata
             and not has_bare_1827
@@ -556,32 +570,32 @@ class BleakSource:
         ):
             return
         now = time.monotonic()
-        fe95_pdid = int.from_bytes(raw_fe95[2:4], "little") if raw_fe95 is not None and len(raw_fe95) >= 4 else 0
-        cached_pdid = 0
-        prev_prov = False
+        prev_meta = self._uuid_meta.get(addr) if addr else None
+        meta_fresh = prev_meta is not None and (now - float(prev_meta[2])) <= _UUID_META_TTL_S
+        cached_pdid = int(prev_meta[1]) if meta_fresh else 0
+        prev_prov = bool(prev_meta[3]) if (meta_fresh and len(prev_meta) >= 4) else False
         if not mac and addr:
+            learned_mac = ""
             if (
                 raw_fe95 is not None
                 and len(raw_fe95) >= 11
                 and (int.from_bytes(raw_fe95[0:2], "little") & 0x0010)
             ):
-                mac = mac_str_from_le(bytes(raw_fe95[5:11]))
-                if len(self._uuid_mac) >= 512:
+                learned_mac = mac_str_from_le(bytes(raw_fe95[5:11]))
+            elif mfr_mac:
+                learned_mac = mfr_mac
+            if learned_mac:
+                mac = learned_mac
+                if len(self._uuid_mac) >= 512 and addr not in self._uuid_mac:
                     self._uuid_mac.pop(next(iter(self._uuid_mac)))
                 self._uuid_mac[addr] = mac
+            elif meta_fresh:
+                mac = str(prev_meta[0])
             else:
-                meta = self._uuid_meta.get(addr)
-                if meta is not None and (now - float(meta[2])) <= _UUID_META_TTL_S:
-                    mac, cached_pdid = str(meta[0]), int(meta[1])
-                    prev_prov = bool(meta[3]) if len(meta) >= 4 else False
-                else:
-                    mac = self._uuid_mac.get(addr, "")
-        prev_meta = self._uuid_meta.get(addr) if addr else None
-        if prev_meta is not None and (now - float(prev_meta[2])) <= _UUID_META_TTL_S:
-            if not cached_pdid:
-                cached_pdid = int(prev_meta[1])
-            if len(prev_meta) >= 4:
-                prev_prov = bool(prev_meta[3])
+                mac = self._uuid_mac.get(addr, "")
+        fe95_pdid = (
+            int.from_bytes(raw_fe95[2:4], "little") if raw_fe95 is not None and len(raw_fe95) >= 4 else 0
+        ) or mfr_pdid
         fe95_hint = is_fe95_provisioned_raw(raw_fe95, mac or "00:00:00:00:00:00") if raw_fe95 is not None else None
         has_nonempty_1827 = bool(0x1827 in mesh_sdata and mesh_sdata[0x1827])
         has_1828 = 0x1828 in mesh_sdata
@@ -593,19 +607,23 @@ class BleakSource:
             eff_prov = prev_prov or bool(mac and self.adapter.has_fresh_registered(mac))
         if has_bare_1827 and not eff_prov:
             mesh_sdata[0x1827] = b""
+        eff_pdid = fe95_pdid or cached_pdid
         if addr and mac and (raw_fe95 is not None or fe95_pdid or has_1828 or fe95_hint is not None):
             if len(self._uuid_meta) >= 512 and addr not in self._uuid_meta:
                 self._uuid_meta.pop(next(iter(self._uuid_meta)))
-            eff_pdid = fe95_pdid or cached_pdid
             self._uuid_meta[addr] = (mac, eff_pdid, now, eff_prov)
         if raw_fe95 is not None:
             self.adapter.ingest_mibeacon(bytes(raw_fe95), rssi_val, fallback_mac=mac, source_node="local")
+        elif mfr_mac:
+            is_known = getattr(self.adapter, "is_known_mac", None)
+            if callable(is_known) and is_known(mfr_mac):
+                self.adapter.ingest_mibeacon(bytes(mfr[MFR_XIAOMI]), rssi_val, fallback_mac=mac, source_node="local")
         for u16, bth_raw in bthome_items:
             self.adapter.ingest_bthome(u16, bth_raw, rssi_val, mac=mac, name=name, source_node="local")
         if mesh_sdata or passive_sdata or passive_mdata:
             beacons: tuple[bytes, ...] = ()
-            if not eff_prov and 0x1827 in mesh_sdata and not mesh_sdata[0x1827] and cached_pdid > 0:
-                beacons = (b"\x00\x03\x8f" + cached_pdid.to_bytes(2, "big") + b"\x00" * 12,)
+            if not eff_prov and 0x1827 in mesh_sdata and not mesh_sdata[0x1827] and eff_pdid > 0:
+                beacons = (b"\x00\x03\x8f" + eff_pdid.to_bytes(2, "big") + b"\x00" * 12,)
             combined_sdata = {**mesh_sdata, **passive_sdata}
             self.adapter.ingest_advertisement(
                 Advertisement(
@@ -738,7 +756,9 @@ def _extract_relevant_ad(
         elif t == AD_MANUFACTURER_DATA:
             if mdata is not None and vlen >= 2:
                 cid = raw[vpos] | (raw[vpos + 1] << 8)
-                if cid == MFR_SWITCHBOT and cid not in mdata:
+                if cid not in mdata and (
+                    cid == MFR_SWITCHBOT or (cid == MFR_XIAOMI and _is_xiaomi_mfr_mac(raw[vpos + 2:end]))
+                ):
                     mdata[cid] = bytes(raw[vpos + 2:end])
         elif t == AD_MESH_MESSAGE:
             if collect_msgs and vlen >= 14:
@@ -872,7 +892,11 @@ class HaBluetoothSource:
                 if u16 is not None:
                     sdata[u16] = bytes(v)
             mfr = getattr(service_info, "manufacturer_data", None) or {}
-            mdata: dict[int, bytes] = {MFR_SWITCHBOT: bytes(mfr[MFR_SWITCHBOT])} if MFR_SWITCHBOT in mfr else {}
+            mdata: dict[int, bytes] = {}
+            if MFR_SWITCHBOT in mfr:
+                mdata[MFR_SWITCHBOT] = bytes(mfr[MFR_SWITCHBOT])
+            if MFR_XIAOMI in mfr and _is_xiaomi_mfr_mac(mfr[MFR_XIAOMI]):
+                mdata[MFR_XIAOMI] = bytes(mfr[MFR_XIAOMI])
             raw_msgs = getattr(service_info, "mesh_messages", None)
             raw_bcns = getattr(service_info, "mesh_beacons", None)
             mesh_msgs: list[bytes] = list(raw_msgs) if raw_msgs else []
@@ -886,6 +910,8 @@ class HaBluetoothSource:
 
             mac = str(getattr(service_info, "address", "") or "")
             norm_mac = try_normalize_mac(mac) if mac else ""
+            if not norm_mac and MFR_XIAOMI in mdata:
+                norm_mac = mac_str_from_le(mdata[MFR_XIAOMI][5:11])
 
             if not sdata and not mdata and not mesh_msgs and not mesh_bcns:
                 has_relevant_uuid = False
@@ -909,7 +935,7 @@ class HaBluetoothSource:
                 s_fp = next(iter(sdata.items()))
             else:
                 s_fp = frozenset(sdata.items())
-            m_fp: Any = mdata.get(MFR_SWITCHBOT, b"") if mdata else b""
+            m_fp: Any = (mdata.get(MFR_SWITCHBOT, b""), mdata.get(MFR_XIAOMI, b"")) if mdata else ()
             if not mesh_msgs and not mesh_bcns and not m_fp:
                 fp: Any = s_fp if isinstance(s_fp, tuple) and len(s_fp) == 2 else (s_fp, (), ())
             else:
@@ -969,6 +995,7 @@ class HaBluetoothSource:
             {"service_data_uuid": ATC_PVVX_UUID128, "connectable": False},
             {"service_data_uuid": SWITCHBOT_UUID128, "connectable": False},
             {"manufacturer_id": MFR_SWITCHBOT, "connectable": False},
+            {"manufacturer_id": MFR_XIAOMI, "connectable": False},
             {"service_data_uuid": MESH_PROXY_UUID128, "connectable": False},
             {"service_data_uuid": MESH_PROV_UUID128, "connectable": False},
             {"service_uuid": MESH_PROXY_UUID128, "connectable": False},
@@ -1009,7 +1036,11 @@ class HaBluetoothSource:
                         continue
                     svc = getattr(info, "service_data", None) or {}
                     mfr = getattr(info, "manufacturer_data", None) or {}
-                    if MFR_SWITCHBOT in mfr or any(_service_uuid16(k) is not None for k in svc):
+                    if (
+                        MFR_SWITCHBOT in mfr
+                        or (MFR_XIAOMI in mfr and _is_xiaomi_mfr_mac(mfr[MFR_XIAOMI]))
+                        or any(_service_uuid16(k) is not None for k in svc)
+                    ):
                         self._on_service_info(info, None)
             except Exception as err:
                 _LOG.debug("HA bluetooth initial replay skipped: %s", err)

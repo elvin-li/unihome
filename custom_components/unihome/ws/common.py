@@ -12,6 +12,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
 from homeassistant.core import HomeAssistant
+import voluptuous as vol
 
 from .._util import update_entry_options
 from ..const import CONF_MODE, DOMAIN, MODE_CLOUD
@@ -22,6 +23,22 @@ _resolve_masked_secret = resolve_masked_secret
 # Shared logger name matching the websocket package prefix.
 _LOG = logging.getLogger(__package__ or "custom_components.unihome.ws")
 MAX_DID = 64
+
+CURATE_COMMON_SCHEMA: dict[Any, Any] = {
+    vol.Optional("target", default="homekit"): vol.In(("homekit", "google_assistant", "matter_bridge")),
+    vol.Optional("entry_id", default=""): str,
+    vol.Optional("light_group_policy", default="prefer_individual"): vol.In(("prefer_individual", "prefer_group", "keep_both")),
+    vol.Optional("include_safety_sensors", default=False): bool,
+    vol.Optional("include_climate_sensors", default=False): bool,
+    vol.Optional("include_security_domains", default=False): bool,
+    vol.Optional("include_cameras", default=False): bool,
+    vol.Optional("include_media_players", default=False): bool,
+    vol.Optional("include_appliance_switches", default=False): bool,
+    vol.Optional("critical_power_guard", default=True): bool,
+    vol.Optional("bilingual_aliases", default=True): bool,
+    vol.Optional("name_prefix_policy", default=""): str,
+    vol.Optional("reset_changed_types", default=False): bool,
+}
 
 
 def _is_valid_port(port: Any, *, allow_zero: bool = False) -> bool:

@@ -34,6 +34,7 @@ from typing import Any
 
 from unihome.core.customizes.hints import device_hints
 from unihome.core.device_classify import (
+    MAINS_ACTUATOR_SERVICES as _MAINS_ACTUATOR_SERVICES,
     SLEEPY_MODEL_TOKENS,
     SLEEPY_URN_TOKENS,
     ZIGBEE_SLEEPY_MODELS,
@@ -44,12 +45,6 @@ from .stack_adapter import kind_str
 _LOG = logging.getLogger(__name__)
 _LOCAL_DIRECT_KINDS = frozenset({"miio_lan", "central_mips", "gateway_root", "xiaomihub"})
 _SLEEPY_PROTOCOLS = frozenset({"ble", "bt"})
-_MAINS_ACTUATOR_SERVICES = frozenset({
-    "switch", "light", "outlet", "curtain", "fan", "air-conditioner",
-    "thermostat", "heater", "humidifier", "dehumidifier", "air-purifier",
-    "airer", "vacuum", "water-heater", "kettle", "cooker", "washer",
-    "dishwasher", "oven", "microwave", "motor-controller", "valve",
-})
 _SLEEPY_MODEL_TOKENS = SLEEPY_MODEL_TOKENS
 _SLEEPY_URN_TOKENS = SLEEPY_URN_TOKENS
 _SLEEPY_SPEC_SERVICES = frozenset({

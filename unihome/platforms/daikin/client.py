@@ -233,14 +233,14 @@ class DaikinLanClient:
                     await self.register_terminal()
                     self._registered = True
             status, _headers, body = await self._http_get(path)
-        if status == 404 and not strict:
-            return 404, {}
+        if status in (403, 404) and not strict:
+            return status, {}
         if status == 403:
             raise P.DaikinProtocolError(
-                f"HTTP 403 Forbidden for {P.PATH_REGISTER_TERMINAL} (verify X-Daikin-uuid / BRP072C key)"
+                f"HTTP 403 Forbidden for {path} (verify X-Daikin-uuid / BRP072C key)"
             )
         if status != 200:
-            raise P.DaikinProtocolError(f"unexpected HTTP {status} for {P.PATH_REGISTER_TERMINAL}")
+            raise P.DaikinProtocolError(f"unexpected HTTP {status} for {path}")
         return status, P.parse_daikin_response(body, strict=strict)
 
     async def register_terminal(
@@ -270,6 +270,10 @@ class DaikinLanClient:
             if status == 404:
                 status, data = await self._request(P.AIRBASE_ENDPOINTS.basic_info, strict=True)
                 self._variant = P.VARIANT_AIRBASE
+            elif status == 403:
+                raise P.DaikinProtocolError(
+                    f"HTTP 403 Forbidden for {P.BRP069_ENDPOINTS.basic_info} (verify X-Daikin-uuid / BRP072C key)"
+                )
             else:
                 if data.get("ret") != "OK":
                     raise P.DaikinProtocolError(
@@ -303,7 +307,7 @@ class DaikinLanClient:
             P.endpoint_paths(self.variant).sensor_info,
             strict=False,
         )
-        if status == 404:
+        if status in (403, 404):
             self._sensor_supported = False
             self.last_sensor_state = {}
             return {}

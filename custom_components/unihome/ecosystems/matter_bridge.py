@@ -15,7 +15,6 @@ import os
 from typing import Any
 
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.storage import Store
 
 from unihome.platforms.matter_bridge import (
     DEFAULT_HAMH_URL,
@@ -42,7 +41,7 @@ from .._util import (
 from ..const import DOMAIN
 from ..core.redact import resolve_masked_secret
 from .config import devices_for_config_entries
-from .base import EcosystemAdapter
+from .base import EcosystemAdapter, make_private_store
 
 _LOG = logging.getLogger(__name__)
 STORE_VERSION = 1
@@ -286,7 +285,7 @@ class MatterBridgeManager(EcosystemAdapter):
     def __init__(self, hass: HomeAssistant, entry_id: str = DOMAIN) -> None:
         self.hass = hass
         self.entry_id = str(entry_id or DOMAIN)
-        self._store: Store[dict[str, Any]] = Store(hass, STORE_VERSION, STORE_KEY, private=True)
+        self._store: Any = make_private_store(hass, STORE_VERSION, STORE_KEY)
         self._config: dict[str, Any] | None = None
         self._lock = asyncio.Lock()
 

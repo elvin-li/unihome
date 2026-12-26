@@ -62,6 +62,9 @@ def miio_system_command_password(did: str, mac: str, key: str) -> str:
 OPENMIIO_LAUNCH_CMD = (
     "/data/openmiio_agent miio mqtt cache central z3 --zigbee.tcp=8888 >/var/log/openmiio.log 2>&1 &"
 )
+OPENMIIO_NO_Z3_LAUNCH_CMD = (
+    "/data/openmiio_agent miio mqtt cache central >/var/log/openmiio.log 2>&1 &"
+)
 Z3GATEWAY_LAUNCH_CMD = "/data/bin/Z3GatewayHost_MQTT -p /dev/ttyS2 -n 1 -b 115200 -d"
 _MIIO_UDP_LOCK = threading.Lock()
 _MIIO_UDP_ID = (int(time.time()) % 100_000_000) + 100
@@ -278,6 +281,9 @@ def _is_loopback_listener_addr(addr: str) -> bool:
     return False
 
 
+_PROBE_SECTIONS = ("__LISTEN__", "__PROC__", "__OPENMIIO__", "__Z3__")
+
+
 def _parse_openmiio_probe(stdout: str) -> tuple[bool, bool]:
     """Parse optional ``__OPENMIIO__`` probe section into ``(has_binary, is_running)``."""
     section = ""
@@ -287,7 +293,7 @@ def _parse_openmiio_probe(stdout: str) -> tuple[bool, bool]:
         line = raw_line.strip()
         if not line:
             continue
-        if line in ("__LISTEN__", "__PROC__", "__OPENMIIO__"):
+        if line in _PROBE_SECTIONS:
             section = line
             continue
         if section == "__OPENMIIO__":
@@ -297,6 +303,21 @@ def _parse_openmiio_probe(stdout: str) -> tuple[bool, bool]:
                 elif tok.isascii() and tok.isdigit():
                     running = True
     return has_bin, running
+
+
+def _parse_z3_running(stdout: str) -> bool:
+    """Return True when the ``__Z3__`` probe section reports a live Z3GatewayHost PID."""
+    section = ""
+    for raw_line in (stdout or "").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line in _PROBE_SECTIONS:
+            section = line
+            continue
+        if section == "__Z3__" and any(tok.isascii() and tok.isdigit() for tok in line.split()):
+            return True
+    return False
 
 
 def _classify_mqtt_probe(stdout: str, port: int = 1883) -> tuple[bool, bool, bool, tuple[str, ...]]:
@@ -314,7 +335,7 @@ def _classify_mqtt_probe(stdout: str, port: int = 1883) -> tuple[bool, bool, boo
         line = raw_line.strip()
         if not line:
             continue
-        if line in ("__LISTEN__", "__PROC__", "__OPENMIIO__"):
+        if line in _PROBE_SECTIONS:
             section = line
             continue
         if section == "__LISTEN__":
@@ -344,7 +365,10 @@ def _mqtt_probe_command(port: int) -> str:
         "(pidof mosquitto || pgrep -x mosquitto || pgrep -f '[m]osquitto' || true); "
         "echo __OPENMIIO__; "
         "([ -x /data/openmiio_agent ] && echo bin || true); "
-        "(pidof openmiio_agent || pgrep -x openmiio_agent || pgrep -f '[o]penmiio_agent' || true)"
+        "(pidof openmiio_agent || pgrep -x openmiio_agent || pgrep -f '[o]penmiio_agent' || true); "
+        "echo __Z3__; "
+        "(pidof Z3GatewayHost Z3GatewayHost_MQTT || pgrep -x Z3GatewayHost "
+        "|| pgrep -x Z3GatewayHost_MQTT || pgrep -f '[Z]3GatewayHost' || true)"
     )
 
 
@@ -504,11 +528,12 @@ class RootManager:
             command=guard_daemon_launch("mosquitto", MOSQUITTO_LAUNCH_CMD),
         )
     @staticmethod
-    def openmiio_startup_step() -> RootStep:
-        """Guarded startup step for ``/data/openmiio_agent`` (patches loopback mosquitto & bridges BLE/Z3)."""
+    def openmiio_startup_step(*, with_z3: bool = True) -> RootStep:
+        """Guarded startup step for ``/data/openmiio_agent`` (omits ``z3`` when stock Z3GatewayHost is active)."""
+        cmd = OPENMIIO_LAUNCH_CMD if with_z3 else OPENMIIO_NO_Z3_LAUNCH_CMD
         return RootStep(
             "Ensure openmiio_agent bridge is running without duplicating it",
-            command=guard_daemon_launch("openmiio_agent", OPENMIIO_LAUNCH_CMD),
+            command=guard_daemon_launch("openmiio_agent", cmd),
         )
     @classmethod
     def daemon_startup_steps(cls, model_class: str) -> list[RootStep]:
@@ -752,6 +777,7 @@ class RootManager:
             probe_res = await sh.run(probe_cmd)
             pub, lo_only, running, listeners = _classify_mqtt_probe(probe_res.stdout, port=port)
             has_openmiio_bin, openmiio_running = _parse_openmiio_probe(probe_res.stdout)
+            z3_running = _parse_z3_running(probe_res.stdout)
             need_openmiio = has_openmiio_bin and not openmiio_running
             if pub and not need_openmiio:
                 if await _probe_tcp(ip, port, 1.5):
@@ -806,7 +832,7 @@ class RootManager:
 
             daemon_label = "openmiio_agent" if need_openmiio else "mosquitto"
             start_cmd = (
-                self.openmiio_startup_step().command
+                self.openmiio_startup_step(with_z3=not z3_running).command
                 if need_openmiio
                 else self.mqtt_startup_step().command
             )

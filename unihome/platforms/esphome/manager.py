@@ -170,7 +170,7 @@ ESP_FIELDS: tuple[tuple[str, str, str, int], ...] = (
     ("M20.可用内存", "free_mem", "B", 0),
     ("M21.内存碎片率", "mem_frag", "%", 1),
     ("M4.信号强度", "rssi", "dBm", 0),
-    ("M9.运行时间", "uptime", "s", 0),
+    ("M9.运行时间", "uptime", "", 0),
     ("M16.保护状态", "protection", "", 0),
 )
 _FAKE_NET_V4 = ipaddress.ip_network("198.18.0.0/15")

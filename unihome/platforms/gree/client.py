@@ -312,7 +312,15 @@ class GreeLanClient:
         ver = self.cipher_ver if self.cipher_ver in (1, 2) else 1
         generic = _DEFAULT_V2 if ver == 2 else _DEFAULT_V1
         pkt = build_bind_packet(self.mac, generic)
-        _outer, inner, _ = await self._exchange(pkt, cipher=generic, expect_types={"bindok"})
+        try:
+            _outer, inner, _ = await self._exchange(pkt, cipher=generic, expect_types={"bindok"})
+        except (TimeoutError, ValueError):
+            if ver != 1 or self.cfg.cipher_version is not None:
+                raise
+            ver = 2
+            generic = _DEFAULT_V2
+            pkt = build_bind_packet(self.mac, generic)
+            _outer, inner, _ = await self._exchange(pkt, cipher=generic, expect_types={"bindok"})
         bound_mac, session_key = parse_bind_response(inner)
         if bound_mac:
             self.mac = bound_mac

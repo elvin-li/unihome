@@ -94,6 +94,7 @@ class HueBridgeClient:
         "_api_version",
         "_base",
         "_external_session",
+        "_on_connect",
         "_on_disconnect",
         "_on_events",
         "_session",
@@ -111,6 +112,7 @@ class HueBridgeClient:
         *,
         session: aiohttp.ClientSession | None = None,
         on_events: Callable[[list[dict[str, Any]]], Any] | None = None,
+        on_connect: Callable[[], Any] | None = None,
         on_disconnect: Callable[[], Any] | None = None,
         ssl_context: ssl.SSLContext | None = None,
     ) -> None:
@@ -118,6 +120,7 @@ class HueBridgeClient:
         self._external_session = session
         self._session: aiohttp.ClientSession | None = session
         self._on_events = on_events
+        self._on_connect = on_connect
         self._on_disconnect = on_disconnect
         self._ssl_context = ssl_context
         self._base = format_http_base_url(config.host, config.port, tls=config.use_ssl)
@@ -316,6 +319,8 @@ class HueBridgeClient:
     async def listen_eventstream(
         self,
         callback: Callable[[list[dict[str, Any]]], Any] | None = None,
+        *,
+        on_connect: Callable[[], Any] | None = None,
     ) -> None:
         """Stream CLIP v2 SSE events from ``/eventstream/clip/v2`` until EOF or close."""
         if not self.config.key:
@@ -340,6 +345,9 @@ class HueBridgeClient:
             if resp.status >= 400:
                 raise P.HueProtocolError(f"Hue EventStream HTTP {resp.status}")
             self._sse_supported = True
+            cb_conn = on_connect if on_connect is not None else self._on_connect
+            if cb_conn is not None:
+                await _maybe_await(cb_conn())
 
             data_lines: list[str] = []
             data_bytes = 0
@@ -428,24 +436,38 @@ class HueBridgeClient:
             if self._sse_supported is False:
                 return
             backoff = 1.0
+            disconnected_notified = False
+
+            async def _handle_connected() -> None:
+                nonlocal backoff, disconnected_notified
+                backoff = 1.0
+                disconnected_notified = False
+                if self._on_connect is not None:
+                    await _maybe_await(self._on_connect())
+
+            async def _notify_disconnect_once() -> None:
+                nonlocal disconnected_notified
+                if not disconnected_notified:
+                    disconnected_notified = True
+                    if self._on_disconnect is not None:
+                        await _maybe_await(self._on_disconnect())
+
             while not self._sse_stop:
                 try:
-                    await self.listen_eventstream(cb)
-                    backoff = 1.0
+                    await self.listen_eventstream(cb, on_connect=_handle_connected)
+                    if not self._sse_stop:
+                        await _notify_disconnect_once()
                 except asyncio.CancelledError:
                     raise
                 except P.HueAuthError:
-                    if self._on_disconnect is not None:
-                        await _maybe_await(self._on_disconnect())
+                    await _notify_disconnect_once()
                     return
                 except P.HueProtocolError as exc:
                     if "unsupported" in str(exc):
                         return
-                    if self._on_disconnect is not None:
-                        await _maybe_await(self._on_disconnect())
+                    await _notify_disconnect_once()
                 except Exception:
-                    if self._on_disconnect is not None:
-                        await _maybe_await(self._on_disconnect())
+                    await _notify_disconnect_once()
                 if self._sse_stop:
                     break
                 await asyncio.sleep(backoff)

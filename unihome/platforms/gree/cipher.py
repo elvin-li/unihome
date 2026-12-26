@@ -32,15 +32,20 @@ def _serialize_payload(payload: Mapping[str, Any] | str | bytes) -> bytes:
     return dumps_bytes(obj)
 
 
-def _parse_json_with_trailing_tolerance(raw: bytes) -> dict[str, Any]:
+def _parse_json_with_trailing_tolerance(raw: bytes, *, allow_lossy: bool = False) -> dict[str, Any]:
     obj = loads_object(raw, None, lossy=False)
+    if obj is None and allow_lossy:
+        obj = loads_object(raw, None, lossy=True)
     if obj is not None:
         return obj
     try:
         end = raw.rindex(b"}") + 1
     except ValueError as exc:
         raise ValueError("decrypted Gree payload missing closing '}'") from exc
-    obj = loads_object(raw[:end], None, lossy=False)
+    trimmed = raw[:end]
+    obj = loads_object(trimmed, None, lossy=False)
+    if obj is None and allow_lossy:
+        obj = loads_object(trimmed, None, lossy=True)
     if obj is None:
         raise ValueError("decrypted Gree payload must be a JSON object")
     return obj
@@ -98,7 +103,7 @@ class CipherV2:
         if not tag:
             raise ValueError("CipherV2 requires a base64 GCM tag")
         pt = get_native_core().gree_v2_decrypt(self._key, str(pack), str(tag))
-        return _parse_json_with_trailing_tolerance(pt)
+        return _parse_json_with_trailing_tolerance(pt, allow_lossy=True)
 
 
 _DEFAULT_V1 = CipherV1()

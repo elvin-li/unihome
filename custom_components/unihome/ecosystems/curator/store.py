@@ -9,12 +9,11 @@ import time
 from typing import Any
 import uuid
 
-from homeassistant.helpers.storage import Store
-
 from unihome.net import jsonwire
 
 from ..._util import clone_json as _clone_json
 from ...const import DOMAIN
+from ..base import make_private_store
 
 _LOG = logging.getLogger(__name__)
 
@@ -88,8 +87,8 @@ class CuratorStore:
 
     def __init__(self, hass: Any) -> None:
         self._hass = hass
-        self._store = Store(hass, STORE_VERSION, STORE_KEY, private=True)
-        self._snap_store = Store(hass, STORE_VERSION, SNAPSHOTS_STORE_KEY, private=True)
+        self._store = make_private_store(hass, STORE_VERSION, STORE_KEY)
+        self._snap_store = make_private_store(hass, STORE_VERSION, SNAPSHOTS_STORE_KEY)
         self._lock = asyncio.Lock()
         self._data: dict[str, Any] | None = None
         self._last_saved_hot_json: str | None = None
