@@ -1515,7 +1515,19 @@ class UniHomeRuntime(PollingVrfMixin, BleMeshOpsMixin, CatalogFiltersBusMixin, P
                         t_devs = getattr(t, "_devices", None)
                     if isinstance(t_devs, Mapping):
                         if did in t_devs:
-                            if require_live_for_explicit_remove:
+                            cloud_absent_xiaomi = False
+                            if _is_xiaomi_cloud_did(did):
+                                cloud_dids = self._authoritative_cloud_dids()
+                                if cloud_dids is not None and did not in cloud_dids:
+                                    cloud_absent_xiaomi = True
+                            if cloud_absent_xiaomi:
+                                conf = getattr(t, "is_device_confirmed_online", None)
+                                if callable(conf):
+                                    if not conf(did):
+                                        continue
+                                elif getattr(t_devs.get(did), "online", None) is False:
+                                    continue
+                            elif require_live_for_explicit_remove:
                                 conf = getattr(t, "is_device_confirmed_online", None)
                                 cr = getattr(t, "can_reach", None)
                                 if callable(conf) and not conf(did) and not (callable(cr) and cr(did)):
@@ -1634,6 +1646,16 @@ class UniHomeRuntime(PollingVrfMixin, BleMeshOpsMixin, CatalogFiltersBusMixin, P
                     and did not in t._devices
                 ):
                     continue
+                if k == "xiaomihub":
+                    t_devs = getattr(t, "_devs", None)
+                    if t_devs is None:
+                        t_devs = getattr(t, "_devices", None)
+                    if isinstance(t_devs, Mapping) and getattr(getattr(t, "health", None), "connected", False):
+                        if did not in t_devs:
+                            continue
+                        conf = getattr(t, "is_device_confirmed_online", None)
+                        if callable(conf) and not conf(did):
+                            continue
                 if k == "esphome_mesh" and (
                     getattr(getattr(t, "state", None), "_loaded", False)
                     or getattr(getattr(t, "health", None), "connected", False)

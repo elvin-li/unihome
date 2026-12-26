@@ -1027,4 +1027,47 @@ async def test_stale_ble_mesh_ghost_device_pruned_across_cloud_mesh_and_reconcil
     rt.notices.forget("1089505014")
     assert "1089505014" not in rt.notices.known
 
+    # 5. Stale xiaomihub snapshot (online=True, can_reach=True, but is_device_confirmed_online=False)
+    #    for a cloud-deleted Xiaomi DID must also be pruned and blocked from re-announcement.
+    rt_xh, hub_xh, _bus_xh, router_xh = _make_issue138_runtime(hass, cloud_devices=[{"did": "2001"}])
+    rt_xh._started_at = time.monotonic()
+    rt_xh.notices = DeviceNotices(rt_xh)
+    rt_xh.notices.loaded = True
+    rt_xh.notices.known["1089505014"] = {
+        "name": "厨余垃圾清理器",
+        "model": "giot.plug.v6shsm",
+        "sources": ["xiaomihub"],
+    }
+    confirmed_live = [False]
+    stale_dev = DeviceInfo(did="1089505014", model="giot.plug.v6shsm", name="厨余垃圾清理器", online=True)
+    fake_xh_tr = SimpleNamespace(
+        kind=TransportKind.XIAOMIHUB,
+        health=SimpleNamespace(connected=True),
+        _devs={"1089505014": stale_dev},
+        can_reach=lambda d: d == "1089505014",
+        is_device_confirmed_online=lambda d: d == "1089505014" and confirmed_live[0],
+    )
+    router_xh.transports = [fake_xh_tr]
+    rt_xh.stack.transports = [fake_xh_tr]
+    hub_xh.merge_devices(TransportKind.XIAOMIHUB, [stale_dev], origin=fake_xh_tr)
+    rt_xh.async_drop_device = AsyncMock(
+        side_effect=lambda did, *, keep_hub_device=True: (
+            hub_xh.forget_device(did, keep_device=keep_hub_device) or 1
+        )
+    )
+
+    assert await rt_xh.async_reconcile_cloud_deleted_devices() == 1
+    assert hub_xh.device("1089505014") is None
+    assert "1089505014" in rt_xh._cloud_deleted_dids
+
+    # Re-announcement from stale xiaomihub snapshot without live confirmation is immediately dropped.
+    hub_xh.merge_devices(TransportKind.XIAOMIHUB, [stale_dev], origin=fake_xh_tr)
+    assert await rt_xh.async_add_device("1089505014") == 0
+    assert hub_xh.device("1089505014") is None
+
+    # Real live traffic on xiaomihub (confirmed_online=True) unblocks and re-adds cleanly.
+    confirmed_live[0] = True
+    hub_xh.merge_devices(TransportKind.XIAOMIHUB, [stale_dev], origin=fake_xh_tr)
+    assert await rt_xh.async_add_device("1089505014") == 1
+    assert "1089505014" not in rt_xh._cloud_deleted_dids
 
