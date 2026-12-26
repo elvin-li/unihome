@@ -151,18 +151,26 @@ def parse_uplink(did: str, msg: dict, kind: TransportKind) -> tuple[list[PropVal
             p_code = coerce_int(raw_code, -1) if raw_code is not None else 0
             item_did = str(p.get("did") or did)
             props.append(PropValue(key=PropKey(item_did, siid, piid), value=p["value"], code=p_code, source=kind))
-    elif method in _EVENT_ALIASES:
-        ev_obj = params[0] if isinstance(params, list) and len(params) == 1 else params
-        if not isinstance(ev_obj, dict):
-            return props, events
-        siid = coerce_int(ev_obj.get("siid"))
-        eiid = coerce_int(ev_obj.get("eiid"))
-        if siid is None or eiid is None:
-            return props, events
-        ev_did = str(ev_obj.get("did") or did)
-        args = ev_obj.get("arguments")
-        events.append(Event(did=ev_did, siid=siid, eiid=eiid,
-                            args=args if isinstance(args, list) else [], source=kind))
+    elif method in _EVENT_ALIASES and isinstance(params, (list, dict)):
+        items = (params,) if isinstance(params, dict) else params
+        for ev_obj in items:
+            if not isinstance(ev_obj, dict):
+                continue
+            siid = coerce_int(ev_obj.get("siid"))
+            eiid = coerce_int(ev_obj.get("eiid"))
+            if siid is None or eiid is None:
+                continue
+            ev_did = str(ev_obj.get("did") or did)
+            args = ev_obj.get("arguments")
+            events.append(
+                Event(
+                    did=ev_did,
+                    siid=siid,
+                    eiid=eiid,
+                    args=args if isinstance(args, list) else [],
+                    source=kind,
+                )
+            )
     return props, events
 
 

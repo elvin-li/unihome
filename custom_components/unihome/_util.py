@@ -365,13 +365,17 @@ def get_device(
         fallback = None
         for d in rows:
             ceids = device_config_entry_ids(d)
-            if not config_entry_id or config_entry_id in ceids:
+            if config_entry_id:
+                if config_entry_id in ceids:
+                    return d
+            elif any(
+                isinstance(pair, tuple) and len(pair) >= 1 and pair[0] == DOMAIN
+                for pair in (getattr(d, "identifiers", None) or ())
+            ):
                 return d
             if fallback is None:
                 fallback = d
-        if fallback is not None:
-            return fallback
-        return None
+        return fallback
     fn = getattr(dev_reg, "async_get_device", None)
     if callable(fn):
         hit = fn(identifiers=identifiers, connections=connections)

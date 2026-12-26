@@ -1445,16 +1445,10 @@ async def fetch_china_local_key(
         asyncio.open_connection(host, port, ssl=ssl_ctx, server_hostname=sni),
         timeout=timeout,
     )
-    configure_tcp_socket(writer)
-    try:
-        _verify_gateway_peer_hostname(writer, sni)
-    except Exception:
-        writer.close()
-        with contextlib.suppress(Exception):
-            await writer.wait_closed()
-        raise
     buf = bytearray()
     try:
+        configure_tcp_socket(writer)
+        _verify_gateway_peer_hostname(writer, sni)
         vh = b"\x00\x04MQTT\x04\xc2\x00\x3c"
         conn_body = vh + _mqtt_field(cid) + _mqtt_field(username) + _mqtt_field(password)
         writer.write(b"\x10" + _mqtt_encode_len(len(conn_body)) + conn_body)

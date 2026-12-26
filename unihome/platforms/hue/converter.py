@@ -2,10 +2,10 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
-import math
 from typing import Any
 
 from unihome.core.types import ActionCall, DeviceInfo, PropKey, PropValue
+from unihome.core.values import safe_float as _safe_float
 from unihome.platforms._lan_common import (
     BaseLanConverter,
     cached_light_spec_doc,
@@ -90,16 +90,6 @@ def light_device_info(
     )
 
 
-def _safe_float(raw: Any) -> float | None:
-    if isinstance(raw, bool) or not isinstance(raw, (int, float, str)):
-        return None
-    if isinstance(raw, str) and not raw.strip():
-        return None
-    try:
-        fval = float(raw)
-    except (TypeError, ValueError, OverflowError):
-        return None
-    return fval if math.isfinite(fval) else None
 
 
 def _safe_int(raw: Any) -> int | None:

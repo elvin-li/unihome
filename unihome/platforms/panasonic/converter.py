@@ -15,10 +15,10 @@ from __future__ import annotations
 
 
 from collections.abc import Iterable, Mapping
-import math
 from typing import Any
 
 from unihome.core.types import ActionCall, DeviceInfo, Event, PropKey, PropValue, TransportKind
+from unihome.core.values import safe_float as _safe_float
 from unihome.platforms._lan_common import (
     RO,
     RW,
@@ -358,25 +358,6 @@ def spec_doc_for(model: str) -> dict[str, Any]:
         doc = _build_ac_spec(urn, "Panasonic Appliance")
     _SPEC_CACHE[m] = doc
     return doc
-def _safe_float(raw: Any) -> float | None:
-    if raw is None or isinstance(raw, bool):
-        return None
-    if isinstance(raw, (int, float)):
-        try:
-            val = float(raw)
-        except OverflowError:
-            return None
-        return val if math.isfinite(val) else None
-    if isinstance(raw, str):
-        text = raw.strip()
-        if not text:
-            return None
-        try:
-            val = float(text)
-        except (ValueError, OverflowError):
-            return None
-        return val if math.isfinite(val) else None
-    return None
 def _safe_int(raw: Any) -> int | None:
     if isinstance(raw, bool):
         return None

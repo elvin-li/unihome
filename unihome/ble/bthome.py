@@ -237,6 +237,8 @@ def _decrypt_ccm_parts(nonce: bytes, ciphertext: bytes, tag: bytes, key: bytes) 
         raise BTHomeError(f"BTHome encryption requires 16-byte key, got {len(key)}")
     if sys.modules.get("cryptography.hazmat.primitives.ciphers.aead", True) is None:
         raise BTHomeError("cryptography library unavailable")
+    if len(tag) != 4:
+        raise BTHomeError("BTHome decryption failed")
     if _NATIVE_AES_CCM_DECRYPT is not None:
         try:
             return _NATIVE_AES_CCM_DECRYPT(
@@ -259,21 +261,7 @@ def _decrypt_ccm_parts(nonce: bytes, ciphertext: bytes, tag: bytes, key: bytes) 
 
 
 def _decrypt_ccm(nonce: bytes, ciphertext_and_tag: bytes, key: bytes) -> bytes:
-    if len(key) != 16:
-        raise BTHomeError(f"BTHome encryption requires 16-byte key, got {len(key)}")
-    if sys.modules.get("cryptography.hazmat.primitives.ciphers.aead", True) is None:
-        raise BTHomeError("cryptography library unavailable")
-    if _NATIVE_AES_CCM_DECRYPT is not None:
-        if len(ciphertext_and_tag) < 4:
-            raise BTHomeError("BTHome decryption failed")
-        return _decrypt_ccm_parts(nonce, ciphertext_and_tag[:-4], ciphertext_and_tag[-4:], key)
-    ccm = _get_ccm(key)
-    try:
-        nonce_b = nonce if type(nonce) is bytes else bytes(nonce)
-        ct_tag_b = ciphertext_and_tag if type(ciphertext_and_tag) is bytes else bytes(ciphertext_and_tag)
-        return ccm.decrypt(nonce_b, ct_tag_b, None)
-    except Exception as exc:
-        raise BTHomeError("BTHome decryption failed") from exc
+    return _decrypt_ccm_parts(nonce, ciphertext_and_tag[:-4], ciphertext_and_tag[-4:], key)
 
 
 def _mac_bytes_be(mac: str) -> bytes:

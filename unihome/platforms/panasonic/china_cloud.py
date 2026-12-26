@@ -18,6 +18,8 @@ import time
 from typing import Any
 from urllib.parse import quote
 
+from unihome.platforms._lan_common import make_lan_http_session
+
 from .china_protocols import (
     ChinaProtocol,
     build_control_request,
@@ -159,11 +161,7 @@ class PanasonicChinaSession:
 
     def _get_session(self) -> Any:
         if self._session is None or getattr(self._session, "closed", False):
-            import aiohttp
-
-            self._session = aiohttp.ClientSession(
-                timeout=aiohttp.ClientTimeout(total=max(1.0, self._timeout))
-            )
+            self._session = make_lan_http_session(timeout=max(1.0, self._timeout))
             self._owns_session = True
         return self._session
 

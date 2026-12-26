@@ -797,3 +797,214 @@ def test_wave3_router_lua51_cleanliness_and_cancel_fd_cleanup(monkeypatch: pytes
 
     asyncio.run(_check_cancel_closes_writer())
 
+
+def test_wave4_concurrent_pending_rollback_miio_batch_events_and_hue_nan() -> None:
+    from unihome.core.bus import PROP, EventBus
+    from unihome.core.types import DeviceInfo, PropKey, PropValue, TransportKind
+    from unihome.platforms._lan_common import BaseLanPlatformTransport, ManagedLanDevice
+    from unihome.platforms.hue import converter as hue_conv, protocol as hue_proto
+    from unihome.platforms.panasonic import converter as pana_conv
+    from unihome.transports.miio_lan.push import parse_uplink
+    from unihome.core.values import safe_float
+
+    # 1. Batched miio_lan event_occured (>=2 events) must all be preserved
+    props, events = parse_uplink(
+        "12345",
+        {
+            "method": "event_occured",
+            "params": [
+                {"siid": 2, "eiid": 1, "arguments": [1]},
+                {"siid": 3, "eiid": 2, "did": "sub.1", "arguments": ["click"]},
+            ],
+        },
+        TransportKind.MIIO_LAN,
+    )
+    assert props == []
+    assert len(events) == 2
+    assert (events[0].did, events[0].siid, events[0].eiid, events[0].args) == ("12345", 2, 1, [1])
+    assert (events[1].did, events[1].siid, events[1].eiid, events[1].args) == ("sub.1", 3, 2, ["click"])
+
+    # 2. Hue xy_to_rgb NaN/Inf safety & shared safe_float across hue/panasonic converters
+    assert hue_proto.xy_to_rgb(0.3127, 0.3290, float("nan")) == 0
+    assert hue_proto.xy_to_rgb(float("nan"), 0.3290, 80.0) == 0
+    assert hue_proto.xy_to_rgb(0.3127, float("inf"), 80.0) == 0
+    assert hue_conv._safe_float is safe_float
+    assert pana_conv._safe_float is safe_float
+
+    # 3. Concurrent optimistic-pending rollback must NOT clobber newer write
+    async def _check_concurrent_rollback() -> None:
+        bus = EventBus()
+        published: list[tuple[tuple[int, int], object]] = []
+        bus.subscribe(PROP, lambda pv: published.append(((pv.key.siid, pv.key.piid), pv.value)))
+
+        gate_a = asyncio.Event()
+
+        class _TestLanTransport(BaseLanPlatformTransport):
+            platform_name = "test_lan"
+
+            async def _write_props(self, _dev: ManagedLanDevice, items: list[PropValue]):
+                if items[0].value is True:
+                    await gate_a.wait()
+                    raise TimeoutError("stale write A timed out")
+                return {(2, 1): 0}
+
+        tp = _TestLanTransport(bus, instance_id="test:1")
+        dev = tp._register_device(DeviceInfo(did="test:dev1", model="test.plug"))
+        dev.values[(2, 1)] = False
+
+        task_a = asyncio.create_task(tp.set_props([PropValue(PropKey("test:dev1", 2, 1), True)]))
+        await asyncio.sleep(0.01)
+        assert dev.shown((2, 1)) is True
+
+        # Newer write B succeeds while A is still in flight
+        res_b = await tp.set_props([PropValue(PropKey("test:dev1", 2, 1), "latest")])
+        assert res_b[0].code == 0
+        assert dev.shown((2, 1)) == "latest"
+
+        # Now stale write A fails: it must NOT pop B's pending token or publish stale False
+        published.clear()
+        gate_a.set()
+        res_a = await task_a
+        assert res_a[0].code != 0
+        assert dev.shown((2, 1)) == "latest"
+        assert published == []
+
+    asyncio.run(_check_concurrent_rollback())
+
+
+def test_wave4_meteorjson_ha2026_device_reg_bthome_and_camera_mixin(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from custom_components.unihome import _util, camera as cam_mod
+    from custom_components.unihome.bridges import _common as bridge_common
+    from unihome.ble import bthome
+    from unihome.platforms import _lan_common
+    from unihome.platforms.daikin import DaikinPlatform
+    from unihome.platforms.haier import uss as haier_uss
+    from unihome.platforms.hue import client as hue_client, protocol as hue_proto
+
+    # 1. atomic_write_json uses jsonwire._orjson backend cleanly
+    out_json = tmp_path / "bridge_state.json"
+    bridge_common.atomic_write_json(out_json, {"ok": True, "n": 4})
+    assert '"ok": true' in out_json.read_text(encoding="utf-8").lower()
+
+    # 2. HA 2026.8+ _util.get_device deterministically prefers UniHome's own DeviceEntry when unmerged
+    foreign_dev = SimpleNamespace(
+        id="dev_esphome",
+        identifiers={("esphome", "node_1")},
+        connections={("mac", "aa:bb:cc:11:22:33")},
+        config_entries={"ce_esp"},
+    )
+    own_dev = SimpleNamespace(
+        id="dev_unihome",
+        identifiers={("unihome", "blt.1")},
+        connections={("mac", "aa:bb:cc:11:22:33")},
+        config_entries={"ce_uh"},
+    )
+    fake_reg = SimpleNamespace(async_get_devices=lambda **_kw: [foreign_dev, own_dev])
+    assert _util.get_device(fake_reg, connections={("mac", "aa:bb:cc:11:22:33")}) is own_dev
+    fake_reg_foreign_only = SimpleNamespace(async_get_devices=lambda **_kw: [foreign_dev])
+    assert _util.get_device(fake_reg_foreign_only, connections={("mac", "aa:bb:cc:11:22:33")}) is foreign_dev
+
+    # 3. BTHome _decrypt_ccm preserves exact error ordering via _decrypt_ccm_parts
+    with pytest.raises(bthome.BTHomeError, match="16-byte key"):
+        bthome._decrypt_ccm(b"\x00" * 13, b"", b"short")
+    with pytest.raises(bthome.BTHomeError, match="decryption failed"):
+        bthome._decrypt_ccm(b"\x00" * 13, b"\x01\x02\x03", b"\x11" * 16)
+
+    # 4. Camera WebRTC mixin preserves __slots__ = () and delegates offer/candidate/close identically
+    assert cam_mod._WebRTCCameraMixin.__slots__ == ()
+    assert issubclass(cam_mod.UniHomeCamera, cam_mod._WebRTCCameraMixin)
+    assert issubclass(cam_mod.UniHomeDirectCamera, cam_mod._WebRTCCameraMixin)
+    webrtc_events: list[tuple[str, object]] = []
+
+    class _FakeWebRTCProv:
+        async def async_handle_async_webrtc_offer(self, cam_obj, sdp, sid, _send):
+            webrtc_events.append(("offer", (cam_obj.source_id, sid, sdp)))
+
+        async def async_on_webrtc_candidate(self, sid, cand):
+            webrtc_events.append(("cand", (sid, cand)))
+
+        def async_close_session(self, sid):
+            webrtc_events.append(("close", sid))
+
+    fake_prov = _FakeWebRTCProv()
+    fake_video = SimpleNamespace(provider=fake_prov, ensure_provider=lambda: fake_prov)
+    direct_cam = cam_mod.UniHomeDirectCamera(SimpleNamespace(video=fake_video), "src1", {"host": "192.0.2.9"})
+    asyncio.run(direct_cam.async_handle_async_webrtc_offer("v=0", "s99", lambda _m: None))
+    asyncio.run(direct_cam.async_on_webrtc_candidate("s99", "cand1"))
+    direct_cam.close_webrtc_session("s99")
+    assert webrtc_events == [
+        ("offer", ("src1", "s99", "v=0")),
+        ("cand", ("s99", "cand1")),
+        ("close", "s99"),
+    ]
+
+    # 5. Daikin strict port coercion & Hue CLIP v2 error detail redaction + Haier cancel cleanup
+    dp = DaikinPlatform()
+    with pytest.raises(ValueError, match="daikin port out of range"):
+        dp._make_lan(SimpleNamespace(), {"host": "192.0.2.10", "port": 70000}, None)
+
+    async def _check_hue_err_and_haier_cancel_and_keepalive() -> None:
+        sess = _lan_common.make_lan_http_session(timeout=5.0)
+        try:
+            assert getattr(sess.connector, "_keepalive_timeout", None) == 75.0
+        finally:
+            await sess.close()
+
+        class _HueErrResp:
+            status = 400
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_a):
+                return None
+
+            async def read(self) -> bytes:
+                return b'{"errors":[{"description":"invalid value for key secret_app_key_123"}]}'
+
+        class _HueErrSess:
+            closed = False
+
+            def request(self, *_a, **_kw):
+                return _HueErrResp()
+
+        hcli = hue_client.HueBridgeClient(
+            hue_client.HueConfig(host="192.0.2.40", key="secret_app_key_123"),
+            session=_HueErrSess(),
+        )
+        with pytest.raises(hue_proto.HueProtocolError) as exc_info:
+            await hcli._request_json("PUT", "/clip/v2/resource/light/1")
+        assert "invalid value" in str(exc_info.value)
+        assert "secret_app_key_123" not in str(exc_info.value)
+
+        # Haier fetch_china_local_key closes writer on BaseException in _verify_gateway_peer_hostname
+        events: list[str] = []
+
+        class _HaierWriter:
+            transport = None
+
+            def close(self) -> None:
+                events.append("close")
+
+            async def wait_closed(self) -> None:
+                events.append("wait_closed")
+
+        async def _fake_open(*_a, **_kw):
+            return SimpleNamespace(), _HaierWriter()
+
+        monkeypatch.setattr(haier_uss, "_CHINA_GW_SSL_CTX", object())
+        monkeypatch.setattr(haier_uss.asyncio, "open_connection", _fake_open)
+        monkeypatch.setattr(
+            haier_uss,
+            "_verify_gateway_peer_hostname",
+            lambda *_a: (_ for _ in ()).throw(asyncio.CancelledError()),
+        )
+        with pytest.raises(asyncio.CancelledError):
+            await haier_uss.fetch_china_local_key("tok_abc", "AA:BB:CC:11:22:33")
+        assert events == ["close", "wait_closed"]
+
+    asyncio.run(_check_hue_err_and_haier_cancel_and_keepalive())
+
+

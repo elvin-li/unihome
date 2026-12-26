@@ -8,6 +8,7 @@ from typing import Any
 from unihome.core.bus import EventBus
 from unihome.platforms._lan_common import (
     SimpleLanPlatformMixin,
+    coerce_strict_port,
     expand_exports,
     extract_spec_loader,
     normalize_lan_device_entry,
@@ -114,9 +115,7 @@ class DaikinPlatform(SimpleLanPlatformMixin, Platform):
         use_ssl_raw = opts.get("use_ssl")
         use_ssl = None if use_ssl_raw is None else bool(use_ssl_raw)
         default_port = P.DEFAULT_HTTPS_PORT if use_ssl else P.DEFAULT_HTTP_PORT
-        port = int(opts.get("port") or default_port)
-        if not 1 <= port <= 65535:
-            raise ValueError(f"daikin port out of range: {port}")
+        port = coerce_strict_port(opts.get("port"), default_port, "daikin")
 
         cfg = DaikinConfig(
             host=str(opts["host"]).strip(),

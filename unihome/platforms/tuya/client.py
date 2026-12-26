@@ -349,8 +349,8 @@ class TuyaLanClient:
                 )
         except BaseException:
             if self._writer is None:
-                await safe_close_writer(writer)
-            await self._teardown_session("")
+                await finish_cleanup(safe_close_writer(writer))
+            await finish_cleanup(self._teardown_session(""))
             raise
 
     async def _teardown_session(self, err: str) -> None:

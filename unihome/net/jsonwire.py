@@ -15,9 +15,12 @@ from typing import Any, TypeVar
 from unihome.core.native import get_native_core
 
 try:
-    import orjson as _orjson
-except ImportError:  # pragma: no cover - optional speedup
-    _orjson = None  # type: ignore[assignment]
+    import meteorjson as _orjson
+except ImportError:
+    try:
+        import orjson as _orjson  # type: ignore[no-redef]
+    except ImportError:  # pragma: no cover - optional speedup
+        _orjson = None  # type: ignore[assignment]
 
 _NATIVE = get_native_core()
 _NATIVE_DUMPS_STR = getattr(_NATIVE, "json_dumps_compact_opt", None)

@@ -69,6 +69,7 @@ def make_lan_http_session(*, timeout: float = 5.0) -> Any:
         connector=aiohttp.TCPConnector(
             resolver=aiohttp.ThreadedResolver(),
             limit=16,
+            keepalive_timeout=75.0,
         ),
         connector_owner=True,
         timeout=aiohttp.ClientTimeout(total=max(0.5, float(timeout))),
@@ -1478,7 +1479,16 @@ class BaseLanPlatformTransport(Transport):
                 raise NotSupported(f"{self.platform_name}: unknown device {pv.key.did}")
             by_did.setdefault(pv.key.did, []).append(pv)
         codes: dict[tuple[str, int, int], int] = {}
+        tokens: dict[tuple[str, int, int], tuple[Any, float]] = {}
         now = self._clock()
+
+        def _rollback_prop(dev: ManagedLanDevice, did: str, p: tuple[int, int], attempted: Any) -> None:
+            tok = tokens.get((did, p[0], p[1]))
+            if tok is None or dev.pending.get(p) is not tok:
+                return
+            dev.pending.pop(p, None)
+            if p in dev.values and dev.shown(p) != attempted:
+                self._publish_prop(did, p, dev.shown(p))
 
         async def _write_did(did: str, group: list[PropValue]) -> None:
             dev = self._devices[did]
@@ -1489,7 +1499,9 @@ class BaseLanPlatformTransport(Transport):
                 known = p in dev.values or p in dev.pending
                 was_known[p] = known
                 before[p] = dev.shown(p)
-                dev.pending[p] = (pv.value, now + self._confirm_window)
+                tok = (pv.value, now + self._confirm_window)
+                tokens[(did, p[0], p[1])] = tok
+                dev.pending[p] = tok
                 if known and before[p] != pv.value:
                     self._publish_prop(did, p, pv.value)
             t_wire = self._clock()
@@ -1497,18 +1509,13 @@ class BaseLanPlatformTransport(Transport):
                 per_prop = await self._write_props(dev, group)
             except asyncio.CancelledError:
                 for pv in group:
-                    p = (pv.key.siid, pv.key.piid)
-                    dev.pending.pop(p, None)
-                    if p in dev.values and dev.shown(p) != pv.value:
-                        self._publish_prop(did, p, dev.shown(p))
+                    _rollback_prop(dev, did, (pv.key.siid, pv.key.piid), pv.value)
                 raise
             except Exception as exc:
                 self._record_error(exc)
                 for pv in group:
                     p = (pv.key.siid, pv.key.piid)
-                    dev.pending.pop(p, None)
-                    if p in dev.values and dev.shown(p) != pv.value:
-                        self._publish_prop(did, p, dev.shown(p))
+                    _rollback_prop(dev, did, p, pv.value)
                     codes[(did, p[0], p[1])] = CODE_TIMEOUT
                 return
             self._last_op_rtt_ms[did] = max(0.0, (self._clock() - t_wire) * 1000.0)
@@ -1517,9 +1524,7 @@ class BaseLanPlatformTransport(Transport):
                 p = (pv.key.siid, pv.key.piid)
                 code = per_prop.get(p) if isinstance(per_prop, Mapping) else 0
                 if code:
-                    dev.pending.pop(p, None)
-                    if p in dev.values and dev.shown(p) != pv.value:
-                        self._publish_prop(did, p, dev.shown(p))
+                    _rollback_prop(dev, did, p, pv.value)
                     codes[(did, p[0], p[1])] = int(code)
                 else:
                     if not was_known[p]:
@@ -1555,9 +1560,7 @@ class BaseLanPlatformTransport(Transport):
                     dev = self._devices[did]
                     for pv in group:
                         p = (pv.key.siid, pv.key.piid)
-                        dev.pending.pop(p, None)
-                        if p in dev.values and dev.shown(p) != pv.value:
-                            self._publish_prop(did, p, dev.shown(p))
+                        _rollback_prop(dev, did, p, pv.value)
                         codes[(did, p[0], p[1])] = CODE_TIMEOUT
         return [
             PropValue(

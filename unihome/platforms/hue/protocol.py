@@ -1,6 +1,7 @@
 """Philips Hue local LAN protocol: mDNS discovery and CIE XY / mirek color math."""
 from __future__ import annotations
 
+import math
 import struct
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -95,9 +96,12 @@ def rgb_to_xy(rgb: int) -> tuple[float, float]:
 
 def xy_to_rgb(x: float, y: float, bri_pct: float = 100.0) -> int:
     """Convert CIE 1931 ``(x, y)`` and brightness percentage ``0..100`` to ``0xRRGGBB``."""
-    bri = max(0.0, min(100.0, float(bri_pct))) / 100.0
+    bf = float(bri_pct)
     xf = float(x)
     yf = float(y)
+    if not (math.isfinite(bf) and math.isfinite(xf) and math.isfinite(yf)):
+        return 0
+    bri = max(0.0, min(100.0, bf)) / 100.0
     if bri <= 0.0 or yf <= 0.0:
         return 0
 

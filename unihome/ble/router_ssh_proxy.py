@@ -2030,6 +2030,35 @@ class RouterBleProxyClient:
         self.last_rssi = rssi
         self._on_adv(adv, self.proxy_id)
 
+    async def _await_native_tap(
+        self,
+        hub: Any,
+        tap_id: int,
+        closed_fut: asyncio.Future[str],
+        eof_label: str,
+    ) -> None:
+        self._io_hub = hub
+        self._native_tap_id = tap_id
+        stop_task = asyncio.create_task(self._stop_ev.wait())
+        try:
+            await asyncio.wait(
+                {closed_fut, stop_task},
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+        finally:
+            if not stop_task.done():
+                stop_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await stop_task
+            hub.close_hci_tap(tap_id)
+            self._native_tap_id = 0
+            self._io_hub = None
+        if closed_fut.done() and not self._stop_ev.is_set():
+            reason = closed_fut.result() or eof_label
+            if "timeout" in reason.lower():
+                raise TimeoutError(reason)
+            raise ConnectionError(self._err_tail.strip() or reason or eof_label)
+
     async def _stream_hci(
         self,
         reader: Any,
@@ -2079,28 +2108,8 @@ class RouterBleProxyClient:
                 with contextlib.suppress(Exception):
                     pause_transport.resume_reading()
                 raise
-            self._io_hub = hub
-            self._native_tap_id = tap_id
             attached_native = True
-            stop_task = asyncio.create_task(self._stop_ev.wait())
-            try:
-                await asyncio.wait(
-                    {closed_fut, stop_task},
-                    return_when=asyncio.FIRST_COMPLETED,
-                )
-            finally:
-                if not stop_task.done():
-                    stop_task.cancel()
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await stop_task
-                hub.close_hci_tap(tap_id)
-                self._native_tap_id = 0
-                self._io_hub = None
-            if closed_fut.done() and not self._stop_ev.is_set():
-                reason = closed_fut.result() or eof_label
-                if "timeout" in reason.lower():
-                    raise TimeoutError(reason)
-                raise ConnectionError(self._err_tail.strip() or reason or eof_label)
+            await self._await_native_tap(hub, tap_id, closed_fut, eof_label)
 
         if not attached_native:
             decoder = _HCI_TAP_DECODER()
@@ -2201,27 +2210,7 @@ class RouterBleProxyClient:
                         on_closed=_on_native_closed,
                         tracked_provider=self._resolve_tracked_macs_or_none,
                     )
-                    self._io_hub = hub
-                    self._native_tap_id = tap_id
-                    stop_task = asyncio.create_task(self._stop_ev.wait())
-                    try:
-                        await asyncio.wait(
-                            {closed_fut, stop_task},
-                            return_when=asyncio.FIRST_COMPLETED,
-                        )
-                    finally:
-                        if not stop_task.done():
-                            stop_task.cancel()
-                            with contextlib.suppress(asyncio.CancelledError):
-                                await stop_task
-                        hub.close_hci_tap(tap_id)
-                        self._native_tap_id = 0
-                        self._io_hub = None
-                    if closed_fut.done() and not self._stop_ev.is_set():
-                        reason = closed_fut.result() or "lan_direct stream EOF"
-                        if "timeout" in reason.lower():
-                            raise TimeoutError(reason)
-                        raise ConnectionError(self._err_tail.strip() or reason or "lan_direct stream EOF")
+                    await self._await_native_tap(hub, tap_id, closed_fut, "lan_direct stream EOF")
 
                 native_ok = True
                 try:

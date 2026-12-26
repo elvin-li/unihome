@@ -92,7 +92,38 @@ def _is_xiaomi_p2p_capable(ent: UniHomeCamera) -> bool:
     )
 
 
-class UniHomeCamera(UniHomeEntity, Camera):
+class _WebRTCCameraMixin:
+    """Shared async WebRTC offer, ICE candidate, and session teardown delegation."""
+
+    __slots__ = ()
+    rt: Any
+    _supports_native_async_webrtc: bool
+
+    async def async_handle_async_webrtc_offer(
+        self, offer_sdp: str, session_id: str, send_message: Any
+    ) -> None:
+        if self._supports_native_async_webrtc:
+            await _resolve_webrtc_provider(self.rt).async_handle_async_webrtc_offer(
+                self, offer_sdp, session_id, send_message
+            )
+            return
+        await super().async_handle_async_webrtc_offer(offer_sdp, session_id, send_message)  # type: ignore[misc]
+
+    async def async_on_webrtc_candidate(self, session_id: str, candidate: Any) -> None:
+        if self._supports_native_async_webrtc:
+            await _resolve_webrtc_provider(self.rt).async_on_webrtc_candidate(session_id, candidate)
+            return
+        await super().async_on_webrtc_candidate(session_id, candidate)  # type: ignore[misc]
+
+    @callback
+    def close_webrtc_session(self, session_id: str) -> None:
+        if self._supports_native_async_webrtc:
+            _close_webrtc_session_on_rt(self.rt, session_id)
+            return
+        super().close_webrtc_session(session_id)  # type: ignore[misc]
+
+
+class UniHomeCamera(_WebRTCCameraMixin, UniHomeEntity, Camera):
     """Home Assistant ``camera`` entity backed by MIoT ``camera-control`` / ``video-doorbell`` / ``p2p-stream``."""
 
     __slots__ = (
@@ -278,28 +309,6 @@ class UniHomeCamera(UniHomeEntity, Camera):
         sup_create = getattr(super(), "async_create_stream", None)
         return await sup_create() if callable(sup_create) else None
 
-    async def async_handle_async_webrtc_offer(
-        self, offer_sdp: str, session_id: str, send_message: Any
-    ) -> None:
-        if self._supports_native_async_webrtc:
-            await _resolve_webrtc_provider(self.rt).async_handle_async_webrtc_offer(
-                self, offer_sdp, session_id, send_message
-            )
-            return
-        await super().async_handle_async_webrtc_offer(offer_sdp, session_id, send_message)
-
-    async def async_on_webrtc_candidate(self, session_id: str, candidate: Any) -> None:
-        if self._supports_native_async_webrtc:
-            await _resolve_webrtc_provider(self.rt).async_on_webrtc_candidate(session_id, candidate)
-            return
-        await super().async_on_webrtc_candidate(session_id, candidate)
-
-    @callback
-    def close_webrtc_session(self, session_id: str) -> None:
-        if self._supports_native_async_webrtc:
-            _close_webrtc_session_on_rt(self.rt, session_id)
-            return
-        super().close_webrtc_session(session_id)
 
     async def async_camera_image(
         self, width: int | None = None, height: int | None = None
@@ -342,7 +351,7 @@ class UniHomeCamera(UniHomeEntity, Camera):
             return None
 
 
-class UniHomeDirectCamera(Camera):
+class UniHomeDirectCamera(_WebRTCCameraMixin, Camera):
     """Zero-polling HA camera entity for Aqara G2H RAM RTSP, G2H Pro :8554, and LAN RTSP/ONVIF cameras."""
 
     __slots__ = (
@@ -472,19 +481,6 @@ class UniHomeDirectCamera(Camera):
         finally:
             _STREAM_SOURCE_OVERRIDE.reset(tok)
 
-    async def async_handle_async_webrtc_offer(
-        self, offer_sdp: str, session_id: str, send_message: Any
-    ) -> None:
-        await _resolve_webrtc_provider(self.rt).async_handle_async_webrtc_offer(
-            self, offer_sdp, session_id, send_message
-        )
-
-    async def async_on_webrtc_candidate(self, session_id: str, candidate: Any) -> None:
-        await _resolve_webrtc_provider(self.rt).async_on_webrtc_candidate(session_id, candidate)
-
-    @callback
-    def close_webrtc_session(self, session_id: str) -> None:
-        _close_webrtc_session_on_rt(self.rt, session_id)
 
     async def async_camera_image(
         self, width: int | None = None, height: int | None = None

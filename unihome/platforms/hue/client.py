@@ -201,7 +201,21 @@ class HueBridgeClient:
                 return resp.status, None
             if resp.status >= 400:
                 safe_path = _redact_hue_secret(path, self.config.key)
-                raise P.HueProtocolError(f"Hue HTTP {resp.status} for {method} {safe_path}")
+                detail = ""
+                if raw:
+                    with contextlib.suppress(ValueError, TypeError):
+                        err_doc = _jsonwire.loads(raw)
+                        if isinstance(err_doc, Mapping) and isinstance(err_doc.get("errors"), list):
+                            descs = [
+                                str(e.get("description") or "").strip()
+                                for e in err_doc["errors"]
+                                if isinstance(e, Mapping)
+                            ]
+                            detail = "; ".join(d for d in descs if d)
+                msg = f"Hue HTTP {resp.status} for {method} {safe_path}"
+                raise P.HueProtocolError(
+                    f"{msg}: {_redact_hue_secret(detail, self.config.key)}" if detail else msg
+                )
             if not raw:
                 return resp.status, None
             try:

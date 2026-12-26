@@ -44,11 +44,15 @@ def atomic_write_json(
 ) -> None:
     """Atomically serialize ``data`` as JSON to ``path`` with restrictive permissions and fsync."""
     del unique_tmp  # Always allocate O_EXCL randomized temp files via atomic_write_bytes.
-    try:
-        import orjson as _orjson
+    from unihome.net.jsonwire import _orjson
 
-        payload = _orjson.dumps(data, option=_orjson.OPT_INDENT_2)
-    except Exception:
+    payload: bytes | None = None
+    if _orjson is not None:
+        try:
+            payload = _orjson.dumps(data, option=_orjson.OPT_INDENT_2)
+        except Exception:
+            payload = None
+    if payload is None:
         import json
 
         payload = json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8")
