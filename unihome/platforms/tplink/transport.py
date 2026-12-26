@@ -114,19 +114,10 @@ class TpLinkTransport(BaseLanPlatformTransport):
 
     def snapshot(self) -> dict[str, Any]:
         """Return redacted diagnostics summary for all configured TP-Link LAN devices."""
-        devices = []
-        for dev in self._devices.values():
-            cfg: TpLinkConfig = dev.meta["config"]
-            client: TpLinkLanClient = dev.meta["client"]
-            devices.append(
-                {
-                    "did": dev.info.did,
-                    "host": cfg.host,
-                    "port": cfg.port,
-                    "protocol": client.protocol,
-                    "model": dev.info.model,
-                    "has_credentials": bool(cfg.username or cfg.password),
-                    "online": dev.online,
-                }
-            )
-        return {"devices": devices}
+        return self._snapshot_devices(
+            lambda dev, cfg, client: {
+                "protocol": client.protocol,
+                "model": dev.info.model,
+                "has_credentials": bool(cfg.username or cfg.password),
+            }
+        )

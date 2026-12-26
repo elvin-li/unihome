@@ -4,8 +4,10 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import os
 import re
 import secrets
+import stat
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -16,6 +18,7 @@ from ._common import atomic_write_json, read_json_file
 BACKUP_SCHEMA_VERSION = 1
 BACKUP_SUBDIR = "unihome_migration"
 MAX_AUTO_BACKUPS = 10
+_MAX_BACKUP_BYTES = 16 * 1024 * 1024
 
 _BACKUP_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,120}$")
 _LIST_SUMMARY_CACHE: dict[str, tuple[int, int, dict[str, Any]]] = {}
@@ -223,25 +226,48 @@ def list_backup_files(config_dir: str | Path) -> list[dict[str, Any]]:
     bdir = backup_dir_for(config_dir)
     if not bdir.is_dir():
         return []
+    bdir_resolved = bdir.resolve()
     out: list[dict[str, Any]] = []
     seen_paths: set[str] = set()
+    open_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     for p in sorted(bdir.glob("*.json"), reverse=True):
-        pkey = str(p)
-        seen_paths.add(pkey)
         try:
-            st = p.stat()
-            sig = (int(st.st_mtime_ns), int(st.st_size))
+            if p.is_symlink() or not p.resolve().is_relative_to(bdir_resolved):
+                continue
+            st = p.lstat()
         except OSError:
             continue
+        if not stat.S_ISREG(st.st_mode):
+            continue
+        pkey = str(p)
+        seen_paths.add(pkey)
+        sig = (int(st.st_mtime_ns), int(st.st_size))
         cached = _LIST_SUMMARY_CACHE.get(pkey)
         if cached is not None and cached[0] == sig[0] and cached[1] == sig[1]:
             out.append(_copy_row(cached[2]))
             continue
         try:
-            raw = json.loads(p.read_text(encoding="utf-8"))
+            fd = os.open(p, open_flags)
+            try:
+                fst = os.fstat(fd)
+                if not stat.S_ISREG(fst.st_mode):
+                    continue
+                if fst.st_size > _MAX_BACKUP_BYTES:
+                    raise MigrationIntegrityError(f"Backup file exceeds {_MAX_BACKUP_BYTES} bytes")
+                with os.fdopen(fd, "rb") as fh:
+                    fd = -1
+                    raw_bytes = fh.read(_MAX_BACKUP_BYTES + 1)
+            finally:
+                if fd >= 0:
+                    os.close(fd)
+            if len(raw_bytes) > _MAX_BACKUP_BYTES:
+                raise MigrationIntegrityError(f"Backup file exceeds {_MAX_BACKUP_BYTES} bytes")
+            raw = json.loads(raw_bytes.decode("utf-8"))
             verify_backup_payload(raw)
             valid = True
             err = None
+        except OSError:
+            continue
         except Exception as exc:
             raw = {}
             valid = False

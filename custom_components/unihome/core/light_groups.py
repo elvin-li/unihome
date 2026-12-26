@@ -9,6 +9,7 @@ from collections.abc import Callable, Mapping, Sequence
 import contextlib
 import hashlib
 import logging
+import math
 import re
 import time
 from typing import Any
@@ -310,20 +311,23 @@ def _safe_int_attr(attrs: Mapping[str, Any], key: str) -> int | None:
     if val is None or isinstance(val, bool):
         return None
     try:
-        return round(float(val))
-    except (TypeError, ValueError):
+        f = float(val)
+        return round(f) if math.isfinite(f) else None
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
 def _safe_rgb_attr(attrs: Mapping[str, Any]) -> tuple[int, int, int] | None:
     rgb = attrs.get("rgb_color")
     if isinstance(rgb, (list, tuple)) and len(rgb) == 3:
-        with contextlib.suppress(TypeError, ValueError):
-            return (
-                max(0, min(255, round(float(rgb[0])))),
-                max(0, min(255, round(float(rgb[1])))),
-                max(0, min(255, round(float(rgb[2])))),
-            )
+        with contextlib.suppress(TypeError, ValueError, OverflowError):
+            r0, g0, b0 = float(rgb[0]), float(rgb[1]), float(rgb[2])
+            if math.isfinite(r0) and math.isfinite(g0) and math.isfinite(b0):
+                return (
+                    max(0, min(255, round(r0))),
+                    max(0, min(255, round(g0))),
+                    max(0, min(255, round(b0))),
+                )
     return None
 
 

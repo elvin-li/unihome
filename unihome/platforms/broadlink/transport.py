@@ -134,21 +134,12 @@ class BroadlinkTransport(BaseLanPlatformTransport):
 
     def snapshot(self) -> dict[str, Any]:
         """Return diagnostics summary for all configured Broadlink / AUX devices."""
-        devices = []
-        for dev in self._devices.values():
-            cfg: BroadlinkConfig = dev.meta["config"]
-            client: BroadlinkLanClient = dev.meta["client"]
-            devices.append(
-                {
-                    "did": dev.info.did,
-                    "host": cfg.host,
-                    "port": cfg.port,
-                    "devtype": hex(client.devtype),
-                    "kind": P.devtype_kind(client.devtype),
-                    "model": dev.info.model,
-                    "authenticated": client.authenticated,
-                    "is_locked": client.is_locked,
-                    "online": dev.online,
-                }
-            )
-        return {"devices": devices}
+        return self._snapshot_devices(
+            lambda dev, _cfg, client: {
+                "devtype": hex(client.devtype),
+                "kind": P.devtype_kind(client.devtype),
+                "model": dev.info.model,
+                "authenticated": client.authenticated,
+                "is_locked": client.is_locked,
+            }
+        )

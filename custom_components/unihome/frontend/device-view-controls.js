@@ -20,6 +20,15 @@ export function onPreviewInput(el) {
   if (rowVal) rowVal.textContent = txt;
 }
 
+export function clearPendingChgTimers(panel) {
+  if (!(panel?._chgTimers instanceof Map)) return;
+  for (const entry of panel._chgTimers.values()) {
+    if (entry?.timer) clearTimeout(entry.timer);
+    if (typeof entry?.resolve === "function") entry.resolve();
+  }
+  panel._chgTimers.clear();
+}
+
 export function initDialog(dlg, panel) {
   if (!dlg || dlg._uhInit) return;
   dlg._uhInit = true;
@@ -44,13 +53,7 @@ export function initDialog(dlg, panel) {
   dlg.addEventListener("close", () => {
     if (dlg.open || dlg.hasAttribute?.("open") || dlg._opening) return;
     _clearScrub();
-    if (panel._chgTimers instanceof Map) {
-      for (const entry of panel._chgTimers.values()) {
-        if (entry?.timer) clearTimeout(entry.timer);
-        if (typeof entry?.resolve === "function") entry.resolve();
-      }
-      panel._chgTimers.clear();
-    }
+    clearPendingChgTimers(panel);
     stopAllHaWebRtc("dlg:", panel);
     if (panel._s.devDid || panel._s.devCfg) { panel._s.devDid = ""; panel._s.devTab = ""; panel._s.devCfg = 0; }
     if (panel._s?.lazyDraft?.device?.lg_return) delete panel._s.lazyDraft.device.lg_return;

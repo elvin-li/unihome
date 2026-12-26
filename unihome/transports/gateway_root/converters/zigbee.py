@@ -101,11 +101,16 @@ def decode_parsed_device_props(
     """Decode a pre-parsed Rust ``parse_zigbee_report_py`` device entry into PropValues."""
     out: list[PropValue] = []
     for siid, piid, val, code in dev_entry.get("mi_spec_props") or ():
+        siid_i = coerce_int(siid)
+        piid_i = coerce_int(piid)
+        code_i = 0 if code is None else coerce_int(code)
+        if siid_i is None or piid_i is None or code_i is None:
+            continue
         out.append(
             PropValue(
-                key=PropKey(did=did, siid=int(siid), piid=int(piid)),
+                key=PropKey(did=did, siid=siid_i, piid=piid_i),
                 value=val,
-                code=int(code),
+                code=code_i,
                 source=TransportKind.GATEWAY_ROOT,
             )
         )
@@ -161,15 +166,19 @@ def decode_parsed_device_events(
     out: list[Event] = []
     prof = _catalog.profile(model) if model else None
     for siid, eiid, raw_args in dev_entry.get("mi_spec_events") or ():
+        siid_i = coerce_int(siid)
+        eiid_i = coerce_int(eiid)
+        if siid_i is None or eiid_i is None:
+            continue
         args: list[dict[str, Any]] = [
             {"piid": a["piid"], "value": a.get("value")}
-            for a in raw_args
+            for a in (raw_args or ())
             if isinstance(a, dict) and "piid" in a
         ]
-        action = _miot_action(prof, int(siid), int(eiid))
+        action = _miot_action(prof, siid_i, eiid_i)
         if action is not None:
             args.append({"action": action})
-        out.append(Event(did=did, siid=int(siid), eiid=int(eiid), args=args, source=TransportKind.GATEWAY_ROOT))
+        out.append(Event(did=did, siid=siid_i, eiid=eiid_i, args=args, source=TransportKind.GATEWAY_ROOT))
     lumi_items = dev_entry.get("lumi_items") or ()
     if prof is not None and not res_map and lumi_items:
         for res_name, lk, raw_val in lumi_items:

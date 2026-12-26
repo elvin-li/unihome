@@ -101,19 +101,10 @@ class DaikinTransport(BaseLanPlatformTransport):
 
     def snapshot(self) -> dict[str, Any]:
         """Return redacted diagnostics summary for the transport."""
-        devices = []
-        for dev in self._devices.values():
-            cfg: DaikinConfig = dev.meta["config"]
-            client: DaikinLanClient = dev.meta["client"]
-            devices.append(
-                {
-                    "did": dev.info.did,
-                    "host": cfg.host,
-                    "port": cfg.port,
-                    "variant": client.variant,
-                    "has_uuid": bool(cfg.uuid),
-                    "has_key": bool(cfg.key),
-                    "online": dev.online,
-                }
-            )
-        return {"devices": devices}
+        return self._snapshot_devices(
+            lambda _dev, cfg, client: {
+                "variant": client.variant,
+                "has_uuid": bool(cfg.uuid),
+                "has_key": bool(cfg.key),
+            }
+        )

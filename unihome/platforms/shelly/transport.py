@@ -164,19 +164,10 @@ class ShellyTransport(BaseLanPlatformTransport):
 
     def snapshot(self) -> dict[str, Any]:
         """Return redacted diagnostics summary for the transport."""
-        devices = []
-        for dev in self._devices.values():
-            cfg: ShellyConfig = dev.meta["config"]
-            client: ShellyLanClient = dev.meta["client"]
-            devices.append(
-                {
-                    "did": dev.info.did,
-                    "host": cfg.host,
-                    "port": cfg.port,
-                    "gen": client.gen or cfg.gen,
-                    "model": dev.info.model,
-                    "has_password": bool(cfg.password),
-                    "online": dev.online,
-                }
-            )
-        return {"devices": devices}
+        return self._snapshot_devices(
+            lambda dev, cfg, client: {
+                "gen": client.gen or cfg.gen,
+                "model": dev.info.model,
+                "has_password": bool(cfg.password),
+            }
+        )

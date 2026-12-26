@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor, wait as wait_futures
 import contextlib
 import gzip
 import hashlib
+import io
 import json
 import logging
 import re
@@ -397,7 +398,12 @@ async def async_probe_rtsp(
     host = parts.hostname or ""
     if not host:
         return {"ok": False, "reachable": False, "status": 0, "error": "invalid_url"}
-    port = int(parts.port or 554)
+    try:
+        port = int(parts.port or 554)
+    except ValueError:
+        return {"ok": False, "reachable": False, "status": 0, "error": "invalid_url"}
+    if not (1 <= port <= 65535):
+        return {"ok": False, "reachable": False, "status": 0, "error": "invalid_url"}
     clean_path = parts.path or "/"
     if parts.query:
         clean_path = f"{clean_path}?{parts.query}"
@@ -577,7 +583,11 @@ def _analyze_g2h_gz_b64(b64_gz: str) -> tuple[int, int, str]:
     if core is not None:
         res = core.g2h_patch_camera_gz(gz_raw)
         return int(res["task_offset"]), int(res["irled_offset"]), str(res["patched_md5"])
-    raw_bin = gzip.decompress(gz_raw)
+    max_bin = 8 * 1024 * 1024
+    with gzip.GzipFile(fileobj=io.BytesIO(gz_raw)) as gzf:
+        raw_bin = gzf.read(max_bin + 1)
+    if len(raw_bin) > max_bin:
+        raise ValueError("G2H camera binary exceeds 8MB safety limit")
     meta = find_g2h_patch_offsets(raw_bin)
     task_off = int(meta["task_offset"])
     irled_off = int(meta["irled_offset"])

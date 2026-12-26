@@ -135,22 +135,13 @@ class MideaTransport(BaseLanPlatformTransport):
 
     def snapshot(self) -> dict[str, Any]:
         """Return redacted diagnostics summary for the transport."""
-        devices = []
-        for dev in self._devices.values():
-            cfg: MideaConfig = dev.meta["config"]
-            client: MideaLanClient = dev.meta["client"]
-            devices.append(
-                {
-                    "did": dev.info.did,
-                    "host": cfg.host,
-                    "port": cfg.port,
-                    "device_id": cfg.device_id,
-                    "device_type": cfg.device_type,
-                    "version": client.version,
-                    "has_token": bool(cfg.token),
-                    "has_key": bool(cfg.key),
-                    "is_fe": client.is_fe_format,
-                    "online": dev.online,
-                }
-            )
-        return {"devices": devices}
+        return self._snapshot_devices(
+            lambda _dev, cfg, client: {
+                "device_id": cfg.device_id,
+                "device_type": cfg.device_type,
+                "version": client.version,
+                "has_token": bool(cfg.token),
+                "has_key": bool(cfg.key),
+                "is_fe": client.is_fe_format,
+            }
+        )

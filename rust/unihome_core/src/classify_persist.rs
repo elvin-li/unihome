@@ -194,7 +194,7 @@ pub fn atomic_write_if_changed(
     py: Python<'_>,
     path: PathBuf,
     data: BytesLike,
-    mode: Option<u32>,
+    #[pyo3(from_py_with = "crate::py_util::extract_opt_int_strict::<u32>")] mode: Option<u32>,
     fsync: bool,
 ) -> PyResult<bool> {
     py.allow_threads(|| mesh_core::persist::atomic_write_if_changed(&path, &data, mode, fsync))

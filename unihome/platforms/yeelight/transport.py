@@ -114,18 +114,9 @@ class YeelightTransport(BaseLanPlatformTransport):
 
     def snapshot(self) -> dict[str, Any]:
         """Return redacted diagnostics summary for the transport."""
-        devices = []
-        for dev in self._devices.values():
-            cfg: YeelightConfig = dev.meta["config"]
-            client: YeelightLanClient = dev.meta["client"]
-            devices.append(
-                {
-                    "did": dev.info.did,
-                    "host": cfg.host,
-                    "port": cfg.port,
-                    "device_id": cfg.device_id,
-                    "connected": client.connected,
-                    "online": dev.online,
-                }
-            )
-        return {"devices": devices}
+        return self._snapshot_devices(
+            lambda _dev, cfg, client: {
+                "device_id": cfg.device_id,
+                "connected": client.connected,
+            }
+        )

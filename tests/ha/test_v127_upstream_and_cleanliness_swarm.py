@@ -3430,3 +3430,227 @@ async def test_wave15_spatial_go2rtc_daemon_transports_and_all_lan_platforms() -
             {},
         )
 
+
+@pytest.mark.asyncio
+async def test_wave16_rust_hap_persist_and_redact_services_video_frontend(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Wave 16: Rust strict FFI (hap_plan_shards_py, atomic_write_if_changed), redact, services, video, light_groups, ecosystems & frontend."""
+    import base64
+    import gzip
+    import io
+    import json
+
+    from homeassistant.exceptions import HomeAssistantError
+
+    from custom_components.unihome import services as svc_mod
+    from custom_components.unihome.core import light_groups as lg_mod
+    from custom_components.unihome.core import redact as redact_mod
+    from custom_components.unihome.ecosystems import config as eco_cfg
+    from custom_components.unihome.video import archive as vid_arc
+    from custom_components.unihome.video import g2h as vid_g2h
+    from custom_components.unihome.video import manager as vid_mgr
+    from unihome.core.native import get_native_core
+
+    n = get_native_core()
+    assert n is not None
+    assert str(getattr(n, "SMARTHOME_CORE_VERSION", "")).startswith("0.1.0+db1979523228")
+
+    # 1. Rust strict non-bool integer boundaries on atomic_write_if_changed(mode) & hap_plan_shards_py(max_per_bridge)
+    target_bin = tmp_path / "persist.bin"
+    with pytest.raises(TypeError):
+        n.atomic_write_if_changed(str(target_bin), b"hello", mode=True)
+    assert n.atomic_write_if_changed(str(target_bin), b"hello", mode=0o600) is True
+    assert n.atomic_write_if_changed(str(target_bin), b"hello", mode=0o600) is False
+
+    with pytest.raises(TypeError):
+        n.hap_plan_shards_py("UniHome", "AA:BB:CC:DD:EE:01", "UH01", "[]", "{}", "preserve_single_then_domain", True)
+    shards_json = n.hap_plan_shards_py(
+        "UniHome", "AA:BB:CC:DD:EE:01", "UH01", "[]", "{}", "preserve_single_then_domain", 100
+    )
+    assert isinstance(json.loads(shards_json), list)
+
+    # 2. Python fallback redact.scrub catches hyphenated/underscored query secrets
+    monkeypatch.setattr(redact_mod, "_NATIVE_SCRUB", None)
+    for qparam in ("api-key", "api_key", "service-token", "service_token", "pass-token", "pass_token"):
+        sample = f"GET /v1/poll?{qparam}=SecRetVal987&ok=1"
+        scrubbed = redact_mod.scrub(sample)
+        assert "SecRetVal987" not in scrubbed
+        assert redact_mod.REDACTED in scrubbed
+
+    # 3. services._int & services._jsonable reject non-integer/non-finite floats cleanly
+    for bad_int in (True, False, 1.5, float("nan"), float("inf"), 1e308):
+        with pytest.raises(HomeAssistantError):
+            svc_mod._int({"siid": bad_int}, "siid")
+    assert svc_mod._int({"siid": 2.0}, "siid") == 2
+    cleaned_json = svc_mod._jsonable({"ok": 1.5, "nan": float("nan"), "inf": float("-inf"), "arr": [float("inf"), True]})
+    assert cleaned_json == {"ok": 1.5, "nan": None, "inf": None, "arr": [None, True]}
+    assert json.loads(json.dumps(cleaned_json, allow_nan=False)) == cleaned_json
+
+    # 4. video/archive parse_hls_playlist & _apply_sidecar_meta non-finite duration guards
+    segs = vid_arc.parse_hls_playlist("#EXTM3U\n#EXTINF:nan,\nseg0.ts\n#EXTINF:inf,\nseg1.ts\n#EXTINF:4.5,\nseg2.ts\n")
+    assert [s.duration for s in segs] == [0.0, 0.0, 4.5]
+    sidecar_p = tmp_path / "clip.json"
+    sidecar_p.write_text('{"duration_s": "NaN", "name": "Cam"}', encoding="utf-8")
+    clip_meta = vid_arc._apply_sidecar_meta({"did": "cam1", "stem": "20261226_120000_f1"}, sidecar_p)
+    assert clip_meta["duration_s"] == 0.0
+
+    # 5. video/g2h async_probe_rtsp port bounds & 8 MiB streaming gzip cap
+    bad_rtsp_1 = "://".join(("rtsp", "192.0.2.10:99999/live"))
+    bad_rtsp_2 = "://".join(("rtsp", "192.0.2.10:notaport/live"))
+    for bad_u in (bad_rtsp_1, bad_rtsp_2):
+        res_probe = await vid_g2h.async_probe_rtsp(bad_u, timeout=0.2)
+        assert res_probe["ok"] is False and res_probe["error"] == "invalid_url"
+
+    monkeypatch.setattr(vid_g2h, "_native_core", lambda: None)
+    gz_buf = io.BytesIO()
+    with gzip.GzipFile(fileobj=gz_buf, mode="wb") as gzf:
+        gzf.write(b"\x00" * (8 * 1024 * 1024 + 64))
+    b64_bomb = base64.b64encode(gz_buf.getvalue()).decode("ascii")
+    with pytest.raises(ValueError, match="8MB"):
+        vid_g2h._analyze_g2h_gz_b64(b64_bomb)
+
+    # 6. video/manager, light_groups & ecosystems/config bool/NaN/Inf/Overflow guards
+    for bad_ttl in (True, float("nan"), float("inf"), 1e309):
+        assert vid_mgr._effective_supervisor_idle_ttl(bad_ttl) == 300.0
+    norm_vid = vid_mgr.normalize_video_options(
+        {
+            "idle_ttl_s": float("inf"),
+            "sources": {"c1": {"kind": "rtsp", "host": "192.0.2.1", "port": float("nan")}},
+        }
+    )
+    assert norm_vid["idle_ttl_s"] == 45
+    assert norm_vid["sources"]["c1"]["port"] == 554
+
+    assert lg_mod._safe_int_attr({"brightness": float("inf")}, "brightness") is None
+    assert lg_mod._safe_int_attr({"brightness": 10**400}, "brightness") is None
+    assert lg_mod._safe_rgb_attr({"rgb_color": (255, float("nan"), 0)}) is None
+    assert lg_mod._safe_rgb_attr({"rgb_color": (12.4, 260, -3)}) == (12, 255, 0)
+
+    assert eco_cfg.normalize_ecosystems_config({"ecosystems": {"lan_iot": {"mqtt_port": float("inf")}}})["lan_iot"][
+        "mqtt_port"
+    ] == 1883
+    assert eco_cfg.normalize_ecosystems_config({"ecosystems": {"lan_iot": {"mqtt_port": 10**400}}})["lan_iot"][
+        "mqtt_port"
+    ] == 65535
+    with pytest.raises(ValueError, match="invalid mqtt_port"):
+        eco_cfg.validate_protocol_config("lan_iot", {"mqtt_port": float("inf")})
+    with pytest.raises(ValueError, match="invalid mqtt_port"):
+        eco_cfg.validate_protocol_config("lan_iot", {"mqtt_port": 10**400})
+
+    # 7. Frontend _stop clears pending debounced slider _chgTimers & deduplicates clearPendingChgTimers
+    fe_dir = Path(__file__).resolve().parents[2] / "custom_components" / "unihome" / "frontend"
+    assert "this._chgTimers instanceof Map" in (fe_dir / "unihome-panel.js").read_text(encoding="utf-8")
+    assert "export function clearPendingChgTimers" in (fe_dir / "device-view-controls.js").read_text(encoding="utf-8")
+    assert "clearPendingChgTimers(panel)" in (fe_dir / "device-view-prefs-actions.js").read_text(encoding="utf-8")
+
+
+def test_wave16_gateway_converters_esphome_pool_migrate_backup_and_lan_snapshots(
+    tmp_path: Path,
+) -> None:
+    """Wave 16: gateway semantics/zigbee NaN & bool guards, migrate_backup symlink/16MB guard, and 7-platform _snapshot_devices dedup."""
+    from unihome.cli import migrate_backup as mb_mod
+    from unihome.core.bus import EventBus
+    from unihome.platforms.broadlink.client import BroadlinkConfig
+    from unihome.platforms.broadlink.transport import BroadlinkTransport
+    from unihome.platforms.daikin.client import DaikinConfig
+    from unihome.platforms.daikin.transport import DaikinTransport
+    from unihome.platforms.midea.client import MideaConfig
+    from unihome.platforms.midea.transport import MideaTransport
+    from unihome.platforms.shelly.client import ShellyConfig
+    from unihome.platforms.shelly.transport import ShellyTransport
+    from unihome.platforms.tplink.client import TpLinkConfig
+    from unihome.platforms.tplink.transport import TpLinkTransport
+    from unihome.platforms.wiz.client import WizConfig
+    from unihome.platforms.wiz.transport import WizTransport
+    from unihome.platforms.yeelight.client import YeelightConfig
+    from unihome.platforms.yeelight.transport import YeelightTransport
+    from unihome.transports.esphome_mesh.pool import _finite_num
+    from unihome.transports.gateway_root.converters import catalog as gw_cat
+    from unihome.transports.gateway_root.converters import semantics as gw_sem
+    from unihome.transports.gateway_root.converters import zigbee as gw_zb
+
+    # 1. BrightnessConv, ColorTempKelvin & ClimateTempConv reject bool and NaN/Inf
+    c_bri = gw_cat.Conv("BrightnessConv", "brightness", params={"max": 100})
+    c_bri_bad = gw_cat.Conv("BrightnessConv", "brightness", params={"max": 0})
+    c_ct = gw_cat.Conv("ColorTempKelvin", "color_temp")
+    c_clim = gw_cat.Conv("ClimateTempConv", "temperature")
+    for bad in (True, False, float("nan"), float("inf"), float("-inf")):
+        assert gw_sem.decode(c_bri, bad) == {}
+        assert gw_sem.decode(c_ct, bad) == {}
+        assert gw_sem.decode(c_clim, bad) == {}
+    assert gw_sem.decode(c_bri_bad, 50) == {}
+    assert gw_sem.decode(c_ct, -100) == {}
+    assert gw_sem.decode(c_bri, 50) == {"brightness": 127.5}
+    assert gw_sem.decode(c_ct, 4000) == {"color_temp": 250}
+    assert gw_sem.decode(c_clim, 24) == {"temperature": 24}
+    assert gw_sem.decode(c_clim, 300) == {"temperature": 0}
+
+    # 2. zigbee.decode_parsed_device_props & decode_parsed_device_events use coerce_int
+    dev_entry = {
+        "mi_spec_props": [
+            (True, 1, "bad_bool", 0),
+            (2, float("nan"), "bad_nan", 0),
+            (2, 1, True, 0),
+        ],
+        "mi_spec_events": [
+            (False, 1, []),
+            (2, "bad", []),
+            (3, 1, [{"piid": 1, "value": 9}]),
+        ],
+    }
+    props = gw_zb.decode_parsed_device_props("lumi.test1", dev_entry)
+    events = gw_zb.decode_parsed_device_events("lumi.test1", dev_entry)
+    assert len(props) == 1 and (props[0].key.siid, props[0].key.piid, props[0].value) == (2, 1, True)
+    assert len(events) == 1 and (events[0].siid, events[0].eiid) == (3, 1)
+
+    # 3. pool._finite_num rejects bool & non-finite seed_rtt
+    assert _finite_num(True) is None and _finite_num(float("nan")) is None and _finite_num(12.5) == 12.5
+
+    # 4. migrate_backup.list_backup_files skips symlinks and guards >16 MiB files without unbounded read
+    bdir = mb_mod.backup_dir_for(tmp_path)
+    bdir.mkdir(parents=True)
+    valid_payload = mb_mod.build_backup_payload(
+        sources=["xiaomi_home"],
+        entity_snapshots=[],
+        device_snapshots=[],
+        entry_snapshots=[],
+        tag="w16",
+    )
+    mb_mod.save_backup_file(tmp_path, valid_payload)
+
+    outside = tmp_path / "outside_secret.json"
+    outside.write_text('{"secret": 1}', encoding="utf-8")
+    (bdir / "mig_symlink.json").symlink_to(outside)
+
+    oversized = bdir / "mig_oversized.json"
+    with oversized.open("wb") as fh:
+        fh.truncate(mb_mod._MAX_BACKUP_BYTES + 1024)
+
+    listed = mb_mod.list_backup_files(tmp_path)
+    ids = {r["backup_id"]: r for r in listed}
+    assert "mig_symlink" not in ids
+    assert valid_payload["backup_id"] in ids and ids[valid_payload["backup_id"]]["valid"] is True
+    assert "mig_oversized" in ids and ids["mig_oversized"]["valid"] is False
+    assert "exceeds" in (ids["mig_oversized"]["error"] or "")
+
+    # 5. All 7 LAN transports produce identical diagnostics snapshots via BaseLanPlatformTransport._snapshot_devices
+    bus = EventBus()
+    transports = [
+        BroadlinkTransport(bus, BroadlinkConfig(host="192.0.2.11", mac="aa:bb:cc:00:00:01")),
+        DaikinTransport(bus, DaikinConfig(host="192.0.2.12", mac="aa:bb:cc:00:00:02", key="k1")),
+        MideaTransport(bus, MideaConfig(host="192.0.2.13", device_id=12345)),
+        ShellyTransport(bus, ShellyConfig(host="192.0.2.14", password="pw")),
+        TpLinkTransport(bus, TpLinkConfig(host="192.0.2.15", username="u", password="p")),
+        WizTransport(bus, WizConfig(host="192.0.2.16", mac="aa:bb:cc:00:00:06")),
+        YeelightTransport(bus, YeelightConfig(host="192.0.2.17", device_id="0x01")),
+    ]
+    for tr in transports:
+        snap = tr.snapshot()
+        assert isinstance(snap.get("devices"), list) and len(snap["devices"]) == 1
+        row = snap["devices"][0]
+        assert row["host"].startswith("192.0.2.") and isinstance(row["port"], int) and "online" in row
+        assert not any(k in row for k in ("password", "key", "token"))
+
+

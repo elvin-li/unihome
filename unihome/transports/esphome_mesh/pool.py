@@ -2150,9 +2150,9 @@ class EspHomeProxyPool:
                             k, cl, ev, gen=g
                         )
                     )
-                seed_rtt = self._health_seeds.get(cfg.key, {}).get("rtt_ms")
-                if isinstance(seed_rtt, (int, float)):
-                    client.rtt_ms = float(seed_rtt)
+                seed_rtt = _finite_num(self._health_seeds.get(cfg.key, {}).get("rtt_ms"))
+                if seed_rtt is not None and seed_rtt >= 0.0:
+                    client.rtt_ms = seed_rtt
                 self._clients[cfg.key] = client
                 session_t0 = 0.0
                 disc_ev.clear()

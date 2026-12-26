@@ -339,6 +339,30 @@ def _z_magnet_bat(conv: Conv, value: Any) -> dict[str, Any]:
     return {conv.attr: max(0, min(100, round(v)))}
 
 
+def _brightness_dec(conv: Conv, value: Any) -> dict[str, Any]:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return {}
+    raw_max = conv.params.get("max", 100.0)
+    if isinstance(raw_max, bool):
+        return {}
+    hi = float(raw_max)
+    if not math.isfinite(hi) or hi <= 0.0:
+        return {}
+    return {conv.attr: value / hi * 255.0}
+
+
+def _ct_kelvin_dec(conv: Conv, value: Any) -> dict[str, Any]:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+        return {}
+    return {conv.attr: int(1000000.0 / value)}
+
+
+def _climate_temp_dec(conv: Conv, value: Any) -> dict[str, Any]:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return {}
+    return {conv.attr: value if value < 255 else 0}
+
+
 _DECODERS: dict[str, Callable[[Conv, Any], dict[str, Any]]] = {
     "BoolConv": lambda c, v: {c.attr: bool(v)},
     "ConstConv": lambda c, v: {c.attr: c.params.get("value")},
@@ -346,15 +370,15 @@ _DECODERS: dict[str, Callable[[Conv, Any], dict[str, Any]]] = {
     "BLEMapConv": _ble_map,
     "MathConv": _math,
     "MaskConv": lambda c, v: {c.attr: bool(int(v) & int(c.params.get("mask", 0)))},
-    "BrightnessConv": lambda c, v: {c.attr: v / float(c.params.get("max", 100.0)) * 255.0},
-    "ColorTempKelvin": lambda c, v: {c.attr: int(1000000.0 / v)} if v else {},
+    "BrightnessConv": _brightness_dec,
+    "ColorTempKelvin": _ct_kelvin_dec,
     "RGBColor": lambda c, v: {c.attr: ((v >> 16) & 0xFF, (v >> 8) & 0xFF, v & 0xFF)},
     "BatVoltConv": _bat_volt,
     "ButtonConv": _button,
     "VibrationConv": lambda c, v: {c.attr: v, **({"action": "vibration"} if v == 1 else
                                               {"action": "drop"} if v == 3 else {})},
     "TiltAngleConv": lambda c, v: {"action": "tilt", "angle": v, "vibration": 2},
-    "ClimateTempConv": lambda c, v: {c.attr: v if v < 255 else 0},
+    "ClimateTempConv": _climate_temp_dec,
     "LockConv": lambda c, v: {c.attr: not bool(int(v) & int(c.params.get("mask", 0)))},
     "LockActionConv": _lock_action,
     "ZLumiCubeMain": lambda c, v: _cube(v),
@@ -414,8 +438,16 @@ def encode(conv: Conv, value: Any) -> Any:
                 return fv / mul
         return value
     if conv.conv == "BrightnessConv":
-        if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
-            return round(value / 255.0 * float(p.get("max", 100.0)))
+        raw_max = p.get("max", 100.0)
+        if (
+            isinstance(value, (int, float))
+            and not isinstance(value, bool)
+            and math.isfinite(value)
+            and not isinstance(raw_max, bool)
+        ):
+            hi = float(raw_max)
+            if math.isfinite(hi) and hi > 0.0:
+                return round(value / 255.0 * hi)
         return value
     if conv.conv == "ColorTempKelvin":
         iv = _num(value)

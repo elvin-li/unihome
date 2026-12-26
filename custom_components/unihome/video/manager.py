@@ -8,6 +8,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Mapping
 import contextlib
 import logging
+import math
 import re
 import time
 from typing import Any
@@ -89,9 +90,13 @@ _EFFECTIVE_DEFAULT_IDLE_TTL_S = 300.0
 
 
 def _effective_supervisor_idle_ttl(raw_ttl: Any) -> float:
+    if isinstance(raw_ttl, bool):
+        return _EFFECTIVE_DEFAULT_IDLE_TTL_S
     try:
         ttl = float(raw_ttl)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        return _EFFECTIVE_DEFAULT_IDLE_TTL_S
+    if not math.isfinite(ttl):
         return _EFFECTIVE_DEFAULT_IDLE_TTL_S
     return _EFFECTIVE_DEFAULT_IDLE_TTL_S if ttl == 45.0 else max(15.0, ttl)
 
@@ -192,10 +197,14 @@ def _match_unconfigured_sid(
 def normalize_video_options(raw: Any) -> dict[str, Any]:
     """Return normalized ``options['video']`` mapping with validated types."""
     src_map = raw if isinstance(raw, Mapping) else {}
-    try:
-        ttl = int(src_map.get("idle_ttl_s", 45))
-    except (TypeError, ValueError):
+    raw_ttl = src_map.get("idle_ttl_s", 45)
+    if isinstance(raw_ttl, bool):
         ttl = 45
+    else:
+        try:
+            ttl = int(raw_ttl)
+        except (TypeError, ValueError, OverflowError):
+            ttl = 45
     ttl = max(15, min(ttl, 3600))
 
     sources: dict[str, dict[str, Any]] = {}
@@ -210,10 +219,14 @@ def normalize_video_options(raw: Any) -> dict[str, Any]:
             kind = str(row.get("kind") or "rtsp").strip().lower()
             if kind not in _ALLOWED_KINDS:
                 kind = "rtsp"
-            try:
-                port = int(row.get("port") or _default_port(kind))
-            except (TypeError, ValueError):
+            raw_port = row.get("port")
+            if isinstance(raw_port, bool):
                 port = _default_port(kind)
+            else:
+                try:
+                    port = int(raw_port or _default_port(kind))
+                except (TypeError, ValueError, OverflowError):
+                    port = _default_port(kind)
             port = max(1, min(port, 65535))
             path = str(row.get("path") or _default_path(kind)).strip()
             if path and not path.startswith("/"):

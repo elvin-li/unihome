@@ -372,7 +372,7 @@ def _normalize_one_protocol(
     else:
         try:
             mqtt_port = max(1, min(65535, int(raw_port or 1883)))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             mqtt_port = 1883
     return _proto_entry(
         raw,
@@ -434,7 +434,7 @@ def validate_protocol_config(
         raise ValueError("invalid mqtt_port")
     try:
         port = int(raw_port if raw_port not in (None, "") else 1883)
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, OverflowError) as exc:
         raise ValueError("invalid mqtt_port") from exc
     if not (1 <= port <= 65535):
         raise ValueError("invalid mqtt_port")

@@ -1712,6 +1712,26 @@ class BaseLanPlatformTransport(Transport):
             raise TransportError(f"{self.platform_name} not connected")
         return float(self.health.rtt_ms_ewma or 0.0)
 
+    def _snapshot_devices(
+        self,
+        extra_fn: Callable[[ManagedLanDevice, Any, Any], Mapping[str, Any]],
+    ) -> dict[str, Any]:
+        """Build diagnostics ``{"devices": [...]}`` snapshot across all registered LAN devices."""
+        devices: list[dict[str, Any]] = []
+        for dev in self._devices.values():
+            cfg = dev.meta["config"]
+            client = dev.meta["client"]
+            devices.append(
+                {
+                    "did": dev.info.did,
+                    "host": cfg.host,
+                    "port": cfg.port,
+                    **extra_fn(dev, cfg, client),
+                    "online": dev.online,
+                }
+            )
+        return {"devices": devices}
+
 
 @functools.lru_cache(maxsize=4)
 def _crc16_table(polynomial: int) -> tuple[int, ...]:

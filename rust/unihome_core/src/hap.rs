@@ -199,7 +199,7 @@ pub fn hap_plan_shards_py(
     devices_json: &str,
     pinned_aids_json: &str,
     strategy: &str,
-    max_per_bridge: usize,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<usize>")] max_per_bridge: usize,
 ) -> PyResult<String> {
     py.allow_threads(|| {
         let devices: Vec<DeviceStateSnapshot> = serde_json::from_str(devices_json)

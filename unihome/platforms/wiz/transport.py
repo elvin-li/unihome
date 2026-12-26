@@ -85,19 +85,10 @@ class WizTransport(BaseLanPlatformTransport):
 
     def snapshot(self) -> dict[str, Any]:
         """Return diagnostics summary for all configured WiZ lights."""
-        devices = []
-        for dev in self._devices.values():
-            cfg: WizConfig = dev.meta["config"]
-            client: WizLanClient = dev.meta["client"]
-            devices.append(
-                {
-                    "did": dev.info.did,
-                    "host": cfg.host,
-                    "port": cfg.port,
-                    "mac": dev.info.mac or client.mac,
-                    "module_name": client.model or cfg.model,
-                    "fw_version": client.fw_version,
-                    "online": dev.online,
-                }
-            )
-        return {"devices": devices}
+        return self._snapshot_devices(
+            lambda dev, cfg, client: {
+                "mac": dev.info.mac or client.mac,
+                "module_name": client.model or cfg.model,
+                "fw_version": client.fw_version,
+            }
+        )

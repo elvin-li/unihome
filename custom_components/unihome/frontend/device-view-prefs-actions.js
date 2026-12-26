@@ -2,21 +2,12 @@
 import { areClipUrlsFresh, bumpClipCacheVersion, lazyDraft, stopAllHaWebRtc } from "./view-utils.js";
 import { authorizedDevices as _authorizedDevices, cloneLgDraft as _cloneLgDraft, resolveLightGroupMember } from "./device-drawer.js";
 import { loc } from "./device-view-i18n.js";
-import { hexToRgb, onPreviewInput, rgbToHex } from "./device-view-controls.js";
+import { clearPendingChgTimers, hexToRgb, onPreviewInput, rgbToHex } from "./device-view-controls.js";
 import { _CLIP_CACHE, _clipCacheKey, _setDevClipsCache } from "./device-view-logs.js";
 import { _orderedPrefsRooms, collectLightGroupCandidates } from "./device-view-prefs.js";
 
-function _clearPendingChgTimers(panel) {
-  if (!(panel?._chgTimers instanceof Map)) return;
-  for (const entry of panel._chgTimers.values()) {
-    if (entry?.timer) clearTimeout(entry.timer);
-    if (typeof entry?.resolve === "function") entry.resolve();
-  }
-  panel._chgTimers.clear();
-}
-
 export function closeDlg(panel) {
-  _clearPendingChgTimers(panel);
+  clearPendingChgTimers(panel);
   stopAllHaWebRtc("dlg:", panel);
   panel._s.devDid = "";
   const devDraft = panel._s?.lazyDraft?.device;

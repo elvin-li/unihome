@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 import logging
+import math
 import re
 from typing import Any
 
@@ -123,11 +124,11 @@ def get_runtime(hass: HomeAssistant) -> Any:
     raise _ha_error("UniHome is not loaded", translation_key="not_loaded")
 def _int(data: dict, key: str, *, upper: int = 1000) -> int:
     v = data.get(key)
-    if isinstance(v, bool):
+    if isinstance(v, bool) or (isinstance(v, float) and (not math.isfinite(v) or not v.is_integer())):
         raise HomeAssistantError(f"{key} must be an integer")
     try:
         n = int(v)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         raise HomeAssistantError(f"{key} must be an integer") from None
     if not 0 < n < upper:
         raise HomeAssistantError(f"{key} out of range")
@@ -138,7 +139,9 @@ def _device(rt: Any, data: dict) -> str:
         raise _ha_error(f"unknown UniHome device {did!r}", translation_key="unknown_device")
     return did
 def _jsonable(v: Any) -> Any:
-    if isinstance(v, (str, int, float, bool)) or v is None:
+    if isinstance(v, float):
+        return v if math.isfinite(v) else None
+    if isinstance(v, (str, int, bool)) or v is None:
         return v
     if isinstance(v, dict):
         return {str(k): _jsonable(x) for k, x in v.items()}

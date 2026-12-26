@@ -8,6 +8,7 @@ import base64
 import contextlib
 from unihome.net import jsonwire
 import logging
+import math
 import os
 import re
 import shutil
@@ -399,7 +400,8 @@ def parse_hls_playlist(text: str, *, base_url: str = "") -> list[HlsSegment]:
         if line.startswith("#EXTINF:"):
             dur_part = line[8:].split(",", 1)[0].strip()
             with contextlib.suppress(ValueError):
-                next_dur = max(0.0, float(dur_part))
+                parsed_dur = float(dur_part)
+                next_dur = max(0.0, parsed_dur) if math.isfinite(parsed_dur) else 0.0
             continue
         if line.startswith("#"):
             continue
@@ -483,8 +485,9 @@ def _apply_sidecar_meta(
         c_ms = int(meta.get("create_time_ms") or 0)
         if c_ms > 0:
             clip["create_time_ms"] = c_ms
-    with contextlib.suppress(TypeError, ValueError):
-        clip["duration_s"] = round(max(0.0, float(meta.get("duration_s") or 0.0)), 1)
+    with contextlib.suppress(TypeError, ValueError, OverflowError):
+        raw_dur = float(meta.get("duration_s") or 0.0)
+        clip["duration_s"] = round(max(0.0, raw_dur), 1) if math.isfinite(raw_dur) else 0.0
     clip["name"] = str(meta.get("name") or sdid)
     clip["model"] = str(meta.get("model") or "")
     clip["file_id"] = str(meta.get("file_id") or stem.split("_", 2)[-1])
