@@ -79,9 +79,15 @@ def resolve_event_type(
     types: Sequence[str] | None = None,
 ) -> str | None:
     """The HA event type of bus event ``ev`` for entity ``desc``; ``None`` if not ours."""
+    eff_refs = event_refs(desc) if refs is None else refs
     ref = (getattr(ev, "siid", None), getattr(ev, "eiid", None))
-    if ref not in (event_refs(desc) if refs is None else refs):
+    if ref not in eff_refs:
         return None
+    orig = getattr(ev, "origin", None)
+    if isinstance(orig, str) and orig.startswith("ble_bridged:"):
+        src_siid, _, src_eiid = orig[12:].partition(".")
+        if src_siid.isdigit() and src_eiid.isdigit() and (int(src_siid), int(src_eiid)) in eff_refs:
+            return None
     opts: Mapping[str, Any] = getattr(desc, "options", None) or {}
     ev_types = event_types(desc) if types is None else types
     args = getattr(ev, "args", None) or []

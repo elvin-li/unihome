@@ -3100,9 +3100,25 @@ class EspHomeHaBridge(ManagedBridge):
             if existing_ent is not None and getattr(existing_ent, "_removed", False):
                 self.on_entity_removed(existing_ent)
                 existing_ent = None
-            if existing_ent is not None and str(getattr(existing_ent, "unique_id", "") or "") != uid:
-                self._entities_by_key.pop((node_id, int_key), None)
-                existing_ent = None
+            if existing_ent is not None:
+                existing_uid = str(getattr(existing_ent, "unique_id", "") or "")
+                if existing_uid != uid:
+                    ent_mac = str(getattr(existing_ent, "_mac", "") or "").strip().upper()
+                    name = str(getattr(info, "name", "") or f"{esp_kind}_{int_key}")
+                    if (
+                        ent_mac != mac
+                        and ent_mac == str(node_id or "").strip().upper()
+                        and existing_uid == esphome_unique_id(ent_mac, esp_kind, name)
+                    ):
+                        existing_ent._mac = mac
+                        existing_ent._cached_device_info = None
+                        self._added_uids.add(uid)
+                        if getattr(existing_ent, "hass", None) is None:
+                            self._added_uids.discard(existing_uid)
+                            existing_ent._attr_unique_id = uid
+                    else:
+                        self._entities_by_key.pop((node_id, int_key), None)
+                        existing_ent = None
             if existing_ent is None:
                 rebound_ent = live_by_uid.get(uid)
                 if rebound_ent is not None:
@@ -3491,9 +3507,10 @@ class EspHomeHaBridge(ManagedBridge):
             node_eids: set[str] = set()
             seen_row_eids: set[str] = set()
             seen_row_uids: set[str] = set()
+            any_avail = False
 
             for er_ent in reg_ents:
-                self._append_panel_entity(
+                if self._append_panel_entity(
                     nid,
                     states,
                     ent_rows,
@@ -3502,9 +3519,10 @@ class EspHomeHaBridge(ManagedBridge):
                     er_ent,
                     seen_row_uids=seen_row_uids,
                     ent_reg=ent_reg,
-                )
+                ):
+                    any_avail = True
             for live_ent in self._entities_by_node.get(nid, ()):
-                self._append_panel_entity(
+                if self._append_panel_entity(
                     nid,
                     states,
                     ent_rows,
@@ -3514,21 +3532,22 @@ class EspHomeHaBridge(ManagedBridge):
                     seen_row_uids=seen_row_uids,
                     ent_reg=ent_reg,
                     key_id=str(getattr(live_ent, "_attr_suggested_object_id", None) or ""),
-                )
+                ):
+                    any_avail = True
             upd_ent = self._update_entities.get(nid)
-            if upd_ent is not None:
-                self._append_panel_entity(
-                    nid,
-                    states,
-                    ent_rows,
-                    seen_row_eids,
-                    node_eids,
-                    upd_ent,
-                    seen_row_uids=seen_row_uids,
-                    ent_reg=ent_reg,
-                    key_id="firmware_update",
-                    default_platform="update",
-                )
+            if upd_ent is not None and self._append_panel_entity(
+                nid,
+                states,
+                ent_rows,
+                seen_row_eids,
+                node_eids,
+                upd_ent,
+                seen_row_uids=seen_row_uids,
+                ent_reg=ent_reg,
+                key_id="firmware_update",
+                default_platform="update",
+            ):
+                any_avail = True
 
             if node_eids and (node_eids & seen_eids):
                 continue
@@ -3648,7 +3667,7 @@ class EspHomeHaBridge(ManagedBridge):
                 if callable(getattr(self._manager, "is_connected", None))
                 else self.is_node_connected(nid)
             )
-            online = connected
+            online = bool(connected or any_avail)
             seen_dids.add(did)
             if hex_mac:
                 seen_macs.add(hex_mac)

@@ -1311,7 +1311,7 @@ class EspHomeManager:
                     ok = node_id in started
                 else:
                     ok = await self._start_node_persistent(node_id, rt)
-            if ok:
+            if ok and rt.reconnect_logic is not None:
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(
                         rt.connected_event.wait(),

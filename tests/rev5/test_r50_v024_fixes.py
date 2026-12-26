@@ -162,6 +162,13 @@ async def test_ws_cloud_accounts_logout_and_switch(tmp_path: Path) -> None:
         def send_error(self, mid: int, code: str, msg: str) -> None:
             self.errors.append((mid, code, msg))
 
+    conn = _Conn()
+
+    def _bg_task(coro: Any, *_a: Any, **_kw: Any) -> asyncio.Task:
+        t = asyncio.create_task(coro)
+        conn.tasks.append(t)
+        return t
+
     entry = SimpleNamespace(entry_id="e1", domain="unihome", data=entry_data, options=entry_opts)
     hass = SimpleNamespace(
         config=SimpleNamespace(config_dir=str(tmp_path)),
@@ -175,6 +182,7 @@ async def test_ws_cloud_accounts_logout_and_switch(tmp_path: Path) -> None:
             async_reload=lambda eid: asyncio.sleep(0, result=reloads.append(eid)),
         ),
         async_create_task=lambda coro: asyncio.create_task(coro),
+        async_create_background_task=_bg_task,
     )
     acc = CloudAccountManager(hass, store_factory=lambda k: stores.setdefault(k, _MemStore()), sync=fake_sync)
     rt = SimpleNamespace(
@@ -187,7 +195,6 @@ async def test_ws_cloud_accounts_logout_and_switch(tmp_path: Path) -> None:
         cloud_payload=lambda: acc.summary(),
     )
     entry.runtime_data = rt
-    conn = _Conn()
 
     ws_cloud_xh_accounts(hass, conn, {"id": 1, "type": "unihome/cloud_xh_accounts"})
     await asyncio.gather(*conn.tasks)

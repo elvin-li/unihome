@@ -535,27 +535,7 @@ impl BleMeshEngine {
                 let objs = parse_mibeacon_objects_ref(plain_slice, false);
                 let out = PyList::empty_bound(py);
                 for (eid, edata) in objs {
-                    if edata.is_empty()
-                        && !matches!(
-                            eid,
-                            0x0003
-                                | 0x101B
-                                | 0x4A0C..=0x4A0E
-                                | 0x4A1C
-                                | 0x4E01..=0x4E02
-                                | 0x4E0C..=0x4E0E
-                                | 0x4E16..=0x4E17
-                                | 0x5201
-                                | 0x5601
-                                | 0x5606
-                                | 0x560C..=0x560E
-                                | 0x561C
-                                | 0x5A01
-                                | 0x5A06
-                                | 0x5E01
-                                | 0x5E06
-                        )
-                    {
+                    if eid == 0 && edata.is_empty() {
                         break;
                     }
                     out.append((eid, PyBytes::new_bound(py, edata)))?;

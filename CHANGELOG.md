@@ -7,57 +7,28 @@ that matches the tag as the GitHub release notes.
 
 ## [Unreleased]
 
-## [1.2.9] - 2026-12-26
+## [1.2.6] - 2026-12-26
+
+### Performance & Architecture
+- **End-to-End Sharded `MiotPropStore` & O(1) `PropDirtyCoalescer` (`smartcore-omni::prop_store`)**:
+  - Replaced Python nested property dicts on the MIoT hub hot path with an 8-way FNV-1a sharded typed Rust property store (`NativeMiotPropStore`) featuring float epsilon deadband suppression, per-device revision counters, monotonic timestamps, `get_scalar()` / `device_len()`, and direct `Hub._on_prop()` live push ingestion, paired with an O(1) `NativePropDirtyCoalescer` micro-batcher and duplicate-hash elimination in `SmartCoreOmniManager` (`unihome/core/hub.py`, `custom_components/unihome/runtime_domains/catalog_filters.py`, `custom_components/unihome/bridges/omni_bridge.py`).
+- **Full Paginated OAuth & Legacy Xiaomi Cloud GIL-Free Byte-Stream Pipeline (`protocols-core::cloud_inventory`)**:
+  - Added `parse_cloud_device_list_json_py`, `parse_cloud_device_list_page_json`, and `parse_cloud_prop_rows_json_py` in `smarthome-core` (`45264d1e`) and wired `OAuthApi._device_list_pages()`, `LegacyApi._fetch_home_tuples()` / `device_list()` / `devices_by_dids()`, and `CloudApi.prop_get()` directly from UTF-8 JSON bytes with `py.allow_threads`, millisecond `updateTime` normalization, and C-regex HTTP RTT error gating (`unihome/transports/cloud/{api,oauth,legacy}.py`).
+- **Rooted Gateway `:1883` Tokio-Thread Property Deduplication & Stateless Zigbee Exemptions (`smartcore-omni::io_mqtt`)**:
+  - Extended `IoHub` with `MqttPropDiffMode::GatewayRoot` so steady-state Zigbee/MIoT `zigbee/send` `report` heartbeats are deduplicated inside the Rust Tokio MQTT I/O thread before acquiring the Python GIL, while exempting stateless Aqara vibration tilt (`0.2.85`), Magic Cube rotation (`0.3.85`), pairing lifecycle (`8.0.208*`, `8.0.21*`), and `lumi.magnet.ac01` action frames and invalidating whole-device Lumi slots on cross-transport updates (`unihome/transports/gateway_root/mqtt_bridge.py`).
+- **Shared Cross-Repo `EspHomeProxyPoolCore`, Sub-Device `EsphomeEntityStateGate` & Zero-JSON `BatchStaggerQueue`**:
+  - Unified multi-proxy RSSI EWMA time-decay (`set_rssi_snapshot`), deterministic circuit-breaker tiering (`Closed > HalfOpen > Open`), GATT session ranking, and targeted ADV-TX proxy selection into `smarthome-core` (`mesh-core::proxy_pool`), keyed `EsphomeEntityStateGate` by `(msg_type, device_id, key)` with outbound command invalidation (`protocols-core::esphome_proto`), and added `BatchStaggerQueue.coalesce_batch_py()` + incremental `devices_delta` panel pushes (`unihome/transports/esphome_mesh/pool.py`, `unihome/platforms/esphome/native_client.py`, `custom_components/unihome/runtime.py`).
+- **Single-Pass Image Header + SHA-256 Scanner, Native `PollSchedulerCore`, Zero-`deepcopy` Curator & `jsonwire` Convergence**:
+  - Down-sunk PNG/WebP/JPEG SOF dimension extraction + SHA-256 hashing (`parse_image_dimensions_and_sha256_py` in `spatial/vacuum_map.py`), 1-microsecond `NativePollScheduler` (`core/supervisor.py`), reflected `crc16_ansi_py` (`platforms/_lan_common.py`), light-group capability bucketing (`bucket_light_group_turn_on_py` in `core/light_groups.py`), targeted Curator slice reads, `O(1)` tokenized optimizer entity-reference scans (`system_optimizer.py`), read-only `Hub.sources_view()`, and codebase-wide `unihome.net.jsonwire` convergence.
 
 ### Fixed
-- **BLE zero-length button event TLVs (#140)**: Allowed MiBeacon v2/v3/v5 zero-payload button event TLVs (`0x560C`/`0x560D`/`0x560E`, `len=0`) across `mesh-core`, `unihome_core`, and Python `BleAdapter`, and fixed `Hub._bridge_ble_button_event` to decode MIoT `[{"piid", "value"}]` event argument lists and `(6, 1)`/`(6, 2)` virtual button events for devices such as `linp.sensor_ht.ks2bb` (`pdid=21003`).
-- **ESPHome power-strip toggle reliability & suffix-reclaim sync**: Protected explicit local YAML node IPs from being overwritten by disabled official Home Assistant `esphome` entries, added live YAML `mtime` hot-refresh and on-demand command reconnect during persistent backoff, invalidated `SmartCoreIoHub` deduplication state hashes on outbound ESPHome commands, pushed live panel rows on entity suffix reclaim (`*_2` -> base ID) and node state transitions, added `esphome:` delta cache resolution, and added frontend entity-ID auto-healing for reclaimed suffixes.
-- **Cloud & BLE Mesh stale key hygiene**: Pruned stale `bindkeys` and `ble_mesh_keys` absent from authoritative cloud device inventories and rebound dynamic ESPHome entity keys cleanly on firmware re-enumeration.
-
-## [1.2.8] - 2026-12-25
-
-### Performance & Architecture
-- **End-to-End Sharded `MiotPropStore` Live Push Ingestion & OmniBridge Duplicate-Hash Elimination (`smartcore-omni::prop_store`)**:
-  - Wired `Hub._on_prop()` live decoded property pushes directly into the 8-way FNV-1a sharded Rust `NativeMiotPropStore`, exposed `get_scalar()` and `device_len()`, invalidated evicted BLE virtual keys during `_replay_virtual_props()`, and eliminated redundant pre-drain `hass.states.get()` + `OmniSwitchboard` double-hashing inside `SmartCoreOmniManager._on_unihome_prop()` when HA bus tracking (`_ha_unsub`) is active (`unihome/core/hub.py`, `custom_components/unihome/bridges/omni_bridge.py`).
-- **Full Paginated OAuth & Legacy Xiaomi Cloud GIL-Free Byte-Stream Pipeline (`protocols-core::cloud_inventory`)**:
-  - Extended `protocols-core::cloud_inventory` with `parse_cloud_device_list_page_json` (`has_more`, `next_start_did`/`max_did`, `raw_online` parity, zero-alloc `extra_passthrough` for `owner`/`split_names`/`group_members`/`child_dids`/`member_dids`, and strict `empty_result`/`unexpected_result_type` error contracts), and wired `OAuthApi._device_list_pages()`, `LegacyApi._fetch_home_tuples()` / `devices_by_dids()`, and `CloudApi.prop_get()` `datasource=2` retry paths directly to raw UTF-8 JSON bytes with C-regex HTTP RTT error gating (`unihome/transports/cloud/{api,oauth,legacy}.py`).
-- **Single-Pass GIL-Free Image Header + SHA-256 Scanner (`spatial-core::vacuum_map`)**:
-  - Down-sunk PNG, WebP (`VP8X`/`VP8 `/`VP8L`), and JPEG SOF (`0xC0..0xCF` excluding DHT/JPG/DAC/RST, handling `0xFF` fill bytes and `0xFF 0x00` byte-stuffing) dimension extraction + hardware-accelerated SHA-256 hashing into `parse_image_dimensions_and_sha256_py` (`custom_components/unihome/spatial/vacuum_map.py`).
-- **Zero-`deepcopy` Curator Slice Reads & Codebase-Wide `jsonwire` Convergence**:
-  - Replaced recursive `copy.deepcopy` on full 20-snapshot Curator state trees with targeted slice cloning (`async_get_room_mapping`, `async_get_prefs`, `async_list_snapshots`, `async_get_snapshot`) and native `jsonwire` serialization across `ecosystems/curator/*` and `matter_bridge.py`.
-  - Unified remaining hot JSON serialization/parsing paths onto `unihome.net.jsonwire` across `catalog_filters.py`, `video/archive.py`, `system_optimizer.py`, `customizes/miio2miot.py`, `platforms/{haier,sgcc,matter_bridge,homeconnect}`, `voice/mina.py`, and `gateway_root/root.py`.
-- **`O(1)` Tokenized Optimizer Entity-Reference Scan & Zero-Copy Panel Source Iteration**:
-  - Replaced `O(E * C)` full-corpus substring scans in `system_optimizer._collect_disk_and_mem_telemetry()` with a single regex tokenization pass (`_ENTITY_ID_TOKEN_RE`) into a `referenced_eids` hash set for `O(1)` exact-token lookups, and switched `panel_status.py` (`transport_rows` & `_device_route_state`) to read-only `Hub.sources_view()` (`MappingProxyType`) without per-device `dict` cloning.
-
-## [1.2.7] - 2026-12-25
-
-### Fixed & Optimized
-- **Locked CI `Cargo.lock` Git-Source Preservation & Pure-Python Test Guard**:
-  - Restored full `git+...?rev=<sha>#<sha>` package provenance in `Cargo.lock` across native crates so `cargo build --release --locked` succeeds deterministically in GitHub Actions matrix builds, and guarded `tests/core/test_rust_architecture_accel.py` cleanly when native `.abi3.so` binaries are absent.
-- **GIL-Free Xiaomi Cloud Live Byte-Stream Wiring & Millisecond `updateTime` Guard**:
-  - Wired `LegacyCloudApi.device_list()` and `CloudApi.prop_get()` directly from RC4-decrypted UTF-8 JSON bytes into `parse_cloud_device_list_json_py` / `parse_cloud_prop_rows_json_py` without intermediate Python `json.loads` allocations, preserved `spec_type`/`urn`, `protocol`, and nested `extra` metadata, and normalized millisecond `updateTime` (`> 1e12 -> / 1000.0`, rejecting `<= 1e9`) so raw millisecond epoch values never poison monotonic property ordering (`protocols-core::cloud_inventory`, `unihome/transports/cloud/{api,legacy}.py`).
-- **Deterministic Multi-Proxy Breaker Tiering & Idempotent RSSI Snapshot Sync (`mesh-core::proxy_pool`)**:
-  - Added `set_breaker_state` (`Closed > HalfOpen > Open`), `set_rssi_snapshot` (eliminating `_npool_rssi_synced` set growth and EWMA double-blending), and `include_open_on_attempt_zero` tier control on `EspHomeProxyPoolCore`, keeping `HalfOpen` recovery proxies strictly ranked above `Open` circuit-breakers (`unihome/transports/esphome_mesh/pool.py`).
-- **Stateless Zigbee Cube/Tilt Resource Exemption & Lumi Whole-Device Cross-Transport Invalidation**:
-  - Exempted stateless Aqara vibration tilt (`0.2.85`), Magic Cube rotation (`0.3.85`), pairing lifecycle (`8.0.208*`, `8.0.21*`), and `lumi.magnet.ac01` action frames from `MqttPropDiffMode::GatewayRoot`, and added whole-device `(did, 0, 0)` invalidation for Lumi `res_name` hashed slots on cross-transport updates (`smartcore-omni::io_mqtt`, `unihome/transports/gateway_root/mqtt_bridge.py`).
-- **ESPHome Sub-Device `(device_id, key)` State Gate Isolation & Microsecond O(1) `ReadScheduler`**:
-  - Keyed `EsphomeEntityStateGate` by `(msg_type, device_id, key)` with single-slot bounded eviction and `connect()` reset (`protocols-core::esphome_proto`, `unihome/platforms/esphome/native_client.py`), upgraded `ReadScheduler` (`supervisor.py`) to 1-microsecond `NativePollScheduler` ticks with O(1) fast-path mutation checks, and synchronized `Hub`/`CatalogFiltersBusMixin` orphan eviction, unconfirmed-write rollback, and callback exception isolation.
-
-## [1.2.6] - 2026-12-25
-
-### Performance & Architecture
-- **Sharded Native `MiotPropStore` & O(1) `PropDirtyCoalescer` (`smartcore-omni::prop_store`)**:
-  - Replaced Python nested property dicts on the MIoT hub hot path with an 8-way FNV-1a sharded typed Rust property store (`NativeMiotPropStore`) featuring float epsilon deadband suppression, per-device revision counters, and monotonic timestamps, paired with an O(1) `NativePropDirtyCoalescer` micro-batcher in Home Assistant runtime (`unihome/core/hub.py`, `custom_components/unihome/runtime_domains/catalog_filters.py`).
-- **Rooted Gateway `:1883` Tokio-Thread Property Deduplication (`MqttPropDiffMode::GatewayRoot`)**:
-  - Extended `IoHub` (`smartcore-omni::io_mqtt`) with `GatewayRoot` diffing so steady-state Zigbee/MIoT `zigbee/send` `report` heartbeats are deduplicated inside the Rust Tokio MQTT I/O thread before acquiring the Python GIL, with force-pair bypass and cross-transport key invalidation (`unihome/transports/gateway_root/mqtt_bridge.py`).
-- **Zero-JSON `BatchStaggerQueue` FFI & Incremental `devices_delta` Panel Pushes**:
-  - Added `BatchStaggerQueue.coalesce_batch_py()` for single-FFI-call MIoT Mesh command coalescing without JSON serialization overhead (`unihome/transports/esphome_mesh/pool.py`) and switched ESPHome shadow reconciliation to O(K) incremental `_push_devices_delta_or_full` panel pushes (`custom_components/unihome/runtime.py`).
-- **Shared Cross-Repo `EspHomeProxyPoolCore` (`mesh-core::proxy_pool`)**:
-  - Unified multi-proxy RSSI EWMA time-decay, circuit-breaker state machine (`closed -> open -> half_open`), GATT session ranking, and targeted ADV-TX proxy selection into `smarthome-core` (`NativeEspHomeProxyPool`), shared across `unihome` and `esphome-xiaomi-mesh` (`unihome/transports/esphome_mesh/pool.py`).
-- **Single-Pass ESPHome `:6053` `EsphomeEntityStateGate` & GIL-Free Xiaomi Cloud JSON Parsers**:
-  - Added `NativeEsphomeEntityStateGate` (`protocols-core::esphome_proto`) for single-pass Protobuf decode + float deadband / hash state deduplication with outbound command invalidation (`unihome/platforms/esphome/native_client.py`), plus GIL-free `py.allow_threads` batch parsers (`parse_cloud_prop_rows_json_py`, `parse_cloud_device_list_json_py`) for Xiaomi Cloud property & inventory responses (`unihome/transports/cloud/api.py`).
-- **Native `PollSchedulerCore`, Reflected `crc16_ansi` & Light-Group Capability Bucketing**:
-  - Down-sunk generation-tombstoned binary min-heap poll scheduling (`NativePollScheduler` in `custom_components/unihome/core/supervisor.py`), reflected `crc16_ansi_py` (`unihome/platforms/_lan_common.py`), and single-pass light-group capability adaptation, kelvin clamping, and service-call bucketing (`bucket_light_group_turn_on_py` in `custom_components/unihome/core/light_groups.py`).
+- **BLE Zero-Length Button Event TLVs & Hybrid Action Deduplication (`Fixes #140`)**:
+  - Allowed MiBeacon v2/v3/v4/v5 zero-payload button and status event TLVs (`0x560C`/`0x560D`/`0x560E`, `0x4A13`, `0x5661`, `len=0`) while truncating trailing `00 00 00` padding across `smarthome-core`, `unihome_core`, and Python `BleAdapter` / `mibeacon.py`.
+  - Updated `Hub._bridge_ble_button_event` to decode MIoT `[{"piid", "value"}]` event argument lists and bridge `(6, 1)` / `(6, 2)` virtual button events onto MIoT spec switch events (such as `siid=5, eiid=1012..1014` on `linp.sensor_ht.ks2bb`, `pdid=21003`) while tagging bridged origin metadata so hybrid catalog+MIoT `action` entities and device triggers never fire twice (`unihome/core/hub.py`, `custom_components/unihome/event.py`).
+- **ESPHome Power-Strip Toggle Reliability, Late-MAC Dedup & OTA Key Rebinding**:
+  - Protected explicit local YAML node IPs from being overwritten by disabled official Home Assistant `esphome` entries, added live YAML `mtime` hot-refresh and on-demand command reconnect during persistent backoff, preserved single entity instances across late MAC resolution and dynamic 32-bit OTA key re-enumeration, restored panel online availability detection across shared/on-demand managers, pushed live panel rows on entity suffix reclaim (`*_2` -> base ID), and added frontend entity-ID auto-healing (`custom_components/unihome/bridges/esphome.py`, `unihome/platforms/esphome/manager.py`, `frontend/{unihome-panel,device-view-actions}.js`).
+- **Cloud, BLE Mesh & Unconfirmed Local Hub Stale-Device Hygiene**:
+  - Pruned stale `bindkeys`, `ble_mesh_keys`, and unconfirmed `xiaomihub` cached subdevices absent from authoritative Xiaomi Cloud device inventories while preserving live local-traffic-confirmed devices, locked `Cargo.lock` git provenance for deterministic `--locked` multi-arch CI builds, and guarded pure-Python test runs when `.abi3.so` binaries are absent (`custom_components/unihome/{runtime.py,core/cloud.py}`, `rust/unihome_core/Cargo.lock`).
 
 ## [1.2.5] - 2026-12-25
 

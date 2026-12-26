@@ -1136,6 +1136,7 @@ class Hub:
                     args=bridged_args,
                     ts=eff_ts,
                     source=getattr(ev, "source", None),
+                    origin=f"ble_bridged:{ev_siid}.{ev_eiid}",
                 ),
             )
         finally:
