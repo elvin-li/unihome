@@ -123,7 +123,11 @@ export function syncHaWebRtcVideo(key, muted, panel = null) {
   schedule(() => {
     rec.syncQueued = false;
     if (!_attachRtcVideo(rec) && !rec.closed && typeof requestAnimationFrame === "function") {
-      requestAnimationFrame(() => _attachRtcVideo(rec));
+      if (rec.syncRafId && typeof cancelAnimationFrame === "function") cancelAnimationFrame(rec.syncRafId);
+      rec.syncRafId = requestAnimationFrame(() => {
+        rec.syncRafId = 0;
+        if (!rec.closed) _attachRtcVideo(rec);
+      });
     }
   });
 }
@@ -188,6 +192,10 @@ export function stopHaWebRtc(keyOrEl, opts = {}, panel = null) {
   if (rec.connectTimer) {
     clearTimeout(rec.connectTimer);
     rec.connectTimer = 0;
+  }
+  if (rec.syncRafId) {
+    if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(rec.syncRafId);
+    rec.syncRafId = 0;
   }
   const unsub = rec.unsub;
   const pc = rec.pc;

@@ -25,11 +25,11 @@ class MemoryTokenStore:
     __slots__ = ("_data", "saves")
 
     def __init__(self, data: dict[str, Any] | None = None) -> None:
-        self._data = dict(data) if data else None
+        self._data = dict(data) if data is not None else None
         self.saves = 0
 
     async def load(self) -> dict[str, Any] | None:
-        return dict(self._data) if self._data else None
+        return dict(self._data) if self._data is not None else None
 
     async def save(self, data: dict[str, Any]) -> None:
         self._data = dict(data)
@@ -57,7 +57,7 @@ class JsonFileTokenStore:
         with self._io_lock:
             try:
                 doc = json.loads(self.path.read_text("utf-8"))
-            except (FileNotFoundError, ValueError, UnicodeDecodeError):
+            except (OSError, ValueError, RecursionError, UnicodeDecodeError):
                 return None
             if not isinstance(doc, dict):
                 return None

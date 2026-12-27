@@ -503,9 +503,12 @@ class TuyaLanClient:
                     return None
                 frame = await asyncio.wait_for(waiter.future, wait_timeout)
             finally:
-                if waiter is not None and self._waiters:
-                    with contextlib.suppress(ValueError):
-                        self._waiters.remove(waiter)
+                if waiter is not None:
+                    if self._waiters:
+                        with contextlib.suppress(ValueError):
+                            self._waiters.remove(waiter)
+                    if waiter.future.done() and not waiter.future.cancelled():
+                        waiter.future.exception()
             rtt_ms = max(0.0, (self._clock() - t0) * 1000.0)
             self.last_rtt_ms = rtt_ms
             self._on_rtt(rtt_ms)

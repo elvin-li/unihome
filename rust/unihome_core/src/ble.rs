@@ -257,7 +257,7 @@ impl BleMeshEngine {
     ) {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.tracked_enabled = true;
-        if mac != 0 {
+        if mac != 0 && (st.tracked_set.contains(&mac) || st.tracked_set.len() < MAX_TRACKED_MACS) {
             Arc::make_mut(&mut st.tracked_set).insert(mac);
         }
     }
@@ -380,6 +380,9 @@ impl BleMeshEngine {
             {
                 return true;
             }
+        }
+        if !st.mibeacon_keys.contains_key(&mac) && st.mibeacon_keys.len() >= MAX_TRACKED_MACS {
+            return false;
         }
         let cipher = Aes128Enc::new((&key16).into());
         st.mibeacon_keys
@@ -1092,19 +1095,12 @@ pub fn is_placeholder_beaconkey(raw: BytesLike) -> bool {
 
 #[inline]
 fn format_mac_upper(mac: &[u8; 6]) -> String {
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
-    let mut buf = [b':'; 17];
-    for i in 0..6 {
-        let b = mac[i];
-        buf[i * 3] = HEX[(b >> 4) as usize];
-        buf[i * 3 + 1] = HEX[(b & 0x0F) as usize];
-    }
-    std::str::from_utf8(&buf).unwrap().to_owned()
+    mesh_core::mac::format_mac_be(mac)
 }
 
 #[inline]
 fn mac6_to_u64(mac: &[u8; 6]) -> u64 {
-    u64::from_be_bytes([0, 0, mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]])
+    mesh_core::mac::mac_be_to_u64(mac)
 }
 
 #[inline]

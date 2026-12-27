@@ -22,8 +22,6 @@ from unihome.core.codes import LOCK_ACTIONS
 from unihome.core.entities import EntityDesc, EventRef, Platform, PropRef
 
 from .catalog import (
-    CUBE_MAIN_RES as CUBE_MAIN_RES,
-    CUBE_ROTATE_RES as CUBE_ROTATE_RES,
     Conv,
     MiRef,
     Profile,
@@ -372,7 +370,11 @@ _DECODERS: dict[str, Callable[[Conv, Any], dict[str, Any]]] = {
     "MaskConv": lambda c, v: {c.attr: bool(int(v) & int(c.params.get("mask", 0)))},
     "BrightnessConv": _brightness_dec,
     "ColorTempKelvin": _ct_kelvin_dec,
-    "RGBColor": lambda c, v: {c.attr: ((v >> 16) & 0xFF, (v >> 8) & 0xFF, v & 0xFF)},
+    "RGBColor": lambda c, v: (
+        {c.attr: ((v >> 16) & 0xFF, (v >> 8) & 0xFF, v & 0xFF)}
+        if isinstance(v, int) and not isinstance(v, bool)
+        else {}
+    ),
     "BatVoltConv": _bat_volt,
     "ButtonConv": _button,
     "VibrationConv": lambda c, v: {c.attr: v, **({"action": "vibration"} if v == 1 else
@@ -455,7 +457,7 @@ def encode(conv: Conv, value: Any) -> Any:
             return round(1_000_000 / int(iv))
         return value
     if conv.conv == "RGBColor":
-        if isinstance(value, (tuple, list)) and len(value) == 3:
+        if isinstance(value, (tuple, list)) and len(value) == 3 and not any(isinstance(x, bool) for x in value):
             try:
                 r, g, b = (int(x) & 0xFF for x in value)
                 return (r << 16) | (g << 8) | b

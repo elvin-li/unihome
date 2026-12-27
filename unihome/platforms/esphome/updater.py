@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from unihome.net.engine import kill_process, validate_host
+from unihome.net.engine import finish_cleanup, kill_process, validate_host
 
 from .manager import is_fake_ip
 
@@ -157,10 +157,10 @@ async def _run_exec(
     try:
         stdout_b, stderr_b, rc = await asyncio.wait_for(_collect(), timeout=timeout_s)
     except TimeoutError as err:
-        await kill_process(proc, terminate_timeout=0.5)
+        await finish_cleanup(kill_process(proc, terminate_timeout=0.5))
         raise TimeoutError(f"Command timed out after {timeout_s}s: {' '.join(args)}") from err
     except BaseException:
-        await kill_process(proc, terminate_timeout=0.5)
+        await finish_cleanup(kill_process(proc, terminate_timeout=0.5))
         raise
     stdout = stdout_b.decode("utf-8", errors="replace").strip()
     stderr = stderr_b.decode("utf-8", errors="replace").strip()

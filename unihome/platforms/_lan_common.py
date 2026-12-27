@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import functools
+import hmac
 import ipaddress
 import math
 import socket
@@ -253,7 +254,7 @@ def coerce_port(val: Any, default: int) -> int:
         return default
     try:
         p = int(val)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
     return p if 1 <= p <= 65535 else default
 def coerce_strict_port(raw_port: Any, default_port: int, name: str) -> int:
@@ -549,10 +550,8 @@ def pkcs7_unpad(data: bytes, block_size: int = 16) -> bytes:
     pad = data[-1]
     if pad < 1 or pad > block_size:
         raise ValueError("invalid PKCS#7 padding")
-    if block_size == 16:
-        if not data.endswith(_PKCS7_PADS[pad]):
-            raise ValueError("invalid PKCS#7 padding bytes")
-    elif data[-pad:] != bytes([pad]) * pad:
+    expected = _PKCS7_PADS[pad] if block_size == 16 else bytes([pad]) * pad
+    if not hmac.compare_digest(data[-pad:], expected):
         raise ValueError("invalid PKCS#7 padding bytes")
     return data[:-pad]
 def pack_rgb24(rgb: tuple[int, int, int]) -> int:

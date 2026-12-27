@@ -587,7 +587,7 @@ class RouterMiioCloudRpc:
                     raise RuntimeError("router cloud RPC bridge unavailable")
                 self._next_id += 1
                 req_id = self._next_id
-                wire = json.dumps({"id": req_id, "method": method, "params": params}, separators=(",", ":")) + "\n"
+                wire = json.dumps({"id": req_id, "method": method, "params": params}, separators=(",", ":"), allow_nan=False) + "\n"
                 try:
                     proc.stdin.write(wire.encode("utf-8"))
                     await asyncio.wait_for(proc.stdin.drain(), timeout=min(5.0, timeout))
@@ -924,7 +924,8 @@ class BleakGattSession:
             client = client_cls(target, timeout=timeout)
         await client.connect()
         self._client = client
-        self.mtu = max(23, int(getattr(client, "mtu_size", 23) or 23))
+        raw_mtu = getattr(client, "mtu_size", 23)
+        self.mtu = max(23, int(raw_mtu) if isinstance(raw_mtu, int) and not isinstance(raw_mtu, bool) else 23)
         self._ctrl_char = MI_CONTROL_UUID
         self._auth_char = MI_SECURE_AUTH_UUID
         self._ctrl_with_rsp = False
@@ -1090,8 +1091,8 @@ async def async_provision_mesh_secure(
 
     proxy_key = str(getattr(session, "proxy_key", "") or "")
     rdt = MibleRdtChannel(dmtu=18)
-    ctrl_q: asyncio.Queue[bytes] = asyncio.Queue()
-    auth_q: asyncio.Queue[bytes] = asyncio.Queue()
+    ctrl_q: asyncio.Queue[bytes] = asyncio.Queue(maxsize=256)
+    auth_q: asyncio.Queue[bytes] = asyncio.Queue(maxsize=256)
 
     did = ""
     device_confirmed = False
@@ -1218,7 +1219,8 @@ async def async_provision_mesh_secure(
 
         dk_hex = str(bind_res.get("device_key") or "").strip()
         if len(dk_hex) == 32:
-            dev_key_buf[:] = bytes.fromhex(dk_hex)
+            with contextlib.suppress(ValueError):
+                dev_key_buf[:] = bytes.fromhex(dk_hex)
         if len(dev_key_buf) != 16:
             dev_key_buf[:] = derive_device_key(bytes(static_oob_buf))
 

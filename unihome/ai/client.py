@@ -167,9 +167,11 @@ def is_loopback_url(url: str) -> bool:
     if host == "localhost":
         return True
     try:
-        return ipaddress.ip_address(host).is_loopback
+        addr = ipaddress.ip_address(host)
     except ValueError:
         return False
+    mapped = getattr(addr, "ipv4_mapped", None)
+    return addr.is_loopback or (mapped is not None and mapped.is_loopback)
 
 
 def normalize_base_url(url: Any) -> str:
@@ -373,20 +375,20 @@ async def request_bytes(
                 timeout=aiohttp.ClientTimeout(total=timeout),
                 **request_kw,
             ) as resp:
-                raw = await read_bounded_response(resp, max_bytes) or b""
                 status = resp.status
+                if status in (401, 403):
+                    raise AiAuthError(status, "AI service refused the API key")
+                if status == 429:
+                    raise AiRateLimited(status, "AI service is rate limiting")
+                if status >= 400:
+                    raise AiHttpError(status)
+                raw = await read_bounded_response(resp, max_bytes) or b""
                 ctype = str(resp.headers.get("Content-Type") or "")
     except TimeoutError:
         raise AiTimeout(f"{service_name} service did not answer in time") from None
     except aiohttp.ClientError as e:
         prefix = "cannot reach the AI service" if service_name == "AI" else f"cannot reach {service_name} service"
         raise AiError(f"{prefix}: {type(e).__name__}") from None
-    if status in (401, 403):
-        raise AiAuthError(status, "AI service refused the API key")
-    if status == 429:
-        raise AiRateLimited(status, "AI service is rate limiting")
-    if status >= 400:
-        raise AiHttpError(status)
     if len(raw) > max_bytes:
         raise AiReplyError(f"{service_name} reply is too big")
     return raw, ctype
@@ -525,7 +527,7 @@ class ChatClient:
         raw, _ctype = await self._once_bytes(method, url, body, timeout, self.max_reply_bytes)
         try:
             return json.loads(raw.decode("utf-8", errors="replace"))
-        except ValueError:
+        except (ValueError, RecursionError):
             raise AiReplyError("AI service did not answer JSON") from None
 
     async def models(self, timeout: float | None = None) -> list[str]:
@@ -692,7 +694,7 @@ class ChatClient:
         )
         try:
             data = json.loads(raw_resp.decode("utf-8", errors="replace"))
-        except ValueError:
+        except (ValueError, RecursionError):
             raise AiReplyError("AI service did not answer JSON") from None
         items = data.get("data") if isinstance(data, dict) else None
         if not isinstance(items, list) or not items or not isinstance(items[0], dict):

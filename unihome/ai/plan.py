@@ -29,7 +29,7 @@ ACTION_KEYS = frozenset({"device", "action", "args"})
 _LOCKING = ("lock",)
 _UNLOCKING = _LOCK_OPEN_WORDS
 _LOCKING_ALL = (*_LOCKING, "上锁", "反锁", "落锁", "锁门")
-_UNLOCKING_ALL = (*_UNLOCKING, "解锁", "开锁", "开门")
+_UNLOCKING_ALL = (*_UNLOCKING, "toggle", "切换", "解锁", "开锁", "开门")
 
 
 class PlanError(ValueError):

@@ -311,6 +311,18 @@ pub fn py_any_to_serde_val(obj: &Bound<'_, PyAny>, depth: usize) -> PyResult<Val
         }
         return Ok(Value::Array(out));
     }
+    if let Ok(b) = obj.downcast::<PyBytes>() {
+        return Ok(Value::Array(
+            b.as_bytes().iter().map(|&byte| Value::Number(byte.into())).collect(),
+        ));
+    }
+    if let Ok(ba) = obj.downcast::<PyByteArray>() {
+        // SAFETY: GIL is held and bytes are copied immediately into `Value::Array`.
+        let s = unsafe { ba.as_bytes() };
+        return Ok(Value::Array(
+            s.iter().map(|&byte| Value::Number(byte.into())).collect(),
+        ));
+    }
     if let Ok(mapping) = obj.downcast::<PyMapping>() {
         let items = mapping.items()?;
         let mut out = Map::with_capacity(items.len().unwrap_or(0));
@@ -392,12 +404,104 @@ pub fn extract_opt_finite_f32_strict(v: &Bound<'_, PyAny>) -> PyResult<Option<f3
 
 #[inline]
 pub fn extract_f32_tuple3_strict(v: &Bound<'_, PyAny>) -> PyResult<(f32, f32, f32)> {
-    let (a, b, c): (Bound<'_, PyAny>, Bound<'_, PyAny>, Bound<'_, PyAny>) = v.extract()?;
+    let [a, b, c]: [Bound<'_, PyAny>; 3] = v.extract()?;
     Ok((
         extract_finite_f32_strict(&a)?,
         extract_finite_f32_strict(&b)?,
         extract_finite_f32_strict(&c)?,
     ))
+}
+
+#[inline]
+pub fn extract_finite_f64_tuple3(v: &Bound<'_, PyAny>) -> PyResult<(f64, f64, f64)> {
+    let [a, b, c]: [Bound<'_, PyAny>; 3] = v.extract()?;
+    Ok((
+        extract_finite_f64_strict(&a)?,
+        extract_finite_f64_strict(&b)?,
+        extract_finite_f64_strict(&c)?,
+    ))
+}
+
+#[inline]
+pub fn extract_opt_finite_f64_tuple3(v: &Bound<'_, PyAny>) -> PyResult<Option<(f64, f64, f64)>> {
+    if v.is_none() {
+        return Ok(None);
+    }
+    extract_finite_f64_tuple3(v).map(Some)
+}
+
+#[inline]
+pub fn extract_finite_f64_tuple4(v: &Bound<'_, PyAny>) -> PyResult<(f64, f64, f64, f64)> {
+    let [a, b, c, d]: [Bound<'_, PyAny>; 4] = v.extract()?;
+    Ok((
+        extract_finite_f64_strict(&a)?,
+        extract_finite_f64_strict(&b)?,
+        extract_finite_f64_strict(&c)?,
+        extract_finite_f64_strict(&d)?,
+    ))
+}
+
+pub fn extract_finite_f64_vec(v: &Bound<'_, PyAny>) -> PyResult<Vec<f64>> {
+    let mut out = Vec::with_capacity(v.len().unwrap_or(0));
+    for item in v.iter()? {
+        out.push(extract_finite_f64_strict(&item?)?);
+    }
+    Ok(out)
+}
+
+pub fn extract_f64_vec_no_bool(v: &Bound<'_, PyAny>) -> PyResult<Vec<f64>> {
+    let mut out = Vec::with_capacity(v.len().unwrap_or(0));
+    for item in v.iter()? {
+        out.push(extract_float_strict::<f64>(&item?)?);
+    }
+    Ok(out)
+}
+
+pub fn extract_finite_f64_tuple3_vec(v: &Bound<'_, PyAny>) -> PyResult<Vec<(f64, f64, f64)>> {
+    let mut out = Vec::with_capacity(v.len().unwrap_or(0));
+    for item in v.iter()? {
+        out.push(extract_finite_f64_tuple3(&item?)?);
+    }
+    Ok(out)
+}
+
+pub fn extract_finite_f64_array4_vec(v: &Bound<'_, PyAny>) -> PyResult<Vec<[f64; 4]>> {
+    let mut out = Vec::with_capacity(v.len().unwrap_or(0));
+    for item in v.iter()? {
+        let (a, b, c, d) = extract_finite_f64_tuple4(&item?)?;
+        out.push([a, b, c, d]);
+    }
+    Ok(out)
+}
+
+pub fn extract_i16_array4_vec(v: &Bound<'_, PyAny>) -> PyResult<Vec<[i16; 4]>> {
+    let mut out = Vec::with_capacity(v.len().unwrap_or(0));
+    for item in v.iter()? {
+        let [a, b, c, d]: [Bound<'_, PyAny>; 4] = item?.extract()?;
+        out.push([
+            extract_int_strict::<i16>(&a)?,
+            extract_int_strict::<i16>(&b)?,
+            extract_int_strict::<i16>(&c)?,
+            extract_int_strict::<i16>(&d)?,
+        ]);
+    }
+    Ok(out)
+}
+
+pub fn extract_route_candidates(
+    v: &Bound<'_, PyAny>,
+) -> PyResult<Vec<(usize, f64, bool, f64)>> {
+    let mut out = Vec::with_capacity(v.len().unwrap_or(0));
+    for item in v.iter()? {
+        let [idx, a, ok, b]: [Bound<'_, PyAny>; 4] = item?.extract()?;
+        out.push((
+            extract_int_strict::<usize>(&idx)?,
+            extract_finite_f64_strict(&a)?,
+            ok.extract::<bool>()?,
+            extract_finite_f64_strict(&b)?,
+        ));
+    }
+    Ok(out)
 }
 
 #[inline]

@@ -199,7 +199,13 @@ def validate(doc: Any) -> list[str]:
                 errs.append(f"{where}: unit must be text or null")
             if "value_range" in fields:
                 vr = fields["value_range"]
-                if not (isinstance(vr, list) and len(vr) in (2, 3) and all(_num(x) for x in vr) and vr[0] <= vr[1]):
+                if not (
+                    isinstance(vr, list)
+                    and len(vr) in (2, 3)
+                    and all(_num(x) for x in vr)
+                    and vr[0] <= vr[1]
+                    and (len(vr) == 2 or vr[2] > 0)
+                ):
                     errs.append(f"{where}: value_range must be [min, max(, step)]")
             if "value_list" in fields:
                 vl = fields["value_list"]
@@ -558,7 +564,7 @@ def apply_transform(t: Mapping[str, Any] | None, value: Any) -> Any:
             r = t["round"]
             if not _num(r) or not isinstance(r, int) or not (-MAX_ROUND_DIGITS <= r <= MAX_ROUND_DIGITS):
                 return value
-            v = round(v, r) if r > 0 else round(v)     # round(x) is already an int
+            v = round(v, r) if r > 0 else int(round(v, r))
         return v
     except (TypeError, ValueError, ZeroDivisionError, OverflowError):
         return value

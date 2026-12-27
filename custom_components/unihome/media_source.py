@@ -140,6 +140,8 @@ class UniHomeMediaSource(MediaSource):
         if len(parts) != 3 or parts[0] != "clips":
             raise Unresolvable(f"Invalid UniHome clip identifier: {ident}")
         did, filename = parts[1], parts[2]
+        if not did or not filename or ".." in (did, filename) or "\\" in ident or "\x00" in ident:
+            raise Unresolvable(f"Invalid UniHome clip identifier: {ident}")
         if not filename.endswith(".mp4"):
             raise Unresolvable(f"Unsupported UniHome clip file: {filename}")
         arc = _find_archive(self.hass)

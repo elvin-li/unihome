@@ -44,7 +44,7 @@ export async function handleEcoCuratorAction({ fn, el, ds, panel, WS, s, d, eco,
         _updateEntityState(s, eid, isOn ? "off" : "on");
       } else if (fn === "ent_press") {
         await panel._hass.callService("button", "press", { entity_id: eid });
-        panel._toast(panel.t.sent || locStr.press_btn);
+        panel._toast(panel.t.gw_sent || panel.t.sent || locStr.press_btn);
       } else {
         const svc = (ds && ds.svc) || (el && el.dataset && el.dataset.svc) || "media_play_pause";
         await panel._hass.callService("media_player", svc, { entity_id: eid });

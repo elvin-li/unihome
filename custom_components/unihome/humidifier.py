@@ -130,7 +130,11 @@ class UniHomeHumidifier(UniHomeEntity, HumidifierEntity):
             )[0]
             await self.async_set_roles({"target_humidity": nearest_raw})
             return
-        raw = round(fv / self._ratio) if self._ratio != 1.0 else round(fv)
+        raw = (
+            round(fv / self._ratio)
+            if (self._ratio and math.isfinite(self._ratio) and self._ratio != 1.0)
+            else round(fv)
+        )
         await self.async_set_roles({"target_humidity": raw})
 
 

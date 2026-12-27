@@ -1066,12 +1066,31 @@ fn py_to_prop_scalar(val: &Bound<'_, PyAny>) -> smartcore_omni::PropScalar {
         }
     } else if let Ok(repr_s) = val.repr() {
         let mut h = crate::py_util::FNV1A64_INIT;
-        if let Ok(rs) = repr_s.to_str() {
-            h = crate::py_util::fnv1a64_update(h, rs.as_bytes());
+        if let Ok(tn) = val.get_type().name() {
+            if let Ok(ts) = tn.to_str() {
+                h = crate::py_util::fnv1a64_update(h, ts.as_bytes());
+            }
         }
+        h = crate::py_util::fnv1a64_update(h, b":");
+        let rs = repr_s.to_string_lossy();
+        h = crate::py_util::fnv1a64_update(h, rs.as_bytes());
         PropScalar::ComplexHash(h)
     } else {
         PropScalar::ComplexHash(0)
+    }
+}
+
+#[inline]
+fn prop_scalar_to_py(py: Python<'_>, val: smartcore_omni::PropScalar) -> Option<PyObject> {
+    use smartcore_omni::PropScalar;
+
+    match val {
+        PropScalar::Null => Some(py.None()),
+        PropScalar::Bool(b) => Some(b.into_py(py)),
+        PropScalar::Int(i) => Some(i.into_py(py)),
+        PropScalar::Float(f) => Some(f.into_py(py)),
+        PropScalar::Str(s) => Some((&*s).into_py(py)),
+        PropScalar::ComplexHash(_) => None,
     }
 }
 
@@ -1135,16 +1154,8 @@ impl PyNativeMiotPropStore {
         #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i32>")] siid: i32,
         #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i32>")] piid: i32,
     ) -> Option<(PyObject, f64, u8)> {
-        use smartcore_omni::PropScalar;
-
         let (val, ts, tag) = self.inner.get(did, siid, piid)?;
-        let py_val = match val {
-            PropScalar::Null | PropScalar::ComplexHash(_) => py.None(),
-            PropScalar::Bool(b) => b.into_py(py),
-            PropScalar::Int(i) => i.into_py(py),
-            PropScalar::Float(f) => f.into_py(py),
-            PropScalar::Str(s) => (&*s).into_py(py),
-        };
+        let py_val = prop_scalar_to_py(py, val).unwrap_or_else(|| py.None());
         Some((py_val, ts, tag))
     }
 
@@ -1157,16 +1168,10 @@ impl PyNativeMiotPropStore {
         #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i32>")] siid: i32,
         #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i32>")] piid: i32,
     ) -> Option<(bool, PyObject)> {
-        use smartcore_omni::PropScalar;
-
         let (val, _, _) = self.inner.get(did, siid, piid)?;
-        match val {
-            PropScalar::Null => Some((true, py.None())),
-            PropScalar::Bool(b) => Some((true, b.into_py(py))),
-            PropScalar::Int(i) => Some((true, i.into_py(py))),
-            PropScalar::Float(f) => Some((true, f.into_py(py))),
-            PropScalar::Str(s) => Some((true, (&*s).into_py(py))),
-            PropScalar::ComplexHash(_) => Some((false, py.None())),
+        match prop_scalar_to_py(py, val) {
+            Some(obj) => Some((true, obj)),
+            None => Some((false, py.None())),
         }
     }
 
@@ -1177,21 +1182,14 @@ impl PyNativeMiotPropStore {
         py: Python<'py>,
         did: &str,
     ) -> PyResult<Option<Bound<'py, PyDict>>> {
-        use smartcore_omni::PropScalar;
-
         let items = self.inner.device_scalars(did);
         if items.is_empty() {
             return Ok(None);
         }
         let d = PyDict::new_bound(py);
         for (siid, piid, val) in items {
-            let py_val = match val {
-                PropScalar::Null => py.None(),
-                PropScalar::Bool(b) => b.into_py(py),
-                PropScalar::Int(i) => i.into_py(py),
-                PropScalar::Float(f) => f.into_py(py),
-                PropScalar::Str(s) => (&*s).into_py(py),
-                PropScalar::ComplexHash(_) => return Ok(None),
+            let Some(py_val) = prop_scalar_to_py(py, val) else {
+                return Ok(None);
             };
             d.set_item((siid, piid), py_val)?;
         }

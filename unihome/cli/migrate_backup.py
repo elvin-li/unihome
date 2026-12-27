@@ -201,6 +201,19 @@ def save_backup_file(
     return path
 
 
+def _checked_backup_path(config_dir: str | Path, backup_id: str) -> Path:
+    bid = validate_backup_id(backup_id)
+    bdir = backup_dir_for(config_dir)
+    if bdir.is_symlink():
+        raise MigrationIntegrityError("Migration backup directory must not be a symlink")
+    path = bdir / f"{bid}.json"
+    if path.is_symlink():
+        raise MigrationIntegrityError(f"Refusing symlinked migration backup: {bid}")
+    if bdir.exists() and path.exists() and path.resolve().parent != bdir.resolve():
+        raise MigrationIntegrityError(f"Migration backup escaped backup directory: {bid}")
+    return path
+
+
 def load_backup_file(
     config_dir: str | Path,
     backup_id_or_path: str | Path,
@@ -211,11 +224,12 @@ def load_backup_file(
     ``allow_path=False`` is for callers that take the id from a remote user (HA websocket and
     services): anything that is not a plain backup id is refused without touching the disk."""
     candidate = Path(str(backup_id_or_path))
-    if allow_path and candidate.is_file():
+    if allow_path and candidate.exists() and not candidate.is_dir():
+        if candidate.is_symlink():
+            raise MigrationIntegrityError(f"Refusing symlinked migration backup: {candidate}")
         path = candidate
     else:
-        bid = validate_backup_id(str(backup_id_or_path))
-        path = backup_dir_for(config_dir) / f"{bid}.json"
+        path = _checked_backup_path(config_dir, str(backup_id_or_path))
     if not path.is_file():
         raise FileNotFoundError(f"Migration backup not found: {backup_id_or_path}")
     doc = read_json_file(path, error_cls=MigrationIntegrityError, label="backup JSON")
@@ -286,8 +300,7 @@ def list_backup_files(config_dir: str | Path) -> list[dict[str, Any]]:
 
 
 def delete_backup_file(config_dir: str | Path, backup_id: str) -> bool:
-    bid = validate_backup_id(backup_id)
-    path = backup_dir_for(config_dir) / f"{bid}.json"
+    path = _checked_backup_path(config_dir, backup_id)
     if not path.is_file():
         return False
     path.unlink()

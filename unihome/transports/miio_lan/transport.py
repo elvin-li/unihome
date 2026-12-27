@@ -634,7 +634,12 @@ class MiioLanTransport(Transport):
         except ValueError:
             _LOG.warning("miio %s: invalid token (redacted)", info.did)
             return False
-        addr = (ip, int(info.extra.get("miio_port", PORT)))
+        raw_mp = info.extra.get("miio_port", PORT)
+        try:
+            mp = PORT if isinstance(raw_mp, bool) else int(raw_mp)
+        except (TypeError, ValueError, OverflowError):
+            mp = PORT
+        addr = (ip, mp if 1 <= mp <= 65535 else PORT)
         saved_children: dict[str, _ChildDev] = {}
         saved_pending: list[DeviceInfo] = []
         existing = self._devs.get(info.did)
@@ -1005,7 +1010,12 @@ class MiioLanTransport(Transport):
             if existing is None:
                 continue
             extra = getattr(info, "extra", None) or {}
-            port = int(extra.get("miio_port", existing.addr[1]))
+            raw_mp = extra.get("miio_port", existing.addr[1])
+            try:
+                mp = existing.addr[1] if isinstance(raw_mp, bool) else int(raw_mp)
+            except (TypeError, ValueError, OverflowError):
+                mp = existing.addr[1]
+            port = mp if 1 <= mp <= 65535 else existing.addr[1]
             new_addr = (ip, port)
             if new_addr != existing.addr and (
                 existing.last_seen == 0.0
@@ -1384,7 +1394,14 @@ class MiioLanTransport(Transport):
             return
         t = loop.create_task(coro)
         self._tasks.add(t)
-        t.add_done_callback(self._tasks.discard)
+
+        def _on_done(done: asyncio.Task[Any]) -> None:
+            self._tasks.discard(done)
+            if not done.cancelled():
+                with contextlib.suppress(BaseException):
+                    done.exception()
+
+        t.add_done_callback(_on_done)
     def _start_keepalive(self, dev: _Dev, *, delay: float = 0.0) -> None:
         if dev.ka_task is None or dev.ka_task.done():
             dev.ka_task = asyncio.get_running_loop().create_task(self._keepalive(dev, initial_delay=delay))
@@ -1675,6 +1692,8 @@ class MiioLanTransport(Transport):
         finally:
             if self._hello_wait.get(key) is fut:
                 del self._hello_wait[key]
+            if fut.done() and not fut.cancelled():
+                fut.exception()
         now = time.monotonic()
         elapsed = now - t0
         dev.hdr_did = reply.did
@@ -1946,6 +1965,8 @@ class MiioLanTransport(Transport):
                                     raise
                                 finally:
                                     self._pending.pop(key, None)
+                                    if fut.done() and not fut.cancelled():
+                                        fut.exception()
                         ans_mid = msg.get("id")
                         rpc_elapsed = max(0.0, time.monotonic() - sent_at.get(ans_mid, t0))
                         if count_error:

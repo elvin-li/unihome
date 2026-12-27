@@ -190,17 +190,18 @@ def coerce_value(prop: SpecProperty, value: Any, *, clamp: bool = False) -> Any:
                             f"{_where(prop)}: {value!r} outside [{rng.min:g}, {rng.max:g}]"
                         )
                     f = min(max(f, rng.min), rng.max)
-                if rng.step and rng.step > 0:
+                if rng.step and math.isfinite(rng.step) and rng.step > 0:
                     n = (f - rng.min) / rng.step
-                    if abs(n - round(n)) > 1e-6:
-                        if not clamp and not is_flt:
-                            raise SpecValueError(
-                                f"{_where(prop)}: {value!r} not on step {rng.step:g} from {rng.min:g}"
-                            )
-                        f = rng.min + round(n) * rng.step
-                        f = min(max(f, rng.min), rng.max)
-                    elif is_flt:
-                        f = rng.min + round(n) * rng.step
+                    if math.isfinite(n):
+                        if abs(n - round(n)) > 1e-6:
+                            if not clamp and not is_flt:
+                                raise SpecValueError(
+                                    f"{_where(prop)}: {value!r} not on step {rng.step:g} from {rng.min:g}"
+                                )
+                            f = rng.min + round(n) * rng.step
+                            f = min(max(f, rng.min), rng.max)
+                        elif is_flt:
+                            f = rng.min + round(n) * rng.step
             if is_flt:
                 return round(f, 6)
             if f != int(f):

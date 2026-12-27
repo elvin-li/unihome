@@ -213,6 +213,8 @@ class BroadlinkLanClient:
                         resp = self._inbox.popleft()
                     else:
                         resp = await asyncio.wait_for(fut, timeout=max(0.001, remaining))
+                except TimeoutError:
+                    raise
                 except OSError:
                     await self.close()
                     raise

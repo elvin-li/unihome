@@ -571,6 +571,8 @@ class LinkClient:
                 raise LinkError("link not open")
             try:
                 self._native_hub.send_link(self._native_cid, _strip_frame_length(frame))
+            except (BlockingIOError, TimeoutError) as exc:
+                raise LinkError(f"send failed: {type(exc).__name__}") from exc
             except (OSError, RuntimeError) as exc:
                 self._abort_sync(LinkError(f"send failed: {type(exc).__name__}"))
                 raise LinkError(f"send failed: {type(exc).__name__}") from exc
@@ -618,9 +620,14 @@ class LinkClient:
         except TimeoutError as exc:
             raise LinkError("request timeout") from exc
         except (OSError, RuntimeError) as exc:
-            raise LinkError(f"send failed: {type(exc).__name__}") from exc
+            self._pending.pop(seq, None)
+            err = LinkError(f"send failed: {type(exc).__name__}")
+            await self._abort(err)
+            raise err from exc
         finally:
             self._pending.pop(seq, None)
+            if fut.done() and not fut.cancelled():
+                fut.exception()
 
     async def ping(self, timeout: float = 2.0) -> float:
         t0 = time.perf_counter()

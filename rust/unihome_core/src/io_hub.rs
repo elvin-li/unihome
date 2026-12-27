@@ -89,6 +89,9 @@ impl PySmartCoreIoHub {
         let cap = macs.len().unwrap_or(0).min(MAX_TRACKED_MACS);
         let mut buf = Vec::with_capacity(cap);
         for item in macs.iter()? {
+            if buf.len() >= MAX_TRACKED_MACS {
+                break;
+            }
             buf.push(extract_mac_u64(&item?)?);
         }
         py.allow_threads(|| self.inner.set_tracked_macs(&buf));
@@ -321,8 +324,9 @@ impl PySmartCoreIoHub {
                         }
                         out
                     } else {
-                        let b = obj.extract::<Vec<u8>>()?;
-                        b.try_into()
+                        let b = obj.extract::<BytesLike>()?;
+                        b.as_slice()
+                            .try_into()
                             .map_err(|_| PyValueError::new_err("SHA-256 pin must be 32 bytes"))?
                     };
                     pins.push(pin_bytes);
@@ -705,7 +709,15 @@ impl PySmartCoreIoHub {
     ) -> PyResult<()> {
         let raw = inner.into_vec();
         py.allow_threads(|| self.inner.send_link(conn_id, raw))
-            .map_err(|e| PyRuntimeError::new_err(e.to_string()))
+            .map_err(|e| {
+                if e.downcast_ref::<std::io::Error>()
+                    .is_some_and(|ioe| ioe.kind() == std::io::ErrorKind::WouldBlock)
+                {
+                    pyo3::exceptions::PyBlockingIOError::new_err(e.to_string())
+                } else {
+                    PyRuntimeError::new_err(e.to_string())
+                }
+            })
     }
 
     #[pyo3(signature = (conn_id, graceful_bye = true))]

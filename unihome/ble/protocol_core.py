@@ -198,7 +198,7 @@ def is_group_address(addr: int) -> bool:
         return False
     try:
         val = int(addr)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return False
     return MESH_GROUP_ADDR_MIN <= val <= MESH_GROUP_ADDR_MAX
 
@@ -353,7 +353,11 @@ def encode_miot_value(fmt: str, value: Any, *, strict: bool = False) -> bytes | 
         if isinstance(value, bool):
             f = "bool"
         elif isinstance(value, int):
-            f = "uint8" if 0 <= value <= 255 else ("uint16" if 0 <= value <= 65535 else "int32")
+            f = (
+                "uint8"
+                if 0 <= value <= 255
+                else ("uint16" if 0 <= value <= 65535 else ("uint32" if 0 <= value <= 0xFFFFFFFF else "int32"))
+            )
         elif isinstance(value, float):
             f = "float"
         elif isinstance(value, str):
@@ -398,8 +402,10 @@ def encode_miot_typed_value(
             f = "int32" if value < 0 else "uint32"
         elif isinstance(value, float):
             f = "float"
-        else:
+        elif isinstance(value, str):
             f = "string"
+        else:
+            return None
     try:
         if f == "bool":
             return (

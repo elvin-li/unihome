@@ -11,6 +11,7 @@ import threading
 from collections.abc import Iterable, Mapping
 from functools import lru_cache
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 _LOG = logging.getLogger(__name__)
@@ -18,21 +19,22 @@ _LOG = logging.getLogger(__name__)
 MARKET_INDEX_FILE = Path(__file__).with_name("data") / "miot_models.json.gz"
 _DEFAULT_MARKET_INDEX_FILE = MARKET_INDEX_FILE
 _INDEX_LOCK = threading.RLock()
+_EMPTY_MAP: Mapping[str, Any] = MappingProxyType({})
 
 
 @lru_cache(maxsize=1)
-def _load_market_index_cached() -> tuple[dict[str, str], dict[str, Any]]:
+def _load_market_index_cached() -> tuple[Mapping[str, str], Mapping[str, Any]]:
     """Load the compressed released MIoT model index from disk (empty on missing/corrupt)."""
     try:
         with gzip.open(MARKET_INDEX_FILE, "rb") as f:
             doc = json.load(f)
     except FileNotFoundError:
-        return {}, {}
+        return _EMPTY_MAP, _EMPTY_MAP
     except (OSError, ValueError) as exc:
         _LOG.warning("unreadable bundled market index %s: %s", MARKET_INDEX_FILE.name, type(exc).__name__)
-        return {}, {}
+        return _EMPTY_MAP, _EMPTY_MAP
     if not isinstance(doc, dict):
-        return {}, {}
+        return _EMPTY_MAP, _EMPTY_MAP
     raw_models = doc.get("models")
     models: dict[str, str] = (
         {k: v for k, v in raw_models.items() if isinstance(k, str) and isinstance(v, str)}
@@ -61,13 +63,14 @@ def _load_market_index_cached() -> tuple[dict[str, str], dict[str, Any]]:
         )
     raw_meta = doc.get("meta")
     meta = dict(raw_meta) if isinstance(raw_meta, dict) else {}
-    return models, meta
+    return MappingProxyType(models), MappingProxyType(meta)
 
 
-def load_market_index() -> tuple[dict[str, str], dict[str, Any]]:
+def load_market_index() -> tuple[Mapping[str, str], dict[str, Any]]:
     """Thread-safe cached loader for the compressed released MIoT model index."""
     with _INDEX_LOCK:
-        return _load_market_index_cached()
+        models, meta = _load_market_index_cached()
+        return models, dict(meta)
 
 
 load_market_index.cache_info = _load_market_index_cached.cache_info  # type: ignore[attr-defined]

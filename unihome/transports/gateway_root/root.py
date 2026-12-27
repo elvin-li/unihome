@@ -21,9 +21,11 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import hashlib
 import hmac
 import logging
+import math
 import re
 import shlex
 import socket
@@ -35,7 +37,7 @@ from typing import Literal, Protocol
 
 from unihome.core.device_classify import AQARA_CAMERA_HUB_MODELS
 from unihome.core.types import DeviceInfo
-from unihome.net.engine import kill_process
+from unihome.net.engine import finish_cleanup, kill_process
 from unihome.net.jsonwire import dumps_compact, loads
 from unihome.transports._common import normalize_ip
 
@@ -146,8 +148,9 @@ def _send_miio_udp_sync(ip: str, token: str, method: str, params_raw: str, timeo
         params = loads(params_raw) if params_raw.strip() else []
     except ValueError:
         params = [params_raw]
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    sock.settimeout(max(1.0, min(float(timeout), 10.0)))
+    sock = socket.socket(socket.AF_INET6 if ":" in ip else socket.AF_INET, socket.SOCK_DGRAM)
+    tf = float(timeout)
+    sock.settimeout(max(1.0, min(tf, 10.0)) if math.isfinite(tf) else 5.0)
     try:
         sock.connect((ip, PORT))
         sock.send(HELLO)
@@ -196,10 +199,10 @@ class LocalExecRunner:
         try:
             out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout)
         except TimeoutError:
-            await kill_process(proc, terminate_timeout=0.0)
+            await finish_cleanup(kill_process(proc, terminate_timeout=0.0))
             return ShellResult(stdout="", stderr="timed out", exit_code=124)
         except BaseException:
-            await kill_process(proc, terminate_timeout=0.0)
+            await finish_cleanup(kill_process(proc, terminate_timeout=0.0))
             raise
         return ShellResult(
             stdout=out.decode("utf-8", "replace").strip(),
@@ -964,7 +967,8 @@ class RootManager:
                         message=f"step failed: {step.description} (exit {res.exit_code})",
                     )
         finally:
-            await runner.close()
+            with contextlib.suppress(Exception):
+                await finish_cleanup(runner.close())
         return RootResult(plan=plan, executed=True, results=results, message="ok")
     # -- per-class plans ---------------------------------------------------
     @staticmethod

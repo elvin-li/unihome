@@ -391,7 +391,8 @@ class EspHomeMeshTransport(Transport):
                 continue
             active_dids.add(d.did)
             if d.mac:
-                mac_map[normalize_mac(d.mac)] = d.did
+                with contextlib.suppress(ValueError):
+                    mac_map[normalize_mac(d.mac)] = d.did
             if self._health_tracker.get(d.did) is None:
                 ps = self._device_power_source(d)
                 self._health_tracker.register(
@@ -424,7 +425,11 @@ class EspHomeMeshTransport(Transport):
         raw_mac = getattr(adv, "mac", "")
         if not raw_mac:
             return
-        did = self._mac_to_did.get(normalize_mac(raw_mac))
+        try:
+            norm_adv_mac = normalize_mac(raw_mac)
+        except ValueError:
+            return
+        did = self._mac_to_did.get(norm_adv_mac)
         if not did:
             return
         now = self._clock()
@@ -1504,7 +1509,7 @@ class EspHomeMeshTransport(Transport):
             used_explicit = True
             try:
                 rgb_val = int(rgb_u32)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 rgb_val = -1
             if 0 <= rgb_val <= 0xFFFFFF:
                 c_piid = int(color_piid or 4)
@@ -1703,8 +1708,11 @@ class EspHomeMeshTransport(Transport):
             for item in unicast_items:
                 if not item["handoff"]:
                     fut = item["fut"]
-                    if fut is not None and not fut.done():
-                        fut.cancel()
+                    if fut is not None:
+                        if not fut.done():
+                            fut.cancel()
+                        elif not fut.cancelled():
+                            fut.exception()
                     pending = item["pending"]
                     vkey = item["vkey"]
                     if pending is not None and self._pending_cmd_verify.get(vkey) is pending:
@@ -1853,14 +1861,20 @@ class EspHomeMeshTransport(Transport):
                 with contextlib.suppress(ValueError):
                     norm_mac = normalize_mac(raw_mac)
             model = str(rec.get("model") or (dinfo.model if dinfo else "") or "").strip()
-            raw_pdid = rec.get("pdid") or (dinfo.extra.get("pdid") if dinfo and isinstance(dinfo.extra, Mapping) else 0)
+            rec_pdid = rec.get("pdid")
+            raw_pdid = (
+                rec_pdid
+                if (rec_pdid is not None and not isinstance(rec_pdid, bool) and rec_pdid != "")
+                else (dinfo.extra.get("pdid") if dinfo and isinstance(dinfo.extra, Mapping) else 0)
+            )
             try:
-                pdid = int(raw_pdid or 0)
-            except (TypeError, ValueError):
+                pdid = 0 if isinstance(raw_pdid, bool) else max(0, int(raw_pdid or 0))
+            except (TypeError, ValueError, OverflowError):
                 pdid = 0
+            raw_ele = rec.get("ele_num")
             try:
-                ele_num = max(1, min(16, int(rec.get("ele_num") or 1)))
-            except (TypeError, ValueError):
+                ele_num = 1 if isinstance(raw_ele, bool) else max(1, min(16, int(raw_ele or 1)))
+            except (TypeError, ValueError, OverflowError):
                 ele_num = 1
             raw_cat = str(rec.get("category") or "").strip()
 

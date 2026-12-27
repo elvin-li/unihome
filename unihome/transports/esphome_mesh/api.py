@@ -1126,6 +1126,8 @@ class EspHomeProxyClient:
                     cur_waiters.remove(fut)
                 if not cur_waiters:
                     self._pending_one.pop(resp_type, None)
+            if fut.done() and not fut.cancelled():
+                fut.exception()
     async def _discover_services(self, timeout: float = 5.0) -> None:
         self.services.clear()
         fut: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
@@ -1138,6 +1140,8 @@ class EspHomeProxyClient:
         finally:
             if self._pending_list_services is fut:
                 self._pending_list_services = None
+            if fut.done() and not fut.cancelled():
+                fut.exception()
     def _cancel_subscription_watchdog(self) -> None:
         task = self._sub_watchdog_task
         self._sub_watchdog_task = None
@@ -1242,6 +1246,9 @@ class EspHomeProxyClient:
             connected, mtu, err = await asyncio.wait_for(fut, timeout=timeout)
             if not connected or err != 0:
                 self.last_ble_error = err
+                if connected and self._connected:
+                    with contextlib.suppress(Exception):
+                        await self.ble_disconnect(address)
                 raise EspHomeApiError(
                     f"BLE connect failed (connected={connected}, err={err}, hci=0x{err & 0xFF:02X})",
                     error_code=err,
@@ -1261,6 +1268,8 @@ class EspHomeProxyClient:
         finally:
             if self._pending_conn.get(address) is fut:
                 self._pending_conn.pop(address, None)
+            if fut.done() and not fut.cancelled():
+                fut.exception()
     async def ble_disconnect(self, address: int) -> None:
         if not self._connected:
             return
@@ -1280,6 +1289,8 @@ class EspHomeProxyClient:
             entry = self._pending_services.get(address)
             if entry is not None and entry[1] is fut:
                 self._pending_services.pop(address, None)
+            if fut.done() and not fut.cancelled():
+                fut.exception()
     async def _await_gatt_ack(
         self,
         pending: dict[tuple[int, int], asyncio.Future[None]],
@@ -1297,6 +1308,8 @@ class EspHomeProxyClient:
         finally:
             if pending.get(key) is fut:
                 pending.pop(key, None)
+            if fut.done() and not fut.cancelled():
+                fut.exception()
     async def ble_start_notify(self, address: int, handle: int, *, enable: bool = True, timeout: float = 6.0) -> None:
         payload = pb_field_varint(1, address) + pb_field_varint(2, handle) + pb_field_varint(3, 1 if enable else 0)
         await self._await_gatt_ack(self._pending_notify, (address, handle), MSG_BLE_GATT_NOTIFY_REQ, payload, timeout)

@@ -1044,6 +1044,8 @@ class HaierUssSession:
             finally:
                 if self._hb_fut is fut:
                     self._hb_fut = None
+                if fut.done() and not fut.cancelled():
+                    fut.exception()
     async def send_command(self, attr: str, value: Any, *, timeout: float | None = None) -> dict[str, Any]:
         """Send an EPP control write over the live TCP session, falling back if disconnected."""
         epp = _encode_command_for_target(attr, value, model=self.model, category=self.category)
@@ -1081,6 +1083,8 @@ class HaierUssSession:
             finally:
                 if self._cmd_fut is fut:
                     self._cmd_fut = None
+                if fut.done() and not fut.cancelled():
+                    fut.exception()
     async def _query_4d01(self) -> bool:
         fut: asyncio.Future[None] = asyncio.get_running_loop().create_future()
         self._biz_waiters.append(fut)
@@ -1093,6 +1097,8 @@ class HaierUssSession:
         finally:
             if fut in self._biz_waiters:
                 self._biz_waiters.remove(fut)
+            if fut.done() and not fut.cancelled():
+                fut.exception()
     async def _probe_heartbeat_warm(self, *, record_rtt: bool = True) -> float | None:
         hb_to = min(self.timeout, 1.5)
         rtt = await self.probe_heartbeat(timeout_s=hb_to, record_rtt=False)

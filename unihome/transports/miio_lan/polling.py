@@ -130,8 +130,8 @@ class AdaptivePoller:
         if parent_did:
             psem = self._parent_sems.get(parent_did)
             if psem is None:
-                if len(self._parent_sems) > 128:
-                    self._parent_sems.clear()
+                while len(self._parent_sems) >= 128:
+                    self._parent_sems.pop(next(iter(self._parent_sems)), None)
                 psem = self._parent_sems.setdefault(parent_did, asyncio.Semaphore(2))
             async with self._sem, psem:
                 pvs = await self.transport.get_props(keys)

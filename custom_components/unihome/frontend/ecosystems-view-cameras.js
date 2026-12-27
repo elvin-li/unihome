@@ -68,13 +68,18 @@ export function buildUnifiedCameras(data) {
     sources.push(src);
   }
 
+  const camByEid = new Map();
+  const camByMac = new Map();
+  for (const c of cams) {
+    if (c.entity_id && !camByEid.has(c.entity_id)) camByEid.set(c.entity_id, c);
+    if (c.mac) {
+      const cm = normMac(c.mac);
+      if (cm && !camByMac.has(cm)) camByMac.set(cm, c);
+    }
+  }
   const unified = sources.map((src) => {
     const srcMac = normMac(src.mac);
-    const cam = cams.find((c) => {
-      if (src.entity_id && c.entity_id === src.entity_id) return true;
-      if (srcMac && c.mac && normMac(c.mac) === srcMac) return true;
-      return false;
-    }) || null;
+    const cam = (src.entity_id && camByEid.get(src.entity_id)) || (srcMac && camByMac.get(srcMac)) || null;
     if (cam) matchedCamIds.add(cam.entity_id || cam.id);
     return { kind: "source", src, cam };
   });

@@ -3872,4 +3872,106 @@ async def test_wave17_runtime_ws_schemas_ecosystems_ble_and_lan_platforms() -> N
     assert PanasonicConverter().decode({"power": True, "target_temp": 24})[0]
 
 
+def test_wave51_kill_process_cancelled_sends_sigkill() -> None:
+    import asyncio
+    from unihome.net.engine import kill_process
+
+    class _FakeProc:
+        def __init__(self) -> None:
+            self.returncode = None
+            self.terminated = False
+            self.killed = False
+            self._gate = asyncio.Event()
+
+        def terminate(self) -> None:
+            self.terminated = True
+
+        def kill(self) -> None:
+            self.killed = True
+            self.returncode = -9
+
+        async def wait(self) -> int:
+            await self._gate.wait()
+            return -9
+
+    async def _run() -> None:
+        proc = _FakeProc()
+        task = asyncio.create_task(kill_process(proc, terminate_timeout=5.0))
+        await asyncio.sleep(0.02)
+        assert proc.terminated is True
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        assert proc.killed is True
+
+    asyncio.run(_run())
+
+
+def test_wave51_jsonwire_nan_parity_and_converters_guards() -> None:
+    import pytest
+    from unihome.core.customizes.converters import apply_value_ratio, clamp_step
+    from unihome.net import jsonwire
+    from unihome.platforms.shelly.converter import ShellyConverter
+    from unihome.platforms.tplink.client import _check_err_code
+    from unihome.platforms.tplink.protocol import TpLinkProtocolError
+
+    assert jsonwire.dumps_compact({"v": float("nan")}) == '{"v":NaN}'
+    with pytest.raises(ValueError):
+        jsonwire.dumps_compact({"v": float("nan")}, allow_nan=False)
+
+    assert clamp_step(float("nan"), 10.0, 30.0, 0.5) == 10.0
+    assert apply_value_ratio(float("inf"), 0.1) == float("inf")
+
+    conv = ShellyConverter()
+    vals = {piid: v for (_, piid), v in conv.decode_map({"meters": [{"power": 0.0, "voltage": 0.0}], "voltage": 230.0}).items()}
+    assert 3 in vals and vals[3] == 0.0
+
+    with pytest.raises(TpLinkProtocolError):
+        _check_err_code({"err_code": False}, "test")
+
+
+def test_wave51_async_locked_reload_resets_reload_scheduled() -> None:
+    import asyncio
+    from types import SimpleNamespace
+    from custom_components.unihome import DOMAIN, async_locked_reload
+
+    rt = SimpleNamespace(reload_scheduled=True)
+    hass = SimpleNamespace(
+        data={DOMAIN: {"entry1": rt}},
+        config_entries=SimpleNamespace(async_get_entry=lambda _eid: None),
+    )
+    asyncio.run(async_locked_reload(hass, "entry1"))
+    assert rt.reload_scheduled is False
+
+
+def test_wave51_batch3_4_entity_ble_spatial_and_frontend_guards() -> None:
+    import pytest
+    from custom_components.unihome._platform_helpers import linear_scale
+    from unihome.ble.adapter import _advance_u32_window
+    from unihome.ble.passive import decode_passive_raw_ad
+    from unihome.spatial.engine import _PySpatialFallback
+
+    assert linear_scale(float("nan"), 0.0, 100.0, 0.0, 255.0) is None
+    assert linear_scale(True, 0.0, 100.0, 0.0, 255.0) is None
+    assert linear_scale(50, 0.0, 100.0, 0.0, 200.0) == pytest.approx(100.0)
+
+    # Pure-Python passive raw AD fallback uses parse_ad_structures without ImportError
+    assert decode_passive_raw_ad("AA:BB:CC:DD:EE:FF", b"\x02\x01\x06") == []
+
+    # u32 replay/reboot window: wraparound forward + silence reboot to cnt=1
+    ok, rst, mc, mask, _, _, _ = _advance_u32_window(0xFFFFFFFE, 1, 100.0, None, 0, 1, 101.0)
+    assert (ok, rst, mc) == (True, False, 1)
+    ok2, rst2, mc2, _, _, _, _ = _advance_u32_window(15, 1, 10.0, None, 0, 1, 4000.0)
+    assert (ok2, rst2, mc2) == (True, True, 1)
+
+    # Spatial fallback separates include_zones vs room_zones sharing identical zone id
+    eng = _PySpatialFallback()
+    eng.upsert_map("m1")
+    poly = [[0.0, 0.0], [100.0, 0.0], [100.0, 100.0], [0.0, 100.0]]
+    eng.update_zones("m1", "include_zones", [{"id": "z1", "name": "Inc1", "points": poly}])
+    eng.update_zones("m1", "room_zones", [{"id": "z1", "name": "Room1", "points": poly}])
+    res = eng.tick(10.0)
+    assert len(res["zone_deltas"]) == 2
 

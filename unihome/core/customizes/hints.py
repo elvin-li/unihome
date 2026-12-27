@@ -90,9 +90,10 @@ def device_hints(spec: DeviceSpec | None, model: str, customizes: Customizes | N
     h = DeviceHints(model=model)
     h.miot_type = opts.get("miot_type") or None
     h.poll_interval = safe_float(opts.get("interval_seconds"))
-    if opts.get("chunk_properties") is not None:
-        with contextlib.suppress(TypeError, ValueError):
-            h.batch_size = max(1, int(opts["chunk_properties"]))
+    cp = opts.get("chunk_properties")
+    if cp is not None and not isinstance(cp, bool):
+        with contextlib.suppress(TypeError, ValueError, OverflowError):
+            h.batch_size = max(1, int(cp))
     pu = opts.get("parallel_updates")
     h.parallel_updates = int(pu) if isinstance(pu, int) and not isinstance(pu, bool) else None
     h.unreadable = bool(opts.get("unreadable_properties"))

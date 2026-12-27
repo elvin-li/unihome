@@ -421,7 +421,9 @@ def _dec_motion_lux_4a08(eid: int, d: bytes, n: int) -> list[Reading]:
             if 0.0 <= v <= 200000.0:
                 out.append(Reading("illuminance", v, "prop"))
     elif n in (2, 3):
-        out.append(Reading("illuminance", int.from_bytes(d, "little"), "prop"))
+        v_i = int.from_bytes(d, "little")
+        if 0 <= v_i <= 200000:
+            out.append(Reading("illuminance", v_i, "prop"))
     return out
 def _dec_no_motion_4818(eid: int, d: bytes, n: int) -> list[Reading]:
     if n < 2:

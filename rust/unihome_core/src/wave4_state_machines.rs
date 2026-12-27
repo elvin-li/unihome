@@ -175,7 +175,10 @@ impl PyNativeMqttSessionState {
 }
 
 #[pyfunction]
-pub fn rank_route_candidates_py(candidates: Vec<(usize, f64, bool, f64)>) -> Vec<usize> {
+pub fn rank_route_candidates_py(
+    #[pyo3(from_py_with = "crate::py_util::extract_route_candidates")]
+    candidates: Vec<(usize, f64, bool, f64)>,
+) -> Vec<usize> {
     rank_route_candidates(&candidates)
 }
 
@@ -392,7 +395,7 @@ pub fn sanitize_miio_json_py<'py>(
     py: Python<'py>,
     plain: BytesLike,
 ) -> Bound<'py, PyBytes> {
-    let cleaned = sanitize_miio_json_bytes(&plain);
+    let cleaned = maybe_allow_threads!(py, plain.len(), sanitize_miio_json_bytes(&plain));
     PyBytes::new_bound(py, &cleaned)
 }
 

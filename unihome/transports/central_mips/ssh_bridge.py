@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import math
 import os
 import re
 import shlex
@@ -380,7 +381,7 @@ def _base_ssh_argv(cfg: CentralSshConfig, *, legacy_rsa: bool = False) -> list[s
         "ssh",
         "-T",
         "-p", str(cfg.port),
-        "-o", f"ConnectTimeout={int(cfg.connect_timeout)}",
+        "-o", f"ConnectTimeout={max(1, int(cfg.connect_timeout)) if (not isinstance(cfg.connect_timeout, bool) and isinstance(cfg.connect_timeout, (int, float)) and math.isfinite(cfg.connect_timeout) and cfg.connect_timeout >= 1) else 8}",
         "-o", "StrictHostKeyChecking=accept-new",
         "-o", "IPQoS=lowdelay",
     ]
@@ -421,8 +422,8 @@ async def _default_runner(argv: list[str], env: dict[str, str] | None, timeout: 
     )
     try:
         out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-    except (TimeoutError, asyncio.CancelledError):
-        await kill_process(proc)
+    except BaseException:
+        await finish_cleanup(kill_process(proc))
         raise
     return proc.returncode or 0, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
 

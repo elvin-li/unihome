@@ -456,8 +456,11 @@ def lumi_miot_reverse_map(model: str | None) -> dict[tuple[int, int], tuple[tupl
 def _finite_float(val: Any) -> float | None:
     if isinstance(val, bool) or val is None:
         return None
-    if isinstance(val, (int, float)):
-        f = float(val)
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        try:
+            f = float(val)
+        except OverflowError:
+            return None
         return f if math.isfinite(f) else None
     if isinstance(val, str):
         s = val.strip()

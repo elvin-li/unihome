@@ -153,17 +153,28 @@ class UniHomeValve(UniHomeEntity, RestoreEntity, ValveEntity):
             raise unsupported_error(self, "stop_valve")
 
     async def async_set_valve_position(self, position: int) -> None:
+        if isinstance(position, bool):
+            return
+        try:
+            pos_f = float(position)
+        except (TypeError, ValueError, OverflowError):
+            return
+        if not (pos_f == pos_f and abs(pos_f) != float("inf")):
+            return
+        pos_i = round(pos_f)
         if not self.has("target_position"):
-            if position <= 0:
+            if pos_i <= 0:
                 await self.async_close_valve()
                 return
             await self.async_open_valve()
             return
         lo, hi = self._range
-        scaled = linear_scale(int(position), 0.0, 100.0, float(lo), float(hi))
-        target = round(scaled if scaled is not None else float(lo))
+        scaled = linear_scale(pos_i, 0.0, 100.0, float(lo), float(hi))
+        if scaled is None:
+            return
+        target = round(scaled)
         writes: dict[str, Any] = {"target_position": target}
-        if self.has("on") and position > 0 and safe_bool(self.pv("on")) is False:
+        if self.has("on") and pos_i > 0 and safe_bool(self.pv("on")) is False:
             writes["on"] = True
         await self.async_set_roles(writes)
 

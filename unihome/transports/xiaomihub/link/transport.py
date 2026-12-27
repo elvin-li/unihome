@@ -903,13 +903,15 @@ class LinkedXiaomiHubTransport(Transport):
         remote_idx: list[int] = []
         remote_req: list[list[Any]] = []
         for i, (k, r) in enumerate(zip(keys, reals, strict=True)):
-            ck = (k.did, k.siid, k.piid)
-            if ck in self._virtual_cache_keys and ck in self._cache:
-                val, ts = self._cache[ck]
+            vck = (k.did, k.siid, k.piid)
+            ck = (r if r is not None else k.did, k.siid, k.piid)
+            if vck in self._virtual_cache_keys and vck in self._cache:
+                val, ts = self._cache[vck]
                 out[i] = PropValue(k, val, 0, ts, self.kind)
             elif r is not None and self._devs[r].extra.get("local_hub") is True:
-                if ck in self._cache:
-                    val, ts = self._cache[ck]
+                hit = self._cache.get(ck) if ck in self._cache else self._cache.get(vck)
+                if hit is not None:
+                    val, ts = hit
                     out[i] = PropValue(k, val, 0, ts, self.kind)
                 else:
                     out[i] = PropValue(k, None, P.ERR_NO_VALUE, source=self.kind)

@@ -152,6 +152,8 @@ _NON_FAILURE_OUTCOMES = frozenset({
 def _percentile(samples: collections.deque[float], pct: float) -> float | None:
     if not samples:
         return None
+    if not math.isfinite(pct):
+        return None
     if _NATIVE_PERCENTILE is not None:
         return _NATIVE_PERCENTILE(list(samples), float(pct))
     ordered = sorted(samples)

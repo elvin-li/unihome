@@ -68,6 +68,7 @@ from unihome.core.values import (
     coerce_action_params,
     coerce_value,
     decode_value,
+    finite_number,
 )
 from unihome.transports.base import DEVICE_OFFLINE_CODES, DeviceOffline, TransportError
 
@@ -509,6 +510,10 @@ class Hub:
         if not did_set:
             return
         nps = getattr(self, "_native_prop_store", None)
+        index_synced = (
+            len(self._unconfirmed_writes) == self._unconfirmed_indexed_len
+            and len(self._unconfirmed_prev) <= len(self._unconfirmed_writes)
+        )
         for did in did_set:
             self._did_values.pop(did, None)
             if nps is not None:
@@ -529,13 +534,14 @@ class Hub:
                 for k in uw_keys:
                     self._unconfirmed_writes.pop(k, None)
                     self._unconfirmed_prev.pop(k, None)
-        if self._unconfirmed_writes:
-            for k in [k for k in self._unconfirmed_writes if k.did in did_set]:
-                self._unconfirmed_writes.pop(k, None)
-                self._unconfirmed_prev.pop(k, None)
-        if self._unconfirmed_prev:
-            for k in [k for k in self._unconfirmed_prev if k.did in did_set]:
-                self._unconfirmed_prev.pop(k, None)
+        if not index_synced:
+            if self._unconfirmed_writes:
+                for k in [k for k in self._unconfirmed_writes if k.did in did_set]:
+                    self._unconfirmed_writes.pop(k, None)
+                    self._unconfirmed_prev.pop(k, None)
+            if self._unconfirmed_prev:
+                for k in [k for k in self._unconfirmed_prev if k.did in did_set]:
+                    self._unconfirmed_prev.pop(k, None)
         self._unconfirmed_indexed_len = len(self._unconfirmed_writes)
         for store_map in (self._write_ts, self._last_write_seq, self._last_device_ts):
             if store_map:
@@ -1438,10 +1444,11 @@ class Hub:
             return
         siid, piid, prop = hit
         val = pv.value
-        if eff_vpiid == 7 and prop.unit == "minutes" and isinstance(val, (int, float)) and not isinstance(val, bool):
-            val = int(round(val / 60.0))
-        elif eff_vpiid in (21, 22) and prop.unit == "seconds" and isinstance(val, (int, float)) and not isinstance(val, bool):
-            val = int(val) * 60
+        fval = finite_number(val)
+        if eff_vpiid == 7 and prop.unit == "minutes" and fval is not None:
+            val = int(round(fval / 60.0))
+        elif eff_vpiid in (21, 22) and prop.unit == "seconds" and fval is not None:
+            val = int(fval) * 60
         if isinstance(val, bool) and not prop.is_bool and prop.is_numeric:
             val = int(val)
         elif isinstance(val, int) and not isinstance(val, bool) and prop.is_bool:

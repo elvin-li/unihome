@@ -742,11 +742,17 @@ def _live_runtime_active(entry: UniHomeConfigEntry, rt: Any) -> bool:
 
 async def async_locked_reload(hass: HomeAssistant, entry_id: str) -> None:
     """Serialize config-entry reloads across options listeners and WS handlers."""
-    async with _acquire_reload_lock(hass, entry_id):
-        get_entry = getattr(hass.config_entries, "async_get_entry", None)
-        if callable(get_entry) and get_entry(entry_id) is None:
-            return
-        await hass.config_entries.async_reload(entry_id)
+    try:
+        async with _acquire_reload_lock(hass, entry_id):
+            get_entry = getattr(hass.config_entries, "async_get_entry", None)
+            if callable(get_entry) and get_entry(entry_id) is None:
+                return
+            await hass.config_entries.async_reload(entry_id)
+    finally:
+        dom = hass.data.get(DOMAIN) if isinstance(getattr(hass, "data", None), dict) else None
+        rt = dom.get(entry_id) if isinstance(dom, dict) else None
+        if rt is not None and getattr(rt, "reload_scheduled", False):
+            rt.reload_scheduled = False
 
 
 def _can_apply_options_live(entry: UniHomeConfigEntry) -> bool:

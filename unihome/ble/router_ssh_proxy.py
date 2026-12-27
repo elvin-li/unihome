@@ -1545,9 +1545,14 @@ class RouterBleProxyConfig:
             enabled=bool(raw.get("enabled", True)),
             control_enabled=bool(raw.get("control_enabled", True)),
             connect_timeout=(
-                10.0
-                if isinstance(raw.get("connect_timeout"), bool)
-                else float(raw.get("connect_timeout") or 10.0)
+                ct_f
+                if (
+                    not isinstance(raw.get("connect_timeout"), bool)
+                    and raw.get("connect_timeout") is not None
+                    and math.isfinite(ct_f := float(raw.get("connect_timeout") or 10.0))
+                    and ct_f > 0.0
+                )
+                else 10.0
             ),
             known_hosts=str(raw.get("known_hosts") or known_hosts or "").strip(),
             mode=raw_mode,
@@ -2704,6 +2709,7 @@ class RouterBleProxyManager:
         if pending:
             await asyncio.gather(*pending, return_exceptions=True)
         self._stop_tasks.clear()
+        self._pending_stop_by_pid.clear()
         clients = list(self._clients.values())
         self._clients.clear()
         if clients:

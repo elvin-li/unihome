@@ -71,18 +71,28 @@ def scale(value: float, src: tuple[float, float], dst: tuple[float, float]) -> f
         return dst[0]
     return dst[0] + (value - lo) * (dst[1] - dst[0]) / (hi - lo)
 def clamp_step(value: float, lo: float, hi: float, step: float | None) -> float:
+    if not (math.isfinite(value) and math.isfinite(lo) and math.isfinite(hi)):
+        return lo if math.isfinite(lo) else 0.0
+    if lo > hi:
+        lo, hi = hi, lo
     value = min(max(value, lo), hi)
-    if step and step > 0:
-        value = lo + round((value - lo) / step) * step
-        value = min(max(value, lo), hi)
-        decimals = max(0, -math.floor(math.log10(step))) if step < 1 else 0
-        value = round(value, decimals + 1)
+    if step and math.isfinite(step) and step > 0:
+        n = (value - lo) / step
+        if math.isfinite(n):
+            value = lo + round(n) * step
+            value = min(max(value, lo), hi)
+            decimals = max(0, -math.floor(math.log10(step))) if step < 1 else 0
+            value = round(value, decimals + 1)
     return value
 def apply_value_ratio(value: Any, ratio: float | None) -> Any:
     """``value_ratio`` customization: raw -> displayed (e.g. mV -> V)."""
     if ratio in (None, 1, 1.0) or isinstance(value, bool) or not isinstance(value, (int, float)):
         return value
+    if not (math.isfinite(value) and math.isfinite(ratio)):
+        return value
     out = value * ratio
+    if not math.isfinite(out):
+        return value
     return int(out) if isinstance(out, float) and out.is_integer() and abs(ratio) >= 1 else round(out, 6)
 def invert_value_ratio(value: float, ratio: float | None) -> float:
     return value if not ratio else value / ratio
@@ -244,13 +254,15 @@ class ClimateConverter(Converter):
         return self.set_hvac_mode("off")
 
     def set_temperature(self, temperature: float) -> list[Command]:
+        temp_f = safe_float(temperature)
+        if temp_f is None:
+            return []
         rng = self.temp_range
         if rng:
-            temperature = clamp_step(float(temperature), rng[0], rng[1], rng[2])
+            temp_f = clamp_step(temp_f, rng[0], rng[1], rng[2])
         prop = self.prop("target_temperature")
-        if prop is not None and prop.format not in ("float", "double"):
-            temperature = round(temperature)
-        return self.write("target_temperature", temperature)
+        out_temp: int | float = round(temp_f) if (prop is not None and prop.format not in ("float", "double")) else temp_f
+        return self.write("target_temperature", out_temp)
 
     def set_fan_mode(self, mode: str) -> list[Command]:
         val = list_find(self.prop("fan_level"), mode)
@@ -361,7 +373,8 @@ class FanConverter(Converter):
         if self._speed_range is not None:
             lo, hi = self._speed_range
             prop = self.prop("speed")
-            step = (prop.value_range.step if prop and prop.value_range else None) or 1
+            raw_step = prop.value_range.step if prop and prop.value_range else None
+            step = raw_step if (raw_step and math.isfinite(raw_step) and raw_step > 0) else 1
             raw = lo + math.ceil(pct / 100 * ((hi - lo) / step + 1) - 1) * step
             raw = clamp_step(raw, lo, hi, step)
             cmds += self.write("speed", int(raw) if float(raw).is_integer() else raw)
@@ -417,8 +430,8 @@ class CoverConverter(Converter):
                 if kf is not None and kf.is_integer():
                     pos_map[int(kf)] = v
         self.position_mapping = pos_map
-        dev = o.get("deviated_position")
-        self.deviated = 2 if dev is None else int(dev)
+        dev_f = safe_float(o.get("deviated_position"))
+        self.deviated = 2 if dev_f is None else int(dev_f)
         rng = o.get("position_range") or (0, 100)
         self.target_range = (rng[0], rng[1])
         cur = self.prop("position")
@@ -529,7 +542,10 @@ class CoverConverter(Converter):
     def set_position(self, position: int) -> list[Command]:
         if not self.supports_position:
             return []
-        position = int(min(100, max(0, position)))
+        pos_f = safe_float(position)
+        if pos_f is None:
+            return []
+        position = int(min(100, max(0, round(pos_f))))
         if self.position_reverse:
             position = self.target_range[1] - position
         return self.write("target_position", position)
@@ -611,7 +627,8 @@ class MediaPlayerConverter(Converter):
         super().__init__(ent, spec)
         vol = self.prop("volume")
         self.volume_range = (vol.value_range.min, vol.value_range.max) if vol and vol.value_range else (0, 100)
-        self.volume_step = (vol.value_range.step if vol and vol.value_range else None) or 1
+        raw_step = vol.value_range.step if vol and vol.value_range else None
+        self.volume_step = raw_step if (raw_step and math.isfinite(raw_step) and raw_step > 0) else 1
 
     def decode(self, values: Values) -> dict[str, Any]:
         desc = describe(self.prop("playing_state"), self.raw(values, "playing_state"))
@@ -624,7 +641,10 @@ class MediaPlayerConverter(Converter):
         return {"state": state, "volume_level": level, "is_muted": safe_bool(mute)}
 
     def set_volume(self, level: float) -> list[Command]:
-        level = min(1.0, max(0.0, float(level)))
+        lv = safe_float(level)
+        if lv is None:
+            return []
+        level = min(1.0, max(0.0, lv))
         raw = scale(level, (0.0, 1.0), self.volume_range)
         raw = clamp_step(raw, self.volume_range[0], self.volume_range[1], self.volume_step)
         return self.write("volume", int(raw) if float(raw).is_integer() else raw)
@@ -677,17 +697,21 @@ class HumidifierConverter(Converter):
 
     def decode(self, values: Values) -> dict[str, Any]:
         tgt = safe_float(self.raw(values, "target_humidity"))
+        scaled_tgt = tgt * self.ratio if (tgt is not None and math.isfinite(self.ratio)) else None
         on = self.raw(values, "on")
         return {
             "is_on": safe_bool(on),
-            "target_humidity": round(tgt * self.ratio) if tgt is not None else None,
+            "target_humidity": round(scaled_tgt) if (scaled_tgt is not None and math.isfinite(scaled_tgt)) else None,
             "current_humidity": safe_float(self.raw(values, "current_humidity")),
             "mode": describe(self.prop("mode"), self.raw(values, "mode")),
         }
 
     def set_humidity(self, humidity: int) -> list[Command]:
-        humidity = min(self.max_humidity, max(self.min_humidity, humidity))
-        raw = round(humidity / self.ratio) if self.ratio else humidity
+        hf = safe_float(humidity)
+        if hf is None:
+            return []
+        humidity = int(min(self.max_humidity, max(self.min_humidity, round(hf))))
+        raw: float = round(humidity / self.ratio) if (self.ratio and math.isfinite(self.ratio)) else humidity
         prop = self.prop("target_humidity")
         if prop and prop.value_range and prop.value_range.step:
             raw = clamp_step(raw, prop.value_range.min, prop.value_range.max, prop.value_range.step)

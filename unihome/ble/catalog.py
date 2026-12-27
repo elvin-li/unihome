@@ -310,7 +310,7 @@ def _virtual_entities(prof: _cat.Profile) -> tuple[list[EntityDesc], set[str]]:
     attrs: set[str] = set()
     keys: set[str] = set()
     for conv in prof.spec:
-        if not isinstance(conv.mi, int):
+        if not isinstance(conv.mi, int) or isinstance(conv.mi, bool):
             continue
         produced = [conv.attr]
         if conv.conv == "BLETempHumi":
@@ -348,7 +348,7 @@ def _virtual_entities(prof: _cat.Profile) -> tuple[list[EntityDesc], set[str]]:
 def _virtual_actions(prof: _cat.Profile) -> list[str]:
     types: list[str] = []
     for conv in prof.spec:
-        if not isinstance(conv.mi, int):
+        if not isinstance(conv.mi, int) or isinstance(conv.mi, bool):
             continue
         if not (_sem.is_action(conv) or conv.attr == "action"):
             continue

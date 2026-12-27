@@ -57,10 +57,10 @@ def new_subscriber_id() -> int:
 
 def subscriber_id(client_id: object = None) -> int:
     """Return numeric install id when valid, otherwise a fresh random 64-bit id."""
-    if client_id not in (None, ""):
+    if client_id not in (None, "") and not isinstance(client_id, bool):
         try:
             return int(client_id)  # type: ignore[call-overload]
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             pass
     return new_subscriber_id()
 

@@ -397,6 +397,8 @@ def encode_prop_update(
                 raise ValueError(f"invalid target temperature: {value!r}") from exc
         else:
             temp = float(value)
+        if not math.isfinite(temp):
+            raise ValueError(f"invalid target temperature: {value!r}")
         clamped = max(10.0, min(40.0, temp))
         if variant == P.VARIANT_AIRBASE:
             return {"stemp": str(round(clamped))}
@@ -406,8 +408,11 @@ def encode_prop_update(
         if isinstance(value, bool):
             raise ValueError(f"invalid target humidity: {value!r}")
         try:
-            hum = round(float(value))
-        except (TypeError, ValueError) as exc:
+            hf = float(value)
+            if not math.isfinite(hf):
+                raise ValueError("non-finite")
+            hum = round(hf)
+        except (TypeError, ValueError, OverflowError) as exc:
             raise ValueError(f"invalid target humidity: {value!r}") from exc
         return {"shum": str(max(0, min(100, hum)))}
 

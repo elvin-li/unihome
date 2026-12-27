@@ -615,7 +615,6 @@ class RouterDiagnosticsMixin:
                     if self._seed_expired(ms_val.get("saved_at"), max_age_s, now_wall):
                         continue
                     op_map = ms_val.get("ops") if isinstance(ms_val.get("ops"), Mapping) else ms_val
-                    path_seeded = False
                     for op_name, op_ms in op_map.items():
                         if op_name not in _ORDER_OPS:
                             continue
@@ -637,10 +636,7 @@ class RouterDiagnosticsMixin:
                                 for _ in range(n_samples):
                                     ps.add_latency(ms)
                         seeded_pairs += 1
-                        path_seeded = True
                         did_seeded = True
-                    if not path_seeded:
-                        continue
                     continue
                 if isinstance(ms_val, bool) or not isinstance(ms_val, (int, float)):
                     continue

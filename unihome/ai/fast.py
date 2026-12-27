@@ -320,6 +320,8 @@ def fast_plan(text: str, cat: Catalog) -> FastPlan | None:
     if not raw.strip() or len(raw) > MAX_TEXT or not cat.devices:
         return None
     norm = normalize(raw)
+    if _MARK in norm:
+        return None
     hit = _find_device(norm, cat)
     if hit is None:
         return None

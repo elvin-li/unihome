@@ -228,30 +228,7 @@ def pb_bytes(num: int, b: bytes) -> bytes:
     return _put_varint(num << 3 | 2) + _put_varint(len(b_raw)) + b_raw
 
 
-def _parse_raw_adv(
-    buf: bytes,
-    *,
-    source_node: str = "",
-    rx_mono: float = 0.0,
-    relevant_only: bool = False,
-) -> Advertisement | None:
-    addr, rssi, atype, data = 0, -75, 0, b""
-    for num, wt, val in iter_fields(buf):
-        if num == 1 and wt == 0:
-            addr = int(val)
-        elif num == 2 and wt == 0:
-            rssi = _zigzag(int(val))
-        elif num == 3 and wt == 0:
-            atype = int(val)
-        elif num == 4 and wt == 2:
-            data = val if type(val) is bytes else bytes(val)
-    if not addr or addr >> 48:   # 0 = absent; a BLE address is 48 bits
-        return None
-    if relevant_only and not has_relevant_ble_ad(data):
-        return None
-    return parse_ad_structures(
-        mac_from_int(addr), rssi, data, atype, source_node=source_node, rx_mono=rx_mono
-    )
+_HEX_LOWER = frozenset("0123456789abcdef")
 
 
 def uuid_to_u16(text: Any) -> int | None:
@@ -268,11 +245,11 @@ def uuid_to_u16(text: Any) -> int | None:
     if hit is not None:
         return hit
     try:
-        if len(t) == 4 and all(c in "0123456789abcdefABCDEF" for c in t):
+        if len(t) == 4 and all(c in _HEX_LOWER for c in t):
             return int(t, 16)
         if len(t) == 36 and t.startswith("0000") and t.endswith("-0000-1000-8000-00805f9b34fb"):
             h = t[4:8]
-            if all(c in "0123456789abcdefABCDEF" for c in h):
+            if all(c in _HEX_LOWER for c in h):
                 return int(h, 16)
     except ValueError:
         return None

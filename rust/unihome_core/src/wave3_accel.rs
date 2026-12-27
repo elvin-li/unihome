@@ -6,7 +6,7 @@
 //! - SGCC tiered slice cost, daily period split & 2x2 least-squares peak/valley calibration (`energy_core::tariff`)
 //! - Local automation rule comparator, time-window, DFS cycle detector & zero-LLM fast command parser (`smartcore_gemini`)
 
-use crate::py_util::{py_any_to_serde_val, BytesLike};
+use crate::py_util::{maybe_allow_threads, py_any_to_serde_val, BytesLike};
 use energy_core::tariff::{day_cost_parts, solve_peak_valley_lsq, tier_slice_cost};
 use mesh_core::{
     has_cloud_wifi_evidence as rust_has_wifi_evidence, parse_miot_urn,
@@ -307,13 +307,13 @@ pub fn sanitize_cloud_local_ip(local_ip: &str, internet_ip: &str, pid: &str, did
 // ---------------------------------------------------------------------------
 
 #[pyfunction]
-pub fn midea_crc8(data: BytesLike) -> u8 {
-    crc8_854(&data)
+pub fn midea_crc8(py: Python<'_>, data: BytesLike) -> u8 {
+    maybe_allow_threads!(py, data.len(), crc8_854(&data))
 }
 
 #[pyfunction]
-pub fn midea_uart_checksum(data: BytesLike) -> u8 {
-    uart_frame_checksum(&data)
+pub fn midea_uart_checksum(py: Python<'_>, data: BytesLike) -> u8 {
+    maybe_allow_threads!(py, data.len(), uart_frame_checksum(&data))
 }
 
 #[pyfunction]
@@ -351,8 +351,8 @@ pub fn midea_validate_uart_frame<'py>(
 
 #[pyfunction]
 pub fn tariff_tier_slice_cost(
-    tier_limits: Vec<f64>,
-    tier_prices: Vec<f64>,
+    #[pyo3(from_py_with = "crate::py_util::extract_f64_vec_no_bool")] tier_limits: Vec<f64>,
+    #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_vec")] tier_prices: Vec<f64>,
     #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] start_kwh: f64,
     #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] end_kwh: f64,
 ) -> f64 {
@@ -361,11 +361,11 @@ pub fn tariff_tier_slice_cost(
 
 #[pyfunction]
 pub fn tariff_day_cost_parts(
-    tier_limits: Vec<f64>,
-    tier_prices: Vec<f64>,
-    adjs: (f64, f64, f64, f64),
+    #[pyo3(from_py_with = "crate::py_util::extract_f64_vec_no_bool")] tier_limits: Vec<f64>,
+    #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_vec")] tier_prices: Vec<f64>,
+    #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_tuple4")] adjs: (f64, f64, f64, f64),
     #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] total_kwh: f64,
-    period_kwh: (f64, f64, f64, f64),
+    #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_tuple4")] period_kwh: (f64, f64, f64, f64),
     #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] month_kwh_before: f64,
 ) -> (f64, (f64, f64, f64, f64)) {
     let (dc, parts) = day_cost_parts(
@@ -380,8 +380,15 @@ pub fn tariff_day_cost_parts(
 }
 
 #[pyfunction]
-pub fn tariff_solve_peak_valley_lsq(samples: Vec<(f64, f64, f64)>) -> Option<(f64, f64)> {
-    solve_peak_valley_lsq(&samples)
+pub fn tariff_solve_peak_valley_lsq(
+    py: Python<'_>,
+    #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_tuple3_vec")] samples: Vec<(f64, f64, f64)>,
+) -> Option<(f64, f64)> {
+    if samples.len() >= 64 {
+        py.allow_threads(|| solve_peak_valley_lsq(&samples))
+    } else {
+        solve_peak_valley_lsq(&samples)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -420,9 +427,10 @@ pub fn rule_in_window_py(
 #[cfg(feature = "smartcore-gemini")]
 #[pyfunction]
 pub fn rule_find_cycle_py(
+    py: Python<'_>,
     rules: Vec<smartcore_gemini::RuleGraphNode>,
 ) -> Option<Vec<String>> {
-    smartcore_gemini::rule_find_cycle(&rules)
+    py.allow_threads(|| smartcore_gemini::rule_find_cycle(&rules))
 }
 
 #[cfg(feature = "smartcore-gemini")]

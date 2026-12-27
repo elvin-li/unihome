@@ -859,6 +859,8 @@ class EspHomeNativeClient(EspHomeProxyClient):
         finally:
             if self._pending_list_entities is fut:
                 self._pending_list_entities = None
+            if fut.done() and not fut.cancelled():
+                fut.exception()
     def subscribe_states(self, on_state: Callable[[Any], Any]) -> Callable[[], None]:
         self._state_listeners.append(on_state)
         if self._connected and not self._states_subscribed:

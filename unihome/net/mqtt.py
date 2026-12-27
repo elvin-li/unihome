@@ -1110,7 +1110,6 @@ class MqttSession:
                             async with asyncio.timeout(self.write_timeout):
                                 await w.drain()
                     except (OSError, RuntimeError, TimeoutError) as exc:
-                        self._lost(exc)
                         raise MqttError(f"send failed: {type(exc).__name__}") from exc
                 if batch:
                     self.last_tx = asyncio.get_running_loop().time()
@@ -1173,6 +1172,8 @@ class MqttSession:
             self._busy_pids.discard(pid)
             if self._native_state is not None and 1 <= pid <= 65535:
                 self._native_state.ack_packet_id(pid)
+            if fut.done() and not fut.cancelled():
+                fut.exception()
     async def _publish_once(self, topic: str, payload: bytes, qos: int, retain: bool,
                             version: int, check_topic: bool) -> int:
         pid = self.next_pid()
@@ -1231,6 +1232,8 @@ class MqttSession:
         finally:
             if self._ping_wait is fut:
                 self._ping_wait = None
+            if fut.done() and not fut.cancelled():
+                fut.exception()
     async def unsubscribe(self, filters: list[str]) -> None:
         pid = self.next_pid()
         await self.request(UNSUBACK, pid, build_unsubscribe(pid, filters, self.version))
@@ -1462,7 +1465,8 @@ class MqttSession:
             if fut is not None and not fut.done():
                 fut.set_result(raw_remaining)
         elif kind == PINGRESP:
-            self._on_native_ping_rtt(self.ping_rtt_ms or 0.0)
+            if self.ping_rtt_ms is not None:
+                self._on_native_ping_rtt(self.ping_rtt_ms)
         elif kind == DISCONNECT:
             rc = raw_remaining[0] if raw_remaining else 0
             auth = self.version == 5 and rc in AUTH_RC_5
@@ -1821,6 +1825,8 @@ class MqttClient:
         finally:
             self._acks.pop(pid, None)
             self._inflight.pop(pid, None)
+            if fut.done() and not fut.cancelled():
+                fut.exception()
 
     # ---- internals
     def _on_ack(self, kind: int, pid: int, body: bytes) -> bool:

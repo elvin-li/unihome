@@ -228,6 +228,9 @@ class YeelightLanClient:
         except BaseException:
             self._pending.pop(cmd_id, None)
             raise
+        finally:
+            if fut.done() and not fut.cancelled():
+                fut.exception()
 
     async def get_prop(self, props: Sequence[str] = P.DEFAULT_PROPS) -> dict[str, Any]:
         """Query light properties via ``get_prop`` and return ``{prop_name: value}``."""

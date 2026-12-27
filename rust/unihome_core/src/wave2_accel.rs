@@ -113,7 +113,7 @@ pub fn parse_miot_bool_str(raw: &str, lenient: bool) -> Option<bool> {
 #[pyo3(signature = (f, range = None, is_float = false, clamp = false))]
 pub fn coerce_miot_number(
     #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] f: f64,
-    range: Option<(f64, f64, f64)>,
+    #[pyo3(from_py_with = "crate::py_util::extract_opt_finite_f64_tuple3")] range: Option<(f64, f64, f64)>,
     is_float: bool,
     clamp: bool,
 ) -> PyResult<f64> {
@@ -227,7 +227,8 @@ impl PyNativeCircuitBreaker {
 
     #[setter]
     pub fn set_failures(&self, #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i64>")] v: i64) {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner()).failures = v.max(1) as u32;
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).failures =
+            v.clamp(1, i64::from(u32::MAX)) as u32;
     }
 
     #[getter]
@@ -594,6 +595,29 @@ fn write_json_escaped_str(buf: &mut Vec<u8>, s: &str, ensure_ascii: bool) {
     buf.push(b'"');
 }
 
+fn encode_py_seq_json_into<'py, I>(
+    iter: I,
+    buf: &mut Vec<u8>,
+    allow_nan: bool,
+    ensure_ascii: bool,
+    depth: usize,
+) -> PyResult<bool>
+where
+    I: IntoIterator<Item = Bound<'py, PyAny>>,
+{
+    buf.push(b'[');
+    for (idx, item) in iter.into_iter().enumerate() {
+        if idx > 0 {
+            buf.push(b',');
+        }
+        if !encode_py_json_into(&item, buf, allow_nan, ensure_ascii, depth + 1)? {
+            return Ok(false);
+        }
+    }
+    buf.push(b']');
+    Ok(true)
+}
+
 fn encode_py_json_into(
     obj: &Bound<'_, PyAny>,
     buf: &mut Vec<u8>,
@@ -657,31 +681,11 @@ fn encode_py_json_into(
     }
     if obj.is_exact_instance_of::<PyList>() {
         let lst = obj.downcast::<PyList>()?;
-        buf.push(b'[');
-        for (idx, item) in lst.iter().enumerate() {
-            if idx > 0 {
-                buf.push(b',');
-            }
-            if !encode_py_json_into(&item, buf, allow_nan, ensure_ascii, depth + 1)? {
-                return Ok(false);
-            }
-        }
-        buf.push(b']');
-        return Ok(true);
+        return encode_py_seq_json_into(lst.iter(), buf, allow_nan, ensure_ascii, depth);
     }
     if obj.is_exact_instance_of::<PyTuple>() {
         let tup = obj.downcast::<PyTuple>()?;
-        buf.push(b'[');
-        for (idx, item) in tup.iter().enumerate() {
-            if idx > 0 {
-                buf.push(b',');
-            }
-            if !encode_py_json_into(&item, buf, allow_nan, ensure_ascii, depth + 1)? {
-                return Ok(false);
-            }
-        }
-        buf.push(b']');
-        return Ok(true);
+        return encode_py_seq_json_into(tup.iter(), buf, allow_nan, ensure_ascii, depth);
     }
     if obj.is_exact_instance_of::<PyDict>() {
         let dct = obj.downcast::<PyDict>()?;

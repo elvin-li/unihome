@@ -306,6 +306,8 @@ class HomeConnectLanClient:
             rsp = await asyncio.wait_for(fut, timeout or self.config.timeout)
         finally:
             self._pending.pop(mid, None)
+            if fut.done() and not fut.cancelled():
+                fut.exception()
         if rsp.code:
             raise HomeConnectProtocolError(f"{msg.resource} returned code {rsp.code}")
         return rsp
@@ -563,6 +565,8 @@ class HomeConnectLanClient:
         finally:
             if self._pong_waiter is fut:
                 self._pong_waiter = None
+            if fut.done() and not fut.cancelled():
+                fut.exception()
 
     async def ping(self, timeout: float = 3.0, *, warm_probe: bool = True) -> float:
         """Measure WebSocket link RTT in milliseconds via RFC 6455 PING/PONG.

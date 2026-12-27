@@ -1653,10 +1653,11 @@ class EspHomeProxyPool:
         br = self._breakers.get(key)
         h = self._health.get(key)
         seed = self._health_seeds.get(key, {})
-        rtt = getattr(client, "rtt_ms", None) if client else seed.get("rtt_ms")
-        ema_rssi = h.ema_rssi if (h is not None and h.ema_rssi is not None) else seed.get("ema_rssi")
-        ema_ack_ms = h.ema_ack_ms if h is not None else None
-        sr = h.success_rate if h is not None else seed.get("success_rate", 0.75)
+        rtt = _finite_num(getattr(client, "rtt_ms", None) if client else seed.get("rtt_ms"))
+        ema_rssi = _finite_num(h.ema_rssi if (h is not None and h.ema_rssi is not None) else seed.get("ema_rssi"))
+        ema_ack_ms = _finite_num(h.ema_ack_ms) if h is not None else None
+        sr_raw = _finite_num(h.success_rate if h is not None else seed.get("success_rate", 0.75))
+        sr = sr_raw if sr_raw is not None else 0.75
         row: dict[str, Any] = {
             "proxy_id": key,
             "node_id": key,
@@ -1962,7 +1963,7 @@ class EspHomeProxyPool:
             ]
             return list(batch_fn(norm_items, ts, len(norm_items) + 16))
         for target_id, attr, value, lane, gw_key in items:
-            stagger.enqueue(str(target_id), str(attr), json.dumps(value), str(lane), str(gw_key), ts)
+            stagger.enqueue(str(target_id), str(attr), json.dumps(value, allow_nan=False), str(lane), str(gw_key), ts)
         return json.loads(stagger.pop_ready_json(ts, len(items) + 16))
     def set_proxies(self, proxies: list[ProxyConfig]) -> None:
         """Configure standalone proxy endpoints (skips nodes already shared by ``EspHomeManager``)."""

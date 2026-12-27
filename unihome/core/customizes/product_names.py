@@ -86,19 +86,19 @@ _BUILTIN_EN: Mapping[str, str] = MappingProxyType(
 
 
 @lru_cache(maxsize=1)
-def _load_product_names_cached() -> tuple[dict[str, str], dict[str, str]]:
+def _load_product_names_cached() -> tuple[Mapping[str, str], Mapping[str, str]]:
     zh: dict[str, str] = dict(_BUILTIN_ZH)
     en: dict[str, str] = dict(_BUILTIN_EN)
     try:
         with gzip.open(PRODUCT_NAMES_FILE, "rb") as f:
             doc = json.load(f)
     except FileNotFoundError:
-        return zh, en
+        return MappingProxyType(zh), MappingProxyType(en)
     except (OSError, ValueError) as exc:
         _LOG.warning("unreadable bundled product names %s: %s", PRODUCT_NAMES_FILE.name, type(exc).__name__)
-        return zh, en
+        return MappingProxyType(zh), MappingProxyType(en)
     if not isinstance(doc, dict):
-        return zh, en
+        return MappingProxyType(zh), MappingProxyType(en)
     is_v2 = doc.get("v") == 2
 
     def _fill(src: Any, dst: dict[str, str]) -> None:
@@ -123,7 +123,7 @@ def _load_product_names_cached() -> tuple[dict[str, str], dict[str, str]]:
 
     _fill(doc.get("zh"), zh)
     _fill(doc.get("en"), en)
-    return zh, en
+    return MappingProxyType(zh), MappingProxyType(en)
 
 
 def load_product_names(*, allow_io: bool = True) -> tuple[Mapping[str, str], Mapping[str, str]]:

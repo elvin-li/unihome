@@ -39,9 +39,11 @@ def transport_rank(source: TransportKind | None) -> int:
 
 
 def _norm_pdid(raw: Any) -> int:
+    if isinstance(raw, bool) or not raw:
+        return 0
     try:
-        v = int(raw or 0)
-    except (TypeError, ValueError):
+        v = int(raw)
+    except (TypeError, ValueError, OverflowError):
         return 0
     return v if v > 0 else 0
 
@@ -188,10 +190,9 @@ class DeviceCapabilities:
 
         if info.urn and not self.urn:
             self.urn = info.urn
-        if new.extra:
-            pdid = _norm_pdid(new.extra.get("pdid"))
-            if pdid and (not self.pdid):
-                self.pdid = pdid
+        pdid = _norm_pdid(new.extra.get("pdid")) if new.extra else 0
+        if pdid and not self.pdid:
+            self.pdid = pdid
         if source is not None:
             snap: dict[str, Any] = {}
             if v_proto:
@@ -200,8 +201,8 @@ class DeviceCapabilities:
                 snap["model"] = new.model
             if new.urn:
                 snap["urn"] = new.urn
-            if new.extra and _norm_pdid(new.extra.get("pdid")):
-                snap["pdid"] = _norm_pdid(new.extra.get("pdid"))
+            if pdid:
+                snap["pdid"] = pdid
             if snap:
                 prev_snap = self.per_source.get(source)
                 if prev_snap is None:
@@ -352,11 +353,19 @@ class DeviceControlAuthority:
 
     def recompute_roles(self, availability: Mapping[Any, bool] | None = None) -> None:
         ordered_w = sorted(self.writable_sources, key=transport_rank)
-        online_w = [s for s in ordered_w if self._source_online(s, availability) is True]
+        src_online: dict[Any, bool] = {}
+        if availability and ordered_w:
+            for k, val in availability.items():
+                k_src = k[0] if isinstance(k, tuple) else k
+                if val is True:
+                    src_online[k_src] = True
+                elif k_src not in src_online:
+                    src_online[k_src] = False
+        online_w = [s for s in ordered_w if src_online.get(s) is True]
         if online_w:
             primary = online_w[0]
         else:
-            not_offline_w = [s for s in ordered_w if self._source_online(s, availability) is not False]
+            not_offline_w = [s for s in ordered_w if src_online.get(s) is not False]
             primary = not_offline_w[0] if not_offline_w else (ordered_w[0] if ordered_w else None)
         self.primary_source = primary
         self.backup_sources = tuple(s for s in ordered_w if s is not primary)

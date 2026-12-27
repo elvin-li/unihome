@@ -12,7 +12,11 @@ export async function _confirmModal(panel, { title, body, okLabel, cancelLabel }
       ? !!window.confirm(`${title}\n\n${body}`)
       : false;
   }
-  sr.querySelector?.("dialog.sc-dlg")?.remove?.();
+  const prev = sr.querySelector?.("dialog.sc-dlg");
+  if (prev) {
+    try { prev.close?.("cancel"); } catch { /* ignore already-closed dialog */ }
+    prev.remove?.();
+  }
   const dlg = document.createElement("dialog");
   dlg.className = "sc-dlg";
   dlg.setAttribute("aria-labelledby", "sc-dlg-title");

@@ -59,10 +59,10 @@ _XIAOAI_ID: re.Pattern[str] | None = None
 def _voice_res() -> tuple[re.Pattern[str], re.Pattern[str], re.Pattern[str], re.Pattern[str]]:
     global _MP_ID, _TTS_ID, _HHMM, _XIAOAI_ID
     if _MP_ID is None:
-        _MP_ID = re.compile(r"^media_player\.[a-z0-9_]{1,80}$")
-        _TTS_ID = re.compile(r"^tts\.[a-z0-9_]{1,80}$")
-        _HHMM = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
-        _XIAOAI_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
+        _MP_ID = re.compile(r"^media_player\.[a-z0-9_]{1,80}\Z")
+        _TTS_ID = re.compile(r"^tts\.[a-z0-9_]{1,80}\Z")
+        _HHMM = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)\Z")
+        _XIAOAI_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,64}\Z")
     assert _TTS_ID is not None and _HHMM is not None and _XIAOAI_ID is not None
     return _MP_ID, _TTS_ID, _HHMM, _XIAOAI_ID
 
@@ -130,7 +130,7 @@ def split_tts_chunks(
     global _SENTENCE_SPLIT_RE
     if _SENTENCE_SPLIT_RE is None:
         _SENTENCE_SPLIT_RE = re.compile(r"([^。！？.!?;；]+[。！？.!?;；]*)")
-    sentences = [s.strip() for s in _SENTENCE_SPLIT_RE.findall(cleaned) if s.strip()]
+    sentences = [s.strip() for s in _SENTENCE_SPLIT_RE.findall(cleaned) if s.strip()] or [cleaned]
     pieces: list[str] = []
     for s in sentences:
         pieces.extend(_slice_piece(s, max_chars))

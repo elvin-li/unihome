@@ -25,6 +25,7 @@ import hashlib
 import inspect
 import ipaddress
 import logging
+import math
 import os
 import ssl
 import time
@@ -265,7 +266,8 @@ async def fetch_peer_ca(host: str, port: int, bundle: Any, timeout: float = 5.0)
     ctx = await asyncio.to_thread(_client_ctx_for_fetch, bundle)
     der: bytes | None = None
     w: asyncio.StreamWriter | None = None
-    close_timeout = min(max(float(timeout), 0.0), 2.0)
+    t_val = float(timeout)
+    close_timeout = min(max(t_val, 0.0), 2.0) if math.isfinite(t_val) else 2.0
     try:
         async with asyncio.timeout(timeout):
             _r, w = await asyncio.open_connection(host, port, ssl=ctx)

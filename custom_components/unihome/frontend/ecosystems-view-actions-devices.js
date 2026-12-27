@@ -4,6 +4,13 @@ import { LAN_BRAND_META, LAN_BRAND_ORDER } from "./ecosystems-view-protocols.js"
 import { mbCurrentFilter } from "./ecosystems-view-curator.js";
 import { _updateEntityState } from "./ecosystems-view-actions-curator.js";
 
+function _lanPort(raw, fallback) {
+  const s = String(raw ?? "").trim();
+  if (!s) return fallback;
+  const n = Number(s);
+  return Number.isInteger(n) && n >= 1 && n <= 65535 ? n : fallback;
+}
+
 export async function handleEcoDevicesAction({ fn, el, ds, panel, WS, s, d, eco, locStr, ecoWs, espWs: _espWsArg }) {
   const espWs = _espWsArg || ((action, extra) => panel._ws((WS && WS.ESPHOME_ACTION) || "unihome/esphome_action", { action, ...extra }));
   if (fn === "br_overview") {
@@ -53,7 +60,7 @@ export async function handleEcoDevicesAction({ fn, el, ds, panel, WS, s, d, eco,
       } else if (fn === "mp_add") {
         const host = String(d.mp_host || "").trim();
         if (!host) return;
-        const port = parseInt(d.mp_port !== undefined ? d.mp_port : 6053, 10) || 6053;
+        const port = _lanPort(d.mp_port, 6053);
         const payload = { host, port };
         if (String(d.mp_name || "").trim()) payload.name = String(d.mp_name).trim();
         if (String(d.mp_psk || "").trim()) payload.noise_psk = String(d.mp_psk).trim();
@@ -65,7 +72,7 @@ export async function handleEcoDevicesAction({ fn, el, ds, panel, WS, s, d, eco,
         const host = String(ds.host || "").trim();
         const pid = String(ds.pid || "").trim();
         if (!host && !pid) return;
-        const port = parseInt(ds.port || 6053, 10) || 6053;
+        const port = _lanPort(ds.port, 6053);
         const payload = { port };
         if (pid) payload.proxy_id = pid;
         if (host) payload.host = host;
@@ -345,7 +352,7 @@ export async function handleEcoDevicesAction({ fn, el, ds, panel, WS, s, d, eco,
     return busyCall(panel, "lan_brands", async () => {
       const cfg = {
         host,
-        port: parseInt((ds && ds.port) || d.lb_port || 443, 10),
+        port: _lanPort((ds && ds.port) || d.lb_port, 443),
         name: String((ds && ds.name) || d.lb_name || "").trim(),
         bridge_id: String((ds && ds.devid) || d.lb_dev_id || "").trim(),
       };
@@ -369,7 +376,7 @@ export async function handleEcoDevicesAction({ fn, el, ds, panel, WS, s, d, eco,
     const b = ds.brand || "gree";
     return busyCall(panel, "lan_brands", async () => {
       const cfg = {
-        brand: b, host: ds.host || "", port: parseInt(ds.port || ((LAN_BRAND_META[b] && LAN_BRAND_META[b].port) || 7000), 10),
+        brand: b, host: ds.host || "", port: _lanPort(ds.port, (LAN_BRAND_META[b] && LAN_BRAND_META[b].port) || 7000),
         name: ds.name || "", device_id: ds.devid || "", mac: ds.mac || "", model: ds.model || "", version: ds.ver || "",
       };
       const r = await ecoWs("lan_brands", "save", { brand: b, config: cfg });
@@ -392,7 +399,7 @@ export async function handleEcoDevicesAction({ fn, el, ds, panel, WS, s, d, eco,
     if (!host) return;
     return busyCall(panel, "lan_brands", async () => {
       const cfg = {
-        brand: b, host, port: parseInt((ds && ds.port) || d.lb_port || ((LAN_BRAND_META[b] && LAN_BRAND_META[b].port) || 7000), 10),
+        brand: b, host, port: _lanPort((ds && ds.port) || d.lb_port, (LAN_BRAND_META[b] && LAN_BRAND_META[b].port) || 7000),
         name: String(d.lb_name || "").trim(), device_id: String((ds && ds.devid) || d.lb_dev_id || "").trim(),
         mac: String(d.lb_mac || "").trim(), model: String(d.lb_model || "").trim(), version: String(d.lb_ver || "").trim(),
       };

@@ -33,7 +33,9 @@ def percentile(samples: list[float], q: float) -> float | None:
 
 
 def _ranked(s: list[float], q: float) -> float:
-    rank = max(1, math.ceil(q / 100.0 * len(s)))
+    if not math.isfinite(q):
+        return s[0]
+    rank = max(1, math.ceil(min(max(q, 0.0), 100.0) / 100.0 * len(s)))
     return s[min(rank, len(s)) - 1]
 
 
@@ -287,9 +289,10 @@ class PathStats:
                 return s[0] if q <= 0.5 else s[1]
             s = self._sorted = sorted(lat)
         ns = len(s)
+        qf = min(max(q, 0.0), 1.0) if math.isfinite(q) else 0.0
         if ns <= 2:
-            return s[0] if (ns == 1 or q <= 0.5) else s[1]
-        return s[min(max(1, math.ceil(q * ns)), ns) - 1]
+            return s[0] if (ns == 1 or qf <= 0.5) else s[1]
+        return s[min(max(1, math.ceil(qf * ns)), ns) - 1]
 
     @property
     def samples(self) -> int:

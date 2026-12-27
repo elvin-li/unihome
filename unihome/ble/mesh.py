@@ -24,7 +24,6 @@ import time
 from collections import deque
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
-from functools import lru_cache
 from typing import TYPE_CHECKING, Any
 
 from . import protocol_core as _pc
@@ -196,19 +195,6 @@ def match_proxy_adv(
         identity_key=identity_key,
         known_addresses=known_addresses,
     )[0]
-@lru_cache(maxsize=64)
-def _verify_secure_beacon_cached(
-    beacon: bytes,
-    bkey: bytes,
-) -> tuple[bool, bool, int] | None:
-    calc = aes_cmac(bkey, beacon[1:14])[:8]
-    if not hmac.compare_digest(calc, beacon[14:22]):
-        return None
-    return (
-        bool(beacon[1] & 1),
-        bool(beacon[1] & 2),
-        _U32_BE.unpack_from(beacon, 10)[0],
-    )
 def verify_secure_beacon(
     beacon: bytes,
     network_id: bytes,
@@ -472,6 +458,8 @@ def build_access_pdus(
         aid = _aid if _aid is not None else k4(app_key)  # type: ignore[arg-type]
         akf_aid = 0x40 | (aid & 0x3F)
 
+    if seq < 0 or seq > 0xFFFFFF:
+        return [], 0
     if not aszmic and len(enc) <= 15:
         pdu = encrypt_network_pdu(
             net_key=net_key,
@@ -1474,7 +1462,10 @@ class MeshDecoder:
             or n.iv_index != s.iv_index
         ):
             return []
-        s.parts[seg_o] = lt[4:]
+        seg_body = lt[4:]
+        if seg_o in s.parts:
+            return []
+        s.parts[seg_o] = seg_body
         s.raw_pdus.append(raw_key)
         if len(s.parts) < s.seg_n + 1:
             return []
@@ -1627,10 +1618,10 @@ class ProxyAssembler:
             if self._type != -1:
                 self.reset()
             return None
-        self._buf.extend(memoryview(chunk)[1:])
-        if len(self._buf) > self.MAX:
+        if len(self._buf) + len(chunk) - 1 > self.MAX:
             self.reset()
             return None
+        self._buf.extend(memoryview(chunk)[1:])
         if sar == 3:
             out = bytes(self._buf)
             self.reset()

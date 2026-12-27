@@ -35,23 +35,23 @@ _COMPACT_ENC = json.JSONEncoder(separators=_SEP)
 _COMPACT_ENC_NO_NAN = json.JSONEncoder(separators=_SEP, allow_nan=False)
 
 
-def _check_finite(obj: Any) -> None:
-    """Raise ``ValueError`` when *obj* contains NaN or infinite floats (matching ``allow_nan=False``)."""
+def _has_nonfinite(obj: Any) -> bool:
+    """Return ``True`` when *obj* contains any NaN or infinite float."""
     stack = [obj]
     while stack:
         cur = stack.pop()
         t = type(cur)
         if t is float or isinstance(cur, float):
             if not math.isfinite(cur):
-                raise ValueError("Out of range float values are not JSON compliant")
+                return True
         elif t is dict or isinstance(cur, dict):
             for k, v in cur.items():
                 if (type(k) is float or isinstance(k, float)) and not math.isfinite(k):
-                    raise ValueError("Out of range float values are not JSON compliant")
+                    return True
                 vt = type(v)
                 if vt is float or isinstance(v, float):
                     if not math.isfinite(v):
-                        raise ValueError("Out of range float values are not JSON compliant")
+                        return True
                 elif vt is dict or vt is list or vt is tuple or isinstance(v, (dict, list, tuple)):
                     stack.append(v)
         elif t is list or t is tuple or isinstance(cur, (list, tuple)):
@@ -59,9 +59,16 @@ def _check_finite(obj: Any) -> None:
                 it = type(item)
                 if it is float or isinstance(item, float):
                     if not math.isfinite(item):
-                        raise ValueError("Out of range float values are not JSON compliant")
+                        return True
                 elif it is dict or it is list or it is tuple or isinstance(item, (dict, list, tuple)):
                     stack.append(item)
+    return False
+
+
+def _check_finite(obj: Any) -> None:
+    """Raise ``ValueError`` when *obj* contains NaN or infinite floats (matching ``allow_nan=False``)."""
+    if _has_nonfinite(obj):
+        raise ValueError("Out of range float values are not JSON compliant")
 
 
 _ORJSON_SUPPORTED_KWS = frozenset({"ensure_ascii", "allow_nan", "sort_keys", "default"})
@@ -78,11 +85,9 @@ def _orjson_bytes(obj: Any, kw: dict[str, Any]) -> bytes | None:
                 return None
     opt = _orjson.OPT_SORT_KEYS if kw.get("sort_keys") is True else 0
     require_ascii = kw.get("ensure_ascii", True) is not False
-    if "allow_nan" in kw:
-        if kw["allow_nan"] is False:
-            _check_finite(obj)
-        else:
-            return None
+    allow_nan = bool(kw.get("allow_nan", True))
+    if not allow_nan:
+        _check_finite(obj)
     default_fn = kw.get("default")
     if default_fn is not None and not callable(default_fn):
         return None
@@ -92,6 +97,8 @@ def _orjson_bytes(obj: Any, kw: dict[str, Any]) -> bytes | None:
         else:
             raw = _orjson.dumps(obj, option=opt) if opt else _orjson.dumps(obj)
     except TypeError:
+        return None
+    if allow_nan and b"null" in raw and _has_nonfinite(obj):
         return None
     if require_ascii and not raw.isascii():
         return None

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Coroutine, Iterable, Mapping
+import math
 from typing import Any, TypeVar
 
 from homeassistant.helpers.device_registry import DeviceInfo
@@ -85,12 +86,26 @@ def linear_scale(
     degenerate: float | None = None,
 ) -> float | None:
     """Linearly map *v* from ``[src_lo, src_hi]`` into ``[dst_lo, dst_hi]`` with clamping."""
-    if v is None:
+    if v is None or isinstance(v, bool):
+        return None
+    try:
+        fv = float(v)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not (
+        math.isfinite(fv)
+        and math.isfinite(src_lo)
+        and math.isfinite(src_hi)
+        and math.isfinite(dst_lo)
+        and math.isfinite(dst_hi)
+    ):
         return None
     if src_hi <= src_lo:
         return degenerate
-    clamped = max(src_lo, min(src_hi, float(v)))
+    clamped = max(src_lo, min(src_hi, fv))
     out = dst_lo + (clamped - src_lo) * (dst_hi - dst_lo) / (src_hi - src_lo)
+    if not math.isfinite(out):
+        return degenerate
     lo, hi = (dst_lo, dst_hi) if dst_lo <= dst_hi else (dst_hi, dst_lo)
     return max(lo, min(hi, out))
 

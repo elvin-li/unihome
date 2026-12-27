@@ -137,7 +137,7 @@ class MiioRule:
             return None
         if self.mapping is not None:
             for k, v in self.mapping.items():
-                if v == value and type(v) is type(value) if isinstance(v, bool) or isinstance(value, bool) else v == value:
+                if (v is value) if (isinstance(v, bool) or isinstance(value, bool)) else (v == value):
                     return self.setter, [_raw_key(k)]
             return None
         if self.fmt == "onoff":
@@ -235,6 +235,8 @@ def _raw_key(k: str) -> Any:
 
 
 def _int(v: Any, default: int) -> int:
+    if isinstance(v, bool):
+        return default
     try:
         return int(v)
     except (TypeError, ValueError, OverflowError):

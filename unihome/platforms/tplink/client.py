@@ -56,11 +56,18 @@ def _decode_nickname(raw: Any) -> str:
 
 
 def _check_err_code(section: Mapping[str, Any], context: str) -> None:
-    if "err_code" in section and int(section["err_code"]) != 0:
-        msg = section.get("err_msg") or f"err_code={section['err_code']}"
-        raise P.TpLinkProtocolError(f"TP-Link {context} failed: {msg}")
-    if "error_code" in section and int(section["error_code"]) != 0:
-        raise P.TpLinkProtocolError(f"TP-Link {context} failed: error_code={section['error_code']}")
+    for key in ("err_code", "error_code"):
+        if key in section:
+            raw_ec = section[key]
+            if isinstance(raw_ec, bool) or not isinstance(raw_ec, (int, float, str)):
+                raise P.TpLinkProtocolError(f"TP-Link {context} invalid {key}: {raw_ec!r}")
+            try:
+                ec = int(raw_ec)
+            except (ValueError, OverflowError) as exc:
+                raise P.TpLinkProtocolError(f"TP-Link {context} invalid {key}: {raw_ec!r}") from exc
+            if ec != 0:
+                msg = (section.get("err_msg") if key == "err_code" else None) or f"{key}={raw_ec}"
+                raise P.TpLinkProtocolError(f"TP-Link {context} failed: {msg}")
 
 
 class TpLinkLanClient(LanHttpSessionMixin):
@@ -208,6 +215,9 @@ class TpLinkLanClient(LanHttpSessionMixin):
                 raise P.TpLinkAuthError(f"KLAP request rejected with HTTP {status}")
             if status != 200:
                 raise P.TpLinkProtocolError(f"KLAP request HTTP {status}")
+            if not raw or (len(raw) & 15) != 0:
+                self._klap_session = None
+                raise P.TpLinkProtocolError(f"KLAP invalid ciphertext length: {len(raw)}")
             plain = klap.decrypt(raw, seq=seq)
             decoded = P.decode_json_response(plain)
             _check_err_code(decoded, "klap")

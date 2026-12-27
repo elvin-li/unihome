@@ -94,7 +94,7 @@ class _PySpatialFallback:
         self._maps: dict[str, dict[str, Any]] = {"default": _default_map_entry("default", "1F")}
         self._radars: dict[str, dict[str, Any]] = {}
         self._doors: dict[str, dict[str, Any]] = {}
-        self._prev_zones: dict[tuple[str, str], tuple[bool, int, bool, str, str]] = {}
+        self._prev_zones: dict[tuple[str, str, str], tuple[bool, int, bool, str, str]] = {}
 
     def load_snapshot_json(self, json_str: str) -> None:
         doc = json.loads(json_str)
@@ -252,7 +252,12 @@ class _PySpatialFallback:
         for slot, x_mm, y_mm, z_mm, spd, is_1d in points[:_MAX_FALLBACK_POINTS]:
             if not (math.isfinite(x_mm) and math.isfinite(y_mm) and math.isfinite(z_mm)):
                 continue
-            mx, my = self._radar_to_map(r.get("layout", {}), x_mm, y_mm)
+            try:
+                mx, my = self._radar_to_map(r.get("layout", {}), x_mm, y_mm)
+            except OverflowError:
+                continue
+            if not (math.isfinite(mx) and math.isfinite(my)):
+                continue
             pts.append(
                 {
                     "slot": slot,
@@ -432,7 +437,7 @@ class _PySpatialFallback:
         zone_deltas: list[dict[str, Any]] = []
         fall_deltas: list[dict[str, Any]] = []
         any_active = False
-        seen_zone_keys: set[tuple[str, str]] = set()
+        seen_zone_keys: set[tuple[str, str, str]] = set()
         for mid, m in self._maps.items():
             excl_polys = [z.get("points") or [] for z in (m.get("zones", {}).get("exclude_zones") or []) if isinstance(z, dict)]
             stale_timeout = _fin((m.get("config") or {}).get("stale_timeout_secs", 2.5), 2.5)
@@ -453,7 +458,10 @@ class _PySpatialFallback:
                         r["targets"] = []
                         continue
                 for pt in live_pts:
-                    mx, my = _fin(pt.get("map_x")), _fin(pt.get("map_y"))
+                    raw_mx, raw_my = pt.get("map_x"), pt.get("map_y")
+                    mx, my = _fin(raw_mx, float("nan")), _fin(raw_my, float("nan"))
+                    if not (math.isfinite(mx) and math.isfinite(my)):
+                        continue
                     if any(_point_in_poly(mx, my, ep) for ep in excl_polys):
                         continue
                     any_active = True
@@ -490,13 +498,14 @@ class _PySpatialFallback:
                     if not zid:
                         continue
                     aid = str(z.get("area_id") or "")
-                    seen_zone_keys.add((mid, zid))
+                    zkey = (mid, ztype, zid)
+                    seen_zone_keys.add(zkey)
                     pts = z.get("points") or []
                     cnt = sum(1 for t in tracks if _point_in_poly(t["x"], t["y"], pts))
                     occ = cnt > 0
                     cur_state = (occ, cnt, map_avail, zname or zid, aid)
-                    if self._prev_zones.get((mid, zid)) != cur_state:
-                        self._prev_zones[(mid, zid)] = cur_state
+                    if self._prev_zones.get(zkey) != cur_state:
+                        self._prev_zones[zkey] = cur_state
                         zone_deltas.append(
                             {
                                 "map_group": mid,
@@ -519,7 +528,7 @@ class _PySpatialFallback:
                 zone_deltas.append(
                     {
                         "map_group": stale_key[0],
-                        "zone_id": stale_key[1],
+                        "zone_id": stale_key[2],
                         "zone_name": prev_name,
                         "area_id": prev_aid,
                         "available": False,

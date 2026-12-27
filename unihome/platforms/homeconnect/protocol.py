@@ -479,28 +479,40 @@ def parse_profile_upload(raw_bytes: bytes, filename: str = "") -> list[dict[str,
     desc_xmls: dict[str, str] = {}
     try:
         with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
+            max_uncomp = MAX_PROFILE_UPLOAD_BYTES * 4
             total_uncomp = 0
             for info in zf.infolist():
-                total_uncomp += info.file_size
-                if total_uncomp > MAX_PROFILE_UPLOAD_BYTES * 4:
+                total_uncomp += max(0, int(info.file_size))
+                if total_uncomp > max_uncomp:
                     raise HomeConnectProtocolError("zip archive uncompressed size exceeds limit")
                 name = info.filename
                 base = os.path.basename(name)
                 if not base or name.endswith("/"):
                     continue
+                if not (
+                    base.endswith(".json")
+                    or base.endswith("_FeatureMapping.xml")
+                    or base.endswith("_DeviceDescription.xml")
+                ):
+                    continue
+                rem = max_uncomp - (total_uncomp - max(0, int(info.file_size)))
+                with zf.open(info) as zfp:
+                    entry_bytes = zfp.read(rem + 1)
+                if len(entry_bytes) > rem:
+                    raise HomeConnectProtocolError("zip archive uncompressed size exceeds limit")
+                text_entry = entry_bytes.decode("utf-8", errors="replace")
                 if base.endswith(".json"):
-                    raw_entry = zf.read(info).decode("utf-8", errors="replace")
                     with contextlib.suppress(ValueError):
-                        obj = jsonwire.loads(raw_entry)
+                        obj = jsonwire.loads(text_entry)
                         if isinstance(obj, Mapping):
                             hid = str(obj.get("haId") or base.removesuffix(".json")).strip()
                             json_profiles[hid] = dict(obj)
                 elif base.endswith("_FeatureMapping.xml"):
                     hid = base.removesuffix("_FeatureMapping.xml")
-                    feature_xmls[hid] = zf.read(info).decode("utf-8", errors="replace")
+                    feature_xmls[hid] = text_entry
                 elif base.endswith("_DeviceDescription.xml"):
                     hid = base.removesuffix("_DeviceDescription.xml")
-                    desc_xmls[hid] = zf.read(info).decode("utf-8", errors="replace")
+                    desc_xmls[hid] = text_entry
     except zipfile.BadZipFile as exc:
         raise HomeConnectProtocolError("file must be a valid .zip or .json profile") from exc
 

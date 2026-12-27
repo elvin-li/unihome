@@ -309,9 +309,9 @@ def decode_passive_raw_ad(mac: str, raw_ad: bytes) -> list[PassiveBleFrame]:
         return []
     if _NATIVE_DECODE_PASSIVE_RAW_AD is not None:
         return [_native_tuple_to_frame(t) for t in _NATIVE_DECODE_PASSIVE_RAW_AD(mac or "", raw_ad)]
-    from .ad import parse_ad
+    from .ad import parse_ad_structures
 
-    return decode_passive_adv(parse_ad(raw_ad, mac=mac))
+    return decode_passive_adv(parse_ad_structures(mac, 0, raw_ad))
 
 
 def decode_passive_adv(adv: Advertisement) -> list[PassiveBleFrame]:

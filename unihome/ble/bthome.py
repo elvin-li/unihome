@@ -406,8 +406,8 @@ def parse_bthome(
         and _NATIVE_AES_CCM_DECRYPT is not None
         and sys.modules.get("cryptography.hazmat.primitives.ciphers.aead", True) is not None
     ):
-        if not (0 <= int(uuid16) <= 0xFFFF):
-            raise BTHomeError(f"unknown BTHome service UUID 0x{uuid16:04x}")
+        if isinstance(uuid16, bool) or not isinstance(uuid16, int) or not (0 <= uuid16 <= 0xFFFF):
+            raise BTHomeError(f"unknown BTHome service UUID {uuid16!r}")
         try:
             ver, clean_mac, enc, trig, pkt_id, cnt, meas_raw = _NATIVE_BTHOME_PARSE(
                 int(uuid16),

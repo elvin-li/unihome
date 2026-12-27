@@ -713,11 +713,15 @@ class TransportRouter(RouterHealthStatsMixin, RouterOrderingMixin, RouterDispatc
         open_b = self._open_batch.pop(did, None)
         last_b = self._last_batch.pop(did, None)
         seen_batches: list[_WriteBatch] = []
+        seen_ids: set[int] = set()
         for head in (open_b, last_b):
             cur = head
             while cur is not None:
-                if cur not in seen_batches:
-                    seen_batches.append(cur)
+                cid = id(cur)
+                if cid in seen_ids:
+                    break
+                seen_ids.add(cid)
+                seen_batches.append(cur)
                 cur = cur.prev
         for b in seen_batches:
             b.prev = None

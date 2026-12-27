@@ -954,12 +954,14 @@ class XiaomiHubTransport(Transport):
             self._inflight[ikey] = prev
             try:
                 await client.publish(self._topics.set_topic(node.nid), payload)
-            except MqttError as exc:
+            except BaseException as exc:
                 self._remove_inflight(ikey, pw)
                 if not fut.done():
                     fut.cancel()
                 self._cancel_waits(waits)
-                raise TransportError(str(exc)) from exc
+                if isinstance(exc, MqttError):
+                    raise TransportError(str(exc)) from exc
+                raise
             out.append(PropValue(k, v.value, WRITE_ACCEPTED, source=self.kind))
             waits.append((len(out) - 1, ikey, pw))
         if confirm and waits:

@@ -325,9 +325,11 @@ def fold_split_devices(devs: list[DeviceInfo]) -> list[DeviceInfo]:
         merged_names: dict[int, str] = {}
         if isinstance(raw_sn, Mapping):
             for k_siid, v_name in raw_sn.items():
+                if isinstance(k_siid, bool):
+                    continue
                 try:
                     merged_names[int(k_siid)] = str(v_name)
-                except (TypeError, ValueError):
+                except (TypeError, ValueError, OverflowError):
                     continue
         for siid, split_name in names.items():
             if split_name or siid not in merged_names:

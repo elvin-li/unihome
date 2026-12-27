@@ -515,7 +515,10 @@ class _LayeredCustomizes(Customizes):
         seen_globs: set[str] = set()
         for pat, spec_s, opts in b_globs:
             if pat in u_glob_map:
-                merged_globs.append((spec_s, {**opts, **_clone(u_glob_map[pat])}))
+                merged_opt: dict[str, Any] = {}
+                _merge_opts(merged_opt, opts)
+                _merge_opts(merged_opt, _clone(u_glob_map[pat]))
+                merged_globs.append((spec_s, merged_opt))
                 seen_globs.add(pat)
             else:
                 merged_globs.append((spec_s, opts))
@@ -530,9 +533,9 @@ class _LayeredCustomizes(Customizes):
         if b_exacts or u_exacts:
             exact_acc: dict[str, Any] = {}
             for _, opts in b_exacts:
-                exact_acc.update(opts)
+                _merge_opts(exact_acc, opts)
             for _, opts in u_exacts:
-                exact_acc.update(_clone(opts))
+                _merge_opts(exact_acc, _clone(opts))
             _merge_opts(out, exact_acc)
         return out
 

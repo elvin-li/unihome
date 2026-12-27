@@ -222,7 +222,8 @@ class ShellyConverter(BaseLanConverter):
             m0 = meters[0]
             if (power := _float_if_present(m0.get("power"))) is not None:
                 out[PLUG_POWER] = round(power, 3)
-            if (voltage := _float_if_present(m0.get("voltage") or status.get("voltage"))) is not None:
+            raw_v = m0["voltage"] if m0.get("voltage") is not None else status.get("voltage")
+            if (voltage := _float_if_present(raw_v)) is not None:
                 out[PLUG_VOLTAGE] = round(voltage, 2)
             if (current := _float_if_present(m0.get("current"))) is not None:
                 out[PLUG_CURRENT] = round(current, 4)

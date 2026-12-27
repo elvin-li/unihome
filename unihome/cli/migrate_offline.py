@@ -145,13 +145,33 @@ def _write_offline_registries(
     cfg_doc: Mapping[str, Any],
     dirty: Container[str] | None = None,
 ) -> None:
-    for name, doc in (
-        ("core.entity_registry", ent_doc),
-        ("core.device_registry", dev_doc),
-        ("core.config_entries", cfg_doc),
-    ):
-        if dirty is None or name in dirty:
-            atomic_write_json(storage_dir / name, doc)
+    targets = [
+        (storage_dir / name, doc)
+        for name, doc in (
+            ("core.entity_registry", ent_doc),
+            ("core.device_registry", dev_doc),
+            ("core.config_entries", cfg_doc),
+        )
+        if dirty is None or name in dirty
+    ]
+    prior: list[tuple[Path, bytes | None]] = [
+        (p, p.read_bytes() if p.is_file() else None) for p, _ in targets
+    ]
+    written = 0
+    try:
+        for p, doc in targets:
+            atomic_write_json(p, doc)
+            written += 1
+    except BaseException:
+        for p, prev_bytes in prior[:written]:
+            try:
+                if prev_bytes is None:
+                    p.unlink(missing_ok=True)
+                else:
+                    p.write_bytes(prev_bytes)
+            except OSError:
+                pass
+        raise
 
 
 def offline_scan(config_dir: str | Path, sources: Sequence[str] | None = None) -> dict[str, Any]:

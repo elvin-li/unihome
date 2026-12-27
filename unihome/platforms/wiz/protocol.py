@@ -63,7 +63,7 @@ def build_request(
                 return GET_PILOT_PAYLOAD
             if method == "getSystemConfig":
                 return GET_SYSTEM_CONFIG_PAYLOAD
-        m_json = f'"{method}"' if method.isalnum() else json.dumps(method)
+        m_json = f'"{method}"' if method.isalnum() else json.dumps(method, allow_nan=False)
         if req_id is None:
             return f'{{"method":{m_json},"params":{{}}}}'.encode()
         return f'{{"id":{int(req_id)},"method":{m_json},"params":{{}}}}'.encode()
@@ -72,7 +72,7 @@ def build_request(
         body["id"] = int(req_id)
     body["method"] = method
     body["params"] = dict(params)
-    return json.dumps(body, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return json.dumps(body, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
 
 
 def decode_json_message(raw: bytes | str) -> dict[str, Any]:

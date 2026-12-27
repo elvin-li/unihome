@@ -105,7 +105,7 @@ class CircuitBreaker:
     def jitter(self, v: float) -> None:
         if isinstance(v, bool) or not math.isfinite(float(v)):
             raise ValueError(f"jitter must be finite, got {v!r}")
-        self._core.jitter = float(v)
+        self._core.jitter = min(max(float(v), 0.0), 0.95)
 
     @property
     def trips(self) -> int:

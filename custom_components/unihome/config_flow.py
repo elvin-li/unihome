@@ -108,7 +108,7 @@ def _parse_port(raw: Any, default: int) -> int | None:
         return None
     try:
         port = int(val)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return port if 1 <= port <= 65535 else None
 

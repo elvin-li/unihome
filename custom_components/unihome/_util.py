@@ -109,7 +109,7 @@ def valid_port(val: Any, default: int) -> int:
         return default
     try:
         p = int(val)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
     return p if 1 <= p <= 65535 else default
 

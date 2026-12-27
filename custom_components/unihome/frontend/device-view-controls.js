@@ -218,7 +218,7 @@ export function parseJsonOrPrim(raw) {
   if (s === "true") return true;
   if (s === "false") return false;
   if (s === "null") return null;
-  if (s !== "" && !isNaN(Number(s))) return Number(s);
+  if (s !== "" && Number.isFinite(Number(s))) return Number(s);
   if ((s.startsWith("[") && s.endsWith("]")) || (s.startsWith("{") && s.endsWith("}")) || (s.startsWith('"') && s.endsWith('"'))) {
     try { return JSON.parse(s); } catch (e) { /* Preserve raw text when JSON parsing fails. */ }
   }
@@ -276,8 +276,8 @@ export const sb = (dom, svc, eid, lbl, { cls = "btn sm", dis = "", attrs = "" } 
   `<button type="button" class="${cls}" ${dis} data-a="svc" data-domain="${esc(dom)}" data-svc="${esc(svc)}" data-eid="${esc(eid)}"${attrs ? ` ${attrs}` : ""}>${lbl}</button>`;
 export const togSvc = (on, dom, eid, dis = "", esc = _esc) =>
   `<button type="button" class="tog ${on ? "on" : ""}" ${dis} aria-pressed="${on}" data-a="svc" data-domain="${esc(dom)}" data-svc="${on ? "turn_off" : "turn_on"}" data-eid="${esc(eid)}"></button>`;
-export const pwrBtn = (on, attrs, aria = "") =>
-  `<button type="button" class="mi-pwr ${on ? "on" : ""}" aria-pressed="${on}" ${attrs}${aria ? ` aria-label="${aria}"` : ""}>⏻</button>`;
+export const pwrBtn = (on, attrs, aria = "", esc = _esc) =>
+  `<button type="button" class="mi-pwr ${on ? "on" : ""}" aria-pressed="${on}" ${attrs}${aria ? ` aria-label="${esc(aria)}"` : ""}>⏻</button>`;
 export const srow = (sliderOpts, outHtml, pre = "") =>
   `<div class="dev-srow">${pre}${rangeSlider(sliderOpts)}<output>${outHtml}</output></div>`;
 export const iosGroup = (ic, title, body, right = "") =>

@@ -223,7 +223,7 @@ class LegacyAuth(_SessionOwner):
         try:
             async with s.get(f"{base}/pass/serviceLogin", params={"sid": SID, "_json": "true"},
                              headers=hdr, cookies=cookies) as r:
-                step1 = _strip(await r.text())
+                step1 = _strip((await read_bounded_response(r, 262_144) or b"").decode("utf-8", "replace"))
             form = {
                 "sid": SID,
                 "hash": hashlib.md5(self._password.encode()).hexdigest().upper(),
@@ -238,7 +238,7 @@ class LegacyAuth(_SessionOwner):
                               cookies=cookies) as r:
                 if r.status != 200:
                     raise AuthError(f"account login HTTP {r.status}", status=r.status)
-                step2 = _strip(await r.text())
+                step2 = _strip((await read_bounded_response(r, 262_144) or b"").decode("utf-8", "replace"))
             if step2.get("notificationUrl"):
                 raise TwoFactorRequired(_validated_notification_url(step2["notificationUrl"], self.endpoints))
             await self._finish(step2, hdr)
@@ -261,7 +261,7 @@ class LegacyAuth(_SessionOwner):
             ) as r:
                 if r.status != 200:
                     return False
-                step1 = _strip(await r.text())
+                step1 = _strip((await read_bounded_response(r, 262_144) or b"").decode("utf-8", "replace"))
             if not step1.get("location") or not step1.get("ssecurity"):
                 return False
             if not step1.get("userId"):
@@ -366,7 +366,7 @@ class LegacyAuth(_SessionOwner):
                                           headers={"User-Agent": self.user_agent}) as r:
                 if r.status != 200:
                     raise CloudError(f"QR login HTTP {r.status}", status=r.status)
-                body = _strip(await r.text())
+                body = _strip((await read_bounded_response(r, 262_144) or b"").decode("utf-8", "replace"))
         except (TimeoutError, aiohttp.ClientError) as e:
             raise CloudError(f"QR login unreachable: {type(e).__name__}") from e
         if body.get("code", 0) != 0 or not body.get("lp") or not body.get("loginUrl"):
@@ -415,7 +415,7 @@ class LegacyAuth(_SessionOwner):
                     if r.status != 200:
                         await asyncio.sleep(min(1.0, max(0.0, left)))
                         continue
-                    body = _strip(await r.text())
+                    body = _strip((await read_bounded_response(r, 262_144) or b"").decode("utf-8", "replace"))
             except TimeoutError:
                 continue  # normal: nobody scanned yet
             except aiohttp.ServerDisconnectedError as e:

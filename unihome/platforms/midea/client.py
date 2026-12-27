@@ -224,6 +224,9 @@ class MideaLanClient:
             chunk = await asyncio.wait_for(self._reader.read(4096), timeout=self.timeout)
             if not chunk:
                 raise ConnectionError(f"Midea peer {self.host}:{self.port} closed connection")
+            if len(self._rx_buf) + len(chunk) > 65536:
+                self._rx_buf.clear()
+                raise S.MideaProtocolError("Midea TCP receive buffer exceeded 64 KiB without valid frame")
             self._rx_buf.extend(chunk)
             pkt = extractor(self._rx_buf)
         self._maybe_shrink_rx()

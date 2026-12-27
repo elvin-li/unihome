@@ -692,18 +692,7 @@ impl PyLinkFrameDecoder {
         let decoded = py
             .allow_threads(|| -> Result<Vec<(u8, u64, Option<LinkVal>)>, String> {
                 let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                let max_buf = st.max_rx_cap();
-                if !chunk.is_empty() {
-                    let unread = st.buf.len().saturating_sub(st.pos);
-                    if unread.checked_add(chunk.len()).is_none_or(|t| t > max_buf) {
-                        st.reset();
-                        return Err(format!("link RX buffer exceeds {max_buf} byte limit"));
-                    }
-                    if st.pos > 0 && st.buf.len().saturating_add(chunk.len()) > max_buf {
-                        st.compact_force();
-                    }
-                    st.buf.extend_from_slice(&chunk);
-                }
+                st.push_chunk(&chunk)?;
                 let mut frames = Vec::new();
                 while st.pos < st.buf.len() {
                     match rust_link_try_decode_frame(&st.buf[st.pos..], st.max_frame) {
@@ -722,22 +711,46 @@ impl PyLinkFrameDecoder {
                 Ok(frames)
             })
             .map_err(PyValueError::new_err)?;
-        let out = PyList::empty_bound(py);
-        for (ftype, seq, body_opt) in decoded {
-            let py_body = match body_opt {
-                Some(ref v) => link_val_to_py(py, v)?,
-                None => py.None(),
-            };
-            out.append((ftype, seq, py_body))?;
-        }
-        Ok(out)
+        decoded_frames_to_py(py, decoded)
     }
+}
+
+fn decoded_frames_to_py<'py>(
+    py: Python<'py>,
+    decoded: Vec<(u8, u64, Option<LinkVal>)>,
+) -> PyResult<Bound<'py, PyList>> {
+    let out = PyList::empty_bound(py);
+    for (ftype, seq, body_opt) in decoded {
+        let py_body = match body_opt {
+            Some(ref v) => link_val_to_py(py, v)?,
+            None => py.None(),
+        };
+        out.append((ftype, seq, py_body))?;
+    }
+    Ok(out)
 }
 
 impl LinkDecoderState {
     #[inline]
     fn max_rx_cap(&self) -> usize {
         self.max_frame.saturating_mul(2).saturating_add(64).max(4096)
+    }
+
+    fn push_chunk(&mut self, chunk: &[u8]) -> Result<(), String> {
+        if chunk.is_empty() {
+            return Ok(());
+        }
+        let max_buf = self.max_rx_cap();
+        let unread = self.buf.len().saturating_sub(self.pos);
+        if unread.checked_add(chunk.len()).is_none_or(|t| t > max_buf) {
+            self.reset();
+            return Err(format!("link RX buffer exceeds {max_buf} byte limit"));
+        }
+        if self.pos > 0 && self.buf.len().saturating_add(chunk.len()) > max_buf {
+            self.compact_force();
+        }
+        self.buf.extend_from_slice(chunk);
+        Ok(())
     }
 
     #[inline]
@@ -978,18 +991,7 @@ impl PyLinkRawFrameDecoder {
         let raw_frames = py
             .allow_threads(|| -> Result<Vec<Vec<u8>>, String> {
                 let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                let max_buf = st.max_rx_cap();
-                if !chunk.is_empty() {
-                    let unread = st.buf.len().saturating_sub(st.pos);
-                    if unread.checked_add(chunk.len()).is_none_or(|t| t > max_buf) {
-                        st.reset();
-                        return Err(format!("link RX buffer exceeds {max_buf} byte limit"));
-                    }
-                    if st.pos > 0 && st.buf.len().saturating_add(chunk.len()) > max_buf {
-                        st.compact_force();
-                    }
-                    st.buf.extend_from_slice(&chunk);
-                }
+                st.push_chunk(&chunk)?;
                 let mut frames = Vec::new();
                 while st.pos < st.buf.len() {
                     match protocols_core::unihome_link::try_decode_raw_frame(&st.buf[st.pos..], st.max_frame) {
@@ -1034,18 +1036,7 @@ impl PyLinkRawFrameDecoder {
         let (next_seq, decoded) = py
             .allow_threads(|| -> Result<(u64, Vec<(u8, u64, Option<LinkVal>)>), String> {
                 let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                let max_buf = st.max_rx_cap();
-                if !chunk.is_empty() {
-                    let unread = st.buf.len().saturating_sub(st.pos);
-                    if unread.checked_add(chunk.len()).is_none_or(|t| t > max_buf) {
-                        st.reset();
-                        return Err(format!("link RX buffer exceeds {max_buf} byte limit"));
-                    }
-                    if st.pos > 0 && st.buf.len().saturating_add(chunk.len()) > max_buf {
-                        st.compact_force();
-                    }
-                    st.buf.extend_from_slice(&chunk);
-                }
+                st.push_chunk(&chunk)?;
                 let mut cur_seq = last_seq;
                 let mut frames = Vec::new();
                 while st.pos < st.buf.len() {
@@ -1084,15 +1075,7 @@ impl PyLinkRawFrameDecoder {
                 Ok((cur_seq, frames))
             })
             .map_err(PyValueError::new_err)?;
-        let out = PyList::empty_bound(py);
-        for (ftype, seq, body_opt) in decoded {
-            let py_body = match body_opt {
-                Some(ref v) => link_val_to_py(py, v)?,
-                None => py.None(),
-            };
-            out.append((ftype, seq, py_body))?;
-        }
-        Ok((next_seq, out))
+        Ok((next_seq, decoded_frames_to_py(py, decoded)?))
     }
 }
 

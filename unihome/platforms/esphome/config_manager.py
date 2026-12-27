@@ -12,7 +12,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from .manager import _API_KEY_RE, _HOST_RE, is_fake_ip
+from .manager import _HOST_RE, is_fake_ip
 from .updater import _run_exec, _tail_lines, find_esphome_cli
 
 _LOG = logging.getLogger(__name__)
@@ -169,8 +169,6 @@ def _list_yaml_configs_sync(yaml_dir: str) -> list[dict[str, Any]]:
                             val = hm.group(1).strip()
                             if val and not val.startswith("$") and not is_fake_ip(val):
                                 row["host"] = val
-                    if _API_KEY_RE.match(line):
-                        continue
         rows.append(row)
     return rows
 

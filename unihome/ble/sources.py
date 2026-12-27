@@ -1135,7 +1135,10 @@ def parse_xiaomihub_datagram(data: bytes | bytearray | memoryview | str) -> Adve
             return None
         mac = normalize_mac(str(doc["m"]))
         raw = bytes.fromhex(str(doc["d"]))
-        rssi = int(doc.get("r", -75))
+        raw_r = doc.get("r", -75)
+        if isinstance(raw_r, bool):
+            return None
+        rssi = int(raw_r)
     except (ValueError, KeyError, TypeError, OverflowError):   # OverflowError: "r": Infinity
         return None
     return Advertisement(mac=mac, rssi=rssi, service_data={0xFE95: raw})

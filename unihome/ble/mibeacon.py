@@ -50,14 +50,10 @@ _OBJ_STRUCT = struct.Struct("<HB")
 _NONCE_V4 = struct.Struct("<6sH4B")
 _NONCE_V2 = struct.Struct("<HHB3B5s")
 
-# the 4 bytes Xiaomi inserts when a 12 byte token is expanded to a legacy beacon key
-_LEGACY_KEY_PAD = bytes.fromhex("8d3d3c97")
 _MAC_LE_TO_STR: dict[bytes, str] = {}
 _MAC_BE_TO_STR: dict[bytes, str] = {}
 _MAC_STR_CACHE: dict[str, tuple[str, bytes]] = {}
 _MAC_BE_CACHE: dict[str, tuple[str, bytes]] = {}
-_PLACEHOLDER_BYTES = frozenset({b"\x00" * 12, b"\xff" * 12, b"\x00" * 16, b"\xff" * 16})
-_PLACEHOLDER_STRS = frozenset({"0" * 24, "f" * 24, "0" * 32, "f" * 32})
 
 
 class MiBeaconError(ValueError):

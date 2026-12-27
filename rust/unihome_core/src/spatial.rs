@@ -81,31 +81,35 @@ impl SpatialEnginePy {
         py.allow_threads(|| -> Result<(), String> {
             let mut eng = self.lock();
             let parsed_meta = if let Some(v) = meta_val {
+                let patch_obj = v
+                    .as_object()
+                    .ok_or_else(|| "map meta must be a JSON object/dict".to_string())?;
                 let mut cur = eng.store.maps.get(map_id).map(|x| x.meta.clone()).unwrap_or_default();
-                if let (Ok(mut cur_v), Some(patch_obj)) = (serde_json::to_value(&cur), v.as_object()) {
-                    if let Some(co) = cur_v.as_object_mut() {
-                        for (k, pv) in patch_obj {
-                            co.insert(k.clone(), pv.clone());
-                        }
+                let mut cur_v = serde_json::to_value(&cur).map_err(|e| e.to_string())?;
+                if let Some(co) = cur_v.as_object_mut() {
+                    for (k, pv) in patch_obj {
+                        co.insert(k.clone(), pv.clone());
                     }
-                    cur = serde_json::from_value::<FloorplanMeta>(cur_v)
-                        .map_err(|e| e.to_string())?;
                 }
+                cur = serde_json::from_value::<FloorplanMeta>(cur_v)
+                    .map_err(|e| e.to_string())?;
                 Some(cur)
             } else {
                 None
             };
             let parsed_cfg = if let Some(v) = cfg_val {
+                let patch_obj = v
+                    .as_object()
+                    .ok_or_else(|| "map config must be a JSON object/dict".to_string())?;
                 let mut cur = eng.store.maps.get(map_id).map(|x| x.config.clone()).unwrap_or_default();
-                if let (Ok(mut cur_v), Some(patch_obj)) = (serde_json::to_value(&cur), v.as_object()) {
-                    if let Some(co) = cur_v.as_object_mut() {
-                        for (k, pv) in patch_obj {
-                            co.insert(k.clone(), pv.clone());
-                        }
+                let mut cur_v = serde_json::to_value(&cur).map_err(|e| e.to_string())?;
+                if let Some(co) = cur_v.as_object_mut() {
+                    for (k, pv) in patch_obj {
+                        co.insert(k.clone(), pv.clone());
                     }
-                    cur = serde_json::from_value::<MapConfig>(cur_v)
-                        .map_err(|e| e.to_string())?;
                 }
+                cur = serde_json::from_value::<MapConfig>(cur_v)
+                    .map_err(|e| e.to_string())?;
                 Some(cur)
             } else {
                 None
@@ -116,8 +120,8 @@ impl SpatialEnginePy {
         .map_err(PyValueError::new_err)
     }
 
-    pub fn delete_map(&self, map_id: &str) -> bool {
-        self.lock().delete_map(map_id)
+    pub fn delete_map(&self, py: Python<'_>, map_id: &str) -> bool {
+        py.allow_threads(|| self.lock().delete_map(map_id))
     }
 
     pub fn upsert_radar(
@@ -127,6 +131,9 @@ impl SpatialEnginePy {
         node_obj: &Bound<'_, PyAny>,
     ) -> PyResult<()> {
         let v = py_any_to_serde_val(node_obj, 0)?;
+        if !v.is_object() {
+            return Err(PyValueError::new_err("radar node must be a JSON object/dict"));
+        }
         py.allow_threads(|| -> Result<(), String> {
             let mut eng = self.lock();
             let merged = if let Some(existing) = eng.store.radars.get(radar_name) {
@@ -161,27 +168,30 @@ impl SpatialEnginePy {
         .map_err(PyValueError::new_err)
     }
 
-    pub fn remove_radar(&self, radar_name: &str) -> bool {
-        self.lock().remove_radar(radar_name)
+    pub fn remove_radar(&self, py: Python<'_>, radar_name: &str) -> bool {
+        py.allow_threads(|| self.lock().remove_radar(radar_name))
     }
 
-    pub fn set_radar_pause(&self, radar_name: &str, paused: bool) {
-        let mut eng = self.lock();
-        if let Some(r) = eng.store.radars.get_mut(radar_name) {
-            r.paused = paused;
-            if paused {
-                r.live_points.clear();
+    pub fn set_radar_pause(&self, py: Python<'_>, radar_name: &str, paused: bool) {
+        py.allow_threads(|| {
+            let mut eng = self.lock();
+            if let Some(r) = eng.store.radars.get_mut(radar_name) {
+                r.paused = paused;
+                if paused {
+                    r.live_points.clear();
+                }
             }
-        }
+        });
     }
 
     pub fn set_radar_online(
         &self,
+        py: Python<'_>,
         radar_name: &str,
         is_online: bool,
         #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] now_ts: f64,
     ) -> PyResult<()> {
-        self.lock().set_radar_online(radar_name, is_online, now_ts);
+        py.allow_threads(|| self.lock().set_radar_online(radar_name, is_online, now_ts));
         Ok(())
     }
 
@@ -379,8 +389,8 @@ impl SpatialEnginePy {
         Ok(())
     }
 
-    pub fn reset_history(&self) {
-        self.lock().reset_history();
+    pub fn reset_history(&self, py: Python<'_>) {
+        py.allow_threads(|| self.lock().reset_history());
     }
 
     pub fn compile_hardware_zones(&self, py: Python<'_>, radar_name: &str) -> PyResult<PyObject> {
@@ -443,7 +453,7 @@ impl SpatialEnginePy {
     pub fn solve_radar_calibration(
         &self,
         py: Python<'_>,
-        pairs: Vec<[f64; 4]>,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_array4_vec")] pairs: Vec<[f64; 4]>,
         radar_name: Option<&str>,
         lock_origin: bool,
     ) -> PyResult<PyObject> {
@@ -508,7 +518,7 @@ fn spatial_decode_ld2450_raw_py<'py>(
 fn spatial_build_ld2450_area_cmd_py<'py>(
     py: Python<'py>,
     #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u16>")] mode: u16,
-    rects: Vec<[i16; 4]>,
+    #[pyo3(from_py_with = "crate::py_util::extract_i16_array4_vec")] rects: Vec<[i16; 4]>,
 ) -> Bound<'py, PyBytes> {
     let bytes = build_ld2450_area_filter_cmd(mode, &rects);
     PyBytes::new_bound(py, &bytes)

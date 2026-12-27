@@ -83,7 +83,10 @@ class _Eval:
                 return node.id  # converter class kept by name
             raise _Unsupported(f"name {node.id}")
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
-            return -self.ev(node.operand)
+            val = self.ev(node.operand)
+            if isinstance(val, (int, float)) and not isinstance(val, bool):
+                return -val
+            raise _Unsupported("unary -")
         if isinstance(node, ast.BinOp):
             a, b = self.ev(node.left), self.ev(node.right)
             if isinstance(node.op, ast.Add) and isinstance(a, (str, list)) and type(a) is type(b):

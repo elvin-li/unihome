@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import math
 import sys
 import time
 from collections import OrderedDict, deque
@@ -265,21 +266,24 @@ def _advance_u32_window(
         return True, False, cnt, new_mask, now, None, 0
     bwd = (max_cnt - cnt) & 0xFFFFFFFF
     in_window = bwd < 64 and cnt != 0
-    next_after_reboot = reboot_cnt is not None and cnt == reboot_cnt + 1
+    next_after_reboot = reboot_cnt is not None and ((cnt - reboot_cnt) & 0xFFFFFFFF) == 1
     seen_in_window = in_window and bool(cnt_mask & (1 << bwd))
     if (fwd == 0 or seen_in_window) and not next_after_reboot:
         return False, False, max_cnt, cnt_mask, last_seen, reboot_cnt, reboot_hits
+    silence_elapsed = last_seen > 0.0 and (now - last_seen) >= _REBOOT_SILENCE_S
+    if silence_elapsed and (not in_window or cnt in (0, 1)):
+        return True, True, cnt, 1, now, None, 0
     if in_window and reboot_cnt is None:
         return True, False, max_cnt, cnt_mask | (1 << bwd), now, reboot_cnt, reboot_hits
     reset_ok = False
-    if last_seen > 0.0 and (now - last_seen) >= _REBOOT_SILENCE_S and (cnt < max_cnt or cnt in (0, 1)):
+    if silence_elapsed:
         reset_ok = True
-    elif reboot_cnt is not None and cnt > reboot_cnt and (not in_window or next_after_reboot):
+    elif reboot_cnt is not None and 1 <= ((cnt - reboot_cnt) & 0xFFFFFFFF) <= 64 and (not in_window or next_after_reboot):
         reboot_hits += 1
         reboot_cnt = cnt
         if reboot_hits >= 2:
             reset_ok = True
-    elif not in_window and cnt < max_cnt:
+    elif not in_window:
         reboot_cnt = cnt
         reboot_hits = 1
     if not reset_ok:
@@ -688,8 +692,9 @@ class BleAdapter:
         """Return JSON-safe proxy RSSI summary (combining ``ProxyObs`` and Rust EMA)."""
         out: dict[str, dict[str, Any]] = {}
         for node, obs in self.proxy_observations(mac_or_did).items():
+            ewma = float(obs.rssi_ewma)
             out[node] = {
-                "rssi_ewma": round(float(obs.rssi_ewma), 1),
+                "rssi_ewma": round(ewma, 1) if math.isfinite(ewma) else float(int(obs.last_rssi)),
                 "last_rssi": int(obs.last_rssi),
                 "pkt_count": int(obs.pkt_count),
                 "dedup_wins": int(obs.dedup_wins),
@@ -987,7 +992,7 @@ class BleAdapter:
             and fast_dev.max_cnt is not None
         ):
             payload_hit = any(
-                (raw_b[-len(p) - 2 : -2] == p if d_mesh and len(raw_b) >= len(p) + 2 else raw_b.endswith(p))
+                (raw_b.endswith(p, 0, -2) if d_mesh and len(raw_b) >= len(p) + 2 else raw_b.endswith(p))
                 for p in fast_dev.auth_payloads
             )
             if payload_hit:
@@ -1274,7 +1279,7 @@ class BleAdapter:
                 dev.recent.append(dedup_key)
             elif frame.trigger_based:
                 dev_info = raw_b[0] if frame.version == 2 and raw_b else 0
-                fp_key = (dev.mac, dev_info, raw_b)
+                fp_key = (dev_info, raw_b)
                 fps = dev.bt_plain_fps
                 cutoff = now - _BTHOME_PLAIN_FP_DEDUP_S
                 if fps:

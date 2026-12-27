@@ -673,7 +673,8 @@ export class UniHomeSpatialStudio extends HTMLElement {
     }
     const name = sr.getElementById("st-zname")?.value?.trim() || `${zt}_${Date.now() % 1000}`;
     const targetId = sr.getElementById("st-bind-target")?.value || "";
-    const holdSecs = parseInt(sr.getElementById("st-hold-s")?.value || "600", 10);
+    const rawHold = parseInt(sr.getElementById("st-hold-s")?.value ?? "600", 10);
+    const holdSecs = Number.isFinite(rawHold) && rawHold >= 0 ? rawHold : 600;
     const color = (ZONE_TYPES.find((x) => x[0] === zt) || [])[3] || "#38bdf8";
     const curList = [
       ...(isHw ? this._data?.stream?.radars?.[this._selectedRadar]?.[zt] || [] : this._curMap().zones?.[zt] || []),

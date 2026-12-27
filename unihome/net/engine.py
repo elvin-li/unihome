@@ -354,8 +354,13 @@ async def kill_process(proc: Any, *, terminate_timeout: float = 1.5) -> None:
             try:
                 await asyncio.wait_for(proc.wait(), terminate_timeout)
                 return
-            except (TimeoutError, Exception):
-                pass
+            except BaseException as exc:
+                if not isinstance(exc, Exception):
+                    kill_fn = getattr(proc, "kill", None)
+                    if getattr(proc, "returncode", None) is None and callable(kill_fn):
+                        with contextlib.suppress(ProcessLookupError, OSError):
+                            kill_fn()
+                    raise
         kill_fn = getattr(proc, "kill", None)
         if callable(kill_fn):
             with contextlib.suppress(ProcessLookupError, OSError):
