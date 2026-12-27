@@ -153,7 +153,10 @@ class YeelightConverter(BaseLanConverter):
         *,
         device: DeviceInfo | None = None,
     ) -> list[tuple[str, tuple[Any, ...]]]:
-        return [encode_prop_command((pv.key.siid, pv.key.piid), pv.value) for pv in values]
+        cmds = [encode_prop_command((pv.key.siid, pv.key.piid), pv.value) for pv in values]
+        if len(cmds) > 1 and any(m == "set_power" and args[:1] == ("on",) for m, args in cmds[1:]):
+            cmds.sort(key=lambda item: 0 if (item[0] == "set_power" and item[1][:1] == ("on",)) else 1)
+        return cmds
 
     def encode_action(self, call: ActionCall, *, device: DeviceInfo | None = None) -> Any:
         raise ValueError("Yeelight LAN lights have no actions")

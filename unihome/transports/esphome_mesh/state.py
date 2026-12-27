@@ -63,6 +63,7 @@ class MeshDeviceSpec:
     learned_rules: dict[tuple[int, int], MeshRule] = field(default_factory=dict)
     formats: dict[tuple[int, int], str] = field(default_factory=dict)
     prop_ranges: dict[tuple[int, int], tuple[float, float]] = field(default_factory=dict)
+    mains_powered: bool | None = None
 
 
 _SINGLE_LIGHT_CATEGORIES = frozenset({"light", "dimmer", "cct_light", "rgb_light"})
@@ -257,6 +258,7 @@ def _parse_meta_fields(
                     if siid > 0 and piid > 0:
                         rules[(siid, piid)] = MeshRule(siid=siid, piid=piid, fmt=fmt, index=idx, notify=notify)
                         formats[(siid, piid)] = fmt
+            raw_mp = item.get("mains_powered")
             parsed_devices.append(
                 MeshDeviceSpec(
                     did=did,
@@ -270,6 +272,7 @@ def _parse_meta_fields(
                     learned_proto=str(item.get("learned_proto") or ""),
                     learned_rules=rules,
                     formats=formats,
+                    mains_powered=raw_mp if isinstance(raw_mp, bool) else None,
                 )
             )
     return seeds, stats, parsed_devices
@@ -884,6 +887,7 @@ class MeshStateStore:
                     "category": d.category,
                     "proto": d.proto,
                     "learned_proto": d.learned_proto,
+                    **({"mains_powered": d.mains_powered} if isinstance(d.mains_powered, bool) else {}),
                     "learned_rules": [
                         {
                             "siid": r.siid,
@@ -1209,6 +1213,8 @@ class MeshStateStore:
                 existing.formats.update(spec.formats)
                 if not existing.learned_proto and spec.learned_proto:
                     existing.learned_proto = spec.learned_proto
+                if existing.mains_powered is None and spec.mains_powered is not None:
+                    existing.mains_powered = spec.mains_powered
                 normalize_single_light_sig_rules(existing)
             else:
                 normalize_single_light_sig_rules(spec)

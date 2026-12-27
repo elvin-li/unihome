@@ -70,6 +70,8 @@ _ELECTION_MIN_HOLD_S = 60.0
 _LOAD_BALANCE_SOFT_CAP = 4
 _LOAD_BALANCE_PENALTY_DB = 0.6
 _LOAD_BALANCE_MAX_PENALTY_DB = 4.0
+_SEG_ACK_TX_COOLDOWN_S = 0.45
+_MAX_SENT_SEG_ACKS = 128
 _STALE_BLE_CONNECT_ERR_CODES = frozenset(
     {
         BLE_HCI_ERR_CONN_FAIL_TO_ESTABLISH,
@@ -794,6 +796,19 @@ class SharedProxyAdapter:
         self.close_sync()
 
 
+_FRAGILE_GATT_PROXY_PREFIXES: tuple[str, ...] = (
+    "lemesh.switch.",
+    "dwdz.switch.",
+    "giot.switch.",
+    "iot.switch.",
+    "linju.switch.",
+    "wainft.switch.",
+    "leshi.switch.",
+    "chuangmi.switch.",
+    "babai.switch.",
+)
+
+
 class EspHomeProxyPool:
     """Multi-proxy ``0x1828`` GATT pool, ``0x2A`` ADV-TX cascade & ``BleAdapter`` fan-out."""
     def __init__(
@@ -812,6 +827,7 @@ class EspHomeProxyPool:
         client_factory: Callable[[ProxyConfig], EspHomeProxyClient] | None = None,
         on_gatt_connected: Callable[[ActiveGattSession], None] | None = None,
         on_gatt_disconnected: Callable[[], None] | None = None,
+        model_for_address: Callable[[str], str] | None = None,
     ) -> None:
         self.adapter = adapter
         self.state = state
@@ -826,6 +842,7 @@ class EspHomeProxyPool:
         self._client_factory = client_factory
         self._on_gatt_connected = on_gatt_connected
         self._on_gatt_disconnected = on_gatt_disconnected
+        self._model_for_address = model_for_address
 
         self._configs: dict[str, ProxyConfig] = {}
         self._clients: dict[str, Any] = {}
@@ -849,6 +866,8 @@ class EspHomeProxyPool:
         self._device_proxy_rssi: collections.OrderedDict[str, dict[str, _DeviceProxyRssiSample]] = collections.OrderedDict()
         self._device_affinity: collections.OrderedDict[str, DeviceProxyAffinity] = collections.OrderedDict()
         self._last_tx_proxy: collections.OrderedDict[str, tuple[str, str]] = collections.OrderedDict()
+        self._sent_seg_ack_ts: collections.OrderedDict[bytes, float] = collections.OrderedDict()
+        self._inflight_seg_acks: set[bytes] = set()
         self._cluster_primary: str = ""
         self._cluster_secondary: str = ""
         self._cluster_roles: dict[str, str] = {}
@@ -1647,6 +1666,54 @@ class EspHomeProxyPool:
             rtt = self._effective_rtt(key, cl)
             if rtt is not None and (best is None or rtt < best):
                 best = rtt
+        return best
+    def best_adv_tx_rssi(
+        self,
+        target_did: str = "",
+        target_mac: str = "",
+        *,
+        now: float | None = None,
+    ) -> float | None:
+        """Return strongest fresh direct EWMA RSSI (dBm) for target across healthy ADV-TX proxies."""
+        if not (target_did or target_mac) or not self.has_adv_tx:
+            return None
+        t = time.monotonic() if now is None else now
+        best: float | None = None
+        dev_rssi_map = self._resolve_device_rssi_map(target_did=target_did, target_mac=target_mac)
+        if dev_rssi_map:
+            for pk, sample in dev_rssi_map.items():
+                if (t - sample.last_seen) > _AFFINITY_STALE_S:
+                    continue
+                cl = self._clients.get(pk)
+                if cl is None or not (getattr(cl, "connected", False) and getattr(cl, "supports_adv_tx", False)):
+                    continue
+                br = self._breakers.get(pk)
+                if br is not None and not br.healthy:
+                    continue
+                val = float(sample.ema_rssi)
+                if best is None or val > best:
+                    best = val
+        if best is None and self.adapter is not None:
+            obs_fn = getattr(self.adapter, "proxy_observations", None)
+            if callable(obs_fn):
+                for lookup_key in (target_mac.strip().upper(), target_did.strip()):
+                    if not lookup_key:
+                        continue
+                    for raw_pk, obs in (obs_fn(lookup_key) or {}).items():
+                        if (t - float(getattr(obs, "last_seen", 0.0) or 0.0)) > _AFFINITY_STALE_S:
+                            continue
+                        pk = self._resolve_proxy_key(raw_pk)
+                        cl = self._clients.get(pk)
+                        if cl is None or not (getattr(cl, "connected", False) and getattr(cl, "supports_adv_tx", False)):
+                            continue
+                        br = self._breakers.get(pk)
+                        if br is not None and not br.healthy:
+                            continue
+                        val = float(getattr(obs, "rssi_ewma", -100.0))
+                        if best is None or val > best:
+                            best = val
+                    if best is not None:
+                        break
         return best
     def _build_proxy_row(self, key: str, *, cfg: ProxyConfig | None, assigned: int) -> dict[str, Any]:
         client = self._clients.get(key)
@@ -2467,6 +2534,19 @@ class EspHomeProxyPool:
                 payload, source=self._source, source_node=proxy_key, rssi=sess.rssi, adv_mac=sess.ble_mac
             )
             self._schedule_pending_segment_acks()
+    def _filter_unsent_seg_acks(self, ack_pdus: Iterable[bytes], now: float | None = None) -> list[bytes]:
+        ts = time.monotonic() if now is None else now
+        out: list[bytes] = []
+        for p in ack_pdus:
+            if not p or p in self._inflight_seg_acks:
+                continue
+            last_ts = self._sent_seg_ack_ts.get(p)
+            if last_ts is not None and (ts - last_ts) < _SEG_ACK_TX_COOLDOWN_S:
+                continue
+            if p not in out:
+                out.append(p)
+        return out
+
     def _schedule_pending_segment_acks(self) -> None:
         dec = self.decoder
         if dec is None:
@@ -2483,7 +2563,11 @@ class EspHomeProxyPool:
         acks = dec.pop_pending_segment_acks()
         if not acks:
             return
-        self._spawn_bg(self._send_segment_acks(acks), name="mesh-seg-ack")
+        active_pdus = self._filter_unsent_seg_acks(acks)
+        if not active_pdus:
+            return
+        self._inflight_seg_acks.update(active_pdus)
+        self._spawn_bg(self._send_segment_acks(active_pdus, _premarked=True), name="mesh-seg-ack")
     def _requeue_segment_acks(self, ack_pdus: list[bytes]) -> None:
         dec = self.decoder
         if dec is None or not ack_pdus:
@@ -2496,8 +2580,31 @@ class EspHomeProxyPool:
             for pdu in reversed(ack_pdus):
                 if pdu and pdu not in q:
                     q.appendleft(pdu)
-    async def _send_segment_acks(self, ack_pdus: list[bytes]) -> None:
-        sent = False
+    def _mark_seg_acks_sent(self, pdus: Iterable[bytes], now: float | None = None) -> None:
+        ts = time.monotonic() if now is None else now
+        cutoff = ts - (_SEG_ACK_TX_COOLDOWN_S * 4.0)
+        while self._sent_seg_ack_ts:
+            oldest_k, oldest_ts = next(iter(self._sent_seg_ack_ts.items()))
+            if oldest_ts <= cutoff or len(self._sent_seg_ack_ts) >= _MAX_SENT_SEG_ACKS:
+                self._sent_seg_ack_ts.pop(oldest_k, None)
+            else:
+                break
+        for p in pdus:
+            if p:
+                self._sent_seg_ack_ts.pop(p, None)
+                self._sent_seg_ack_ts[p] = ts
+
+    async def _send_segment_acks(self, ack_pdus: list[bytes], *, _premarked: bool = False) -> None:
+        if not ack_pdus:
+            return
+        if _premarked:
+            active_pdus = list(ack_pdus)
+        else:
+            active_pdus = self._filter_unsent_seg_acks(ack_pdus)
+            if not active_pdus:
+                return
+            self._inflight_seg_acks.update(active_pdus)
+        unsent_pdus: list[bytes] = list(active_pdus)
         try:
             if self.has_active_gatt:
                 ordered = self._select_ordered_gatt_sessions()
@@ -2511,25 +2618,60 @@ class EspHomeProxyPool:
                         return
                     try:
                         chunks = (
-                            meshmod.sar_encode(meshmod.PROXY_MSG_NETWORK, ack_pdus[0], mtu=sess.mtu)
-                            if len(ack_pdus) == 1
+                            meshmod.sar_encode(meshmod.PROXY_MSG_NETWORK, active_pdus[0], mtu=sess.mtu)
+                            if len(active_pdus) == 1
                             else [
                                 chunk
-                                for net_pdu in ack_pdus
+                                for net_pdu in active_pdus
                                 for chunk in meshmod.sar_encode(meshmod.PROXY_MSG_NETWORK, net_pdu, mtu=sess.mtu)
                             ]
                         )
                         await _write_gatt_chunks_paced(client, sess.ble_addr_int, sess.handle_data_in, chunks)
-                        self.mesh_tx_total += len(ack_pdus)
-                        sent = True
+                        self.mesh_tx_total += len(active_pdus)
+                        self._mark_seg_acks_sent(active_pdus)
+                        unsent_pdus.clear()
                     except Exception as exc:
                         _LOG.debug("Segment Ack TX failed on %s: %s", sess.ble_mac, exc)
                 return
             if self.has_adv_tx:
-                sent = bool(await self.send_mesh_pdus(ack_pdus, repeats=1))
+                dec = self.decoder
+                target_fn = getattr(dec, "ack_target_for", None) if dec is not None else None
+                by_addr_fn = getattr(self.state, "device_by_address", None)
+                grouped: dict[tuple[str, str], list[bytes]] = {}
+                for p in active_pdus:
+                    tdid = ""
+                    tmac = ""
+                    if callable(target_fn) and callable(by_addr_fn):
+                        dst_addr = int(target_fn(p) or 0)
+                        if dst_addr > 0:
+                            hit = by_addr_fn(dst_addr)
+                            if hit is not None:
+                                tdid = str(getattr(hit[0], "did", "") or "")
+                                tmac = str(getattr(hit[0], "mac", "") or "")
+                    grouped.setdefault((tdid, tmac), []).append(p)
+                still_unsent: list[bytes] = []
+                for (tdid, tmac), grp_pdus in grouped.items():
+                    if tdid or tmac:
+                        ok = bool(
+                            await self.send_mesh_pdus(
+                                grp_pdus,
+                                repeats=1,
+                                target_did=tdid,
+                                target_mac=tmac,
+                                max_adv_proxies=1,
+                            )
+                        )
+                    else:
+                        ok = bool(await self.send_mesh_pdus(grp_pdus, repeats=1, max_adv_proxies=1))
+                    if ok:
+                        self._mark_seg_acks_sent(grp_pdus)
+                    else:
+                        still_unsent.extend(grp_pdus)
+                unsent_pdus = still_unsent
         finally:
-            if not sent:
-                self._requeue_segment_acks(ack_pdus)
+            self._inflight_seg_acks.difference_update(active_pdus)
+            if unsent_pdus:
+                self._requeue_segment_acks(unsent_pdus)
     def _record_cand_failure(self, proxy_key: str, ble_mac: str, now: float | None = None) -> float:
         ts = time.monotonic() if now is None else now
         key = (proxy_key, ble_mac)
@@ -2558,6 +2700,27 @@ class EspHomeProxyPool:
         healthy, rate, neg_rtt = self._proxy_score(cand.proxy_key, client)
         rssi_val = cand.ema_rssi if cand.ema_rssi is not None else float(cand.rssi)
         return (healthy, rssi_val, rate, neg_rtt)
+
+    def _is_fragile_gatt_candidate(self, ble_mac: str) -> bool:
+        """Return True for low-RAM inline BLE Mesh breakers that freeze if used as a 0x1828 GATT proxy."""
+        norm = str(ble_mac or "").strip().upper()
+        if not norm:
+            return False
+        model = ""
+        if callable(self._model_for_address):
+            with contextlib.suppress(Exception):
+                model = str(self._model_for_address(norm) or "").strip().lower()
+        if not model:
+            devs = getattr(self.state, "devices", None)
+            if isinstance(devs, Mapping):
+                compact = norm.replace(":", "")
+                for mdev in devs.values():
+                    dmac = str(getattr(mdev, "mac", "") or "").strip().upper().replace(":", "")
+                    if dmac and dmac == compact:
+                        model = str(getattr(mdev, "model", "") or "").strip().lower()
+                        break
+        return bool(model and model.startswith(_FRAGILE_GATT_PROXY_PREFIXES))
+
     def select_best_candidate(
         self,
         now: float | None = None,
@@ -2571,16 +2734,20 @@ class EspHomeProxyPool:
         cluster_pri, _ = self.elect_cluster_roles(now=t)
         cutoff = t - self._candidate_ttl_s
         pref = prefer_mac.strip().upper()
+        adv_ready = self.has_adv_tx
         expired: list[tuple[str, str]] = []
-        best_score: tuple[int, int, float, float, float] | None = None
+        best_score: tuple[int, int, int, float, float, float] | None = None
         best_cand: ProxyCandidate | None = None
-        best_bo_key: tuple[float, int] | None = None
+        best_bo_key: tuple[int, float, int] | None = None
         best_bo_cand: ProxyCandidate | None = None
         for k, cand in self._candidates.items():
             if cand.last_seen < cutoff:
                 expired.append(k)
                 continue
             if exclude is not None and k == exclude:
+                continue
+            fragile = self._is_fragile_gatt_candidate(cand.ble_mac)
+            if fragile and adv_ready:
                 continue
             client = self._clients.get(cand.proxy_key)
             if client is None or not getattr(client, "connected", False) or int(getattr(client, "connections_free", 0)) <= 0:
@@ -2591,7 +2758,7 @@ class EspHomeProxyPool:
             bo = self._cand_backoff.get(k)
             if bo is not None and bo[1] > t:
                 if ignore_backoff and best_cand is None:
-                    bo_key = (bo[1], -cand.rssi)
+                    bo_key = (1 if fragile else 0, bo[1], -cand.rssi)
                     if best_bo_key is None or bo_key < best_bo_key:
                         best_bo_key = bo_key
                         best_bo_cand = cand
@@ -2600,7 +2767,8 @@ class EspHomeProxyPool:
             if cluster_pri and cand.proxy_key == cluster_pri:
                 rssi_val += 2.0
             pref_hit = 1 if (pref and cand.ble_mac == pref) else 0
-            score = (healthy, pref_hit, rssi_val, rate, neg_rtt)
+            non_fragile = 0 if fragile else 1
+            score = (non_fragile, healthy, pref_hit, rssi_val, rate, neg_rtt)
             if best_score is None or score > best_score:
                 best_score = score
                 best_cand = cand
@@ -2627,6 +2795,8 @@ class EspHomeProxyPool:
                 self._candidates.pop(k, None)
                 continue
             if cand.proxy_key in used_proxies or cand.ble_mac in used_macs:
+                continue
+            if self._is_fragile_gatt_candidate(cand.ble_mac):
                 continue
             client = self._clients.get(cand.proxy_key)
             if client is None or not getattr(client, "connected", False):
@@ -2828,13 +2998,22 @@ class EspHomeProxyPool:
             if self.state.keys_ready:
                 async with self._proxy_tx_lock(cand.proxy_key):
                     try:
-                        await self.state.ensure_seq_reserved(1, fsync=True)
+                        await self.state.ensure_seq_reserved(2, fsync=True)
                         chunks = meshmod.build_proxy_config_blacklist(
                             net_key=self.state.net_key,
                             iv_index=self.state.tx_iv_index,
                             seq=self.state.next_seq(),
                             src=self.state.unicast_address,
                             mtu=sess.mtu,
+                        )
+                        chunks.extend(
+                            meshmod.build_proxy_config_add_addresses(
+                                net_key=self.state.net_key,
+                                iv_index=self.state.tx_iv_index,
+                                seq=self.state.next_seq(),
+                                src=self.state.unicast_address,
+                                mtu=sess.mtu,
+                            )
                         )
                         await _write_gatt_chunks_paced(
                             client, addr_int, h_in, chunks, timeout=_budget(4.0)
@@ -3319,8 +3498,14 @@ class EspHomeProxyPool:
         target_did: str = "",
         target_mac: str = "",
         retry_attempt: int = 0,
+        max_proxies: int | None = None,
     ) -> list[tuple[str, Any]]:
         now = time.monotonic()
+        eff_cap = (
+            max(1, min(_MAX_CONCURRENT_ADV_PROXIES, int(max_proxies)))
+            if max_proxies is not None
+            else _MAX_CONCURRENT_ADV_PROXIES
+        )
         rssi_key, dev_rssi_map = self._resolve_device_rssi_key_and_map(
             target_did=target_did, target_mac=target_mac
         )
@@ -3356,19 +3541,33 @@ class EspHomeProxyPool:
                 sample = dev_rssi_map.get(key)
                 if sample is not None and (now - sample.last_seen) <= _DEVICE_RSSI_TTL_S:
                     npool.set_rssi_snapshot(rssi_key, key, float(sample.ema_rssi), float(sample.last_seen))
-            ordered = npool.rank_adv_tx_proxies(
-                rssi_key,
-                max(0, int(retry_attempt)),
-                float(now),
-                owner_proxy or None,
-                backup_proxy or None,
-                False,
-            )
-            return [
-                (k, adv_clients[k])
-                for k in ordered[:_MAX_CONCURRENT_ADV_PROXIES]
+            ordered = [
+                k
+                for k in npool.rank_adv_tx_proxies(
+                    rssi_key,
+                    max(0, int(retry_attempt)),
+                    float(now),
+                    owner_proxy or None,
+                    backup_proxy or None,
+                    False,
+                )
                 if k in adv_clients
             ]
+            limit_n = eff_cap
+            if limit_n > 1 and retry_attempt <= 0 and len(ordered) >= 2:
+                top_br = self._breakers.get(ordered[0])
+                top_s = dev_rssi_map.get(ordered[0])
+                sec_s = dev_rssi_map.get(ordered[1])
+                if (top_br is None or top_br.healthy) and top_s is not None and (now - top_s.last_seen) <= _DEVICE_RSSI_TTL_S:
+                    top_rssi = float(top_s.ema_rssi)
+                    sec_rssi = (
+                        float(sec_s.ema_rssi)
+                        if (sec_s is not None and (now - sec_s.last_seen) <= _DEVICE_RSSI_TTL_S)
+                        else -105.0
+                    )
+                    if top_rssi >= -72.0 or (top_rssi >= -80.0 and (top_rssi - sec_rssi) >= 6.0):
+                        limit_n = 1
+            return [(k, adv_clients[k]) for k in ordered[:limit_n]]
 
         cluster_pri, cluster_sec = self.elect_cluster_roles(now=now)
         ranked: list[tuple[int, float, str, Any]] = []
@@ -3402,8 +3601,8 @@ class EspHomeProxyPool:
         if len(ranked) <= 1:
             return [(k, cl) for _, _, k, cl in ranked]
         ranked.sort(key=lambda item: (item[0], item[1]), reverse=True)
-        limit = _MAX_CONCURRENT_ADV_PROXIES
-        if not untargeted and retry_attempt <= 0 and dev_rssi_map is not None:
+        limit = eff_cap
+        if limit > 1 and not untargeted and retry_attempt <= 0 and dev_rssi_map is not None:
             top_tier, _top_sc, top_k, _top_cl = ranked[0]
             top_s = dev_rssi_map.get(top_k)
             sec_s = dev_rssi_map.get(ranked[1][2])
@@ -3415,7 +3614,7 @@ class EspHomeProxyPool:
                     else -105.0
                 )
                 # Align Python fallback with Rust NativeEspHomeProxyPool single-best airtime pruning
-                if top_rssi >= -68.0 or (top_rssi >= -76.0 and (top_rssi - sec_rssi) >= 6.0):
+                if top_rssi >= -72.0 or (top_rssi >= -80.0 and (top_rssi - sec_rssi) >= 6.0):
                     limit = 1
         return [(k, cl) for _, _, k, cl in ranked[:limit]]
 
@@ -3427,9 +3626,10 @@ class EspHomeProxyPool:
         target_mac: str = "",
         retry_attempt: int = 0,
         repeats: int = 1,
+        max_proxies: int | None = None,
     ) -> str | None:
         adv_targets = self._select_adv_tx_clients(
-            target_did=target_did, target_mac=target_mac, retry_attempt=retry_attempt
+            target_did=target_did, target_mac=target_mac, retry_attempt=retry_attempt, max_proxies=max_proxies
         )
         if not adv_targets:
             return None
@@ -3496,7 +3696,13 @@ class EspHomeProxyPool:
         if pending:
             async def _drain_stragglers(rem: set[asyncio.Task[str | None]]) -> None:
                 try:
-                    await asyncio.gather(*rem, return_exceptions=True)
+                    _done_s, still_p = await asyncio.wait(rem, timeout=0.5)
+                    if still_p:
+                        for t in still_p:
+                            if not t.done():
+                                t.cancel()
+                        with contextlib.suppress(BaseException):
+                            await asyncio.gather(*still_p, return_exceptions=True)
                 except asyncio.CancelledError:
                     for t in rem:
                         if not t.done():
@@ -3522,6 +3728,7 @@ class EspHomeProxyPool:
         target_mac: str = "",
         prefer_bearer: str = "",
         retry_attempt: int = 0,
+        max_adv_proxies: int | None = None,
     ) -> tuple[bool, str, str]:
         """Transmit encrypted Mesh Network PDUs via ``0x1828`` GATT Proxy or ``0x2A`` ADV-TX."""
         if not net_pdus:
@@ -3628,6 +3835,7 @@ class EspHomeProxyPool:
                 target_mac=target_mac,
                 retry_attempt=retry_attempt,
                 repeats=repeats,
+                max_proxies=max_adv_proxies,
             )
             if adv_detail is not None:
                 return True, "adv_0x2a", adv_detail
@@ -3645,6 +3853,7 @@ class EspHomeProxyPool:
                     target_mac=target_mac,
                     retry_attempt=retry_attempt,
                     repeats=repeats,
+                    max_proxies=max_adv_proxies,
                 )
                 if adv_detail is not None:
                     return True, "adv_0x2a", adv_detail
@@ -3660,6 +3869,7 @@ class EspHomeProxyPool:
         target_mac: str = "",
         prefer_bearer: str = "",
         retry_attempt: int = 0,
+        max_adv_proxies: int | None = None,
     ) -> bool:
         ok, _bearer, _detail = await self.send_mesh_pdus_detailed(
             net_pdus,
@@ -3669,5 +3879,6 @@ class EspHomeProxyPool:
             target_mac=target_mac,
             prefer_bearer=prefer_bearer,
             retry_attempt=retry_attempt,
+            max_adv_proxies=max_adv_proxies,
         )
         return ok

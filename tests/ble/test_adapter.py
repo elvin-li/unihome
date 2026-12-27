@@ -342,6 +342,9 @@ def test_accept_v4_counter_window_wrap_and_reboot(bus):
 
 def test_accept_v4_counter_hypothesis_invariants():
     from collections import deque
+    import pytest
+
+    pytest.importorskip("hypothesis")
     from hypothesis import HealthCheck, given, settings as h_settings, strategies as st
     from unihome.ble.adapter import _Dev
 

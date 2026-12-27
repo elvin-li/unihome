@@ -96,6 +96,7 @@ class UniHomeLight(UniHomeEntity, RestoreEntity, LightEntity):
         "_ct_mired_range",
         "_ct_percent",
         "_ct_raw_range",
+        "_forced_mode",
         "_invert",
         "_last_mode",
         "_on_role",
@@ -110,6 +111,7 @@ class UniHomeLight(UniHomeEntity, RestoreEntity, LightEntity):
     def __init__(self, rt, info, desc, use_device_name=False) -> None:
         super().__init__(rt, info, desc, use_device_name)
         self._restored: bool | None = None
+        self._forced_mode: tuple[Any, ColorMode] | None = None
         self._on_role: str = "on" if self.has("on") else "value"
         self._ct_mired_range: tuple[int, int] = (153, 500)
         self._ct_raw_range: tuple[float, float] = (0.0, 100.0)
@@ -133,7 +135,7 @@ class UniHomeLight(UniHomeEntity, RestoreEntity, LightEntity):
             lo_f = safe_float(ct[0])
             hi_f = safe_float(ct[1])
             lo, hi = (round(lo_f), round(hi_f)) if lo_f is not None and hi_f is not None else (2700, 6500)
-            if unit in ("percentage", "%") or (unit not in ("mired", "mireds") and lo < 50 and hi <= 200):
+            if unit in ("percentage", "%") or (unit not in ("mired", "mireds") and lo < 100 and hi <= 1000):
                 self._ct_percent = True
                 self._ct_raw_range = (float(lo), float(max(lo + 1, hi)))
                 self._attr_min_color_temp_kelvin = 2700
@@ -212,6 +214,11 @@ class UniHomeLight(UniHomeEntity, RestoreEntity, LightEntity):
     def color_mode(self) -> ColorMode:
         modes = self._attr_supported_color_modes or set()
         if ColorMode.RGB in modes and ColorMode.COLOR_TEMP in modes and self.has("mode"):
+            forced = self._forced_mode
+            if forced is not None:
+                if self.pv("mode") == forced[0]:
+                    return forced[1]
+                self._forced_mode = None
             desc = self.pv_describe("mode")
             if isinstance(desc, str) and desc.strip():
                 low = desc.strip().lower()
@@ -272,11 +279,16 @@ class UniHomeLight(UniHomeEntity, RestoreEntity, LightEntity):
                 else:
                     values["color_temp"] = k
                 self._last_mode = ColorMode.COLOR_TEMP
+                if self.has("mode") and ATTR_EFFECT not in kwargs:
+                    self._forced_mode = (self.pv("mode"), ColorMode.COLOR_TEMP)
         if ATTR_RGB_COLOR in kwargs and self.has("color"):
             values["color"] = rgb_to_int(kwargs[ATTR_RGB_COLOR])
             self._last_mode = ColorMode.RGB
+            if self.has("mode") and ATTR_EFFECT not in kwargs:
+                self._forced_mode = (self.pv("mode"), ColorMode.RGB)
         if ATTR_EFFECT in kwargs and self.has("mode"):
             values["mode"] = self.lookup_label("mode", kwargs[ATTR_EFFECT])
+            self._forced_mode = None
         if not values:
             values[self._on_role] = on_target
         await self.async_set_roles(values)

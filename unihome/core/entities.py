@@ -378,6 +378,11 @@ _NOISE_TEXT_RE = re.compile(
     r"待机超过\d+天为|^自定义功能$",
     re.I,
 )
+_INTERNAL_REGISTER_PROP_RE = re.compile(
+    r"^(?:iv|remoter?-[a-h]|remoteadr[a-z]|panel-mac-[a-z]|cmd-(?:request|response)|argument-[a-e])$|"
+    r"-(?:ltype|htype)$",
+    re.I,
+)
 _DEVICE_SETTING_BUTTON_RE = re.compile(
     r"\b(?:reset|reboot|restart|calibrate|calibration|factory|restore)\b|"
     r"重置|复位|重启|校准|恢复出厂|滤芯复位",
@@ -1085,6 +1090,8 @@ class _Builder:
         for k in (str(svc.siid), svc.name):
             if k in self.ov.service_platform:
                 return self.ov.service_platform[k]
+        if self.hide_non_standard and str(getattr(svc.urn, "namespace", "") or "").endswith("-spec"):
+            return None
         return _PRIMARY_SERVICES.get(svc.name)
     def build_primary(self, svc: SpecService, platform: Platform) -> None:
         fn = _PRIMARY_BUILDERS.get(platform)
@@ -1108,6 +1115,8 @@ class _Builder:
     def _p_switch(self, svc: SpecService, ent: EntityDesc) -> bool:
         p = self.take(svc, ent, "on", "on", "switch-status", "physical-controls-locked")
         if p is None or not (p.writable or p.readable or p.notifiable):
+            return False
+        if not is_standard(svc.urn) and not p.is_bool:
             return False
         if svc.name in ("physical-controls-locked", "indicator-light") or p.name == "physical-controls-locked":
             ent.options.setdefault("entity_category", "config")
@@ -1610,7 +1619,12 @@ class _Builder:
             ent.primary = True
         if default_cat is not None:
             ent.options.setdefault("entity_category", default_cat)
-        if self.hide_non_standard and not (is_standard(p.urn) and is_standard(svc.urn)):
+        s_norm = _norm_dash(svc.name)
+        if self.hide_non_standard and (
+            not (is_standard(p.urn) and is_standard(svc.urn))
+            or s_norm == "iv"
+            or _INTERNAL_REGISTER_PROP_RE.search(p_norm) is not None
+        ):
             ent.disabled = True
         sg = classify_settings_group(
             svc.name,

@@ -259,11 +259,11 @@ class PanelStatusMixin:
                     "entities": len(self.manager.known)}
         total = 0
         online = 0
-        for did, info in self.hub.devices.items():
+        for did in self.hub.devices:
             if did in excluded:
                 continue
             total += 1
-            if info.online is not False or did.startswith("proxy."):
+            if self.available(did):
                 online += 1
         return {"devices": total, "online": online, "offline": total - online,
                 "entities": len(self.manager.known)}

@@ -526,10 +526,16 @@ def _merge_ha_into_native(
         ext_avail = any_avail or bool(sorted_ext)
     else:
         sorted_ext = []
-        ext_avail = False
-        for _ent in raw_dev_ents:
-            ext_avail = True
-            break
+        any_avail = False
+        has_any = False
+        for ent in raw_dev_ents:
+            has_any = True
+            st = states.get(str(ent.entity_id)) if states is not None else None
+            st_val = getattr(st, "state", "unavailable") if st is not None else "unavailable"
+            if str(st_val).lower() not in ("", "unavailable"):
+                any_avail = True
+                break
+        ext_avail = any_avail or has_any
     is_local = dom in _LOCAL_HA_DOMAINS
     ext_kind = dom if is_local else "cloud_http"
     if "paths" in matched_native or "path" in matched_native:
@@ -546,10 +552,17 @@ def _merge_ha_into_native(
         fallbacks = matched_native.setdefault("fallbacks", [])
         if matched_native.get("path") != dom and dom not in fallbacks:
             fallbacks.append(dom)
-        if not matched_native.get("path") and ext_avail:
+        if (not matched_native.get("path") and ext_avail) or (not matched_native.get("online") and any_avail):
+            old_path = matched_native.get("path")
+            if old_path and old_path != dom and old_path not in fallbacks:
+                fallbacks.insert(0, old_path)
+            if dom in fallbacks:
+                fallbacks.remove(dom)
             matched_native["path"] = dom
             matched_native["kind"] = ext_kind
             matched_native["online"] = True
+            if is_local:
+                matched_native["local"] = True
         try:
             from ..core import badge as bdg
 

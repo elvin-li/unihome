@@ -35,11 +35,15 @@ from typing import Any
 
 from unihome.core.customizes.hints import device_hints
 from unihome.core.device_classify import (
+    CONTINUOUS_SENSOR_SERVICES,
     MAINS_ACTUATOR_SERVICES as _MAINS_ACTUATOR_SERVICES,
     SLEEPY_MODEL_TOKENS,
     SLEEPY_URN_TOKENS,
     ZIGBEE_SLEEPY_MODELS,
+    extract_telemetry_sensor_keys,
+    is_mains_mesh_device,
     is_mains_occupancy_model,
+    spec_has_battery,
 )
 
 from .stack_adapter import kind_str
@@ -66,14 +70,14 @@ def is_sleepy_or_passive_device(info: Any, spec: Any = None, hints: Any = None) 
     model = str(getattr(info, "model", "") or "").strip()
     proto = str(getattr(info, "protocol", "") or "").strip().lower()
     mains_occ = is_mains_occupancy_model(model)
-    if did.startswith("blt.") and not (mains_occ and proto in ("mesh", "ble_mesh")):
+    spec_arg = spec if (spec is not None and hasattr(spec, "services")) else None
+    if did.startswith("blt.") and not is_mains_mesh_device(info, spec_arg):
         return True
     extra = getattr(info, "extra", None)
     if isinstance(extra, Mapping) and (extra.get("sleepy") or extra.get("battery_powered") or extra.get("passive")):
         return True
     if hints is None and model:
         with contextlib.suppress(Exception):
-            spec_arg = spec if (spec is not None and hasattr(spec, "services")) else None
             hints = device_hints(spec_arg, model)
         if hints is not None and bool(getattr(hints, "unreadable", False)):
             return True
@@ -87,16 +91,8 @@ def is_sleepy_or_passive_device(info: Any, spec: Any = None, hints: Any = None) 
         return False
     if proto in _SLEEPY_PROTOCOLS:
         return True
-    has_battery = "battery" in svc_names or (
-        spec is not None
-        and callable(getattr(spec, "iter_props", None))
-        and any(
-            str(getattr(getattr(p, "urn", None), "name", "") or getattr(p, "name", "") or "").lower()
-            == "battery-level"
-            for p in spec.iter_props()
-        )
-    )
-    if mains_occ or ("occupancy-sensor" in svc_names and not has_battery):
+    has_battery = spec_has_battery(spec)
+    if mains_occ or (bool(svc_names & CONTINUOUS_SENSOR_SERVICES) and not has_battery and proto in ("mesh", "ble_mesh", "wifi", "zigbee")):
         return False
     model_low = model.lower()
     urn_low = str(
@@ -345,6 +341,16 @@ class ReadScheduler:
         return statistics.median(gaps)
 
     def silence_limit(self, did: str) -> float:
+        hub = getattr(self.rt, "hub", None)
+        dev_fn = getattr(hub, "device", None)
+        spec_fn = getattr(hub, "spec_for", None)
+        info = dev_fn(did) if callable(dev_fn) else None
+        proto = str(getattr(info, "protocol", "") or "").strip().lower() if info is not None else ""
+        if proto in ("mesh", "ble_mesh"):
+            spec = spec_fn(did) if callable(spec_fn) else None
+            if not extract_telemetry_sensor_keys(did, spec):
+                gap_m = self.usual_gap(did)
+                return max(SILENCE_NO_HISTORY_S, SILENCE_FACTOR * gap_m) if gap_m is not None else SILENCE_NO_HISTORY_S
         gap = self.usual_gap(did)
         if gap is None:
             return SILENCE_NO_HISTORY_S

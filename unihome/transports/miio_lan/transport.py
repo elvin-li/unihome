@@ -2601,15 +2601,37 @@ class MiioLanTransport(Transport):
         queue = {d: iter(p) for d, p in zip(by_dev, parts, strict=True)}
         return [next(queue[v.key.did]) for v in values]
     async def _set_legacy(self, dev: _Dev, vals: list[PropValue]) -> list[PropValue]:
-        """Legacy write through the model's miio setter."""
+        """Legacy write through the model's miio setter (ordering power-on ahead of level/CT)."""
         lrules = dev.legacy_rules
-        plans = []
-        for v in vals:
+        indexed: list[tuple[int, PropValue, Any]] = []
+        for idx, v in enumerate(vals):
             rule = lrules.get((v.key.siid, v.key.piid)) if lrules else None
-            plans.append(rule.encode(v.value) if rule is not None else None)
-        if not any(plans):
+            indexed.append((idx, v, rule.encode(v.value) if rule is not None else None))
+        if not any(p is not None for _, _, p in indexed):
             raise NotSupported(f"miio {dev.info.did}: legacy device, no setter for these properties")
-        return await self._write_plans(dev, zip(vals, plans, strict=True))
+        if len(indexed) > 1 and any(
+            p is not None
+            and p[0] == "set_power"
+            and (isinstance(p[1], (list, tuple)) and p[1][:1] in (["on"], ("on",), [1], (1,), [True], (True,)))
+            for _, _, p in indexed[1:]
+        ):
+            exec_order = sorted(
+                indexed,
+                key=lambda it: 0
+                if (
+                    it[2] is not None
+                    and it[2][0] == "set_power"
+                    and isinstance(it[2][1], (list, tuple))
+                    and it[2][1][:1] in (["on"], ("on",), [1], (1,), [True], (True,))
+                )
+                else 1,
+            )
+            exec_res = await self._write_plans(dev, ((v, p) for _, v, p in exec_order))
+            out: list[PropValue | None] = [None] * len(vals)
+            for (orig_idx, _, _), pv_res in zip(exec_order, exec_res, strict=True):
+                out[orig_idx] = pv_res
+            return [r for r in out if r is not None]
+        return await self._write_plans(dev, ((v, p) for _, v, p in indexed))
     async def _exec_mapped_action(
         self, dev: _Dev, call: ActionCall, plan: tuple[str, Any] | None, label: str
     ) -> dict:

@@ -9,8 +9,9 @@ loops in this code base:
 """
 from __future__ import annotations
 
-import random
 from collections.abc import Callable
+import math
+import random
 
 from unihome.core.native import get_native_core
 
@@ -24,9 +25,12 @@ JITTER_STYLES = ("none", "spread", "equal")
 
 def capped_doubling(min_s: float, max_s: float, attempt: int, factor: float = 2.0) -> float:
     """``min_s * factor**attempt`` capped at ``max_s`` (attempt 0 gives ``min_s``)."""
-    if _NATIVE_CAPPED is not None:
-        return float(_NATIVE_CAPPED(float(min_s), float(max_s), int(attempt), float(factor)))
-    return min(max_s, min_s * (factor ** min(max(attempt, 0), 30)))
+    f_min = float(min_s)
+    f_max = float(max_s)
+    f_fac = float(factor)
+    if _NATIVE_CAPPED is not None and math.isfinite(f_min) and math.isfinite(f_max) and math.isfinite(f_fac):
+        return float(_NATIVE_CAPPED(f_min, f_max, int(attempt), f_fac))
+    return min(f_max, f_min * (f_fac ** min(max(attempt, 0), 30)))
 
 
 def extended_delay(
@@ -41,7 +45,14 @@ def extended_delay(
 ) -> float:
     """Current backoff delay, escalating beyond ``max_s`` after sustained failures."""
     wait = backoff.current()
-    if _NATIVE_EXTENDED is not None:
+    if (
+        _NATIVE_EXTENDED is not None
+        and math.isfinite(wait)
+        and math.isfinite(backoff.max_s)
+        and math.isfinite(escalate_min_max)
+        and math.isfinite(max_scale)
+        and math.isfinite(abs_cap)
+    ):
         return float(
             _NATIVE_EXTENDED(
                 float(wait),
@@ -62,9 +73,10 @@ def extended_delay(
 
 def stable_after(max_s: float) -> float:
     """How long a session must last to count as stable: ``max_s``, kept within 0.2 .. 15 s."""
-    if _NATIVE_STABLE is not None:
-        return float(_NATIVE_STABLE(float(max_s)))
-    return min(15.0, max(0.2, max_s))
+    f_max = float(max_s)
+    if _NATIVE_STABLE is not None and math.isfinite(f_max):
+        return float(_NATIVE_STABLE(f_max))
+    return min(15.0, max(0.2, f_max))
 
 
 def after_session(backoff: Backoff, lasted: float, *, stable_s: float, settle_s: float) -> float:

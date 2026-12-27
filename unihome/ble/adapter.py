@@ -165,6 +165,8 @@ class BleSettings:
 
     enabled: bool = True
     publish_rssi: bool = False
+    rssi_min_delta_db: int = 3           # Matter 1.4.2 Quieter Reporting RSSI deadband (dBm)
+    rssi_heartbeat_s: float = 15.0       # max silence before refreshing unchanged RSSI
     accept_unknown_plain: bool = False   # publish unencrypted beacons of devices not in the account
     accept_bthome_plain: bool = True     # accept unencrypted BTHome v1/v2 sensors without cloud keys
     dedup_window: int = 16               # recent frame counters remembered per device
@@ -243,6 +245,8 @@ class _Dev:
     proxy_obs: dict[str, ProxyObs] = field(default_factory=dict)
     _eid_convs: dict[tuple[int, int | None], tuple[Any, ...]] | None = None
     bt_plain_fps: dict[tuple[str, int, bytes], float] = field(default_factory=dict)
+    last_pub_rssi: int | None = None
+    last_pub_rssi_ts: float = -999.0
 
 
 def _advance_u32_window(
@@ -395,7 +399,7 @@ class BleAdapter:
         self.stats: dict[str, int] = {
             "frames": 0, "published": 0, "duplicate": 0, "unknown_device": 0,
             "no_key": 0, "decrypt_failed": 0, "bad_frame": 0, "mesh_messages": 0,
-            "plain_rejected": 0,
+            "plain_rejected": 0, "rssi_quieted": 0,
         }
 
     def _resolve(
@@ -1190,12 +1194,25 @@ class BleAdapter:
         source: TransportKind | None,
     ) -> int:
         if n and self.settings.publish_rssi and rssi is not None:
-            siid, piid = PROPS["rssi"]
-            self.bus.publish(
-                busmod.PROP,
-                PropValue(PropKey(dev.did, siid, piid), rssi, source=source, origin=BLE_VIRTUAL_ORIGIN),
-            )
-            n += 1
+            r_int = int(rssi)
+            now_r = time.monotonic()
+            min_delta = max(0, int(self.settings.rssi_min_delta_db))
+            hb_s = max(0.0, float(self.settings.rssi_heartbeat_s))
+            if (
+                dev.last_pub_rssi is None
+                or abs(r_int - dev.last_pub_rssi) >= min_delta
+                or (now_r - dev.last_pub_rssi_ts) >= hb_s
+            ):
+                dev.last_pub_rssi = r_int
+                dev.last_pub_rssi_ts = now_r
+                siid, piid = PROPS["rssi"]
+                self.bus.publish(
+                    busmod.PROP,
+                    PropValue(PropKey(dev.did, siid, piid), r_int, source=source, origin=BLE_VIRTUAL_ORIGIN),
+                )
+                n += 1
+            else:
+                self.stats["rssi_quieted"] += 1
         if n > 0:
             self._emit_avail_online(dev.did, source)
         self.stats["published"] += n

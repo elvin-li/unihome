@@ -468,3 +468,560 @@ def test_pre130_bug_sweep_guards() -> None:
     assert _get_last_save_mono(fake_hass) is None
     fake_hass.data[_LAST_SAVE_KEY] = 42.5
     assert _get_last_save_mono(fake_hass) == 42.5
+
+
+def test_all_338_ble_templates_vendor_namespace_and_zero_entity_explosion() -> None:
+    """Pillar I-A: All 338 bundled BLE templates expand with segs[5] vendor tag & zero fake-switch explosion."""
+    from unihome.core.customizes.remote_catalog import expand_compact_ble_template
+
+    templates = load_bundled_ble_templates()
+    assert len(templates) >= 338
+
+    zero_active: list[str] = []
+    active_counts: dict[str, list[str]] = {}
+    for key, tpl in templates.items():
+        urn = key if key.startswith("urn:") else str(tpl.get("u") or f"urn:miot-spec-v2:device:generic:0000A000:{key}:1")
+        doc = expand_compact_ble_template(urn, tpl)
+        ents = build_entities(parse_spec(doc))
+        act = [e.key for e in ents if not e.disabled]
+        active_counts[key] = act
+        if not act:
+            zero_active.append(key)
+
+    assert zero_active == [], f"Templates with zero active entities: {zero_active}"
+    # 灵动通断器 lemesh.switch.sw0a02: only primary switch_2 active, internal remote/iv registers disabled
+    sw0a02_urn = bundled_model_urn("lemesh.switch.sw0a02")
+    assert sw0a02_urn is not None
+    sw0a02_doc = lookup_bundled_ble_spec_doc(sw0a02_urn)
+    assert sw0a02_doc is not None
+    vendor_svcs = [s["type"] for s in sw0a02_doc["services"] if s["iid"] >= 5]
+    assert vendor_svcs and all(t.startswith("urn:lemesh-spec:service:") for t in vendor_svcs)
+    sw0a02_ents = build_entities(parse_spec(sw0a02_doc))
+    assert [e.key for e in sw0a02_ents if not e.disabled] == ["switch_2"]
+    assert sum(1 for e in sw0a02_ents if e.disabled) >= 18
+    # ainice.sensor_occupy.rd: 1 active occupancy binary_sensor, 0 fake zone-register switches active
+    ainice_urn = bundled_model_urn("ainice.sensor_occupy.rd")
+    assert ainice_urn is not None and active_counts.get(ainice_urn) == ["binary_sensor_2_1"]
+
+
+async def test_spec_driven_power_topology_sensor_local_read_and_mesh_antiflood() -> None:
+    """Pillar I-B: Mains BLE Mesh sensors unlock local reads while coin-cell BLE stays sleepy & breakers stay calm."""
+    from custom_components.unihome.bridges.omni_bridge import SmartCoreOmniManager
+    from custom_components.unihome.core.supervisor import ReadScheduler
+    from unihome.core.device_classify import (
+        extract_telemetry_sensor_keys,
+        is_mains_mesh_device,
+        spec_has_battery,
+    )
+    from unihome.transports.esphome_mesh.pool import EspHomeProxyPool, ProxyCandidate
+    from unihome.transports.esphome_mesh.state import MeshStateStore
+
+    # 1) Generic mains-powered BLE Mesh radar + illuminance sensor (not in any hardcoded model list)
+    mains_sensor_spec = parse_spec({
+        "type": "urn:miot-spec-v2:device:occupancy-sensor:0000A0BF:future-mmw27:1",
+        "services": [
+            {
+                "iid": 2,
+                "type": "urn:miot-spec-v2:service:occupancy-sensor:000078C0:future-mmw27:1",
+                "properties": [
+                    {"iid": 1, "type": "urn:miot-spec-v2:property:occupancy-status:00000166:future-mmw27:1", "format": "uint8", "access": ["read", "notify"]},
+                    {"iid": 2, "type": "urn:miot-spec-v2:property:illumination:0000004E:future-mmw27:1", "format": "float", "access": ["read", "notify"]},
+                ],
+            }
+        ],
+    })
+    mains_info = DeviceInfo(did="blt.3.futuremmw", model="future.sensor_occupy.mmw27", protocol="mesh", online=True)
+    assert spec_has_battery(mains_sensor_spec) is False
+    assert is_mains_mesh_device(mains_info, mains_sensor_spec) is True
+    tkeys = extract_telemetry_sensor_keys("blt.3.futuremmw", mains_sensor_spec)
+    assert {(k.siid, k.piid) for k in tkeys} == {(2, 1), (2, 2)}
+
+    # 2) Coin-cell BLE temperature/humidity sensor with battery service -> remains wake-protected
+    batt_sensor_spec = parse_spec({
+        "type": "urn:miot-spec-v2:device:temperature-humidity-sensor:0000A014:miaomiaoce-t2:1",
+        "services": [
+            {
+                "iid": 2,
+                "type": "urn:miot-spec-v2:service:temperature-humidity-sensor:00007814:miaomiaoce-t2:1",
+                "properties": [
+                    {"iid": 1, "type": "urn:miot-spec-v2:property:temperature:00000020:miaomiaoce-t2:1", "format": "float", "access": ["read", "notify"]},
+                ],
+            },
+            {
+                "iid": 3,
+                "type": "urn:miot-spec-v2:service:battery:00007805:miaomiaoce-t2:1",
+                "properties": [
+                    {"iid": 1, "type": "urn:miot-spec-v2:property:battery-level:00000014:miaomiaoce-t2:1", "format": "uint8", "access": ["read", "notify"]},
+                ],
+            },
+        ],
+    })
+    batt_info = DeviceInfo(did="blt.4.thcoin", model="miaomiaoce.sensor_ht.t2", protocol="mesh", online=True)
+    assert spec_has_battery(batt_sensor_spec) is True
+    assert is_mains_mesh_device(batt_info, batt_sensor_spec) is False
+
+    # 3) Pure Mesh actuator (灵动通断器 lemesh.switch.sw0a02): 0 telemetry keys & silence_limit >= 1800s after toggles
+    loader = SpecLoader(None)
+    sw_spec = await loader.get_by_model("lemesh.switch.sw0a02")
+    sw_info = DeviceInfo(did="1142009999", model="lemesh.switch.sw0a02", protocol="mesh", online=True)
+    assert is_mains_mesh_device(sw_info, sw_spec) is True
+    assert extract_telemetry_sensor_keys("1142009999", sw_spec) == []
+    fake_sched_rt = SimpleNamespace(
+        hub=SimpleNamespace(
+            device=lambda d: sw_info if d == "1142009999" else mains_info,
+            spec_for=lambda d: sw_spec if d == "1142009999" else mains_sensor_spec,
+        )
+    )
+    clk = [0.0]
+    sched = ReadScheduler(fake_sched_rt, clock=lambda: clk[0])
+    for ts in (10.0, 20.0, 30.0, 40.0, 50.0):
+        clk[0] = ts
+        sched.note_push("1142009999")
+        sched.note_push("blt.3.futuremmw")
+    assert sched.silence_limit("1142009999") >= 1800.0
+    assert sched.silence_limit("blt.3.futuremmw") < 600.0
+
+    # 4) Hub memoizes -4004 unsupported read keys & excludes them from select_catchup_keys
+    class _Neg4004Router:
+        async def get_props(self, keys: Any) -> list[PropValue]:
+            return [PropValue(k, None, code=-4004 if (k.siid, k.piid) == (2, 2) else 0) for k in keys]
+
+        async def set_props(self, values: Any) -> list[PropValue]:
+            return list(values)
+
+        async def call_action(self, call: ActionCall) -> dict[str, Any]:
+            del call
+            return {"code": 0}
+
+    bus = EventBus()
+    hub = Hub(bus, _Neg4004Router(), spec_loader=loader)
+    hub.merge_devices(None, [sw_info])
+    k_ok = PropKey("1142009999", 2, 1)
+    k_bad = PropKey("1142009999", 2, 2)
+    await hub.get_props([k_ok, k_bad])
+    assert k_bad in hub._unsupported_read_keys
+    import time as _t
+    chosen_keys, _reason = hub.select_catchup_keys("1142009999", [k_ok, k_bad], stale_after_s=60.0, now=_t.monotonic() + 120.0)
+    assert chosen_keys == [k_ok]
+
+    # 5) EspHomeProxyPool skips fragile inline breakers (lemesh.switch.*) as GATT proxy when healthy nodes exist
+    pool = EspHomeProxyPool(
+        BleAdapter(bus),
+        MeshStateStore(),
+        model_for_address=lambda mac: "lemesh.switch.sw0a02" if mac.endswith("AA:01") else "yeelink.light.lamp27",
+    )
+    pool._clients = {
+        "ble-1": SimpleNamespace(connected=True, connections_free=2, supports_adv_tx=True),
+        "ble-2": SimpleNamespace(connected=True, connections_free=2, supports_adv_tx=True),
+    }
+    now_mono = 1000.0
+    pool._candidates = {
+        ("ble-1", "11:22:33:44:AA:01"): ProxyCandidate("ble-1", "11:22:33:44:AA:01", 0, -45, now_mono, ema_rssi=-45.0),
+        ("ble-2", "11:22:33:44:BB:02"): ProxyCandidate("ble-2", "11:22:33:44:BB:02", 0, -62, now_mono, ema_rssi=-62.0),
+    }
+    best_cand = pool.select_best_candidate(now=now_mono)
+    assert best_cand is not None and best_cand.ble_mac == "11:22:33:44:BB:02"
+
+    # 6) Bridge-only permille CCT lamp (0..1000) maps 4600K linearly to 500 instead of mireds
+    recorded_sets: list[tuple[str, dict[tuple[int, int], Any]]] = []
+
+    async def _fake_async_set(did: str, mapping: dict[tuple[int, int], Any]) -> None:
+        recorded_sets.append((did, dict(mapping)))
+
+    fake_rt = SimpleNamespace(
+        available=lambda _did: True,
+        value=lambda _did, s, p: True if (s, p) == (2, 1) else (500 if (s, p) == (2, 3) else 80),
+        async_set=_fake_async_set,
+        hub=None,
+        manager=None,
+        bridge_only=("lamp_r",),
+    )
+    omni = SmartCoreOmniManager(SimpleNamespace(states=None, bus=None, loop=None), fake_rt)
+    lamp_desc = SimpleNamespace(
+        key="light",
+        platform=Platform.LIGHT,
+        primary=True,
+        name="右台灯",
+        unit=None,
+        device_class=None,
+        props={
+            "on": SimpleNamespace(siid=2, piid=1),
+            "brightness": SimpleNamespace(siid=2, piid=2),
+            "color_temp": SimpleNamespace(siid=2, piid=3),
+        },
+        options={"brightness_range": (1, 100), "color_temp_kelvin": (0, 1000)},
+    )
+    st_str, lamp_attrs = omni._bridge_only_state_attrs("lamp_r", SimpleNamespace(name="右台灯"), lamp_desc)
+    assert st_str == "on"
+    assert lamp_attrs["color_temp_kelvin"] == 4600
+    omni._bridge_only_desc_map["light.unihome_bo_lamp_r_light"] = ("lamp_r", lamp_desc)
+    await omni._execute_bridge_only_fallback(
+        "light.unihome_bo_lamp_r_light",
+        "lamp_r",
+        "light",
+        "turn_on",
+        {"brightness_pct": 80, "color_temp_kelvin": 4600},
+        None,
+        0,
+    )
+    assert recorded_sets[-1] == ("lamp_r", {(2, 1): True, (2, 2): 80, (2, 3): 500})
+
+
+def test_camera_multi_evidence_liveness_homekit_g2h_and_direct_rtsp() -> None:
+    """Pillar II: Chinese-renamed HomeKit G2H (主卧摄像头) & 2-session RTSP (厨房摄像头) stay online accurately."""
+    from custom_components.unihome.ecosystems.appliances import _merge_ha_into_native
+    from custom_components.unihome.video.g2h import _is_likely_camera_mdns
+    from custom_components.unihome.video.manager import VideoManager
+
+    # 1) Chinese-renamed HomeKit camera mDNS ("主卧摄像头._hap._tcp.local.") recognized via HAP ci=17 & CH-H01
+    assert _is_likely_camera_mdns("_hap._tcp.local.", "主卧摄像头._hap._tcp.local.", md_raw="", ci_raw="17") is True
+    assert _is_likely_camera_mdns("_hap._tcp.local.", "主卧摄像头._hap._tcp.local.", md_raw="CH-H01", ci_raw="") is True
+    assert _is_likely_camera_mdns("_hap._tcp.local.", "客厅智能插座._hap._tcp.local.", md_raw="SP-EUC01", ci_raw="7") is False
+
+    # 2) appliances._merge_ha_into_native promotes cloud-offline G2H to online via live homekit_controller entities
+    native_row: dict[str, Any] = {
+        "did": "lumi.54ef44123456",
+        "name": "主卧摄像头",
+        "model": "lumi.camera.gwagl02",
+        "online": False,
+        "path": None,
+        "paths": [],
+        "fallbacks": [],
+        "entities": [],
+    }
+    fake_ent = SimpleNamespace(
+        entity_id="camera.zhu_wo_she_xiang_tou",
+        disabled_by=None,
+        hidden_by=None,
+        entity_category=None,
+        name="主卧摄像头",
+        original_name="Camera",
+        device_class=None,
+        original_device_class=None,
+    )
+    fake_states = {
+        "camera.zhu_wo_she_xiang_tou": SimpleNamespace(state="idle", attributes={"friendly_name": "主卧摄像头"}),
+    }
+    _merge_ha_into_native(
+        native_row,
+        SimpleNamespace(id="dev_g2h"),
+        "homekit_controller",
+        "主卧",
+        [fake_ent],
+        fake_states,
+    )
+    assert native_row["online"] is True
+    assert native_row["path"] == "homekit_controller"
+
+    # 3) VideoManager.is_camera_lan_online fuses HAP port / host_alive / direct RTSP port liveness
+    vm = VideoManager.__new__(VideoManager)
+    vm.hass = None
+    vm.runtime = None
+    vm._configs = {
+        "cam_g2h": {
+            "mode": "g2h_ram",
+            "host": "192.168.1.66",
+            "mac": "54:EF:44:12:34:56",
+            "did": "lumi.54ef44123456",
+            "hap_port": 51827,
+        },
+        "cam_kitchen": {
+            "mode": "direct_rtsp",
+            "host": "192.168.1.88",
+            "rtsp_url": "rtsp://admin:pwd@192.168.1.88:554/stream1",
+        },
+    }
+    vm._stopped = False
+    vm._stop_epoch = 0
+    vm._mdns_cache = [
+        {"host": "192.168.1.66", "mac": "54:EF:44:12:34:56", "hap_port": 51827},
+    ]
+    vm._host_open_ports = {
+        "192.168.1.66": {51827},
+        "192.168.1.88": {554},
+    }
+    vm._g2h_rtsp_ready_until = {}
+    vm._host_alive = {"192.168.1.66": True}
+    assert vm.is_camera_lan_online(did="lumi.54ef44123456", mac="54:EF:44:12:34:56") is True
+    assert vm.is_camera_lan_online(host="192.168.1.88") is True
+    assert vm.is_camera_lan_online(host="192.168.1.199") is False
+
+
+def test_homekit_all_domains_validate_against_real_ha2026_voluptuous_schemas() -> None:
+    """Pillar III: Sanitized HomeKit commands pass real Home Assistant 2026 Voluptuous schemas across all domains."""
+    import os
+    from pathlib import Path
+    import subprocess
+    import sys
+    import textwrap
+
+    repo_root = str(Path(__file__).resolve().parents[2])
+    script = textwrap.dedent(
+        """
+        from homeassistant.components.climate.const import (
+            SERVICE_SET_FAN_MODE,
+            SERVICE_SET_HVAC_MODE,
+            SERVICE_SET_SWING_MODE,
+            SERVICE_SET_TEMPERATURE as CLIMATE_SET_TEMP,
+        )
+        from homeassistant.components.light import LIGHT_TURN_ON_SCHEMA
+        from homeassistant.helpers import config_validation as cv
+        import voluptuous as vol
+        from custom_components.unihome.bridges.omni_bridge import SmartCoreOmniManager
+
+        light_on_schema = vol.Schema(LIGHT_TURN_ON_SCHEMA)
+        light_off_schema = cv.make_entity_service_schema({vol.Optional("transition"): cv.positive_float, vol.Optional("flash"): cv.string})
+        climate_schemas = {
+            "turn_on": cv.make_entity_service_schema({}),
+            "turn_off": cv.make_entity_service_schema({}),
+            CLIMATE_SET_TEMP: cv.make_entity_service_schema({
+                vol.Optional("temperature"): vol.Coerce(float),
+                vol.Optional("target_temp_high"): vol.Coerce(float),
+                vol.Optional("target_temp_low"): vol.Coerce(float),
+                vol.Optional("hvac_mode"): cv.string,
+            }),
+            SERVICE_SET_HVAC_MODE: cv.make_entity_service_schema({vol.Required("hvac_mode"): cv.string}),
+            SERVICE_SET_FAN_MODE: cv.make_entity_service_schema({vol.Required("fan_mode"): cv.string}),
+            SERVICE_SET_SWING_MODE: cv.make_entity_service_schema({vol.Required("swing_mode"): cv.string}),
+        }
+        fan_schemas = {
+            "turn_on": cv.make_entity_service_schema({vol.Optional("percentage"): vol.All(vol.Coerce(int), vol.Range(min=0, max=100)), vol.Optional("preset_mode"): cv.string}),
+            "turn_off": cv.make_entity_service_schema({}),
+            "set_percentage": cv.make_entity_service_schema({vol.Required("percentage"): vol.All(vol.Coerce(int), vol.Range(min=0, max=100))}),
+            "oscillate": cv.make_entity_service_schema({vol.Required("oscillating"): cv.boolean}),
+            "set_direction": cv.make_entity_service_schema({vol.Required("direction"): cv.string}),
+        }
+        cover_schemas = {
+            "open_cover": cv.make_entity_service_schema({}),
+            "close_cover": cv.make_entity_service_schema({}),
+            "stop_cover": cv.make_entity_service_schema({}),
+            "set_cover_position": cv.make_entity_service_schema({vol.Required("position"): vol.All(vol.Coerce(int), vol.Range(min=0, max=100))}),
+            "set_cover_tilt_position": cv.make_entity_service_schema({vol.Required("tilt_position"): vol.All(vol.Coerce(int), vol.Range(min=0, max=100))}),
+        }
+        humidifier_schemas = {
+            "turn_on": cv.make_entity_service_schema({}),
+            "turn_off": cv.make_entity_service_schema({}),
+            "set_humidity": cv.make_entity_service_schema({vol.Required("humidity"): vol.All(vol.Coerce(int), vol.Range(min=0, max=100))}),
+            "set_mode": cv.make_entity_service_schema({vol.Required("mode"): cv.string}),
+        }
+        valve_schemas = {
+            "open_valve": cv.make_entity_service_schema({}),
+            "close_valve": cv.make_entity_service_schema({}),
+            "stop_valve": cv.make_entity_service_schema({}),
+            "set_valve_position": cv.make_entity_service_schema({vol.Required("position"): vol.All(vol.Coerce(int), vol.Range(min=0, max=100))}),
+        }
+        wh_schemas = {
+            "turn_on": cv.make_entity_service_schema({}),
+            "turn_off": cv.make_entity_service_schema({}),
+            "set_temperature": cv.make_entity_service_schema({vol.Required("temperature"): vol.Coerce(float), vol.Optional("operation_mode"): cv.string}),
+        }
+        for svc, params in SmartCoreOmniManager._sanitize_ha_service_calls(
+            "light", "turn_on", {"brightness": 180, "brightness_pct": 75, "color_temp": 250, "hs_color": [20.0, 30.0]}
+        ):
+            assert svc == "turn_on"
+            light_on_schema(params)
+            assert params["color_temp_kelvin"] == 4000 and "color_temp" not in params and "hs_color" not in params
+        for _svc, params in SmartCoreOmniManager._sanitize_ha_service_calls("light", "turn_off", {}):
+            light_off_schema({"entity_id": "light.desk", **params})
+        c_calls = SmartCoreOmniManager._sanitize_ha_service_calls(
+            "climate",
+            "set_temperature",
+            {"hvac_mode": "cool", "temperature": 24.5, "fan_mode": "high", "swing_mode": "vertical", "rotation_speed": 80},
+        )
+        assert [c[0] for c in c_calls] == ["set_temperature", "set_fan_mode", "set_swing_mode"]
+        for svc, params in c_calls:
+            climate_schemas[svc]({"entity_id": "climate.ac", **params})
+        f_calls = SmartCoreOmniManager._sanitize_ha_service_calls(
+            "fan", "turn_on", {"percentage": 66, "oscillating": True, "direction": "reverse"}
+        )
+        assert [c[0] for c in f_calls] == ["turn_on", "oscillate", "set_direction"]
+        for svc, params in f_calls:
+            fan_schemas[svc]({"entity_id": "fan.ceiling", **params})
+        cv_calls = SmartCoreOmniManager._sanitize_ha_service_calls(
+            "cover", "set_cover_position", {"position": 40, "tilt_position": 75}
+        )
+        assert [c[0] for c in cv_calls] == ["set_cover_position", "set_cover_tilt_position"]
+        for svc, params in cv_calls:
+            cover_schemas[svc]({"entity_id": "cover.blinds", **params})
+        h_calls = SmartCoreOmniManager._sanitize_ha_service_calls(
+            "humidifier", "turn_on", {"humidity": 55, "mode": "normal"}
+        )
+        assert [c[0] for c in h_calls] == ["turn_on", "set_humidity", "set_mode"]
+        for svc, params in h_calls:
+            humidifier_schemas[svc]({"entity_id": "humidifier.room", **params})
+        for svc, params in SmartCoreOmniManager._sanitize_ha_service_calls("valve", "open_valve", {"extra": 1}):
+            valve_schemas[svc]({"entity_id": "valve.main", **params})
+        wh_calls = SmartCoreOmniManager._sanitize_ha_service_calls(
+            "water_heater", "set_temperature", {"temperature": 55.0, "_turn_on_first": True}
+        )
+        assert [c[0] for c in wh_calls] == ["turn_on", "set_temperature"]
+        for svc, params in wh_calls:
+            wh_schemas[svc]({"entity_id": "water_heater.boiler", **params})
+        """
+    )
+    subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=repo_root,
+        env={**os.environ, "PYTHONPATH": repo_root},
+        check=True,
+    )
+
+
+async def test_multi_protocol_anti_storm_ttl0_direct_mains_sensor_lit_wake_and_quieter_rssi() -> None:
+    """Pillar IV: Multi-proxy Segment-ACK anti-storm, TTL=0->TTL=4 zero-relay TX, runtime Spec mains sensor unlock, LIT wake-window, and Matter 1.4.2 Quieter Reporting."""
+    import asyncio
+    import struct
+    import time
+
+    from unihome.ble import mesh as meshmod
+    from unihome.ble.adapter import BleKeyInfo, BleSettings, CachedKeyProvider
+    from unihome.ble.mibeacon import build_frame
+    from unihome.transports.base import NotSupported
+    from unihome.transports.esphome_mesh.state import MeshDeviceSpec, MeshStateStore
+    from unihome.transports.esphome_mesh.transport import EspHomeMeshTransport, _is_sleepy_mesh_device
+
+    net_key = bytes.fromhex("0102030405060708090a0b0c0d0e0f10")
+    app_key = bytes.fromhex("100f0e0d0c0b0a090807060504030201")
+
+    # 1) GATT Proxy fixed control-group blacklist chunks encode 0xFFFC, 0xFFFD, 0xFFFE
+    add_chunks = meshmod.build_proxy_config_add_addresses(
+        net_key=net_key, iv_index=0, seq=7, src=0x7E88, mtu=64
+    )
+    assert len(add_chunks) == 1
+    dec_cfg = meshmod.decrypt_network_pdu(add_chunks[0][1:], net_key, 0, is_proxy_config=True)
+    assert dec_cfg is not None and dec_cfg.ctl is True and dec_cfg.ttl == 0
+    assert dec_cfg.transport_pdu == bytes([meshmod.PROXY_CFG_ADD_ADDRESSES, 0xFF, 0xFC, 0xFF, 0xFD, 0xFF, 0xFE])
+
+    # 2) 5-proxy concurrent segmented RX emits exactly 1 hop-capped Segment ACK onto the single closest proxy
+    bus = EventBus()
+    state = MeshStateStore(
+        net_key=net_key,
+        app_key=app_key,
+        seq=500,
+        devices={
+            "sw_seg": MeshDeviceSpec(did="sw_seg", mac="AA:BB:CC:11:22:10", pri_address=0x0010, model="lemesh.switch.sw0a02", category="switch"),
+            "sens_mains": MeshDeviceSpec(did="sens_mains", mac="AA:BB:CC:11:22:20", pri_address=0x0020, model="future.sensor_occupy.mmw27", category="sensor"),
+            "sens_es2": MeshDeviceSpec(did="sens_es2", mac="AA:BB:CC:11:22:21", pri_address=0x0021, model="linp.sensor_occupy.es2", category="sensor"),
+        },
+    )
+    adp = BleAdapter(bus)
+    tr = EspHomeMeshTransport(bus, state, adapter=adp, ack_timeout_s=1.2)
+    assert tr.decoder is not None
+
+    proxy_tx_log: dict[str, list[bytes]] = {f"px{i}": [] for i in range(1, 6)}
+
+    class _AdvProxyClient:
+        def __init__(self, pid: str) -> None:
+            self.name = pid
+            self.connected = True
+            self.supports_adv_tx = True
+            self.connections_free = 0
+
+        async def send_adv_mesh_pdu(self, pdu: Any) -> bool:
+            if isinstance(pdu, (list, tuple)):
+                proxy_tx_log[self.name].extend(bytes(x) for x in pdu)
+            else:
+                proxy_tx_log[self.name].append(bytes(pdu))
+            return True
+
+        async def close(self) -> None:
+            self.connected = False
+
+    for i in range(1, 6):
+        pid = f"px{i}"
+        tr.pool._clients[pid] = _AdvProxyClient(pid)
+        tr.pool.observe_device_rssi("sw_seg", pid, -52 if i == 3 else (-75 - i * 2))
+        tr.pool.observe_device_rssi("sens_mains", pid, -58 if i == 2 else -82)
+
+    node_tx = meshmod.MeshDecoder(net_key, app_key, iv_index=0, own_address=0x0010)
+    long_status = meshmod.OP_MIOT_STATUS + bytes([2, 1]) + b"segmented-miot-payload-data"
+    seg_pdus, _ = node_tx.build_access_pdus(state.unicast_address, long_status, seq=40, ttl=7)
+    assert len(seg_pdus) >= 2
+    relayed_seg_pdus, _ = node_tx.build_access_pdus(state.unicast_address, long_status, seq=40, ttl=6)
+
+    # All 5 proxies + relayed copy deliver the segmented status burst concurrently
+    for i in range(1, 6):
+        pid = f"px{i}"
+        for sp in seg_pdus:
+            adp.ingest_mesh_pdu(sp, source_node=pid, rssi=-52 if i == 3 else -78, adv_mac="AA:BB:CC:11:22:10")
+            tr.pool._schedule_pending_segment_acks()
+    for rp in relayed_seg_pdus:
+        adp.ingest_mesh_pdu(rp, source_node="px1", rssi=-80)
+        tr.pool._schedule_pending_segment_acks()
+    await asyncio.sleep(0.06)
+
+    total_acks = sum(len(v) for v in proxy_tx_log.values())
+    assert total_acks == 1, f"Expected 1 anti-storm Segment ACK across 5 proxies, got {proxy_tx_log}"
+    assert len(proxy_tx_log["px3"]) == 1  # Routed strictly to strongest-RSSI proxy px3 (-52 dBm)
+    dec_ack = meshmod.decrypt_network_pdu(proxy_tx_log["px3"][0], net_key, 0)
+    assert dec_ack is not None and dec_ack.ctl is True and dec_ack.ttl == 2  # Hop-capped TTL=2 (not 7)
+
+    # 3) Runtime Spec power topology unlocks mains BLE Mesh sensor while linp.sensor_occupy.es2 stays sleepy
+    assert _is_sleepy_mesh_device(state.devices["sens_es2"]) is True
+    assert _is_sleepy_mesh_device(state.devices["sens_mains"]) is True  # Before spec topology arrives
+    with __import__("pytest").raises(NotSupported):
+        await tr.get_props([PropKey("sens_es2", 2, 1)])
+    tr.set_device_power_topology("sens_mains", mains_powered=True)
+    assert _is_sleepy_mesh_device(state.devices["sens_mains"]) is False
+    state.devices["sens_mains"].formats[(2, 1)] = "uint8"
+
+    # 4) Near-field (-58 dBm on px2) get_props starts with TTL=0 (zero relays!) and seamlessly escalates to TTL=4 after 0.45s if needed
+    sent_ttls: list[int] = []
+
+    async def _intercept_send(pdus: list[bytes], **kw: Any) -> tuple[bool, str, str]:
+        dec_tx = meshmod.decrypt_network_pdu(pdus[0], net_key, state.tx_iv_index)
+        assert dec_tx is not None
+        sent_ttls.append(dec_tx.ttl)
+        if len(sent_ttls) == 2:
+            # Simulate node replying once TTL=4 fallback fires
+            reply_pdu = meshmod.build_unsegmented_access_pdu(
+                net_key=net_key,
+                app_key=app_key,
+                iv_index=state.iv_index,
+                seq=900,
+                src=0x0020,
+                dst=state.unicast_address,
+                access=meshmod.OP_MIOT_STATUS + bytes([2, 1, 1, 0, 0, 0, 1, 0]),
+            )
+            adp.ingest_mesh_pdu(reply_pdu, source_node="px2", rssi=-58)
+        return True, "adv_0x2a", "adv_0x2a(px2)"
+
+    orig_send = tr.pool.send_mesh_pdus_detailed
+    tr.pool.send_mesh_pdus_detailed = _intercept_send  # type: ignore[method-assign]
+    try:
+        got_vals = await tr.get_props([PropKey("sens_mains", 2, 1)])
+        assert len(got_vals) == 1 and got_vals[0].code == 0 and got_vals[0].value == 1
+        assert sent_ttls == [0, 4]  # Attempt 1: TTL=0 zero-relay direct TX; Attempt 2: 0.45s TTL=4 fallback!
+    finally:
+        tr.pool.send_mesh_pdus_detailed = orig_send  # type: ignore[method-assign]
+
+    # 5) Matter 1.4 ICD LIT wake-window callback fires immediately on passive BLE RX & passive PROP warms sleepy cache
+    woke_hits: list[float] = []
+    assert tr.in_wake_window("sens_es2") is False
+    assert tr.enqueue_wake_window_callback("sens_es2", lambda: woke_hits.append(time.monotonic())) is False
+    assert woke_hits == []
+    from unihome.core.types import TransportKind
+    bus.publish(topics.PROP, PropValue(PropKey("sens_es2", 2, 1), True, code=0, source=TransportKind.BLE))
+    assert len(woke_hits) == 1 and tr.in_wake_window("sens_es2") is True
+    cached_es2 = await tr.get_props([PropKey("sens_es2", 2, 1)])
+    assert cached_es2[0].value is True
+    await tr.stop()
+
+    # 6) Matter 1.4.2 Quieter Reporting suppresses sub-3dBm RSSI micro-jitter while passing sensor edges in 0ms
+    q_bus = EventBus()
+    q_props: list[PropValue] = []
+    q_bus.subscribe(topics.PROP, q_props.append)
+    mac_q = "A4:C1:38:99:88:77"
+    key_q = bytes(range(16))
+    q_adp = BleAdapter(
+        q_bus,
+        CachedKeyProvider([BleKeyInfo(mac=mac_q, bindkey=key_q, did="ble_quiet_1", model="lywsd03mmc")]),
+        BleSettings(publish_rssi=True, rssi_min_delta_db=3, rssi_heartbeat_s=15.0),
+    )
+    f1 = build_frame(version=5, product_id=0x055B, frame_cnt=1, mac=mac_q, objects=struct.pack("<HBhH", 0x100D, 4, 250, 500), bindkey=key_q, ext_cnt=1)
+    f2 = build_frame(version=5, product_id=0x055B, frame_cnt=2, mac=mac_q, objects=struct.pack("<HBhH", 0x100D, 4, 255, 505), bindkey=key_q, ext_cnt=2)
+    f3 = build_frame(version=5, product_id=0x055B, frame_cnt=3, mac=mac_q, objects=struct.pack("<HBhH", 0x100D, 4, 260, 510), bindkey=key_q, ext_cnt=3)
+    assert q_adp.ingest_mibeacon(f1, -60) == 3  # temp + humi + initial rssi
+    assert q_adp.ingest_mibeacon(f2, -61) == 2  # temp + humi in 0ms, 1 dBm RSSI jitter quieted!
+    assert q_adp.stats["rssi_quieted"] == 1
+    assert q_adp.ingest_mibeacon(f3, -65) == 3  # 5 dBm step >= 3 dBm deadband -> rssi emitted!

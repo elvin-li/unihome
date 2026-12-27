@@ -81,9 +81,12 @@ PROXY_MSG_BEACON = 0x01
 PROXY_MSG_CONFIG = 0x02
 PROXY_MSG_PROV = 0x03
 PROXY_CFG_SET_FILTER_TYPE = 0x00
+PROXY_CFG_ADD_ADDRESSES = 0x01
+PROXY_CFG_REMOVE_ADDRESSES = 0x02
 PROXY_CFG_FILTER_STATUS = 0x03
 PROXY_FILTER_WHITELIST = 0x00
 PROXY_FILTER_BLACKLIST = 0x01
+PROXY_BLACKLIST_FIXED_GROUPS: tuple[int, ...] = (0xFFFC, 0xFFFD, 0xFFFE)
 MAX_SEG_SESSIONS = 64
 MAX_REPLAY = 1024
 SEG_TIMEOUT_S = 15.0
@@ -558,6 +561,50 @@ def build_proxy_config_blacklist(
     return sar_encode(PROXY_MSG_CONFIG, net_pdu, mtu=mtu)
 
 
+def build_proxy_config_add_addresses(
+    *,
+    net_key: bytes,
+    iv_index: int,
+    seq: int,
+    src: int,
+    addresses: Iterable[int] = PROXY_BLACKLIST_FIXED_GROUPS,
+    mtu: int = 23,
+) -> list[bytes]:
+    """Build encrypted GATT Proxy Configuration Add Addresses (0x01) SAR chunks."""
+    addr_bytes = b"".join(_U16_BE.pack(int(a) & 0xFFFF) for a in addresses)
+    if not addr_bytes:
+        return []
+    cfg_pdu = bytes([PROXY_CFG_ADD_ADDRESSES]) + addr_bytes
+    net_pdu = encrypt_network_pdu(
+        net_key=net_key,
+        iv_index=iv_index,
+        ctl=True,
+        ttl=0,
+        seq=seq,
+        src=src,
+        dst=0x0000,
+        transport_pdu=cfg_pdu,
+        is_proxy_config=True,
+    )
+    return sar_encode(PROXY_MSG_CONFIG, net_pdu, mtu=mtu)
+
+
+def reply_ttl_for_rx(rx_ttl: int) -> int:
+    """Compute hop-bounded reply/ACK TTL from inbound Network PDU ``rx_ttl``.
+
+    Xiaomi Mijia Mesh nodes transmit with default ``TTL=7`` (or ``5``). A frame
+    received at ``rx_ttl >= 6`` traversed 0–1 hops, so ``TTL=2`` (at most 1 relay
+    hop) avoids 6-hop house-wide ACK relay amplification while keeping a 1-hop
+    asymmetric RF margin.
+    """
+    t = int(rx_ttl)
+    if t >= 6:
+        return 2
+    if t >= 4:
+        return 4
+    return 5
+
+
 def build_segment_ack_pdu(
     *,
     net_key: bytes,
@@ -1001,6 +1048,7 @@ class MeshDecoder:
     """
     __slots__ = (
         "_ack_indications",
+        "_ack_targets",
         "_app_ccm",
         "_beacon_key",
         "_completed_rx_acks",
@@ -1098,6 +1146,7 @@ class MeshDecoder:
         self._tx_segs: dict[tuple[int, int], _TxSegSession] = {}
         self._recent_ind_acks: dict[tuple[int, int, int], tuple[bytes, float]] = {}
         self._pending_seg_acks: deque[bytes] = deque(maxlen=64)
+        self._ack_targets: dict[bytes, int] = {}
         self.stats = {"pdus": 0, "undecryptable": 0, "replayed": 0}
 
     def has_pending_segment_acks(self) -> bool:
@@ -1132,7 +1181,21 @@ class MeshDecoder:
         items = [pdu for pdu in ack_pdus if pdu and pdu not in self._pending_seg_acks]
         if items:
             self._pending_seg_acks.extendleft(reversed(items))
-    def _enqueue_seg_ack(self, ack_pdu: bytes) -> None:
+    def _record_ack_target(self, pdu: bytes, dst: int) -> None:
+        if not pdu or not (1 <= dst <= 0x7FFF):
+            return
+        self._ack_targets.pop(pdu, None)
+        while len(self._ack_targets) >= _COMPLETED_RX_ACK_CACHE_MAX:
+            self._ack_targets.pop(next(iter(self._ack_targets)))
+        self._ack_targets[pdu] = int(dst)
+
+    def ack_target_for(self, pdu: bytes) -> int:
+        """Return target unicast address (``1..0x7FFF``) for a queued ACK/retransmit PDU, or ``0``."""
+        return self._ack_targets.get(pdu, 0)
+
+    def _enqueue_seg_ack(self, ack_pdu: bytes, dst: int = 0) -> None:
+        if dst:
+            self._record_ack_target(ack_pdu, dst)
         if ack_pdu and ack_pdu not in self._pending_seg_acks:
             self._pending_seg_acks.append(ack_pdu)
     def _get_completed_rx_ack(self, ack_key: tuple[int, int, int, int], now: float) -> bytes | None:
@@ -1270,13 +1333,14 @@ class MeshDecoder:
                         dst=seg.src,
                         seq_zero=seg.seq_auth & 0x1FFF,
                         block_ack=mask,
+                        ttl=reply_ttl_for_rx(seg.ttl),
                         _k2=self._net_k2,
                         _priv_enc=self._priv_enc,
                         _net_ccm=self._net_ccm,
                         _pdu_codec=self._pdu_codec,
                     )
                     if ack_pdu:
-                        self._pending_seg_acks.append(ack_pdu)
+                        self._enqueue_seg_ack(ack_pdu, seg.src)
         for k in expired:
             del self._segs[k]
     def _prune_expired_tx_segs(self, now: float) -> None:
@@ -1300,7 +1364,7 @@ class MeshDecoder:
             tx_sess.retries += 1
             for i, seg_pdu in enumerate(tx_sess.segments):
                 if not (block_ack & (1 << i)):
-                    self._pending_seg_acks.append(seg_pdu)
+                    self._enqueue_seg_ack(seg_pdu, src)
     def build_access_pdus(
         self,
         dst: int,
@@ -1492,6 +1556,7 @@ class MeshDecoder:
                         dst=s.src,
                         seq_zero=s.seq_auth & 0x1FFF,
                         block_ack=block_ack,
+                        ttl=reply_ttl_for_rx(s.ttl),
                         _k2=self._net_k2,
                         _priv_enc=self._priv_enc,
                         _net_ccm=self._net_ccm,
@@ -1500,7 +1565,7 @@ class MeshDecoder:
                     if ack_pdu:
                         ack_key = (s.iv_index, s.src, s.dst, s.seq_auth & 0x1FFF)
                         self._store_completed_rx_ack(ack_key, ack_pdu, s.raw_pdus, now)
-                        self._enqueue_seg_ack(ack_pdu)
+                        self._enqueue_seg_ack(ack_pdu, s.src)
         return msgs
     def _should_ack_indications(self) -> bool:
         cb = self._ack_indications
@@ -1571,8 +1636,15 @@ class MeshDecoder:
             seq = self._safe_next_seq()
             if seq is not None:
                 ack_access = OP_MIOT_INDICATION_ACK + raw_params
-                ack_pdus, _ = self.build_access_pdus(src, ack_access, seq=seq, iv_index=iv)
-                self._pending_seg_acks.extend(ack_pdus)
+                ack_pdus, _ = self.build_access_pdus(
+                    src,
+                    ack_access,
+                    seq=seq,
+                    iv_index=iv,
+                    ttl=reply_ttl_for_rx(ttl),
+                )
+                for apdu in ack_pdus:
+                    self._enqueue_seg_ack(apdu, src)
         return [m]
 
 

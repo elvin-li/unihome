@@ -456,6 +456,7 @@ class Hub:
         self._last_unconfirmed_sweep_ts: float = -999.0
         self._write_fail_count: dict[str, int] = {}
         self._recovery_dirty: dict[str, float] = {}
+        self._unsupported_read_keys: set[PropKey] = set()
         self._spec_tasks: dict[str, asyncio.Future] = {}
         self._dev_specs: dict[str, DeviceSpec] = {}
         self._virtual_index: OrderedDict[int, tuple[DeviceSpec, dict[int, tuple[int, int, Any]]]] = OrderedDict()
@@ -537,6 +538,8 @@ class Hub:
                 for k in uw_keys:
                     self._unconfirmed_writes.pop(k, None)
                     self._unconfirmed_prev.pop(k, None)
+        if self._unsupported_read_keys:
+            self._unsupported_read_keys = {k for k in self._unsupported_read_keys if k.did not in did_set}
         if not index_synced:
             if self._unconfirmed_writes:
                 for k in [k for k in self._unconfirmed_writes if k.did in did_set]:
@@ -1234,6 +1237,8 @@ class Hub:
         if pv.code != 0:
             return
         key = pv.key
+        if self._unsupported_read_keys:
+            self._unsupported_read_keys.discard(key)
         if self._bridging and key in self._bridging:
             self._store(pv)
             return
@@ -1725,11 +1730,15 @@ class Hub:
             if info.urn and not rec.capabilities.urn:
                 rec.capabilities.urn = info.urn
         self._dev_specs[did] = spec
+        if self._unsupported_read_keys:
+            self._unsupported_read_keys = {k for k in self._unsupported_read_keys if k.did != did}
         self._replay_virtual_props(did)
         self._emit_spec(did, spec)
         return spec
     def set_spec(self, did: str, spec: DeviceSpec) -> None:
         self._dev_specs[did] = spec
+        if self._unsupported_read_keys:
+            self._unsupported_read_keys = {k for k in self._unsupported_read_keys if k.did != did}
         if (rec := self._devices.get(did)) is not None:
             rec.capabilities.spec_loaded = True
         self.spec_errors.pop(did, None)
@@ -1797,6 +1806,11 @@ class Hub:
             read_t0 = time.monotonic()
             fetched = await self.router.get_props(need)
             for pv in fetched:
+                if pv.code == 0:
+                    if self._unsupported_read_keys:
+                        self._unsupported_read_keys.discard(pv.key)
+                elif pv.code in (-4004, -4003, -4005):
+                    self._unsupported_read_keys.add(pv.key)
                 self._store(pv, kind="read", read_t0=read_t0)
                 result[pv.key] = (self._get_pv(pv.key) or pv) if pv.code == 0 else pv
             if _LOG.isEnabledFor(logging.DEBUG):
@@ -2061,7 +2075,8 @@ class Hub:
         unconfirmed after a control write (``"unconfirmed_write"``), or missing/stale
         beyond ``stale_after_s`` (``"stale"``) are selected.
         """
-        key_list = list(keys)
+        unsupported = self._unsupported_read_keys
+        key_list = [k for k in keys if k not in unsupported] if unsupported else list(keys)
         if not key_list:
             return [], ""
         if did in self._recovery_dirty:
@@ -2073,10 +2088,12 @@ class Hub:
         need: list[PropKey] = []
         saw_unconfirmed = False
         did_values = self._did_values
-        for k in key_list:
+        for k in keys:
             if k in unconfirmed:
                 need.append(k)
                 saw_unconfirmed = True
+                continue
+            if unsupported and k in unsupported:
                 continue
             dmap = did_values.get(k.did)
             pv = dmap.get((k.siid, k.piid)) if dmap is not None else None
@@ -2112,7 +2129,12 @@ class Hub:
         spec = await self.ensure_spec(did)
         if spec is None:
             return []
-        keys = [PropKey(did, p.siid, p.piid) for p in spec.iter_props() if p.readable]
+        unsupported = self._unsupported_read_keys
+        keys = [
+            k
+            for p in spec.iter_props()
+            if p.readable and ((k := PropKey(did, p.siid, p.piid)) not in unsupported)
+        ]
         if callable(self.refresh_filter):
             filtered = self.refresh_filter(did, keys)
             if filtered is not None:

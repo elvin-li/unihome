@@ -7,6 +7,30 @@ that matches the tag as the GitHub release notes.
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-27
+
+### Added
+- **Midea HomLux BLE Local Fan & Fan-Light Control (`midea.fan.homlux_ble`)**:
+  - Full local passive advertisement decoding (`0x06A8` manufacturer frames, zero-copy Rust `ble_filter` pre-filter) and 31-byte dual-frame control/termination command encoding across 6 fan speeds, natural wind, forward/reverse direction, 1–6h timer, smart toggle state tracking, brightness, `2700K–6500K` color temperature (`0xFE` boundary guard), and lighting scenes via ESPHome BLE proxies (`unihome/platforms/midea/homlux_ble.py`, `smarthome-core`).
+- **Multi-Button BLE Remote Synthesis & Zerone 8-Key Remote (`Fixes #141`, `zerone.remote.lywx8`)**:
+  - End-to-end 8-button `event` entity planning (`button_1`..`button_8` with `click`, `double_click`, `long_press`, `long_press_release`), custom uint32 MIoT event/property bitfield decoding (`0x11_AA_BB_00`), Chinese multi-button `value-list` synthesis, and passive MiBeacon v5 shifted EID (`0x4A61`) bridging (`unihome/core/entities.py`, `unihome/ble/objects.py`, `custom_components/unihome/event.py`).
+- **Full Offline MIoT Device Catalog Bundle (`15,383` Models, `178` Profiles & `338` BLE Templates)**:
+  - Bundled `miot_models.json.gz`, `miot_profiles.json.gz`, and `miot_ble_templates.json.gz` with O(1) shard lookup, offline `SpecLoader` fallback, `segs[5]` vendor URN namespace reconstruction (`urn:<vendor>-spec:...`), and automatic internal register suppression across all 338 BLE/Mesh templates with zero entity explosions (`unihome/core/customizes/{catalog,remote_catalog}.py`, `unihome/core/entities.py`).
+
+### Performance & Architecture
+- **Unified Multi-Protocol Anti-Storm Mesh, Fast Mains Sensor Reads & Matter 1.4.2 Low-Power Coordination**:
+  - **Bluetooth SIG Mesh Anti-Storm**: Automatic `0x1828` GATT Proxy fixed control-group (`0xFFFC`/`0xFFFD`/`0xFFFE`) blacklist filtering, hop-bounded `reply_ttl_for_rx` (`TTL=2..5`), synchronous multi-proxy Segment-ACK deduplication routed strictly to the single strongest-RSSI proxy (`max_adv_proxies=1`), Rust `NativeEspHomeProxyPool` `-72 dBm` single-proxy airtime pruning, and proximity-adaptive `TTL=0` zero-relay direct TX (`RSSI >= -66 dBm` or direct GATT) with shielded `0.45s -> TTL=4` fallback (`unihome/ble/mesh.py`, `unihome/transports/esphome_mesh/{pool,transport}.py`).
+  - **Runtime Spec Power Topology & Matter 1.4.2 ICD / Quieter Reporting**: Spec-driven `is_mains_mesh_spec` unlocks active local reads on mains-powered BLE Mesh sensors while preserving strict sleepy protection, `1.5s` LIT wake-window callbacks, and passive `PROP` cache warming for coin-cell BLE sensors; skips redundant BLE polling when Xiaomi Central Hub `central_mips` live push is active; suppresses sub-`3 dBm` RSSI micro-jitter (`15s` heartbeat) while forwarding discrete sensor/button edges in `0 ms` (`unihome/core/device_classify.py`, `unihome/ble/adapter.py`, `custom_components/unihome/runtime_domains/polling.py`).
+  - **Inline Mesh Breaker Protection**: Pure Mesh actuator `>= 1800s` silence floor, `Hub._unsupported_read_keys` memoization for `-4004/-4003/-4005` properties, and automatic GATT Proxy isolation for small-RAM inline breakers (`lemesh.switch.*` et al.) when healthy Mesh nodes are available (`custom_components/unihome/core/supervisor.py`, `unihome/core/hub.py`, `unihome/transports/esphome_mesh/pool.py`).
+
+### Fixed
+- **All-Domain Home Assistant 2026 HomeKit Compliance & Permille CCT Lamps**:
+  - Upgraded `smartcore-hap` (`af42a4b8`) and `SmartCoreOmniManager` to emit strict HA 2026 `color_temp_kelvin`, coalesce `brightness_pct`, split multi-characteristic writes into valid HA service calls across `light`, `climate`, `fan`, `cover`, `humidifier`, `valve`, and `water_heater`, allocate monotonic FNV-1a IIDs, prioritize `on=True` before parameter writes, and linearly map `0..1000` permille CCT ranges (`custom_components/unihome/{light.py,bridges/omni_bridge.py}`, `smarthome-core`).
+- **Multi-Evidence Camera Liveness for HomeKit G2H & 2-Session Direct RTSP Cameras**:
+  - Recognized Chinese-renamed HomeKit cameras (`_hap._tcp.local.` `ci=17` and `CH-H01`), fused HAP/RTSP TCP reachability with live `homekit_controller`/`onvif` entity states, and preserved online status plus negative-still-cache invalidation on 2-session-capped direct RTSP cameras (`custom_components/unihome/video/{g2h,manager}.py`, `custom_components/unihome/ecosystems/appliances.py`).
+- **Native Backoff Finite-Float Guard & Hub Cleanup Integrity**:
+  - Guarded PyO3 native backoff calls against `float("inf")` ceilings during `miio_lan` `-9999` retries and ensured `Hub.forget_devices` completes task cancellation and unconfirmed-write cleanup regardless of unsupported-key state (`unihome/net/backoff.py`, `unihome/core/hub.py`).
+
 ## [1.2.6] - 2026-12-26
 
 ### Performance & Architecture

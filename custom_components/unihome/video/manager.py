@@ -616,6 +616,9 @@ class VideoManager:
                 cand["telnet_open"] = 23 in cur
                 cport = int(cand.get("port") or _default_port(str(cand.get("kind") or "rtsp")))
                 cand["rtsp_open"] = cport in cur
+                hap_p = int(cand.get("hap_port") or 0)
+                if hap_p > 0:
+                    cand["hap_open"] = hap_p in cur
         changed = (prev != cur) or (prev_alive != eff_alive)
         if 554 in cur:
             if any(
@@ -778,10 +781,17 @@ class VideoManager:
         try:
             if self._is_stopped(stop_epoch):
                 return
-            ports = tuple(sorted({23, 554, 8554, port}))
-            open_p = await self._async_probe_host_ports_shared(norm_h, ports, timeout=0.35)
+            hap_ports = {
+                int(c.get("hap_port") or 0)
+                for c in self._mdns_cache
+                if _norm_host(str(c.get("host") or "")) == norm_h and int(c.get("hap_port") or 0) > 0
+            }
+            ports = tuple(sorted({23, 554, 8554, port, *hap_ports}))
+            open_p = await self._async_probe_host_ports_shared(norm_h, ports, timeout=0.9)
+            if not open_p and not self._host_alive.get(norm_h, False) and not self._is_stopped(stop_epoch):
+                open_p = await self._async_probe_host_ports_shared(norm_h, ports, timeout=1.4)
             if not self._is_stopped(stop_epoch):
-                if 23 in open_p or port in open_p:
+                if 23 in open_p or port in open_p or bool(open_p & hap_ports) or self._host_alive.get(norm_h, False):
                     self._port_recheck_failures.pop(norm_h, None)
                     self._port_recheck_next_ts.pop(norm_h, None)
                 else:
@@ -791,6 +801,39 @@ class VideoManager:
                     self._port_recheck_next_ts[norm_h] = time.monotonic() + backoff
         finally:
             self._port_recheck_inflight.discard(norm_h)
+
+    def is_camera_lan_online(self, *, did: str = "", mac: str = "", host: str = "") -> bool:
+        """Return True when LAN mDNS, TCP liveness, or HomeKit/RTSP port proves a camera is online locally."""
+        if self._is_stopped():
+            return False
+        norm_mac = _norm_mac_colon(mac)
+        norm_h = _norm_host(host)
+        if not norm_h and norm_mac:
+            for cand in self._mdns_cache:
+                if _norm_mac_colon(str(cand.get("mac") or "")) == norm_mac:
+                    norm_h = _norm_host(str(cand.get("host") or ""))
+                    if norm_h:
+                        break
+            if not norm_h:
+                for src in self.enabled_direct_sources().values():
+                    if _norm_mac_colon(str(src.get("mac") or "")) == norm_mac:
+                        norm_h = _norm_host(str(src.get("host") or ""))
+                        if norm_h:
+                            break
+        now = time.monotonic()
+        if norm_h:
+            if self._host_open_ports.get(norm_h):
+                return True
+            if now < self._g2h_rtsp_ready_until.get(norm_h, 0.0):
+                return True
+            if self._host_alive.get(norm_h, False):
+                return True
+        for cand in self._mdns_cache:
+            ch = _norm_host(str(cand.get("host") or ""))
+            cm = _norm_mac_colon(str(cand.get("mac") or ""))
+            if (norm_h and ch == norm_h) or (norm_mac and cm == norm_mac):
+                return True
+        return False
     def _area_name_map(self, areg: Any) -> dict[str, str]:
         return {
             str(aid): str(getattr(aobj, "name", "") or "").strip()
@@ -834,14 +877,23 @@ class VideoManager:
                 cport = int(cand.get("port") or _default_port(ckind))
                 if cand.get("rtsp_open"):
                     open_p.add(cport)
+                hap_p = int(cand.get("hap_port") or 0)
+                if hap_p > 0 and cand.get("hap_open"):
+                    open_p.add(hap_p)
                 norm_h = _norm_host(ch)
                 if norm_h and not is_battery_p2p_model(str(cand.get("model") or "")):
-                    ptuple = tuple(sorted({23, cport})) if ckind in ("g2h_ram", "aqara_rtsp") else (cport,)
+                    base_set = {23, cport} if ckind in ("g2h_ram", "aqara_rtsp") else {cport}
+                    if hap_p > 0:
+                        base_set.add(hap_p)
+                    ptuple = tuple(sorted(base_set))
                     self._host_probe_ts[(norm_h, ptuple)] = now_scan
+                rep_set = {23, 554, 8554, cport}
+                if hap_p > 0:
+                    rep_set.add(hap_p)
                 if self._record_host_ports(
                     ch,
                     open_p,
-                    replace_ports=tuple(sorted({23, 554, 8554, cport})),
+                    replace_ports=tuple(sorted(rep_set)),
                     push=False,
                     host_alive=True,
                 ):
@@ -1121,21 +1173,28 @@ class VideoManager:
             mdns_hit = mdns_by_host.get(norm_h, {})
             live_ports = self._host_open_ports.get(norm_h)
             g2h_ready = bool(norm_h and now < self._g2h_rtsp_ready_until.get(norm_h, 0.0))
+            hap_port = int(mdns_hit.get("hap_port") or row.get("hap_port") or 0)
             if live_ports is not None:
                 telnet_open: Any = 23 in live_ports
                 rtsp_open: Any = (cfg_port in live_ports) or g2h_ready
+                hap_open = bool(hap_port > 0 and hap_port in live_ports)
             else:
                 telnet_open = mdns_hit.get("telnet_open")
                 rtsp_open = True if g2h_ready else mdns_hit.get("rtsp_open")
+                hap_open = bool(mdns_hit.get("hap_open"))
             peer_ha_online = False
             row_mac = _norm_mac_colon(str(row.get("mac") or ""))
-            if row_mac and dreg is not None and ereg is not None and states is not None:
+            row_entry_id = str(row.get("ha_entry_id") or "")
+            if (row_mac or row_entry_id) and dreg is not None and ereg is not None and states is not None:
                 with contextlib.suppress(Exception):
                     for d_entry in iter_device_entries(dreg):
                         if getattr(d_entry, "id", None) == getattr(ha_dev, "id", None):
                             continue
                         conns = getattr(d_entry, "connections", None) or ()
-                        if any(_norm_mac_colon(str(cv or "")) == row_mac for _ck, cv in conns):
+                        c_entries = getattr(d_entry, "config_entries", None) or ()
+                        mac_hit = bool(row_mac and any(_norm_mac_colon(str(cv or "")) == row_mac for _ck, cv in conns))
+                        entry_hit = bool(row_entry_id and row_entry_id in c_entries)
+                        if mac_hit or entry_hit:
                             peer_ents = [
                                 e
                                 for e in iter_entity_entries(ereg)
@@ -1149,14 +1208,30 @@ class VideoManager:
                             ):
                                 peer_ha_online = True
                                 break
+            if not peer_ha_online and (row_mac or norm_h):
+                hub_devs = getattr(getattr(self.runtime, "hub", None), "devices", None) or {}
+                for h_info in hub_devs.values():
+                    if getattr(h_info, "online", None) is not True:
+                        continue
+                    if (row_mac and _norm_mac_colon(str(getattr(h_info, "mac", "") or "")) == row_mac) or (
+                        norm_h and _norm_host(str(getattr(h_info, "ip", "") or "")) == norm_h
+                    ):
+                        peer_ha_online = True
+                        break
             if live_ports is None:
                 is_online = True
             elif kind == "rtsp":
-                is_online = bool(rtsp_open)
+                is_online = bool(
+                    rtsp_open
+                    or self._host_alive.get(norm_h, False)
+                    or bool(mdns_hit)
+                    or peer_ha_online
+                )
             else:
                 is_online = bool(
                     rtsp_open
                     or telnet_open
+                    or hap_open
                     or self._host_alive.get(norm_h, False)
                     or bool(mdns_hit)
                     or peer_ha_online
@@ -1548,8 +1623,11 @@ class VideoManager:
         stop_epoch = self._stop_epoch
         cache_key = scrub_media_url(url)
         with contextlib.suppress(Exception):
-            res = await async_probe_rtsp(url, timeout=1.0, method="DESCRIBE")
-            status = int(res.get("status") or (200 if res.get("ok") else 0))
+            res = await async_probe_rtsp(url, timeout=2.5, method="DESCRIBE")
+            status = int(
+                res.get("status")
+                or (200 if res.get("ok") else (100 if res.get("reachable") else 0))
+            )
             if res.get("ok"):
                 codecs = tuple(str(c).upper() for c in (res.get("codecs") or ()))
                 ttl = _RTSP_CODECS_TTL_S if codecs else 60.0
@@ -1726,13 +1804,16 @@ class VideoManager:
                 offer_low = str(offer_sdp or "").lower()
 
                 async def _probe_pair(cand_urls: list[str]) -> tuple[tuple[str, ...], int, tuple[str, ...]]:
-                    if len(cand_urls) >= 2 and offer_low and "h265/90000" not in offer_low:
-                        (p0, s0), (p1, _s1) = await asyncio.gather(
-                            self._async_get_rtsp_codecs(cand_urls[0]),
-                            self._async_get_rtsp_codecs(cand_urls[1]),
-                        )
-                        return p0, s0, p1
                     p0, s0 = await self._async_get_rtsp_codecs(cand_urls[0])
+                    if (
+                        len(cand_urls) >= 2
+                        and offer_low
+                        and "h265/90000" not in offer_low
+                        and "H265" in p0
+                        and "H264" not in p0
+                    ):
+                        p1, _s1 = await self._async_get_rtsp_codecs(cand_urls[1])
+                        return p0, s0, p1
                     return p0, s0, ()
 
                 c0, st0, c1 = await _probe_pair(urls)
@@ -1747,7 +1828,7 @@ class VideoManager:
                     if c0 or st0 > 0:
                         self._record_host_ports(host_s, {cfg_port})
                     else:
-                        self._record_host_ports(host_s, set(), replace_ports=(cfg_port,))
+                        self._record_host_ports(host_s, set(), replace_ports=(cfg_port,), host_alive=False)
                 if (
                     len(urls) >= 2
                     and offer_low
@@ -1868,8 +1949,16 @@ class VideoManager:
                         if urls and not self._is_stopped(stop_epoch):
                             self._cache_aqara_pro_urls((norm_h, pro_chan), urls, time.monotonic())
         if not urls:
-            # Quick preflight check avoids blocking if a camera is unreachable or lacks credentials.
+            norm_h = _norm_host(host)
             cfg_port = int(row.get("port") or _default_port(kind))
+            if kind == "g2h_ram" and norm_h:
+                known_p = self._host_open_ports.get(norm_h)
+                g2h_ready = time.monotonic() < self._g2h_rtsp_ready_until.get(norm_h, 0.0)
+                if not g2h_ready and (known_p is None or cfg_port not in known_p):
+                    if self._direct_still_result_valid(source_id, stop_epoch=stop_epoch, gen=gen):
+                        self._cache_direct_still(source_id, None, time.monotonic())
+                    return None
+            # Quick preflight check avoids blocking if a camera is unreachable or lacks credentials.
             probe = await async_probe_rtsp(
                 build_rtsp_url(
                     host=host,
@@ -1878,7 +1967,7 @@ class VideoManager:
                     username=str(row.get("username") or ""),
                     password=str(row.get("password") or ""),
                 ),
-                timeout=1.2,
+                timeout=2.5,
                 method="DESCRIBE",
             )
             eff_row: Mapping[str, Any] = row
@@ -1891,17 +1980,27 @@ class VideoManager:
                         username=str(row.get("username") or ""),
                         password=str(row.get("password") or ""),
                     ),
-                    timeout=1.2,
+                    timeout=2.5,
                     method="DESCRIBE",
                 )
                 if fb_probe.get("ok"):
                     probe = fb_probe
                     eff_row = {**row, "path": fb_path, "sub_path": infer_rtsp_sub_path(fb_path)}
             if host and not self._is_stopped(stop_epoch):
-                if probe.get("ok") or probe.get("status"):
+                if probe.get("ok") or probe.get("status") or probe.get("reachable"):
                     self._record_host_ports(host, {cfg_port}, invalidate_still=False)
-                else:
-                    self._record_host_ports(host, set(), replace_ports=(cfg_port,), invalidate_still=False)
+                elif probe.get("host_alive"):
+                    self._record_host_ports(host, set(), invalidate_still=False, host_alive=True)
+                elif norm_h:
+                    recheck_p = await self._async_probe_ports_resilient(
+                        norm_h, (cfg_port,), first_timeout=0.8, retry_timeout=1.2
+                    )
+                    if cfg_port in recheck_p:
+                        self._record_host_ports(host, set(), invalidate_still=False, host_alive=True)
+                    elif not self._host_alive.get(norm_h, False):
+                        self._record_host_ports(
+                            host, set(), replace_ports=(cfg_port,), invalidate_still=False, host_alive=False
+                        )
             if not probe.get("ok"):
                 if self._direct_still_result_valid(source_id, stop_epoch=stop_epoch, gen=gen):
                     self._cache_direct_still(source_id, None, time.monotonic())

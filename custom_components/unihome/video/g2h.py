@@ -459,23 +459,50 @@ async def async_probe_rtsp(
     use_single_socket = _send_rtsp_once is _ORIG_SEND_RTSP_ONCE
     reader: asyncio.StreamReader | None = None
     writer: asyncio.StreamWriter | None = None
+    tcp_connected = False
+    host_alive = False
     try:
         try:
             if use_single_socket:
                 async with asyncio.timeout(timeout):
                     reader, writer = await asyncio.open_connection(host, port)
+                    tcp_connected = True
+                    host_alive = True
                     writer.write(_fmt_req(1))
                     await writer.drain()
                     text = await _read_rtsp_reply(reader)
             else:
                 text = await _send_rtsp_once(host, port, _fmt_req(1), timeout)
+                if text:
+                    tcp_connected = True
+                    host_alive = True
+        except ConnectionRefusedError as err:
+            return {
+                "ok": False,
+                "reachable": False,
+                "host_alive": True,
+                "status": 0,
+                "error": str(err) or type(err).__name__,
+            }
         except (OSError, TimeoutError) as err:
-            return {"ok": False, "reachable": False, "status": 0, "error": str(err) or type(err).__name__}
+            return {
+                "ok": False,
+                "reachable": tcp_connected,
+                "host_alive": host_alive,
+                "status": 0,
+                "error": str(err) or type(err).__name__,
+            }
 
         status, reason, headers, body = _parse_rtsp_reply(text)
         if status <= 0:
             first_line = text.splitlines()[0] if text else ""
-            return {"ok": False, "reachable": bool(text), "status": 0, "error": first_line or "invalid_rtsp_reply"}
+            return {
+                "ok": False,
+                "reachable": bool(text or tcp_connected),
+                "host_alive": bool(text or host_alive),
+                "status": 0,
+                "error": first_line or "invalid_rtsp_reply",
+            }
 
         if status == 401 and has_creds and (user or pw):
             www_headers = [v for k, v in headers if k.lower() == "www-authenticate"]
@@ -981,6 +1008,7 @@ async def async_probe_host_ports(
 _CAMERA_MDNS_TOKENS = (
     "g2h",
     "g3",
+    "g5",
     "camera",
     "cam",
     "aqara",
@@ -989,9 +1017,24 @@ _CAMERA_MDNS_TOKENS = (
     "rtsp",
     "cs-c",
     "ds-2cd",
+    "znsxj",
+    "gwagl",
+    "gwag",
+    "agl001",
+    "gwpagl",
+    "ch-h",
+    "lumi.camera",
+    "chuangmi.camera",
+    "isa.camera",
+    "mxiang.camera",
 )
-def _is_likely_camera_mdns(stype: str, name: str, md_raw: str = "") -> bool:
+def _is_likely_camera_mdns(stype: str, name: str, md_raw: str = "", ci_raw: str = "") -> bool:
     if stype in ("_rtsp._tcp.local.", "_ezviz._tcp.local."):
+        return True
+    if stype == "_hap._tcp.local." and str(ci_raw or "").strip() == "17":
+        return True
+    md_low = str(md_raw or "").strip().lower()
+    if md_low and (md_low in _G2H_MODELS or md_low in _G2H_PRO_MODELS):
         return True
     hay = f"{name} {md_raw}".lower()
     compact = hay.replace("-", "").replace(" ", "")
@@ -1067,7 +1110,8 @@ def _collect_mdns_sync(zc: Any, service_types: tuple[str, ...], wait_s: float) -
             if cached_info is not None:
                 props = _decode_mdns_props(cached_info)
                 md_raw = str(props.get("md") or props.get("model") or "").strip()
-                if stype in ("_hap._tcp.local.", "_aqara-setup._tcp.local.") and md_raw and not _is_likely_camera_mdns(stype, name, md_raw):
+                ci_raw = str(props.get("ci") or "").strip()
+                if stype in ("_hap._tcp.local.", "_aqara-setup._tcp.local.") and (md_raw or ci_raw) and not _is_likely_camera_mdns(stype, name, md_raw, ci_raw):
                     continue
                 row = _info_to_mdns_row(stype, name, cached_info)
                 if row is not None:
@@ -1144,18 +1188,27 @@ async def async_scan_lan_video_candidates(
         inst_low = inst.lower()
         md_raw = str(props.get("md") or props.get("model") or "").strip()
         md_low = md_raw.lower()
+        ci_raw = str(props.get("ci") or "").strip()
+        is_hap_cam = stype == "_hap._tcp.local." and ci_raw == "17"
         is_pro = (
             md_low in _G2H_PRO_MODELS
             or "g2hpro" in inst_low.replace("-", "").replace(" ", "")
             or "g2h pro" in inst_low
             or "g3" in md_low
+            or "g5" in md_low
+            or "ch-h03" in md_low
         )
-        is_g2h = not is_pro and (md_low in _G2H_MODELS or "g2h" in inst_low)
+        is_g2h = not is_pro and (
+            md_low in _G2H_MODELS
+            or "g2h" in inst_low
+            or "ch-h01" in md_low
+            or (is_hap_cam and (not md_low or any(t in md_low or t in inst_low for t in ("aqara", "lumi", "znsxj", "ch-h", "camera"))))
+        )
         is_ezviz = (
             stype == "_ezviz._tcp.local."
             or any(t in inst_low or t in md_low for t in ("ezviz", "hikvision", "cs-c", "ds-2cd"))
         )
-        is_rtsp = stype == "_rtsp._tcp.local." or is_ezviz
+        is_rtsp = stype == "_rtsp._tcp.local." or is_ezviz or (is_hap_cam and not (is_pro or is_g2h))
         if not (is_pro or is_g2h or is_rtsp):
             continue
 
@@ -1164,6 +1217,9 @@ async def async_scan_lan_video_candidates(
         if mac and not cur.get("mac"):
             cur["mac"] = mac
         if stype == "_hap._tcp.local.":
+            hap_p = int(rec.get("port") or 0)
+            if hap_p > 0:
+                cur["hap_port"] = hap_p
             if props.get("sf") == "0":
                 cur["homekit_paired"] = True
         if is_pro:
@@ -1191,7 +1247,7 @@ async def async_scan_lan_video_candidates(
                 cur["auto_ram_rtsp"] = False
         elif is_rtsp and not cur.get("kind"):
             cur["kind"] = "rtsp"
-            cur["port"] = int(rec["port"] or 554)
+            cur["port"] = 554 if stype == "_hap._tcp.local." else int(rec["port"] or 554)
             is_hik = "hikvision" in inst_low or "ds-2cd" in md_low
             r_brand = "Hikvision" if is_hik else ("EZVIZ" if is_ezviz else "RTSP")
             default_p = "/Streaming/Channels/101" if is_ezviz else "/stream1"
@@ -1211,9 +1267,12 @@ async def async_scan_lan_video_candidates(
     async def _probe_host(h: str, row: Mapping[str, Any]) -> set[int]:
         kind = str(row.get("kind") or "rtsp")
         r_port = int(row.get("port") or (8554 if kind == "aqara_rtsp" else 554))
-        ports = (23, r_port) if kind in ("g2h_ram", "aqara_rtsp") else (r_port,)
+        hap_p = int(row.get("hap_port") or 0)
+        base_ports: list[int] = [23, r_port] if kind in ("g2h_ram", "aqara_rtsp") else [r_port]
+        if hap_p > 0 and hap_p not in base_ports:
+            base_ports.append(hap_p)
         async with probe_sem:
-            return await async_probe_host_ports(h, ports, timeout=0.45)
+            return await async_probe_host_ports(h, tuple(base_ports), timeout=0.8)
 
     port_tasks = {
         h: asyncio.create_task(_probe_host(h, row))
@@ -1231,8 +1290,10 @@ async def async_scan_lan_video_candidates(
         ports_set = ports_by_host.get(host, set())
         kind = row["kind"]
         r_port = int(row.get("port") or (8554 if kind == "aqara_rtsp" else 554))
+        hap_p = int(row.get("hap_port") or 0)
         row["telnet_open"] = 23 in ports_set
         row["rtsp_open"] = r_port in ports_set
+        row["hap_open"] = bool(hap_p > 0 and hap_p in ports_set)
 
     out: list[dict[str, Any]] = []
     for host, row in by_host.items():
@@ -1242,7 +1303,7 @@ async def async_scan_lan_video_candidates(
         raw_name = str(row.get("raw_name") or "")
         prefix = "g2h" if kind == "g2h_ram" else ("aqara_rtsp" if kind == "aqara_rtsp" else ("ezviz" if row.get("brand") == "EZVIZ" else "rtsp"))
         sid = f"{prefix}_{slug_source_id(mac or host)}"
-        out.append({
+        item: dict[str, Any] = {
             "id": sid,
             "kind": kind,
             "name": clean_camera_name(raw_name, kind=kind, mac=mac, model=model),
@@ -1260,7 +1321,11 @@ async def async_scan_lan_video_candidates(
             "rtsp_open": bool(row.get("rtsp_open")),
             "homekit_paired": bool(row.get("homekit_paired")),
             "discovery": "mdns",
-        })
+        }
+        if int(row.get("hap_port") or 0) > 0:
+            item["hap_port"] = int(row["hap_port"])
+            item["hap_open"] = bool(row.get("hap_open"))
+        out.append(item)
     return out
 
 
@@ -1409,7 +1474,7 @@ def discover_local_video_candidates(
                     continue
                 dom = str(getattr(entry, "domain", "") or "").lower()
                 if dom not in (
-                    "aqara_gateway", "onvif", "generic", "tapo_control",
+                    "aqara_gateway", "homekit_controller", "onvif", "generic", "tapo_control",
                     "ezviz", "hikvision", "hikvisioncam", "dahua", "reolink", "amcrest",
                 ):
                     continue
@@ -1482,7 +1547,7 @@ def discover_local_video_candidates(
                     if title in ("ONVIF", "Generic", dom) and getattr(dev, "name", None):
                         title = str(dev.name_by_user or dev.name)
 
-                if dom == "aqara_gateway":
+                if dom in ("aqara_gateway", "homekit_controller"):
                     hint_name, hint_room = gw_room_hints.get(eid, ("", ""))
                     if not room and hint_room:
                         room = hint_room

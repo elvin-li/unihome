@@ -41,6 +41,56 @@ MAINS_ACTUATOR_SERVICES: frozenset[str] = frozenset({
     "dishwasher", "oven", "microwave", "motor-controller", "valve",
 })
 
+CONTINUOUS_SENSOR_SERVICES: frozenset[str] = frozenset({
+    "occupancy-sensor",
+    "motion-sensor",
+    "illumination",
+    "temperature-humidity-sensor",
+    "environment",
+    "air-quality",
+    "pm25",
+    "co2",
+})
+
+METER_SENSOR_SERVICES: frozenset[str] = frozenset({
+    "power-consumption",
+})
+
+TELEMETRY_SENSOR_PROP_NAMES: frozenset[str] = frozenset({
+    "occupancy-status",
+    "presence-status",
+    "motion-state",
+    "illumination",
+    "temperature",
+    "indoor-temperature",
+    "outdoor-temperature",
+    "ambient-temperature",
+    "environment-temperature",
+    "relative-humidity",
+    "humidity",
+    "pm1",
+    "pm1-density",
+    "pm2.5",
+    "pm2.5-density",
+    "pm10",
+    "pm10-density",
+    "co2",
+    "co2-density",
+    "co-density",
+    "tvoc-density",
+    "hcho-density",
+    "atmospheric-pressure",
+    "body-distance",
+    "detection-distance",
+    "target-distance",
+    "electric-power",
+    "power",
+    "power-consumption",
+    "electric-quantity",
+    "voltage",
+    "electric-current",
+})
+
 MAINS_OCCUPANCY_MODELS: frozenset[str] = frozenset({
     "090615.sensor_occupy.mw",
     "090615.sensor_occupy.xw",
@@ -342,6 +392,192 @@ def is_sleepy_device_info(info: Any) -> bool:
     return any(tok in u for tok in SLEEPY_URN_TOKENS)
 
 
+def spec_has_battery(spec: Any) -> bool:
+    """Return True when a MIoT spec declares a battery service or battery-level property."""
+    if spec is None:
+        return False
+    services = getattr(spec, "services", None)
+    if isinstance(services, Mapping):
+        for svc in services.values():
+            sname = str(getattr(svc, "name", "") or "").strip().lower()
+            if sname in ("battery", "single-use-battery"):
+                return True
+    iter_props = getattr(spec, "iter_props", None)
+    if callable(iter_props):
+        for p in iter_props():
+            pname = str(getattr(getattr(p, "urn", None), "name", "") or getattr(p, "name", "") or "").strip().lower()
+            if pname in ("battery-level", "ble-battery-level"):
+                return True
+    return False
+
+
+_BATTERY_ONLY_MESH_TOKENS: tuple[str, ...] = (
+    ".lock.",
+    ".remote.",
+    ".button.",
+    ".knob.",
+    "doorbell",
+    "cateye",
+    "sensor_magnet",
+    ".magnet",
+    "sensor_wleak",
+    "water_leak",
+    "wleak",
+    "sensor_smoke",
+)
+_BATTERY_OCCUPANCY_MODELS: frozenset[str] = frozenset({
+    "linp.sensor_occupy.es1",
+    "linp.sensor_occupy.es2",
+    "linp.sensor_occupy.es3",
+})
+_CATALOG_MAINS_MESH_CACHE: dict[str, bool] = {}
+
+
+def is_mains_mesh_spec(spec: Any, model: str | None = "") -> bool:
+    """Return True when *spec* describes an AC mains-powered BLE Mesh actuator or continuous sensor."""
+    model_low = str(model or "").strip().lower()
+    if is_mains_occupancy_model(model_low):
+        return True
+    if (
+        model_low in _BATTERY_OCCUPANCY_MODELS
+        or model_low.startswith("lock.")
+        or any(tok in model_low for tok in _BATTERY_ONLY_MESH_TOKENS)
+    ):
+        return False
+    if spec is None or spec_has_battery(spec):
+        return False
+    services = getattr(spec, "services", None)
+    if not isinstance(services, Mapping):
+        return False
+    svc_names = {str(getattr(svc, "name", "") or "").strip().lower() for svc in services.values()}
+    return bool(svc_names & (MAINS_ACTUATOR_SERVICES | CONTINUOUS_SENSOR_SERVICES | METER_SENSOR_SERVICES))
+
+
+def is_catalog_mains_mesh_model(model: str | None, *, allow_io: bool = False) -> bool:
+    """Return True when *model* is proven mains-powered by ``MAINS_OCCUPANCY_MODELS`` or bundled BLE templates."""
+    if not model:
+        return False
+    m = str(model).strip().lower()
+    if not m:
+        return False
+    cached = _CATALOG_MAINS_MESH_CACHE.get(m)
+    if cached is not None:
+        return cached
+    if is_mains_occupancy_model(m):
+        _CATALOG_MAINS_MESH_CACHE[m] = True
+        return True
+    if (
+        m in _BATTERY_OCCUPANCY_MODELS
+        or m.startswith("lock.")
+        or any(tok in m for tok in _BATTERY_ONLY_MESH_TOKENS)
+    ):
+        _CATALOG_MAINS_MESH_CACHE[m] = False
+        return False
+    from unihome.core.customizes.catalog import bundled_model_urn
+    from unihome.core.customizes.remote_catalog import (
+        _load_bundled_ble_templates_cached,
+        load_bundled_ble_templates,
+    )
+
+    urn = bundled_model_urn(m)
+    if not urn:
+        _CATALOG_MAINS_MESH_CACHE[m] = False
+        return False
+    if not allow_io and _load_bundled_ble_templates_cached.cache_info().currsize == 0:
+        import asyncio
+
+        try:
+            asyncio.get_running_loop()
+            return False
+        except RuntimeError:
+            pass
+    tpl = load_bundled_ble_templates().get(urn)
+    if not isinstance(tpl, Mapping):
+        if len(_CATALOG_MAINS_MESH_CACHE) >= 1024:
+            _CATALOG_MAINS_MESH_CACHE.clear()
+        _CATALOG_MAINS_MESH_CACHE[m] = False
+        return False
+    svc_names: set[str] = set()
+    is_battery = False
+    for raw_svc in tpl.get("s") or ():
+        if not isinstance(raw_svc, Mapping):
+            continue
+        raw_st = str(raw_svc.get("t") or "").strip().lower()
+        st = raw_st.split(":")[3] if raw_st.startswith("urn:") and raw_st.count(":") >= 3 else raw_st
+        if st in ("battery", "single-use-battery"):
+            is_battery = True
+            break
+        svc_names.add(st)
+        for raw_p in raw_svc.get("p") or ():
+            if not isinstance(raw_p, Mapping):
+                continue
+            raw_pt = str(raw_p.get("t") or "").strip().lower()
+            pt = raw_pt.split(":")[3] if raw_pt.startswith("urn:") and raw_pt.count(":") >= 3 else raw_pt
+            if pt in ("battery-level", "ble-battery-level"):
+                is_battery = True
+                break
+        if is_battery:
+            break
+    res = (not is_battery) and bool(
+        svc_names & (MAINS_ACTUATOR_SERVICES | CONTINUOUS_SENSOR_SERVICES | METER_SENSOR_SERVICES)
+    )
+    if len(_CATALOG_MAINS_MESH_CACHE) >= 1024:
+        _CATALOG_MAINS_MESH_CACHE.clear()
+    _CATALOG_MAINS_MESH_CACHE[m] = res
+    return res
+
+
+def is_mains_mesh_device(info: Any, spec: Any = None) -> bool:
+    """Return True for AC mains-powered BLE Mesh devices (actuators and mains sensors) derived from protocol + spec."""
+    if info is None:
+        return False
+    proto = str(getattr(info, "protocol", "") or "").strip().lower()
+    if proto not in ("mesh", "ble_mesh"):
+        return False
+    extra = getattr(info, "extra", None)
+    if isinstance(extra, Mapping) and (extra.get("sleepy") or extra.get("battery_powered") or extra.get("passive")):
+        return False
+    model_low = str(getattr(info, "model", "") or "").strip().lower()
+    if is_mains_mesh_spec(spec, model_low):
+        return True
+    return spec is None and is_catalog_mains_mesh_model(model_low)
+
+
+def extract_telemetry_sensor_keys(
+    did: str,
+    spec: Any,
+    allowed_keys: Any = None,
+) -> list[Any]:
+    """Return readable PropKeys on *spec* representing continuous environmental, occupancy, or metering sensors."""
+    if spec is None or not did:
+        return []
+    services = getattr(spec, "services", None)
+    if not isinstance(services, Mapping):
+        return []
+    from unihome.core.types import PropKey
+
+    allowed_pairs: set[tuple[int, int]] | None = None
+    if allowed_keys is not None:
+        allowed_pairs = {(int(k.siid), int(k.piid)) for k in allowed_keys}
+    out: list[Any] = []
+    for svc in services.values():
+        sname = str(getattr(svc, "name", "") or "").strip().lower()
+        in_sens_svc = sname in CONTINUOUS_SENSOR_SERVICES or sname in METER_SENSOR_SERVICES
+        props = getattr(svc, "properties", None)
+        if not isinstance(props, Mapping):
+            continue
+        for p in props.values():
+            if not getattr(p, "readable", False):
+                continue
+            pair = (int(p.siid), int(p.piid))
+            if allowed_pairs is not None and pair not in allowed_pairs:
+                continue
+            pname = str(getattr(getattr(p, "urn", None), "name", "") or getattr(p, "name", "") or "").strip().lower()
+            if pname in TELEMETRY_SENSOR_PROP_NAMES or (in_sens_svc and not getattr(p, "writable", False)):
+                out.append(PropKey(did, pair[0], pair[1]))
+    return out
+
+
 def is_sleepy_wifi_device_info(info: Any) -> bool:
     """Return True for sleepy/battery-powered Wi-Fi (non-BLE/Mesh/Zigbee) devices."""
     if not is_sleepy_device_info(info):
@@ -356,6 +592,7 @@ __all__ = [
     "AQARA_CAMERA_HUB_MODELS",
     "BATTERY_P2P_MODEL_TOKENS",
     "CAMERA_MODEL_TOKENS",
+    "CONTINUOUS_SENSOR_SERVICES",
     "G2H_DEFAULT_MODEL",
     "G2H_MODELS",
     "G2H_PRO_DEFAULT_MODEL",
@@ -366,17 +603,23 @@ __all__ = [
     "MAINS_OCCUPANCY_MODELS",
     "MAINS_OCCUPANCY_PREFIXES",
     "MESH_MODEL_PREFIXES",
+    "METER_SENSOR_SERVICES",
     "NON_MIOT_DID_PREFIXES",
     "SLEEPY_MODEL_TOKENS",
     "SLEEPY_URN_TOKENS",
+    "TELEMETRY_SENSOR_PROP_NAMES",
     "VRF_SLOW_SYNC_MODEL_PREFIXES",
     "WIFI_OVERRIDE_MODELS",
     "ZIGBEE_LUMI_MODEL_PREFIXES",
     "ZIGBEE_SLEEPY_MODELS",
+    "extract_telemetry_sensor_keys",
     "is_battery_p2p_model",
     "is_camera_model",
+    "is_catalog_mains_mesh_model",
     "is_lumi_motion_model",
     "is_lumi_presence_model",
+    "is_mains_mesh_device",
+    "is_mains_mesh_spec",
     "is_mains_occupancy_model",
     "is_non_miot_did",
     "is_sleepy_device_info",
@@ -384,4 +627,5 @@ __all__ = [
     "is_stateless_event_or_presence_blt",
     "is_wifi_override_model",
     "is_zigbee_or_lumi_device",
+    "spec_has_battery",
 ]

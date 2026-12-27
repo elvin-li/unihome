@@ -1340,10 +1340,14 @@ class EspHomeProxyClient:
         svc = self.services.get("send_mesh_pdu")
         if svc is None or not self._connected:
             return False
-        if isinstance(net_pdu, (bytes, bytearray)):
-            pdu_list: Sequence[bytes] = (net_pdu if type(net_pdu) is bytes else bytes(net_pdu),)
-        else:
-            pdu_list = [p if type(p) is bytes else bytes(p) for p in net_pdu]
+        raw_iter: Sequence[bytes | bytearray] = (
+            (net_pdu,) if isinstance(net_pdu, (bytes, bytearray)) else net_pdu
+        )
+        pdu_list = [
+            b
+            for p in raw_iter
+            if 1 <= len(b := (p if type(p) is bytes else bytes(p))) <= 29
+        ]
         if not pdu_list:
             return False
         svc_hdr = pb_field_fixed32(1, svc.key, force=True)
@@ -1351,7 +1355,8 @@ class EspHomeProxyClient:
             (MSG_EXECUTE_SERVICE_REQ, svc_hdr + pb_field_bytes(2, pb_field_str(4, pdu.hex(), force=True)))
             for pdu in pdu_list
         ]
-        await self._write_and_drain(packets, timeout=5.0)
+        for idx in range(0, len(packets), 16):
+            await self._write_and_drain(packets[idx : idx + 16], timeout=5.0)
         return True
     async def execute_service(self, service: EspHomeServiceDef | str, data: dict[str, Any] | None = None) -> bool:
         """Invoke a discovered ESPHome user service by definition or name."""
@@ -1466,8 +1471,6 @@ class EspHomeProxyClient:
         finally:
             if gen == self._session_gen:
                 self._connected = False
-                self._fail_pending(EspHomeApiError(f"disconnected: {reason}"))
-                self._fire_disconnect(reason)
                 self._cancel_subscription_watchdog()
                 if self._ping_task is not None and not self._ping_task.done():
                     self._ping_task.cancel()
@@ -1475,6 +1478,8 @@ class EspHomeProxyClient:
                 if writer is not None and not self._closing and not self._peer_disconnecting:
                     self._writer = None
                     await finish_cleanup(safe_close_writer(writer, timeout=2.0), grace=2.5)
+                self._fail_pending(EspHomeApiError(f"disconnected: {reason}"))
+                self._fire_disconnect(reason)
     def _emit_adv(self, adv: Advertisement) -> None:
         self.adv_count += 1
         if self._on_raw_adv is not None:

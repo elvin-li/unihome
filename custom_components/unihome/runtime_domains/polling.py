@@ -538,30 +538,25 @@ class PollingVrfMixin:
                 continue
             proto = str(getattr(info, "protocol", "") or "").strip().lower()
             model_low = str(getattr(info, "model", "") or "").strip().lower()
-            if did.startswith("blt.") and not (
-                proto in ("mesh", "ble_mesh") and model_low in _base.rt._MAINS_OCCUPANCY_MODELS
-            ):
+            spec = spec_for(did) if callable(spec_for) else None
+            from unihome.core.device_classify import is_mains_mesh_device, spec_has_battery
+
+            if did.startswith("blt.") and not is_mains_mesh_device(info, spec):
                 continue
             if _base.rt._is_sleepy_or_passive_device(hub, did, info):
                 continue
             if proto in ("ble", "bt"):
                 continue
-            spec = spec_for(did) if callable(spec_for) else None
             svc_names: set[str] = set()
             if spec is not None:
+                if spec_has_battery(spec):
+                    continue
                 services = getattr(spec, "services", None)
                 if isinstance(services, Mapping):
                     svc_names = {
                         str(getattr(s, "name", "") or "").lower()
                         for s in services.values()
                     }
-                if "battery" in svc_names:
-                    continue
-                if any(
-                    str(getattr(getattr(p, "urn", None), "name", "") or "").lower() == "battery-level"
-                    for p in spec.iter_props()
-                ):
-                    continue
             is_mains_occ = model_low in _base.rt._MAINS_OCCUPANCY_MODELS or (
                 spec is not None
                 and "occupancy-sensor" in svc_names
@@ -1791,8 +1786,22 @@ class PollingVrfMixin:
                 )
                 if not need_keys:
                     continue
-                if reason == "stale" and (now - float(catchup_at.get(did, 0.0) or 0.0)) < poll_fresh_s * 0.85:
-                    continue
+                if reason == "stale":
+                    if (now - float(catchup_at.get(did, 0.0) or 0.0)) < poll_fresh_s * 0.85:
+                        continue
+                    cu_info = (
+                        devices_map.get(did)
+                        if isinstance(devices_map, Mapping)
+                        else (hub_dev(did) if callable(hub_dev) else None)
+                    )
+                    cu_proto = str(getattr(cu_info, "protocol", "") or "").strip().lower() if cu_info is not None else ""
+                    cu_model = str(getattr(cu_info, "model", "") or "").strip().lower() if cu_info is not None else ""
+                    if cu_proto in ("mesh", "ble_mesh") and cu_model not in _base.rt._MAINS_OCCUPANCY_MODELS:
+                        from unihome.core.device_classify import extract_telemetry_sensor_keys
+
+                        need_keys = extract_telemetry_sensor_keys(did, spec, need_keys)
+                        if not need_keys:
+                            continue
                 catchup_jobs.append((did, need_keys))
 
         vrf_targets = (
@@ -1848,6 +1857,29 @@ class PollingVrfMixin:
                         cloud_eligible_dids.append(did)
                         all_cloud_keys.extend(rkeys)
                 else:
+                    el_info = (
+                        devices_map.get(did)
+                        if isinstance(devices_map, Mapping)
+                        else (hub_dev(did) if callable(hub_dev) else None)
+                    )
+                    el_proto = str(getattr(el_info, "protocol", "") or "").strip().lower() if el_info is not None else ""
+                    el_model = str(getattr(el_info, "model", "") or "").strip().lower() if el_info is not None else ""
+                    if (
+                        did not in sleepy_poll_dids
+                        and el_proto in ("mesh", "ble_mesh")
+                        and el_model not in _base.rt._MAINS_OCCUPANCY_MODELS
+                        and bool((getattr(self.hub, "_did_values", None) or {}).get(did))
+                    ):
+                        from unihome.core.device_classify import extract_telemetry_sensor_keys
+
+                        sens_keys = extract_telemetry_sensor_keys(did, spec)
+                        if callable(active_keys_fn) and sens_keys:
+                            filtered_s = active_keys_fn(did, sens_keys)
+                            if filtered_s is not None:
+                                sens_keys = filtered_s
+                        if sens_keys:
+                            non_batched_meter_jobs.append((did, sens_keys))
+                        continue
                     if did in sleepy_poll_dids:
                         sleepy_at[did] = now
                     non_batched_eligible.append(did)

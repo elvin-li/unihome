@@ -61,11 +61,24 @@ async def read_bounded_response(resp: Any, max_bytes: int) -> bytes | None:
     read_content = getattr(content, "read", None)
     if callable(read_content):
         data = await read_content(max_bytes + 1)
+        if isinstance(data, (bytes, bytearray)) and data:
+            return bytes(data)
+        text_fn = getattr(resp, "text", None)
+        if callable(text_fn):
+            txt = await text_fn()
+            if isinstance(txt, str) and txt:
+                return txt.encode("utf-8")[: max_bytes + 1]
         return bytes(data) if isinstance(data, (bytes, bytearray)) else None
     read_resp = getattr(resp, "read", None)
     if callable(read_resp):
         data = await read_resp()
-        return bytes(data) if isinstance(data, (bytes, bytearray)) else None
+        if isinstance(data, (bytes, bytearray)) and data:
+            return bytes(data)
+    text_fn = getattr(resp, "text", None)
+    if callable(text_fn):
+        txt = await text_fn()
+        if isinstance(txt, str) and txt:
+            return txt.encode("utf-8")[: max_bytes + 1]
     return None
 
 

@@ -519,7 +519,21 @@ class DeviceRegistryMixin:
             return False
         # Proxy devices (proxy.*) do not keep persistent cloud/hub sessions;
         # real online status is respected for all other devices including blt.*.
-        return info.online is not False or did.startswith("proxy.")
+        if info.online is not False or did.startswith("proxy."):
+            return True
+        video = getattr(self, "video", None)
+        if video is not None:
+            from unihome.core.device_classify import is_camera_model
+
+            if is_camera_model(str(getattr(info, "model", "") or "")):
+                lan_fn = getattr(video, "is_camera_lan_online", None)
+                if callable(lan_fn) and lan_fn(
+                    did=did,
+                    mac=str(getattr(info, "mac", "") or ""),
+                    host=str(getattr(info, "ip", "") or ""),
+                ):
+                    return True
+        return False
     def value_list(self, did: str, siid: int, piid: int) -> list[tuple[Any, str]]:
         spec = self.hub.spec_for(did)
         p = spec.prop(siid, piid) if spec is not None else None

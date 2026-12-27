@@ -584,25 +584,35 @@ class Stack:
         urn = getattr(spec, "type", "")
         formats = _format_map_from_spec(spec)
         ranges = _range_map_from_spec(spec)
-        if not urn and not formats and not ranges:
+        if not urn and not formats and not ranges and spec is None:
             return
+        from unihome.core.device_classify import is_mains_mesh_spec, spec_has_battery
+
+        has_bat = spec_has_battery(spec)
         for t in self.transports:
             if t.kind is TransportKind.GATEWAY_ROOT and urn:
                 bridge = getattr(t, "bridge", None)
                 dev = bridge.devices.get(did) if bridge is not None else None
                 if dev is not None and not dev.urn:
                     dev.urn = urn
-            elif t.kind is TransportKind.ESPHOME_MESH and (formats or ranges):
+            elif t.kind is TransportKind.ESPHOME_MESH:
                 state = getattr(t, "state", None)
                 mdev = state.devices.get(did) if state is not None else None
                 if mdev is not None:
-                    _apply_spec_to_mesh_device(
-                        state,
-                        mdev,
-                        getattr(self.ble, "_mesh_nodes", None),
-                        formats,
-                        ranges,
-                    )
+                    if formats or ranges:
+                        _apply_spec_to_mesh_device(
+                            state,
+                            mdev,
+                            getattr(self.ble, "_mesh_nodes", None),
+                            formats,
+                            ranges,
+                        )
+                    topo_fn = getattr(t, "set_device_power_topology", None)
+                    if callable(topo_fn):
+                        if is_mains_mesh_spec(spec, getattr(mdev, "model", "")):
+                            topo_fn(did, mains_powered=True)
+                        elif has_bat:
+                            topo_fn(did, mains_powered=False)
     def _is_device_fresh_online_elsewhere(self, did: str, *, max_age_s: float = 45.0) -> bool:
         """Return True when another connected local transport confirmed *did* within *max_age_s*."""
         if not did:
@@ -623,6 +633,16 @@ class Stack:
                 ts = confirmed.get(did)
                 if ts is not None and (now - float(ts)) < max_age_s:
                     return True
+            if t.kind in (
+                TransportKind.CENTRAL_MIPS,
+                TransportKind.XIAOMIHUB,
+                TransportKind.GATEWAY_ROOT,
+            ):
+                has_push = getattr(t, "has_push", None)
+                if callable(has_push) and has_push(did):
+                    info = self.hub.device(did)
+                    if info is not None and info.online is True:
+                        return True
         return False
     def _wire_esphome_mesh_fresh_checker(self, t: Any) -> None:
         if getattr(t, "_fresh_online_checker", None) is not None:
@@ -639,16 +659,23 @@ class Stack:
         devices = getattr(state, "devices", None)
         if not isinstance(devices, dict):
             return
+        from unihome.core.device_classify import is_mains_mesh_spec, spec_has_battery
+
         mnode = getattr(self.ble, "_mesh_nodes", None)
+        topo_fn = getattr(t, "set_device_power_topology", None)
         for did, mdev in devices.items():
             spec = spec_for(did)
             if spec is None:
                 continue
             formats = _format_map_from_spec(spec)
             ranges = _range_map_from_spec(spec)
-            if not formats and not ranges:
-                continue
-            _apply_spec_to_mesh_device(state, mdev, mnode, formats, ranges)
+            if formats or ranges:
+                _apply_spec_to_mesh_device(state, mdev, mnode, formats, ranges)
+            if callable(topo_fn):
+                if is_mains_mesh_spec(spec, getattr(mdev, "model", "")):
+                    topo_fn(did, mains_powered=True)
+                elif spec_has_battery(spec):
+                    topo_fn(did, mains_powered=False)
     # -- detection --------------------------------------------------------
     async def _probe(self, host: str, port: int) -> bool:
         fn = self.providers.probe or tcp_probe
@@ -972,6 +999,13 @@ class Stack:
                 return
             self.started = True
             try:
+                from unihome.core.customizes.remote_catalog import (
+                    _load_bundled_ble_templates_cached,
+                    load_bundled_ble_templates,
+                )
+
+                if _load_bundled_ble_templates_cached.cache_info().currsize == 0:
+                    await asyncio.to_thread(load_bundled_ble_templates)
                 if self.hub is not None:
                     await _maybe_await(self.hub.start())     # subscribe before transports publish devices
                     on_spec = getattr(self.hub, "on_spec", None)

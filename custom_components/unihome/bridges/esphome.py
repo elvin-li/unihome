@@ -31,6 +31,7 @@ from homeassistant.components.light import (
     ATTR_COLOR_TEMP_KELVIN,
     ATTR_EFFECT,
     ATTR_RGB_COLOR,
+    ATTR_TRANSITION,
     ColorMode,
     LightEntity,
     LightEntityFeature,
@@ -751,21 +752,35 @@ class UniHomeEspSelect(_UniHomeEspEntity, SelectEntity):
 class UniHomeEspLight(_UniHomeEspEntity, LightEntity):
     """Bridged ESPHome light entity."""
 
-    __slots__ = ()
+    __slots__ = ("_max_mireds", "_min_mireds", "_native_modes", "_sub_dev_id")
 
     def __init__(self, bridge: EspHomeHaBridge, node_id: str, mac: str, info: Any, esp_kind: str) -> None:
         super().__init__(bridge, node_id, mac, info, esp_kind)
         obj_id = str(getattr(info, "object_id", "") or "").strip()
         if self._attr_entity_category is None and _AUX_LIGHT_RE.search(f"{obj_id} {self._attr_name}"):
             self._attr_entity_category = EntityCategory.CONFIG
-        modes = self._map_color_modes(getattr(info, "supported_color_modes", None) or [])
+        raw_modes = list(getattr(info, "supported_color_modes", None) or ())
+        self._native_modes: tuple[int, ...] = tuple(
+            iv for m in raw_modes if (iv := _esp_int(m)) is not None and iv > 0
+        )
+        self._sub_dev_id: int = int(getattr(info, "device_id", 0) or 0)
+        modes = self._map_color_modes(raw_modes)
         self._attr_supported_color_modes = modes
         effects = [str(e) for e in (getattr(info, "effects", None) or []) if str(e)]
         self._attr_effect_list = effects or None
+        feat = LightEntityFeature(0)
         if effects:
-            self._attr_supported_features = LightEntityFeature.EFFECT
-        min_k = _mireds_to_kelvin(getattr(info, "max_mireds", None))
-        max_k = _mireds_to_kelvin(getattr(info, "min_mireds", None))
+            feat |= LightEntityFeature.EFFECT
+        if modes != {ColorMode.ONOFF}:
+            feat |= LightEntityFeature.TRANSITION
+        if feat:
+            self._attr_supported_features = feat
+        raw_min_m = _finite_float(getattr(info, "min_mireds", None))
+        raw_max_m = _finite_float(getattr(info, "max_mireds", None))
+        self._min_mireds: float | None = raw_min_m if raw_min_m and raw_min_m > 0 else None
+        self._max_mireds: float | None = raw_max_m if raw_max_m and raw_max_m > 0 else None
+        min_k = _mireds_to_kelvin(self._max_mireds)
+        max_k = _mireds_to_kelvin(self._min_mireds)
         if min_k:
             self._attr_min_color_temp_kelvin = min_k
         if max_k:
@@ -775,6 +790,11 @@ class UniHomeEspLight(_UniHomeEspEntity, LightEntity):
     def _map_color_modes(cls, raw_modes: list[Any]) -> set[ColorMode]:
         out: set[ColorMode] = set()
         for m in raw_modes:
+            iv = _esp_int(m)
+            if iv is not None and iv > 0 and (iv & 32) and (iv & (8 | 16)):
+                out.add(ColorMode.RGB)
+                out.add(ColorMode.COLOR_TEMP)
+                continue
             cm = cls._map_color_mode_single(m)
             if cm is not None:
                 out.add(cm)
@@ -787,19 +807,42 @@ class UniHomeEspLight(_UniHomeEspEntity, LightEntity):
 
     @staticmethod
     def _map_color_mode_single(m: Any) -> ColorMode | None:
-        val = int(m) if isinstance(m, int) and not isinstance(m, bool) else -1
+        iv = _esp_int(m)
+        val = iv if iv is not None else -1
+        if val > 0:
+            if val & 32:
+                return ColorMode.RGB
+            if val & (8 | 16):
+                return ColorMode.COLOR_TEMP
+            if val & 4:
+                return ColorMode.WHITE
+            if val & 2:
+                return ColorMode.BRIGHTNESS
+            if val & 1:
+                return ColorMode.ONOFF
         name = str(getattr(m, "name", m) or "").upper()
-        if val in (35, 39, 47, 51) or "RGB" in name:
+        if "RGB" in name:
             return ColorMode.RGB
-        if val in (11, 19) or "COLOR_TEMP" in name:
+        if "COLOR_TEMP" in name or "COLD_WARM" in name:
             return ColorMode.COLOR_TEMP
-        if val == 7 or name == "WHITE":
+        if name == "WHITE":
             return ColorMode.WHITE
-        if val in (2, 3) or "BRIGHTNESS" in name:
+        if "BRIGHTNESS" in name:
             return ColorMode.BRIGHTNESS
-        if val == 1 or "ON_OFF" in name or "ONOFF" in name:
+        if "ON_OFF" in name or "ONOFF" in name:
             return ColorMode.ONOFF
         return None
+
+    def _color_temp_to_cold_warm(self, mireds: float) -> tuple[float, float]:
+        lo = self._min_mireds or 153.0
+        hi = self._max_mireds or 500.0
+        if hi <= lo:
+            return 1.0, 1.0
+        clamped = min(max(mireds, lo), hi)
+        ww = (clamped - lo) / (hi - lo)
+        cw = 1.0 - ww
+        peak = max(cw, ww) or 1.0
+        return cw / peak, ww / peak
 
     is_on = _esp_bool_prop()
 
@@ -851,8 +894,18 @@ class UniHomeEspLight(_UniHomeEspEntity, LightEntity):
     @property
     def color_temp_kelvin(self) -> int | None:
         st = self._raw_state()
-        ct = getattr(st, "color_temperature", None) if st is not None else None
-        return _mireds_to_kelvin(ct)
+        if st is None:
+            return None
+        k = _mireds_to_kelvin(getattr(st, "color_temperature", None))
+        if k is not None:
+            return k
+        lo, hi = self._min_mireds, self._max_mireds
+        if lo is not None and hi is not None and hi > lo:
+            cw = _finite_float(getattr(st, "cold_white", None))
+            ww = _finite_float(getattr(st, "warm_white", None))
+            if cw is not None and ww is not None and (cw + ww) > 0:
+                return _mireds_to_kelvin(lo + (ww / (cw + ww)) * (hi - lo))
+        return None
 
     @property
     def effect(self) -> str | None:
@@ -862,23 +915,53 @@ class UniHomeEspLight(_UniHomeEspEntity, LightEntity):
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         cmd: dict[str, Any] = {"state": True}
+        target_mode: int | None = None
         if ATTR_BRIGHTNESS in kwargs:
             bri_raw = float(kwargs[ATTR_BRIGHTNESS])
             if math.isfinite(bri_raw):
                 cmd["brightness"] = max(0.0, min(1.0, bri_raw / 255.0))
         if ATTR_RGB_COLOR in kwargs:
             r, g, b = kwargs[ATTR_RGB_COLOR]
-            cmd["rgb"] = (float(r) / 255.0, float(g) / 255.0, float(b) / 255.0)
+            rf, gf, bf = float(r) / 255.0, float(g) / 255.0, float(b) / 255.0
+            cb = max(rf, gf, bf)
+            denom = cb if cb > 0 else 1.0
+            cmd["rgb"] = (rf / denom, gf / denom, bf / denom)
+            cmd["color_brightness"] = cb
+            rgb_modes = [m for m in self._native_modes if m & 32]
+            if rgb_modes:
+                target_mode = min(rgb_modes, key=int.bit_count)
         if ATTR_COLOR_TEMP_KELVIN in kwargs:
             mireds = _kelvin_to_mireds(kwargs[ATTR_COLOR_TEMP_KELVIN])
             if mireds is not None:
                 cmd["color_temperature"] = mireds
+                ct_modes = [m for m in self._native_modes if m & 8]
+                cwww_modes = [m for m in self._native_modes if m & 16]
+                if ct_modes:
+                    target_mode = min(ct_modes, key=int.bit_count)
+                elif cwww_modes:
+                    target_mode = min(cwww_modes, key=int.bit_count)
+                    cmd["cold_white"], cmd["warm_white"] = self._color_temp_to_cold_warm(mireds)
+        if target_mode is not None:
+            cmd["color_mode"] = target_mode
+        if ATTR_TRANSITION in kwargs:
+            tf = _finite_float(kwargs[ATTR_TRANSITION])
+            if tf is not None and tf >= 0:
+                cmd["transition_length"] = float(tf)
         if ATTR_EFFECT in kwargs:
             cmd["effect"] = str(kwargs[ATTR_EFFECT])
+        if self._sub_dev_id:
+            cmd["device_id"] = self._sub_dev_id
         await self._bridge.manager.send_light(self._node_id, self._key, **cmd)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
-        await self._bridge.manager.send_light(self._node_id, self._key, state=False)
+        cmd: dict[str, Any] = {"state": False}
+        if ATTR_TRANSITION in kwargs:
+            tf = _finite_float(kwargs[ATTR_TRANSITION])
+            if tf is not None and tf >= 0:
+                cmd["transition_length"] = float(tf)
+        if self._sub_dev_id:
+            cmd["device_id"] = self._sub_dev_id
+        await self._bridge.manager.send_light(self._node_id, self._key, **cmd)
 class UniHomeEspClimate(_UniHomeEspEntity, ClimateEntity):
     """Bridged ESPHome climate entity (including custom external_components)."""
 

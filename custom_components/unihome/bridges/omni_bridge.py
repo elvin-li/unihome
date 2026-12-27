@@ -558,17 +558,57 @@ class SmartCoreOmniManager(ManagedBridge):
 
         if domain in ("switch", "light", "fan"):
             raw_on = _val("on")
+            if raw_on is None:
+                raw_on = _val("value")
             inv = bool(opts.get("invert", False))
             state_str = "unknown" if raw_on is None else ("on" if (not bool(raw_on) if inv else bool(raw_on)) else "off")
             if domain == "light":
-                bri = _val("brightness")
+                from ..light import int_to_rgb, to_ha_brightness
+
+                cmodes: list[str] = []
+                if "color" in props:
+                    cmodes.append("rgb")
+                if "color_temp" in props:
+                    cmodes.append("color_temp")
+                if not cmodes:
+                    cmodes.append("brightness" if "brightness" in props else "onoff")
+                attrs["supported_color_modes"] = cmodes
+                attrs["color_mode"] = "color_temp" if "color_temp" in cmodes else cmodes[0]
+                b_range = tuple(opts.get("brightness_range") or (1, 100))
+                bri = to_ha_brightness(_val("brightness"), float(b_range[0]), float(b_range[1]))
                 if bri is not None:
                     attrs["brightness"] = bri
-                ct = _val("color_temp_kelvin")
-                if ct is None:
-                    ct = _val("color_temperature")
-                if ct is not None:
-                    attrs["color_temp_kelvin"] = ct
+                if "color_temp" in props:
+                    ct_opt = opts.get("color_temp_kelvin") or (2700, 6500)
+                    ct_unit = str(opts.get("color_temp_unit") or "").strip().lower()
+                    lo_k, hi_k = round(float(ct_opt[0])), round(float(ct_opt[1]))
+                    is_pct = ct_unit in ("percentage", "%") or (ct_unit not in ("mired", "mireds") and lo_k < 100 and hi_k <= 1000)
+                    is_mired = not is_pct and (ct_unit in ("mired", "mireds") or hi_k <= 1000)
+                    if is_pct:
+                        min_k, max_k = 2700, 6500
+                    elif is_mired:
+                        min_k = round(1_000_000 / max(1, hi_k))
+                        max_k = round(1_000_000 / max(1, lo_k))
+                    else:
+                        min_k = lo_k if lo_k > 0 else 2700
+                        max_k = max(min_k, hi_k if hi_k > 0 else 6500)
+                    attrs["min_color_temp_kelvin"] = min_k
+                    attrs["max_color_temp_kelvin"] = max_k
+                    raw_ct = _val("color_temp")
+                    if raw_ct is None:
+                        raw_ct = _val("color_temp_kelvin") or _val("color_temperature")
+                    if isinstance(raw_ct, (int, float)) and not isinstance(raw_ct, bool) and math.isfinite(raw_ct):
+                        if is_pct:
+                            span = max(1.0, float(hi_k - lo_k))
+                            attrs["color_temp_kelvin"] = round(min_k + ((float(raw_ct) - lo_k) / span) * (max_k - min_k))
+                        elif is_mired and raw_ct > 0:
+                            attrs["color_temp_kelvin"] = round(1_000_000 / float(raw_ct))
+                        elif raw_ct > 0:
+                            attrs["color_temp_kelvin"] = round(float(raw_ct))
+                if "color" in props:
+                    rgb = int_to_rgb(_val("color"))
+                    if rgb is not None:
+                        attrs["rgb_color"] = list(rgb)
             elif domain == "fan":
                 pct = _val("percentage")
                 if pct is None:
@@ -1709,6 +1749,7 @@ class SmartCoreOmniManager(ManagedBridge):
                     self._spawn_bg(self._readback_prop_bg(hub, did, readback_key))
             return
         if eid in self._bridge_only_desc_map or bool(cmd.get("bridge_only")):
+            await self._execute_bridge_only_fallback(eid, did, domain, service, params, sb, cmd_id)
             return
         if sb is not None and (cmd_id > 0 or gen > 0):
             valid_fn = getattr(sb, "is_command_valid", None)
@@ -1724,17 +1765,18 @@ class SmartCoreOmniManager(ManagedBridge):
                 ctx_id = f"sc_{uuid.uuid4().hex[:20]}"
                 self._self_ctx[ctx_id] = time.monotonic() + 2.5
 
-        svc_data = {"entity_id": eid, **params}
+        calls = self._sanitize_ha_service_calls(domain, service, params)
         svcs = getattr(self.hass, "services", None)
         if svcs is not None and hasattr(svcs, "async_call"):
             try:
-                await svcs.async_call(
-                    domain,
-                    service,
-                    svc_data,
-                    blocking=False,
-                    context=Context(id=ctx_id),
-                )
+                for svc_name, clean_params in calls:
+                    await svcs.async_call(
+                        domain,
+                        svc_name,
+                        {"entity_id": eid, **clean_params},
+                        blocking=False,
+                        context=Context(id=ctx_id),
+                    )
             except TimeoutError:
                 if sb is not None and cmd_id > 0 and callable(getattr(sb, "report_command_outcome", None)):
                     with suppress(Exception):
@@ -1745,6 +1787,265 @@ class SmartCoreOmniManager(ManagedBridge):
                     with suppress(Exception):
                         sb.report_command_outcome(cmd_id, "failed", "ha_service_error")
                 self._last_pushed.pop(eid, None)
+
+    @staticmethod
+    def _sanitize_ha_service_calls(
+        domain: str, service: str, params: Mapping[str, Any]
+    ) -> list[tuple[str, dict[str, Any]]]:
+        """Sanitize & split outbound ecosystem service parameters to strictly satisfy HA 2026 Voluptuous schemas."""
+        p = dict(params)
+        dom = domain.lower()
+        svc = service.lower()
+        if dom == "light" and svc == "turn_on":
+            raw_mireds = p.pop("color_temp", None)
+            if "color_temp_kelvin" not in p and isinstance(raw_mireds, (int, float)) and not isinstance(raw_mireds, bool) and math.isfinite(raw_mireds) and raw_mireds > 0:
+                p["color_temp_kelvin"] = max(1, round(1_000_000.0 / float(raw_mireds)))
+            if "brightness" in p and "brightness_pct" in p:
+                p.pop("brightness", None)
+            color_keys = ("color_temp_kelvin", "rgbww_color", "rgbw_color", "rgb_color", "hs_color", "xy_color", "color_name")
+            seen_color = False
+            for ck in color_keys:
+                if ck in p:
+                    if seen_color:
+                        p.pop(ck, None)
+                    else:
+                        seen_color = True
+            return [(service, p)]
+        if dom == "climate":
+            p.pop("rotation_speed", None)
+            p.pop("percentage", None)
+            if svc in ("turn_off", "turn_on"):
+                return [(service, {})]
+            fan_mode = p.pop("fan_mode", None)
+            swing_mode = p.pop("swing_mode", None)
+            out_clim: list[tuple[str, dict[str, Any]]] = []
+            if svc == "set_temperature":
+                t_params = {
+                    k: p[k]
+                    for k in ("temperature", "target_temp_high", "target_temp_low", "hvac_mode")
+                    if k in p
+                }
+                if t_params:
+                    out_clim.append(("set_temperature", t_params))
+            elif svc == "set_hvac_mode":
+                if "hvac_mode" in p:
+                    out_clim.append(("set_hvac_mode", {"hvac_mode": p["hvac_mode"]}))
+            elif svc == "set_fan_mode":
+                if fan_mode is not None:
+                    return [("set_fan_mode", {"fan_mode": fan_mode})]
+                return []
+            elif svc == "set_swing_mode":
+                if swing_mode is not None:
+                    return [("set_swing_mode", {"swing_mode": swing_mode})]
+                return []
+            else:
+                out_clim.append((service, p))
+            if fan_mode is not None:
+                out_clim.append(("set_fan_mode", {"fan_mode": fan_mode}))
+            if swing_mode is not None:
+                out_clim.append(("set_swing_mode", {"swing_mode": swing_mode}))
+            return out_clim or [(service, {})]
+        if dom == "cover":
+            tilt_pos = p.pop("tilt_position", None)
+            if svc in ("open_cover", "close_cover", "stop_cover"):
+                out_cov: list[tuple[str, dict[str, Any]]] = [(service, {})]
+                if tilt_pos is not None:
+                    out_cov.append(("set_cover_tilt_position", {"tilt_position": tilt_pos}))
+                return out_cov
+            if svc == "set_cover_position":
+                out_cov = []
+                if "position" in p:
+                    out_cov.append(("set_cover_position", {"position": p["position"]}))
+                if tilt_pos is not None:
+                    out_cov.append(("set_cover_tilt_position", {"tilt_position": tilt_pos}))
+                return out_cov or [("stop_cover", {})]
+            if svc == "set_cover_tilt_position":
+                return [("set_cover_tilt_position", {"tilt_position": tilt_pos})] if tilt_pos is not None else []
+            return [(service, p)]
+        if dom == "fan":
+            if svc == "turn_off":
+                return [(service, {})]
+            osc = p.pop("oscillating", None)
+            direction = p.pop("direction", None)
+            if svc == "oscillate":
+                out_fan: list[tuple[str, dict[str, Any]]] = (
+                    [("oscillate", {"oscillating": bool(osc)})] if osc is not None else []
+                )
+                if direction is not None:
+                    out_fan.append(("set_direction", {"direction": str(direction)}))
+                return out_fan
+            if svc == "set_direction":
+                out_fan = [("set_direction", {"direction": str(direction)})] if direction is not None else []
+                if osc is not None:
+                    out_fan.append(("oscillate", {"oscillating": bool(osc)}))
+                return out_fan
+            allowed_fan = ("percentage", "preset_mode") if svc == "turn_on" else ("percentage",)
+            clean_fan = {k: p[k] for k in allowed_fan if k in p}
+            out_calls: list[tuple[str, dict[str, Any]]] = [(service, clean_fan)]
+            if osc is not None:
+                out_calls.append(("oscillate", {"oscillating": bool(osc)}))
+            if direction is not None:
+                out_calls.append(("set_direction", {"direction": str(direction)}))
+            return out_calls
+        if dom == "humidifier":
+            if svc == "turn_off":
+                return [(service, {})]
+            hum = p.pop("humidity", None)
+            mode = p.pop("mode", None)
+            if svc == "turn_on":
+                calls: list[tuple[str, dict[str, Any]]] = [(service, {})]
+                if hum is not None:
+                    calls.append(("set_humidity", {"humidity": hum}))
+                if mode is not None:
+                    calls.append(("set_mode", {"mode": mode}))
+                return calls
+            if svc == "set_humidity":
+                calls = [("set_humidity", {"humidity": hum})] if hum is not None else []
+                if mode is not None:
+                    calls.append(("set_mode", {"mode": mode}))
+                return calls
+            if svc == "set_mode":
+                return [("set_mode", {"mode": mode})] if mode is not None else []
+            return [(service, p)]
+        if dom == "valve":
+            if svc in ("open_valve", "close_valve", "stop_valve"):
+                return [(service, {})]
+            if svc == "set_valve_position":
+                return [(service, {k: p[k] for k in ("position",) if k in p})]
+            return [(service, p)]
+        if dom == "water_heater":
+            turn_on_first = bool(p.pop("_turn_on_first", False))
+            if svc in ("turn_on", "turn_off"):
+                return [(service, {})]
+            out_wh: list[tuple[str, dict[str, Any]]] = []
+            if turn_on_first:
+                out_wh.append(("turn_on", {}))
+            if svc == "set_temperature":
+                t_wh = {k: p[k] for k in ("temperature", "operation_mode") if k in p}
+                if t_wh:
+                    out_wh.append(("set_temperature", t_wh))
+                return out_wh
+            if svc == "set_operation_mode":
+                if "operation_mode" in p:
+                    out_wh.append(("set_operation_mode", {"operation_mode": p["operation_mode"]}))
+                return out_wh
+            return out_wh or [(service, p)]
+        if svc == "set_state":
+            return [("turn_on", {})]
+        return [(service, p)]
+
+    async def _execute_bridge_only_fallback(
+        self,
+        eid: str,
+        did: str,
+        domain: str,
+        service: str,
+        params: Mapping[str, Any],
+        sb: Any,
+        cmd_id: int,
+    ) -> None:
+        """Execute multi-attribute bridge_only light/fan commands directly through UniHomeRuntime."""
+        bo_entry = self._bridge_only_desc_map.get(eid)
+        if bo_entry is None:
+            return
+        bo_did, desc = bo_entry
+        eff_did = bo_did or did
+        props = getattr(desc, "props", None) or {}
+        opts = getattr(desc, "options", None) or {}
+        inv = bool(opts.get("invert", False))
+        svc = service.lower()
+        out: dict[tuple[int, int], Any] = {}
+        if domain == "light":
+            from ..light import from_ha_brightness, rgb_to_int
+
+            on_ref = props.get("on") or props.get("value")
+            if svc == "turn_off":
+                if on_ref is not None:
+                    out[(int(on_ref.siid), int(on_ref.piid))] = inv
+            elif svc == "turn_on":
+                if on_ref is not None:
+                    out[(int(on_ref.siid), int(on_ref.piid))] = not inv
+                b_ref = props.get("brightness")
+                if b_ref is not None:
+                    ha_bri: int | None = None
+                    if isinstance(params.get("brightness"), (int, float)) and not isinstance(params.get("brightness"), bool):
+                        ha_bri = max(1, min(255, round(float(params["brightness"]))))
+                    elif isinstance(params.get("brightness_pct"), (int, float)) and not isinstance(params.get("brightness_pct"), bool):
+                        ha_bri = max(1, min(255, round(float(params["brightness_pct"]) * 255.0 / 100.0)))
+                    if ha_bri is not None:
+                        b_range = tuple(opts.get("brightness_range") or (1, 100))
+                        out[(int(b_ref.siid), int(b_ref.piid))] = from_ha_brightness(ha_bri, float(b_range[0]), float(b_range[1]))
+                ct_ref = props.get("color_temp")
+                raw_k = params.get("color_temp_kelvin")
+                if raw_k is None and isinstance(params.get("color_temp"), (int, float)) and float(params["color_temp"]) > 0:
+                    raw_k = round(1_000_000.0 / float(params["color_temp"]))
+                if ct_ref is not None and isinstance(raw_k, (int, float)) and not isinstance(raw_k, bool) and math.isfinite(raw_k) and raw_k > 0:
+                    ct_opt = opts.get("color_temp_kelvin") or (2700, 6500)
+                    ct_unit = str(opts.get("color_temp_unit") or "").strip().lower()
+                    lo_k, hi_k = round(float(ct_opt[0])), round(float(ct_opt[1]))
+                    is_pct = ct_unit in ("percentage", "%") or (ct_unit not in ("mired", "mireds") and lo_k < 100 and hi_k <= 1000)
+                    is_mired = not is_pct and (ct_unit in ("mired", "mireds") or hi_k <= 1000)
+                    if is_pct:
+                        clamped_k = max(2700.0, min(6500.0, float(raw_k)))
+                        out[(int(ct_ref.siid), int(ct_ref.piid))] = round(lo_k + ((clamped_k - 2700.0) / 3800.0) * max(1.0, float(hi_k - lo_k)))
+                    elif is_mired:
+                        lo_m = max(1, lo_k)
+                        hi_m = max(lo_m, hi_k)
+                        out[(int(ct_ref.siid), int(ct_ref.piid))] = max(lo_m, min(hi_m, round(1_000_000.0 / float(raw_k))))
+                    else:
+                        min_k = lo_k if lo_k > 0 else 2700
+                        max_k = max(min_k, hi_k if hi_k > 0 else 6500)
+                        out[(int(ct_ref.siid), int(ct_ref.piid))] = max(min_k, min(max_k, round(float(raw_k))))
+                c_ref = props.get("color")
+                if c_ref is not None:
+                    rgb = params.get("rgb_color")
+                    if rgb is None and isinstance(params.get("hs_color"), (list, tuple)) and len(params["hs_color"]) >= 2:
+                        with suppress(Exception):
+                            from homeassistant.util import color as color_util
+
+                            rgb = color_util.color_hs_to_RGB(float(params["hs_color"][0]), float(params["hs_color"][1]))
+                    if isinstance(rgb, (list, tuple)) and len(rgb) == 3:
+                        out[(int(c_ref.siid), int(c_ref.piid))] = rgb_to_int((int(rgb[0]), int(rgb[1]), int(rgb[2])))
+        elif domain == "fan":
+            on_ref = props.get("on") or props.get("value")
+            pct_ref = props.get("percentage") or props.get("speed")
+            if svc == "turn_off":
+                if on_ref is not None:
+                    out[(int(on_ref.siid), int(on_ref.piid))] = inv
+            elif svc in ("turn_on", "set_percentage"):
+                raw_pct = params.get("percentage")
+                if (
+                    svc == "set_percentage"
+                    and isinstance(raw_pct, (int, float))
+                    and not isinstance(raw_pct, bool)
+                    and round(float(raw_pct)) <= 0
+                ):
+                    if on_ref is not None:
+                        out[(int(on_ref.siid), int(on_ref.piid))] = inv
+                else:
+                    if on_ref is not None:
+                        out[(int(on_ref.siid), int(on_ref.piid))] = not inv
+                    if (
+                        pct_ref is not None
+                        and isinstance(raw_pct, (int, float))
+                        and not isinstance(raw_pct, bool)
+                        and math.isfinite(raw_pct)
+                        and float(raw_pct) > 0
+                    ):
+                        out[(int(pct_ref.siid), int(pct_ref.piid))] = max(1, min(100, round(float(raw_pct))))
+        if not out:
+            return
+        try:
+            await self.rt.async_set(eff_did, out)
+        except TimeoutError:
+            if sb is not None and cmd_id > 0 and callable(getattr(sb, "report_command_outcome", None)):
+                with suppress(Exception):
+                    sb.report_command_outcome(cmd_id, "timeout", "bridge_only_timeout")
+        except Exception:
+            if sb is not None and cmd_id > 0 and callable(getattr(sb, "report_command_outcome", None)):
+                with suppress(Exception):
+                    sb.report_command_outcome(cmd_id, "failed", "bridge_only_error")
+
     def dispatch_command(
         self,
         entity_id: str,

@@ -54,25 +54,220 @@ def clear_bundled_ble_templates_cache() -> None:
         _load_bundled_ble_templates_cached.cache_clear()
 
 
+_STANDARD_BLE_SERVICES: frozenset[str] = frozenset({
+    "device-information",
+    "switch",
+    "outlet",
+    "light",
+    "ambient-light",
+    "indicator-light",
+    "air-conditioner",
+    "thermostat",
+    "heater",
+    "ptc-bath-heater",
+    "electric-blanket",
+    "towel-rack",
+    "fan",
+    "ceiling-fan",
+    "air-purifier",
+    "air-fresh",
+    "hood",
+    "fan-control",
+    "curtain",
+    "window-opener",
+    "airer",
+    "clothes-dryer",
+    "motor-controller",
+    "humidifier",
+    "dehumidifier",
+    "vacuum",
+    "sweep",
+    "mopping-machine",
+    "lock",
+    "physical-controls-locked",
+    "speaker",
+    "television",
+    "play-control",
+    "water-heater",
+    "kettle",
+    "arming",
+    "siren",
+    "audible-visual-alarm",
+    "valve",
+    "electronic-valve",
+    "water-valve",
+    "gas-valve",
+    "water-faucet",
+    "ota",
+    "firmware-upgrade",
+    "battery",
+    "single-use-battery",
+    "switch-sensor",
+    "switch-sensor-for-ble",
+    "customized-service-for-ble",
+    "occupancy-sensor",
+    "motion-sensor",
+    "illumination",
+    "temperature-humidity-sensor",
+    "environment",
+    "power-consumption",
+    "remote-control-management",
+    "delay",
+    "countdown",
+    "screen",
+    "location",
+})
+_STANDARD_BLE_PROPS: frozenset[str] = frozenset({
+    "on",
+    "mode",
+    "status",
+    "fault",
+    "power-on-state",
+    "default-power-on-state",
+    "name",
+    "eco",
+    "off-delay",
+    "anti-flicker",
+    "wiring-method",
+    "temperature",
+    "brightness",
+    "color-temperature",
+    "color",
+    "flow",
+    "flow-speed-level",
+    "saturability",
+    "light-on-gradient-time",
+    "light-off-gradient-time",
+    "flex-switch",
+    "night-light-switch",
+    "target-temperature",
+    "soft-wind",
+    "fan-level",
+    "speed-level",
+    "stepless-fan-level",
+    "horizontal-swing",
+    "vertical-swing",
+    "oscillating",
+    "fan-direction",
+    "direction",
+    "motor-control",
+    "target-position",
+    "current-position",
+    "motor-reverse",
+    "wake-up-mode",
+    "enable-manual-draw-curtain",
+    "battery-level",
+    "charging-state",
+    "occupancy-status",
+    "no-one-determine-time",
+    "has-someone-duration",
+    "no-one-duration",
+    "illumination",
+    "has-someone-detection-sensitivity",
+    "distance",
+    "enable-switch",
+    "detection-distance",
+    "detection-sensitivity",
+    "custom-detect-interval",
+    "relative-humidity",
+    "power-consumption",
+    "electric-power",
+    "power-consumption-accumulation-way",
+    "voltage",
+    "electric-current",
+    "remote-control-addable",
+    "remote-control-list",
+    "delay",
+    "delay-time",
+    "delay-remain-time",
+    "countdown-time",
+    "auto-brightness",
+    "auto-off",
+    "auto-off-time",
+    "night-mode",
+    "latitude-longitude",
+    "city-name",
+    "physical-controls-locked",
+})
+_STANDARD_BLE_EVENTS: frozenset[str] = frozenset({
+    "click",
+    "double-click",
+    "long-press",
+    "rotate",
+    "long-press-rotate",
+    "device-be-reset",
+    "low-battery",
+    "motion-detected",
+    "curtain-manually-closed",
+    "curtain-manually-opened",
+    "remote-control-identify",
+    "open",
+    "close",
+    "illumination",
+})
+
+
 def expand_compact_ble_template(urn: str, tpl: Mapping[str, Any]) -> dict[str, Any]:
     """Expand a compact ``miot_ble_templates.json.gz`` entry into a MIoT-Spec-v2 document."""
+    segs = urn.split(":")
+    dev_cat = segs[3] if len(segs) > 3 else ""
+    vendor_tag = segs[5] if len(segs) > 5 and segs[5] else (segs[4] if len(segs) > 4 and segs[4] else "custom")
+    vendor_prefix = vendor_tag.split("-", 1)[0] if "-" in vendor_tag else "custom"
+    vendor_ns = f"{vendor_prefix}-spec" if vendor_prefix and vendor_prefix != "miot" else "custom-spec"
+
     services: list[dict[str, Any]] = []
     for svc in tpl.get("s") or ():
         if not isinstance(svc, Mapping):
             continue
         st = str(svc.get("t") or "custom")
-        svc_type = st if st.startswith("urn:") else f"urn:miot-spec-v2:service:{st}:00007800:miot:1"
+        raw_props = [p for p in (svc.get("p") or ()) if isinstance(p, Mapping)]
+        pt_list = [str(p.get("t") or "") for p in raw_props]
+        has_dup_props = len(pt_list) != len(set(pt_list)) and st != "customized-service-for-ble"
+        has_bool_on = any(
+            str(p.get("t") or "") == "on" and str(p.get("f") or "bool") == "bool"
+            for p in raw_props
+        )
+        is_vendor_zone_switch = st == "switch" and (
+            len(pt_list) > 8
+            or has_dup_props
+            or (dev_cat == "occupancy-sensor" and not has_bool_on)
+        )
+        svc_is_std = st.startswith("urn:miot-spec") or (
+            not st.startswith("urn:") and st in _STANDARD_BLE_SERVICES and not is_vendor_zone_switch
+        )
+        if st.startswith("urn:"):
+            svc_type = st
+        elif svc_is_std:
+            svc_type = f"urn:miot-spec-v2:service:{st}:00007800:{vendor_tag}:1"
+        else:
+            svc_type = f"urn:{vendor_ns}:service:{st}:00007801:{vendor_tag}:1"
         svc_doc: dict[str, Any] = {
             "iid": int(svc["i"]),
             "type": svc_type,
             "description": str(svc.get("d") or st),
         }
+        seen_prop_types: set[str] = set()
         props_out: list[dict[str, Any]] = []
-        for p in svc.get("p") or ():
-            if not isinstance(p, Mapping):
-                continue
+        for p in raw_props:
             pt = str(p.get("t") or "value")
-            prop_type = pt if pt.startswith("urn:") else f"urn:miot-spec-v2:property:{pt}:00000000:miot:1"
+            prop_is_std = svc_is_std and (
+                pt.startswith("urn:miot-spec")
+                or (
+                    not pt.startswith("urn:")
+                    and (
+                        pt in _STANDARD_BLE_PROPS
+                        or pt.startswith(("customized-property", "customized-argument"))
+                    )
+                    and pt not in seen_prop_types
+                )
+            )
+            seen_prop_types.add(pt)
+            if pt.startswith("urn:"):
+                prop_type = pt
+            elif prop_is_std:
+                prop_type = f"urn:miot-spec-v2:property:{pt}:00000000:{vendor_tag}:1"
+            else:
+                prop_type = f"urn:{vendor_ns}:property:{pt}:00000001:{vendor_tag}:1"
             acc_raw = str(p.get("a") or "")
             access = [_ACCESS_CHAR_MAP[ch] for ch in acc_raw if ch in _ACCESS_CHAR_MAP]
             p_doc: dict[str, Any] = {
@@ -104,7 +299,19 @@ def expand_compact_ble_template(urn: str, tpl: Mapping[str, Any]) -> dict[str, A
             if not isinstance(e, Mapping):
                 continue
             et = str(e.get("t") or "event")
-            ev_type = et if et.startswith("urn:") else f"urn:miot-spec-v2:event:{et}:00005000:miot:1"
+            ev_is_std = svc_is_std and (
+                et.startswith("urn:miot-spec")
+                or (
+                    not et.startswith("urn:")
+                    and (et in _STANDARD_BLE_EVENTS or et.startswith("customized-event"))
+                )
+            )
+            if et.startswith("urn:"):
+                ev_type = et
+            elif ev_is_std:
+                ev_type = f"urn:miot-spec-v2:event:{et}:00005000:{vendor_tag}:1"
+            else:
+                ev_type = f"urn:{vendor_ns}:event:{et}:00005001:{vendor_tag}:1"
             e_doc: dict[str, Any] = {
                 "iid": int(e["i"]),
                 "type": ev_type,
@@ -115,7 +322,7 @@ def expand_compact_ble_template(urn: str, tpl: Mapping[str, Any]) -> dict[str, A
         if evs_out:
             svc_doc["events"] = evs_out
         services.append(svc_doc)
-    return {"type": urn, "description": urn.split(":")[3] if ":" in urn else urn, "services": services}
+    return {"type": urn, "description": dev_cat or urn, "services": services}
 
 
 def lookup_bundled_ble_spec_doc(urn: str) -> dict[str, Any] | None:
