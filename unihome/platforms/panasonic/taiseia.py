@@ -17,7 +17,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from unihome.net.engine import safe_close_writer
-from unihome.platforms._lan_common import ipv4_broadcast_addrs, norm_mac_colon
+from unihome.platforms._lan_common import clamp_finite_int, ipv4_broadcast_addrs, norm_mac_colon
 
 TAISEIA_PORT = 57223
 SSDP_MULTICAST = "239.255.255.250"
@@ -260,12 +260,12 @@ def encode_taiseia_commands(type_id: int, changes: Mapping[str, Any]) -> list[tu
             else:
                 writes.append((0x02, 0))
         if "target_temp" in changes:
-            writes.append((0x03, max(16, min(32, round(float(changes["target_temp"]))))))
+            writes.append((0x03, clamp_finite_int(changes["target_temp"], 16, 32, "target_temp")))
         if "nanoe" in changes:
             writes.append((0x08, 1 if bool(changes["nanoe"]) else 0))
     elif type_id == TYPE_ID_DEHUMIDIFIER:
         if "target_humidity" in changes:
-            writes.append((0x04, max(30, min(85, round(float(changes["target_humidity"]))))))
+            writes.append((0x04, clamp_finite_int(changes["target_humidity"], 30, 85, "target_humidity")))
         if "fan_level" in changes:
             raw_fan = str(changes["fan_level"]).strip().lower()
             tail = raw_fan.removeprefix("level_")

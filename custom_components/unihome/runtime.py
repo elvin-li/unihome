@@ -1208,6 +1208,12 @@ class UniHomeRuntime(PollingVrfMixin, BleMeshOpsMixin, CatalogFiltersBusMixin, P
                 res.add_done_callback(self._tasks.discard)
     def schedule_post_setup_trim(self, delay_s: float = 5.0) -> None:
         """Debounced one-shot trim releasing transient catalog/AST caches after setup."""
+        handle = getattr(self, "_post_trim_handle", None)
+        if getattr(self, "_stopped", False):
+            if handle is not None:
+                handle.cancel()
+                self._post_trim_handle = None
+            return
         def_task = getattr(self, "_deferred_add_task", None)
         try:
             cur_task = asyncio.current_task()
@@ -1215,7 +1221,6 @@ class UniHomeRuntime(PollingVrfMixin, BleMeshOpsMixin, CatalogFiltersBusMixin, P
             cur_task = None
         if def_task is not None and def_task is not cur_task and not def_task.done():
             return
-        handle = getattr(self, "_post_trim_handle", None)
         if handle is not None:
             handle.cancel()
             self._post_trim_handle = None
@@ -1223,6 +1228,13 @@ class UniHomeRuntime(PollingVrfMixin, BleMeshOpsMixin, CatalogFiltersBusMixin, P
             loop = asyncio.get_running_loop()
         except RuntimeError:
             return
+        if getattr(loop, "is_closed", lambda: False)():
+            return
+        if isinstance(delay_s, bool) or not isinstance(delay_s, (int, float)):
+            eff_delay = 5.0
+        else:
+            raw_d = float(delay_s)
+            eff_delay = max(0.1, raw_d) if math.isfinite(raw_d) and raw_d > 0.0 else 5.0
 
         def _run_trim() -> None:
             self._post_trim_handle = None
@@ -1231,7 +1243,7 @@ class UniHomeRuntime(PollingVrfMixin, BleMeshOpsMixin, CatalogFiltersBusMixin, P
             _trim_all_caches(getattr(getattr(self, "stack", None), "spec_loader", None))
             self._spawn_gc_trim()
 
-        self._post_trim_handle = loop.call_later(max(0.1, float(delay_s)), _run_trim)
+        self._post_trim_handle = loop.call_later(eff_delay, _run_trim)
     def trim_runtime_caches(self) -> None:
         """Trim transient integration, spec, and manager caches on the event loop."""
         _trim_all_caches(getattr(getattr(self, "stack", None), "spec_loader", None))

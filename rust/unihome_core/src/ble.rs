@@ -2320,7 +2320,8 @@ pub fn rdt_pack_frames<'py>(
     payload: BytesLike,
     #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<usize>")] att_mtu: usize,
 ) -> PyResult<Bound<'py, PyList>> {
-    let frames = mesh_core::mesh_provision::rdt_pack_frames(data_type, &payload, att_mtu);
+    let frames = mesh_core::mesh_provision::try_rdt_pack_frames(data_type, &payload, att_mtu)
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
     let out = PyList::empty_bound(py);
     for f in frames {
         out.append(PyBytes::new_bound(py, &f))?;

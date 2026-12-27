@@ -4,11 +4,16 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-import voluptuous as vol
 from homeassistant.core import HomeAssistant
 
 from .._util import validate_int_range as _int_in_range
-from .common import _answer, make_ws_cmd
+from .common import (
+    SMARTCORE_GEMINI_ACTION_SCHEMA,
+    SMARTCORE_HAP_ACTION_SCHEMA,
+    SMARTCORE_MATTER_ACTION_SCHEMA,
+    _answer,
+    make_ws_cmd,
+)
 
 
 def _smartcore_mgr(rt: Any) -> Any:
@@ -41,39 +46,7 @@ async def ws_smartcore_status(hass: HomeAssistant, connection: Any, msg: dict, r
     await _answer(connection, msg, _work, ((ValueError, "invalid_args"),))
 
 
-@make_ws_cmd(
-    "unihome/smartcore_hap_action",
-    {
-        vol.Required("action"): vol.In((
-            "scan",
-            "takeover",
-            "rollback",
-            "start",
-            "stop",
-            "create_bridge",
-            "remove_bridge",
-            "set_room_bridges",
-            "sync_room_bridges",
-            "plan_shards",
-            "qr",
-        )),
-        vol.Optional("entry_id", default=""): str,
-        vol.Optional("source", default="homeassistant_homekit"): vol.In((
-            "homeassistant_homekit",
-            "homebridge",
-        )),
-        vol.Optional("homebridge_dir", default=""): str,
-        vol.Optional("bridge_name", default="UniHome SmartCore Bridge"): str,
-        vol.Optional("port"): vol.Any(int, None),
-        vol.Optional("pincode", default=""): str,
-        vol.Optional("bridge_id", default=""): str,
-        vol.Optional("room", default=""): str,
-        vol.Optional("as_sub_bridge", default=False): bool,
-        vol.Optional("enabled"): bool,
-        vol.Optional("pause_primary"): vol.Any(bool, None),
-    },
-    pass_rt=True,
-)
+@make_ws_cmd("unihome/smartcore_hap_action", SMARTCORE_HAP_ACTION_SCHEMA, pass_rt=True)
 async def ws_smartcore_hap_action(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Control or migrate the SmartCore HAP bridge."""
     action = str(msg["action"])
@@ -137,35 +110,7 @@ async def ws_smartcore_hap_action(hass: HomeAssistant, connection: Any, msg: dic
     await _answer(connection, msg, _work, ((ValueError, "invalid_args"),))
 
 
-@make_ws_cmd(
-    "unihome/smartcore_matter_action",
-    {
-        vol.Required("action"): vol.In((
-            "scan_hamh",
-            "import_hamh",
-            "check_port",
-            "start",
-            "stop",
-            "open_commissioning",
-            "revoke_commissioning",
-            "remove_fabric",
-            "update_filter",
-            "qr",
-        )),
-        vol.Optional("bridge_id", default=""): str,
-        vol.Optional("storage_path", default=""): str,
-        vol.Optional("port"): vol.Any(int, None),
-        vol.Optional("http_port", default=8482): int,
-        vol.Optional("timeout_secs", default=300): int,
-        vol.Optional("passcode"): vol.Any(int, None),
-        vol.Optional("discriminator"): vol.Any(int, None),
-        vol.Optional("fabric_index"): vol.Any(int, None),
-        vol.Optional("strip_global_ipv6"): vol.Any(bool, None),
-        vol.Optional("node_label", default=""): str,
-        vol.Optional("filter", default=dict): dict,
-    },
-    pass_rt=True,
-)
+@make_ws_cmd("unihome/smartcore_matter_action", SMARTCORE_MATTER_ACTION_SCHEMA, pass_rt=True)
 async def ws_smartcore_matter_action(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Configure, migrate from HAMH, or inspect SmartCore Matter Bridge."""
     action = str(msg["action"])
@@ -234,25 +179,7 @@ async def ws_smartcore_matter_action(hass: HomeAssistant, connection: Any, msg: 
     await _answer(connection, msg, _work, ((ValueError, "invalid_args"),))
 
 
-@make_ws_cmd(
-    "unihome/smartcore_gemini_action",
-    {
-        vol.Required("action"): vol.In((
-            "status",
-            "save",
-            "sync_graph",
-            "test_fast_intent",
-            "command",
-            "undo",
-        )),
-        vol.Optional("config", default=dict): dict,
-        vol.Optional("text", default=""): str,
-        vol.Optional("lang", default="zh"): str,
-        vol.Optional("dry_run", default=False): bool,
-        vol.Optional("undo_token", default=""): str,
-    },
-    pass_rt=True,
-)
+@make_ws_cmd("unihome/smartcore_gemini_action", SMARTCORE_GEMINI_ACTION_SCHEMA, pass_rt=True)
 async def ws_smartcore_gemini_action(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Configure and query the Rust SmartCore Gemini Home semantic hub."""
     action = str(msg["action"])

@@ -8,6 +8,7 @@ import calendar
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 import datetime as dt
+import math
 from typing import Any
 PERIODS = ("valley", "flat", "peak", "tip")
 PERIOD_FIELDS = {
@@ -242,11 +243,19 @@ _ORG_TARIFF_HINTS: tuple[tuple[str, Tariff], ...] = (
     ("河南", HA_RESIDENT_TOU),
 )
 def flat_tariff(price: float, source: str) -> Tariff:
+    if isinstance(price, bool):
+        raise ValueError(f"flat_tariff price cannot be bool: {price!r}")
+    try:
+        pf = float(price)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"invalid flat_tariff price: {price!r}") from exc
+    if not math.isfinite(pf) or pf < 0.0:
+        raise ValueError(f"non-finite or negative flat_tariff price: {price!r}")
     return Tariff(
         key="flat",
         name="平均电价(不分档不分时)",
         tier_limits=(),
-        tier_prices=(round(float(price), 4),),
+        tier_prices=(round(pf, 4),),
         adjust={},
         source=source,
     )
@@ -268,9 +277,15 @@ def _anchor_csg_tariff(
     if not isinstance(ladder, dict):
         return base
     raw_p = ladder.get("tariff")
-    if isinstance(raw_p, bool) or not isinstance(raw_p, (int, float)) or float(raw_p) <= 0:
+    if isinstance(raw_p, bool) or not isinstance(raw_p, (int, float)):
         return base
-    live_p = round(float(raw_p), 4)
+    try:
+        pf = float(raw_p)
+    except OverflowError:
+        return base
+    if not math.isfinite(pf) or pf <= 0.0:
+        return base
+    live_p = round(pf, 4)
     raw_t = ladder.get("tier")
     tier = int(raw_t) if isinstance(raw_t, int) and not isinstance(raw_t, bool) and raw_t in (1, 2, 3) else None
     step_off = (0.0, 0.05, 0.30)[tier - 1] if tier is not None else 0.0

@@ -15,6 +15,7 @@ from unihome.platforms._lan_common import (
     norm_mac_colon,
     norm_mac_compact,
     parse_prefixed_did,
+    props_map_to_values,
     spec_prop,
 )
 
@@ -363,11 +364,7 @@ class GreeConverter:
         raw_tem_un = device.extra.get("tem_un") if device is not None else None
         tem_un = _as_int(raw_tem_un) if raw_tem_un is not None else None
         decoded = decode_status(col_map, tem_un=tem_un)
-        out = [
-            PropValue(PropKey(did, siid, piid), val, source=TransportKind.MIIO_LAN)
-            for (siid, piid), val in decoded.items()
-        ]
-        return out, []
+        return props_map_to_values(did, decoded, source=TransportKind.MIIO_LAN), []
 
     def encode_set(
         self,

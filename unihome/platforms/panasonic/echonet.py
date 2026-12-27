@@ -14,7 +14,7 @@ import contextlib
 from dataclasses import dataclass
 from typing import Any
 
-from unihome.platforms._lan_common import ipv4_broadcast_addrs
+from unihome.platforms._lan_common import clamp_finite_int, ipv4_broadcast_addrs
 
 ECHONET_PORT = 3610
 ECHONET_MULTICAST = "224.0.23.0"
@@ -333,7 +333,7 @@ def encode_eoj_command(eoj: tuple[int, int, int], changes: Mapping[str, Any]) ->
                 raise ValueError(f"unsupported ECHONET AC mode: {changes['mode']!r}")
             pairs.append((0xB0, bytes((m,))))
         if "target_temp" in changes:
-            temp = max(16, min(30, round(float(changes["target_temp"]))))
+            temp = clamp_finite_int(changes["target_temp"], 16, 30, "target_temp")
             pairs.append((0xB3, bytes((temp,))))
         if "fan_level" in changes:
             raw_fan = str(changes["fan_level"]).strip().lower()
@@ -354,7 +354,7 @@ def encode_eoj_command(eoj: tuple[int, int, int], changes: Mapping[str, Any]) ->
                 pairs.append((0xA0, bytes((fw,))))
     elif cls_key == (0x01, 0x39):
         if "target_humidity" in changes:
-            hum = max(30, min(80, round(float(changes["target_humidity"]))))
+            hum = clamp_finite_int(changes["target_humidity"], 30, 80, "target_humidity")
             pairs.append((0xB4, bytes((hum,))))
     elif cls_key == (0x02, 0x72):
         if "mode" in changes:
@@ -362,14 +362,14 @@ def encode_eoj_command(eoj: tuple[int, int, int], changes: Mapping[str, Any]) ->
             if em is not None:
                 pairs.append((0xB0, bytes((em,))))
         if "target_temp" in changes:
-            wt = max(40, min(90, round(float(changes["target_temp"]))))
+            wt = clamp_finite_int(changes["target_temp"], 40, 90, "target_temp")
             pairs.append((0xD1, bytes((wt,))))
     elif cls_key == (0x03, 0xB7):
         if "fridge_temp" in changes:
-            ft = max(0, min(10, round(float(changes["fridge_temp"]))))
+            ft = clamp_finite_int(changes["fridge_temp"], 0, 10, "fridge_temp")
             pairs.append((0xE2, int(ft).to_bytes(1, "big", signed=True)))
         if "freezer_temp" in changes:
-            zt = max(-25, min(-12, round(float(changes["freezer_temp"]))))
+            zt = clamp_finite_int(changes["freezer_temp"], -25, -12, "freezer_temp")
             pairs.append((0xE3, int(zt).to_bytes(1, "big", signed=True)))
     return pairs
 

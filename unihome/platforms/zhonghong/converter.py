@@ -8,10 +8,18 @@ table lookup in both directions. Pure; no I/O.
 from __future__ import annotations
 
 from collections.abc import Iterable
+import math
 from typing import Any
 
 from unihome.core.types import ActionCall, DeviceInfo, Event, PropKey, PropValue, TransportKind
-from unihome.platforms._lan_common import RO, RW, climate_spec_doc, parse_prefixed_did, spec_prop
+from unihome.platforms._lan_common import (
+    RO,
+    RW,
+    clamp_finite_int,
+    climate_spec_doc,
+    parse_prefixed_did,
+    spec_prop,
+)
 
 from . import protocol as P
 
@@ -206,8 +214,9 @@ def encode_value(prop: tuple[int, int], value: Any) -> tuple[int, int]:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"property {prop[0]}.{prop[1]} needs a number")
     if prop == TARGET:
-        v = round(float(value))
-        return fn, max(P.TEMP_MIN, min(P.TEMP_MAX, v))
+        return fn, clamp_finite_int(value, P.TEMP_MIN, P.TEMP_MAX, "target_temperature")
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError(f"non-finite value {value!r} not allowed for {prop[0]}.{prop[1]}")
     v = int(value)
     if prop == SWING:
         if v != value or not 0 <= v <= 0xFF:

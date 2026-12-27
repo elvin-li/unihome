@@ -14,6 +14,7 @@ from unihome.platforms._lan_common import (
     coerce_bool,
     make_lazy_spec_getattr,
     parse_prefixed_did,
+    props_map_to_values,
     spec_prop,
 )
 
@@ -372,11 +373,7 @@ class _MideaBaseConverter:
             if isinstance(state, P.CCState)
             else ac_state_to_props(state)
         )
-        out = [
-            PropValue(PropKey(did, siid, piid), val, source=TransportKind.MIIO_LAN)
-            for (siid, piid), val in props.items()
-        ]
-        return out, []
+        return props_map_to_values(did, props, source=TransportKind.MIIO_LAN), []
 
     def encode_set(
         self,

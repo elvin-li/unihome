@@ -474,6 +474,10 @@ function _scheduleRangeChange(panel, key, el, snap, run) {
       resolve,
       timer: setTimeout(async () => {
         if (timers.get(key) === entry) timers.delete(key);
+        if (panel?._dc || panel?.isConnected === false) {
+          resolve();
+          return;
+        }
         try {
           resolve(await run());
         } catch (err) {

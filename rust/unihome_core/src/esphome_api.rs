@@ -53,8 +53,8 @@ pub fn esphome_decode_auth(payload: BytesLike) -> PyResult<bool> {
 pub fn esphome_decode_device_info<'py>(
     py: Python<'py>,
     payload: BytesLike,
-    api_major: u32,
-    api_minor: u32,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] api_major: u32,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] api_minor: u32,
 ) -> PyResult<Bound<'py, PyDict>> {
     let info = rust_decode_devinfo(&payload, api_major, api_minor)
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
@@ -87,10 +87,10 @@ pub fn esphome_decode_device_info<'py>(
 #[pyo3(signature = (msg_type, payload, api_major = 1, api_minor = 10))]
 pub fn esphome_decode_list_entity<'py>(
     py: Python<'py>,
-    msg_type: u32,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] msg_type: u32,
     payload: BytesLike,
-    api_major: u32,
-    api_minor: u32,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] api_major: u32,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] api_minor: u32,
 ) -> PyResult<Option<Bound<'py, PyDict>>> {
     let Some(item) = rust_decode_entity(msg_type, &payload)
         .map_err(|e| PyValueError::new_err(e.to_string()))?
@@ -485,7 +485,7 @@ fn entity_state_to_py_dict<'py>(
 #[pyfunction]
 pub fn esphome_decode_entity_state<'py>(
     py: Python<'py>,
-    msg_type: u32,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] msg_type: u32,
     payload: BytesLike,
 ) -> PyResult<Option<Bound<'py, PyDict>>> {
     let Some(st) =
@@ -506,7 +506,7 @@ impl PyNativeEsphomeEntityStateGate {
     #[new]
     #[pyo3(signature = (float_eps = 1e-5, max_entries = 2048))]
     pub fn new(
-        float_eps: f32,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f32_strict")] float_eps: f32,
         #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<usize>")] max_entries: usize,
     ) -> PyResult<Self> {
         if !float_eps.is_finite() || float_eps < 0.0 {

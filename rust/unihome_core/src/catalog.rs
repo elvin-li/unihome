@@ -176,7 +176,7 @@ impl CatalogEngine {
     pub fn get_xg3_profile_bytes<'py>(
         &self,
         py: Python<'py>,
-        prof_idx: usize,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<usize>")] prof_idx: usize,
     ) -> PyResult<Option<Bound<'py, PyBytes>>> {
         Ok(get_prefixed_arc(py, "xg3_prof:", &prof_idx.to_string())?
             .map(|arc| PyBytes::new_bound(py, &arc)))
@@ -303,8 +303,8 @@ impl CatalogEngine {
         &self,
         py: Python<'py>,
         model: &str,
-        siid: u32,
-        piid: u32,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] siid: u32,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] piid: u32,
         raw_val: &Bound<'py, PyAny>,
     ) -> PyResult<Option<PyObject>> {
         let Some(cm) = py.allow_threads(|| lookup_compiled_miio(model))? else {
@@ -325,8 +325,8 @@ impl CatalogEngine {
         &self,
         py: Python<'py>,
         model: &str,
-        siid: u32,
-        piid: u32,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] siid: u32,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] piid: u32,
         val: &Bound<'py, PyAny>,
     ) -> PyResult<Option<(String, PyObject)>> {
         let Some(cm) = py.allow_threads(|| lookup_compiled_miio(model))? else {
@@ -349,8 +349,8 @@ impl CatalogEngine {
         &self,
         py: Python<'py>,
         model: &str,
-        siid: u32,
-        aiid: u32,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] siid: u32,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] aiid: u32,
         params: &Bound<'py, PyAny>,
     ) -> PyResult<Option<(String, PyObject)>> {
         let Some(cm) = py.allow_threads(|| lookup_compiled_miio(model))? else {
@@ -435,13 +435,19 @@ pub fn normalize_ha_unit_py(unit: &str) -> Option<String> {
 }
 
 #[pyfunction]
-pub fn step_precision_py(step: f64) -> Option<u8> {
+pub fn step_precision_py(
+    #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] step: f64,
+) -> Option<u8> {
     catalog_engine::step_precision(step)
 }
 
 #[pyfunction]
 #[pyo3(signature = (name, siid, description = ""))]
-pub fn build_service_match_names_py(name: &str, siid: i64, description: &str) -> Vec<String> {
+pub fn build_service_match_names_py(
+    name: &str,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i64>")] siid: i64,
+    description: &str,
+) -> Vec<String> {
     catalog_engine::build_service_match_names(name, siid, description)
 }
 
@@ -449,9 +455,9 @@ pub fn build_service_match_names_py(name: &str, siid: i64, description: &str) ->
 #[pyo3(signature = (sname, siid, name, iid, description = "", is_prop = true))]
 pub fn build_element_match_names_py(
     sname: &str,
-    siid: i64,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i64>")] siid: i64,
     name: &str,
-    iid: i64,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i64>")] iid: i64,
     description: &str,
     is_prop: bool,
 ) -> Vec<String> {

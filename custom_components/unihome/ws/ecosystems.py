@@ -37,6 +37,8 @@ from ..ecosystems import (
 from ..ecosystems.payload import find_mesh_pool_and_transport as _find_mesh_pool_and_transport
 from .common import (
     CURATE_COMMON_SCHEMA as _CURATE_COMMON_SCHEMA,
+    ECOSYSTEM_ACTION_SCHEMA,
+    ESPHOME_ACTION_SCHEMA,
     _answer,
     _fail,
     _is_valid_port,
@@ -160,71 +162,7 @@ async def ws_ecosystems(hass: HomeAssistant, connection: Any, msg: dict, rt: Any
         lambda: _ecosystems_payload(hass, rt),
         ((ValueError, "invalid_args"), (TypeError, "invalid_args")),
     )
-@make_ws_cmd("unihome/ecosystem_action", {
-    vol.Required("protocol"): vol.In((
-        "thread",
-        "zigbee",
-        "aqara",
-        "matter",
-        "homekit",
-        "ble",
-        "lan_iot",
-        "matter_bridge",
-        "lan_brands",
-        "esphome",
-        "video",
-    )),
-    vol.Required("action"): vol.In((
-        "toggle",
-        "save",
-        "probe",
-        "detect",
-        "preview",
-        "create",
-        "update",
-        "delete",
-        "control",
-        "export",
-        "google_sync",
-        "status",
-        "quick_setup",
-        "scan",
-        "connect_ready",
-        "import_ha",
-        "hc_oauth_start",
-        "hc_oauth_submit",
-        "hc_import_profile",
-        "hue_pair",
-        "g2h_enable",
-        "g2h_restore",
-        "g2h_ir_led",
-        "save_source",
-        "delete_source",
-        "probe_source",
-        "refresh_still",
-        "xm_qr_start",
-        "xm_qr_poll",
-        "xm_pwd_login",
-        "xm_verify_2fa",
-        "xm_logout",
-        "pair_lock",
-        "hibernate",
-        "archive_save",
-        "archive_device_save",
-        "archive_sync",
-        "archive_list",
-        "archive_delete",
-        "ble_self_heal",
-    )),
-    vol.Optional("brand", default=""): str,
-    vol.Optional("enabled"): vol.Any(bool, str, None),
-    vol.Optional("config", default=dict): dict,
-    vol.Optional("bridge_id", default=""): str,
-    vol.Optional("bridge_action", default=""): str,
-    vol.Optional("target", default="hamh"): str,
-    vol.Optional("preset", default="google_safe"): str,
-    vol.Optional("areas"): vol.Any(None, [str]),
-}, pass_rt=True)
+@make_ws_cmd("unihome/ecosystem_action", ECOSYSTEM_ACTION_SCHEMA, pass_rt=True)
 async def ws_ecosystem_action(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Toggle, configure, or probe a multi-ecosystem protocol or Matter bridge."""
     protocol = str(msg["protocol"])
@@ -1426,68 +1364,7 @@ def _reject_ha_core_yaml_filename(filename: str) -> None:
     name = Path(str(filename or "").strip()).name.lower()
     if name in _HA_CORE_CONFIG_NAMES:
         raise ValueError("ha_core_config_forbidden")
-@make_ws_cmd("unihome/esphome_action", {
-    vol.Required("action"): vol.In((
-        "connect",
-        "disconnect",
-        "switch",
-        "save_config",
-        "refresh",
-        "ota_update",
-        "upgrade_core",
-        "scan_nodes",
-        "add_node",
-        "remove_node",
-        "yaml_list",
-        "yaml_read",
-        "yaml_save",
-        "yaml_validate",
-        "yaml_delete",
-        "scan_proxies",
-        "add_proxy",
-        "enable_proxy",
-        "update_proxy",
-        "remove_proxy",
-        "test_proxy",
-        "mesh_sync_keys",
-        "ble_discover_join",
-        "ble_discover",
-        "ble_self_heal",
-        "mesh_rotate_addr",
-        "mesh_reconnect_gatt",
-        "probe_router_ble",
-        "save_router_ble",
-        "remove_router_ble",
-        "restore_router_ble",
-    )),
-    vol.Optional("node_id", default=""): str,
-    vol.Optional("entity", default="A1.开关"): str,
-    vol.Optional("state"): bool,
-    vol.Optional("enabled"): bool,
-    vol.Optional("control_enabled"): bool,
-    vol.Optional("mode"): str,
-    vol.Optional("lan_port"): vol.Any(int, None),
-    vol.Optional("yaml_dir", default=""): str,
-    vol.Optional("idle_ttl_s"): vol.Any(int, float),
-    vol.Optional("persistent"): bool,
-    vol.Optional("host", default=""): str,
-    vol.Optional("port"): vol.Any(int, None),
-    vol.Optional("user", default=""): str,
-    vol.Optional("key_path", default=""): str,
-    vol.Optional("room", default=""): str,
-    vol.Optional("name", default=""): str,
-    vol.Optional("friendly_name", default=""): str,
-    vol.Optional("noise_psk", default=""): str,
-    vol.Optional("password", default=""): str,
-    vol.Optional("mac", default=""): str,
-    vol.Optional("did", default=""): str,
-    vol.Optional("proxy_id", default=""): str,
-    vol.Optional("config", default=dict): dict,
-    vol.Optional("filename", default=""): str,
-    vol.Optional("content", default=""): str,
-    vol.Optional("template", default=""): str,
-    vol.Optional("create_only", default=False): bool,
-}, pass_rt=True)
+@make_ws_cmd("unihome/esphome_action", ESPHOME_ACTION_SCHEMA, pass_rt=True)
 async def ws_esphome_action(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
     """Control an ESPHome node, save settings, OTA-flash firmware, manage YAML configs & proxies, or upgrade core."""
     from unihome.platforms.esphome import (
@@ -2269,6 +2146,22 @@ BRIDGE_COMMANDS = (
 )
 
 
+def _parse_haier_host_port(connection: Any, msg: dict) -> tuple[str, int] | None:
+    try:
+        host = _eco_cfg_mod._clean_host(msg.get("host"), "haier host")
+    except ValueError as err:
+        connection.send_error(msg["id"], "invalid_args", _scrub_err_msg(err))
+        return None
+    if not host:
+        connection.send_error(msg["id"], "invalid_args", "host is required")
+        return None
+    port = msg.get("port", 56800)
+    if not _is_valid_port(port):
+        connection.send_error(msg["id"], "invalid_args", "port must be 1..65535")
+        return None
+    return host, int(port)
+
+
 @make_ws_cmd("unihome/haier_probe", {
     vol.Optional("action", default="probe"): vol.In(("probe", "discover", "account_status", "login", "sync", "logout")),
     vol.Optional("host", default=""): str,
@@ -2330,15 +2223,10 @@ async def ws_haier_probe(hass: HomeAssistant, connection: Any, msg: dict, rt: An
             _fail(connection, msg, err)
         return
 
-    try:
-        host = _eco_cfg_mod._clean_host(msg.get("host"), "haier host")
-    except ValueError as err:
-        connection.send_error(msg["id"], "invalid_args", _scrub_err_msg(err))
+    hp = _parse_haier_host_port(connection, msg)
+    if hp is None:
         return
-    port = msg.get("port", 56800)
-    if not _is_valid_port(port):
-        connection.send_error(msg["id"], "invalid_args", "port must be 1..65535")
-        return
+    host, port = hp
 
     stored_key = next(
         (
@@ -2387,15 +2275,10 @@ def ws_haier_save(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> N
         connection.send_result(msg["id"], {"ok": True, "haier_lan": _eco_mod.redact_haier_devices(next_devs)})
         return
 
-    try:
-        host = _eco_cfg_mod._clean_host(msg.get("host"), "haier host")
-    except ValueError as err:
-        connection.send_error(msg["id"], "invalid_args", _scrub_err_msg(err))
+    hp = _parse_haier_host_port(connection, msg)
+    if hp is None:
         return
-    port = msg.get("port", 56800)
-    if not _is_valid_port(port):
-        connection.send_error(msg["id"], "invalid_args", "port must be 1..65535")
-        return
+    host, port = hp
 
     existing = next((d for d in devs if d.get("host") == host), None)
     existing_secret = (

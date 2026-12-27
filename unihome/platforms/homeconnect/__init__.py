@@ -7,6 +7,7 @@ from typing import Any
 from unihome.core.bus import EventBus
 from unihome.platforms._lan_common import (
     SimpleLanPlatformMixin,
+    coerce_bool,
     coerce_finite_float,
     coerce_port,
     coerce_strict_port,
@@ -133,7 +134,7 @@ class HomeConnectPlatform(SimpleLanPlatformMixin, Platform):
         psk = str(opts.get("psk") or opts.get("key") or "").strip()
         if not psk:
             raise ValueError("homeconnect requires 'psk' or 'key'")
-        tls = bool(opts.get("tls", not bool(iv)))
+        tls = coerce_bool(opts.get("tls", not bool(iv)))
         def_port = DEFAULT_TLS_PORT if tls and not iv else DEFAULT_AES_PORT
         port = coerce_strict_port(opts.get("port"), def_port, "homeconnect")
         cfg = HomeConnectConfig(
@@ -166,7 +167,7 @@ def _normalize_device_entry(raw: Mapping[str, Any]) -> dict[str, Any] | None:
     if not host or not psk:
         return None
     iv = str(raw.get("iv") or "").strip()
-    tls = bool(raw.get("tls", not bool(iv)))
+    tls = coerce_bool(raw.get("tls", not bool(iv)))
     def_port = DEFAULT_TLS_PORT if tls and not iv else DEFAULT_AES_PORT
     entry: dict[str, Any] = {
         "host": host,

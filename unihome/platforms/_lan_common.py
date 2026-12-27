@@ -273,6 +273,19 @@ def coerce_strict_port(raw_port: Any, default_port: int, name: str) -> int:
     return p_check
 
 
+def clamp_finite_int(raw: Any, lo: int, hi: int, name: str = "value") -> int:
+    """Round finite numeric *raw* to ``int`` clamped to ``[lo, hi]`` (rejecting ``bool``/NaN/Inf)."""
+    if isinstance(raw, bool):
+        raise ValueError(f"{name} cannot be bool: {raw!r}")
+    try:
+        fv = float(raw)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"invalid {name}: {raw!r}") from exc
+    if not math.isfinite(fv):
+        raise ValueError(f"non-finite {name}: {raw!r}")
+    return max(lo, min(hi, round(fv)))
+
+
 def coerce_finite_float(
     raw: Any,
     default: float,

@@ -245,8 +245,11 @@ def mesh_values_match(
     if isinstance(target, (int, float)) and not isinstance(target, bool):
         if isinstance(reported, bool) or not isinstance(reported, (int, float)):
             return False
-        tf = float(target)
-        rf = float(reported)
+        try:
+            tf = float(target)
+            rf = float(reported)
+        except OverflowError:
+            return False
         if not (math.isfinite(tf) and math.isfinite(rf)):
             return False
         if rf == tf:
@@ -333,9 +336,15 @@ def encode_miot_value(fmt: str, value: Any, *, strict: bool = False) -> bytes | 
         if f == "bool":
             return b"\x01" if value else b"\x00"
         if f == "float":
-            if isinstance(value, bool) or not math.isfinite(float(value)):
+            if isinstance(value, bool):
                 raise ValueError(f"non-finite float value: {value!r}")
-            return _ST_F32_LE.pack(value)
+            try:
+                fv = float(value)
+                if not math.isfinite(fv):
+                    raise ValueError(f"non-finite float value: {value!r}")
+                return _ST_F32_LE.pack(fv)
+            except (TypeError, ValueError, OverflowError, struct.error) as exc:
+                raise ValueError(f"invalid float32 value: {value!r}") from exc
         spec = _INT_SPECS.get(f)
         if spec is None:
             raise KeyError(fmt)

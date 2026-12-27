@@ -17,6 +17,7 @@ from unihome.platforms._lan_common import (
     make_mac_or_raw_did,
     norm_mac_colon,
     norm_mac_compact,
+    props_map_to_values,
     spec_prop,
 )
 
@@ -448,11 +449,7 @@ class DaikinConverter:
         variant = str(payload.get("_variant") or self._variant(device))
         did = device.did if device is not None else make_did(str(payload.get("mac") or "unknown"))
         props = decode_payload(payload, variant=variant)
-        out = [
-            PropValue(PropKey(did, siid, piid), val, source=TransportKind.MIIO_LAN)
-            for (siid, piid), val in props.items()
-        ]
-        return out, []
+        return props_map_to_values(did, props, source=TransportKind.MIIO_LAN), []
 
     def encode_set(
         self,

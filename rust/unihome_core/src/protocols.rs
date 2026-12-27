@@ -84,8 +84,8 @@ impl MiioCrypto {
     pub fn pack<'py>(
         &self,
         py: Python<'py>,
-        did: u64,
-        stamp: u32,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] did: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] stamp: u32,
         plaintext: BytesLike,
     ) -> PyResult<Bound<'py, PyBytes>> {
         let out = maybe_allow_threads!(
@@ -120,7 +120,11 @@ impl Rc4Cipher {
         })
     }
 
-    pub fn drop(&self, py: Python<'_>, n: usize) -> PyResult<()> {
+    pub fn drop(
+        &self,
+        py: Python<'_>,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<usize>")] n: usize,
+    ) -> PyResult<()> {
         if n == 0 {
             return Ok(());
         }
@@ -155,7 +159,9 @@ impl Rc4Cipher {
 impl PyTuyaStreamCodec {
     #[new]
     #[pyo3(signature = (max_frame = 65536))]
-    pub fn new(max_frame: usize) -> Self {
+    pub fn new(
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<usize>")] max_frame: usize,
+    ) -> Self {
         Self {
             inner: Mutex::new(tuya::TuyaStreamCodec::new(max_frame)),
         }
@@ -185,8 +191,8 @@ impl PyTuyaStreamCodec {
     #[staticmethod]
     pub fn build_55aa_crc<'py>(
         py: Python<'py>,
-        seqno: u32,
-        cmd: u32,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] seqno: u32,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] cmd: u32,
         body: BytesLike,
     ) -> PyResult<Bound<'py, PyBytes>> {
         let out = maybe_allow_threads!(
@@ -201,8 +207,8 @@ impl PyTuyaStreamCodec {
     #[staticmethod]
     pub fn build_55aa_hmac<'py>(
         py: Python<'py>,
-        seqno: u32,
-        cmd: u32,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] seqno: u32,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] cmd: u32,
         body: BytesLike,
         hmac_key: BytesLike,
     ) -> PyResult<Bound<'py, PyBytes>> {
@@ -218,8 +224,8 @@ impl PyTuyaStreamCodec {
     #[staticmethod]
     pub fn build_6699_gcm<'py>(
         py: Python<'py>,
-        seqno: u32,
-        cmd: u32,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] seqno: u32,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] cmd: u32,
         iv12: BytesLike,
         plain_body: BytesLike,
         session_key: BytesLike,
@@ -246,7 +252,9 @@ impl PyTuyaStreamCodec {
 impl PyZhongHongFrameReader {
     #[new]
     #[pyo3(signature = (gateway = None))]
-    pub fn new(gateway: Option<u8>) -> Self {
+    pub fn new(
+        #[pyo3(from_py_with = "crate::py_util::extract_opt_int_strict::<u8>")] gateway: Option<u8>,
+    ) -> Self {
         Self {
             inner: Mutex::new(zhonghong::ZhongHongFrameReader::new(gateway)),
         }
@@ -285,7 +293,10 @@ impl PyZhongHongFrameReader {
     }
 
     #[setter]
-    pub fn set_gateway(&self, gw: Option<u8>) {
+    pub fn set_gateway(
+        &self,
+        #[pyo3(from_py_with = "crate::py_util::extract_opt_int_strict::<u8>")] gw: Option<u8>,
+    ) {
         self.inner
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -328,7 +339,9 @@ impl PyHomeConnectAesCipher {
     }
 
     #[staticmethod]
-    pub fn next_random_pad_len(clear_len: usize) -> usize {
+    pub fn next_random_pad_len(
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<usize>")] clear_len: usize,
+    ) -> usize {
         homeconnect::HcAesCipher::next_random_pad_len(clear_len)
     }
 
@@ -372,7 +385,7 @@ impl PyHomeConnectAesCipher {
 pub fn rc4_drop<'py>(
     py: Python<'py>,
     key: BytesLike,
-    drop_bytes: usize,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<usize>")] drop_bytes: usize,
     data: BytesLike,
 ) -> PyResult<Bound<'py, PyBytes>> {
     if key.is_empty() {
@@ -595,7 +608,7 @@ pub fn midea_aes_cbc_decrypt<'py>(
 #[pyfunction]
 pub fn midea_encode_v2_packet<'py>(
     py: Python<'py>,
-    device_id: u64,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] device_id: u64,
     command: BytesLike,
     message_type: BytesLike,
     magic: BytesLike,
@@ -631,10 +644,10 @@ pub fn midea_decode_v2_packet<'py>(
 #[pyfunction]
 pub fn midea_encode_v3_encrypted<'py>(
     py: Python<'py>,
-    packet_id: u16,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u16>")] packet_id: u16,
     data: BytesLike,
     local_key: BytesLike,
-    packet_type: u8,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] packet_type: u8,
     padding_bytes: BytesLike,
 ) -> PyResult<Bound<'py, PyBytes>> {
     let out = maybe_allow_threads!(
@@ -689,10 +702,10 @@ pub fn midea_uart_checksum(data: BytesLike) -> u8 {
 #[pyo3(signature = (device_type, frame_type, body, protocol_version = 0x00, append_crc8 = true))]
 pub fn midea_build_uart_frame<'py>(
     py: Python<'py>,
-    device_type: u8,
-    frame_type: u8,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] device_type: u8,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] frame_type: u8,
     body: BytesLike,
-    protocol_version: u8,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] protocol_version: u8,
     append_crc8: bool,
 ) -> Bound<'py, PyBytes> {
     let out = midea::build_uart_frame(
@@ -710,7 +723,7 @@ pub fn midea_build_uart_frame<'py>(
 pub fn midea_validate_uart_frame<'py>(
     py: Python<'py>,
     frame: BytesLike,
-    expected_device_type: Option<u8>,
+    #[pyo3(from_py_with = "crate::py_util::extract_opt_int_strict::<u8>")] expected_device_type: Option<u8>,
 ) -> PyResult<(u8, u8, Bound<'py, PyBytes>)> {
     let (dt, ft, body) = midea::validate_uart_frame(&frame, expected_device_type)
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
@@ -718,7 +731,10 @@ pub fn midea_validate_uart_frame<'py>(
 }
 
 #[pyfunction]
-pub fn midea_build_ac_query<'py>(py: Python<'py>, msg_id: u8) -> Bound<'py, PyBytes> {
+pub fn midea_build_ac_query<'py>(
+    py: Python<'py>,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] msg_id: u8,
+) -> Bound<'py, PyBytes> {
     PyBytes::new_bound(py, &midea::build_ac_query(msg_id))
 }
 
@@ -748,12 +764,12 @@ pub fn midea_build_ac_query<'py>(py: Python<'py>, msg_id: u8) -> Bound<'py, PyBy
 pub fn midea_build_ac_set<'py>(
     py: Python<'py>,
     power_on: bool,
-    mode: u8,
-    target_temperature: f64,
-    fan_speed: u8,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] mode: u8,
+    #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] target_temperature: f64,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] fan_speed: u8,
     swing_vertical: bool,
     swing_horizontal: bool,
-    swing_mode: Option<u8>,
+    #[pyo3(from_py_with = "crate::py_util::extract_opt_int_strict::<u8>")] swing_mode: Option<u8>,
     eco: bool,
     turbo: bool,
     sleep: bool,
@@ -763,9 +779,9 @@ pub fn midea_build_ac_set<'py>(
     follow_me: bool,
     fahrenheit: bool,
     freeze_protection: bool,
-    target_humidity: u8,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] target_humidity: u8,
     beep_on: bool,
-    msg_id: u8,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] msg_id: u8,
 ) -> Bound<'py, PyBytes> {
     let out = midea::build_ac_set(&midea::MideaAcSetParams {
         power_on,
@@ -869,7 +885,7 @@ pub fn midea_build_cc_legacy_set<'py>(
 pub fn midea_build_cc_fe_set<'py>(
     py: Python<'py>,
     controls: Vec<(u16, i64)>,
-    msg_id: u8,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] msg_id: u8,
 ) -> Bound<'py, PyBytes> {
     let pairs: Vec<(u16, u8)> = controls
         .into_iter()
@@ -984,11 +1000,11 @@ pub fn broadlink_aes_decrypt<'py>(
 #[allow(clippy::too_many_arguments)]
 pub fn broadlink_pack_packet<'py>(
     py: Python<'py>,
-    devtype: u16,
-    packet_type: u16,
-    count: u16,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u16>")] devtype: u16,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u16>")] packet_type: u16,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u16>")] count: u16,
     mac_be: BytesLike,
-    device_id: u32,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] device_id: u32,
     payload: BytesLike,
     key: BytesLike,
     iv: BytesLike,
@@ -1085,10 +1101,10 @@ pub fn zhonghong_checksum(data: BytesLike) -> u8 {
 #[pyfunction]
 pub fn zhonghong_build_frame<'py>(
     py: Python<'py>,
-    gateway: u8,
-    function: u8,
-    control: u8,
-    count: u8,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] gateway: u8,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] function: u8,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] control: u8,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] count: u8,
     payload: BytesLike,
 ) -> Bound<'py, PyBytes> {
     PyBytes::new_bound(
@@ -1099,7 +1115,10 @@ pub fn zhonghong_build_frame<'py>(
 
 #[pyfunction]
 #[pyo3(signature = (data, gateway = None))]
-pub fn zhonghong_is_empty_status_frame(data: BytesLike, gateway: Option<u8>) -> Option<u8> {
+pub fn zhonghong_is_empty_status_frame(
+    data: BytesLike,
+    #[pyo3(from_py_with = "crate::py_util::extract_opt_int_strict::<u8>")] gateway: Option<u8>,
+) -> Option<u8> {
     zhonghong::is_empty_status_frame(&data, gateway)
 }
 
@@ -1108,7 +1127,7 @@ pub fn zhonghong_is_empty_status_frame(data: BytesLike, gateway: Option<u8>) -> 
 pub fn zhonghong_scan_frames<'py>(
     py: Python<'py>,
     data: BytesLike,
-    gateway: Option<u8>,
+    #[pyo3(from_py_with = "crate::py_util::extract_opt_int_strict::<u8>")] gateway: Option<u8>,
 ) -> PyResult<(Bound<'py, PyList>, usize, usize, usize)> {
     let (frames, consumed, dropped, hbs) = maybe_allow_threads!(py, data.len(), {
         let mut out = Vec::new();
@@ -1123,7 +1142,7 @@ pub fn zhonghong_scan_frames<'py>(
 pub fn zhonghong_decode_datagram<'py>(
     py: Python<'py>,
     data: BytesLike,
-    gateway: Option<u8>,
+    #[pyo3(from_py_with = "crate::py_util::extract_opt_int_strict::<u8>")] gateway: Option<u8>,
     expect_uid: bool,
 ) -> PyResult<(Bound<'py, PyList>, Option<String>, usize)> {
     let (frames, uid, dropped) = maybe_allow_threads!(
@@ -1137,8 +1156,8 @@ pub fn zhonghong_decode_datagram<'py>(
 #[pyfunction]
 pub fn zhonghong_decode_statuses<'py>(
     py: Python<'py>,
-    function: u8,
-    control: u8,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] function: u8,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] control: u8,
     payload: BytesLike,
 ) -> PyResult<Bound<'py, PyList>> {
     let recs = zhonghong::decode_statuses(function, control, &payload);
@@ -1154,8 +1173,8 @@ pub fn zhonghong_decode_statuses<'py>(
 #[pyfunction]
 pub fn zhonghong_decode_presence<'py>(
     py: Python<'py>,
-    function: u8,
-    control: u8,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] function: u8,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] control: u8,
     payload: BytesLike,
 ) -> PyResult<Bound<'py, PyList>> {
     let recs = zhonghong::decode_presence(function, control, &payload);
@@ -1169,8 +1188,8 @@ pub fn zhonghong_decode_presence<'py>(
 #[pyfunction]
 pub fn zhonghong_decode_faults<'py>(
     py: Python<'py>,
-    function: u8,
-    control: u8,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] function: u8,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] control: u8,
     payload: BytesLike,
 ) -> PyResult<Bound<'py, PyList>> {
     let recs = zhonghong::decode_faults(function, control, &payload);
@@ -1184,8 +1203,8 @@ pub fn zhonghong_decode_faults<'py>(
 #[pyfunction]
 pub fn zhonghong_decode_addresses<'py>(
     py: Python<'py>,
-    function: u8,
-    count: u8,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] function: u8,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] count: u8,
     payload: BytesLike,
 ) -> PyResult<Bound<'py, PyList>> {
     let recs = zhonghong::decode_addresses(function, count, &payload);
@@ -1232,7 +1251,7 @@ pub fn haier_stuff_epp<'py>(py: Python<'py>, frame: BytesLike) -> Bound<'py, PyB
 #[pyfunction]
 pub fn haier_biz_encrypt<'py>(
     py: Python<'py>,
-    sn: u32,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] sn: u32,
     data: BytesLike,
     local_key: &str,
     nonce5: BytesLike,
@@ -1265,12 +1284,12 @@ pub fn haier_biz_decrypt<'py>(
 #[pyo3(signature = (info_type, sn, payload, type_byte = 0x01, flag = 0, session = 0))]
 pub fn haier_encode_uss<'py>(
     py: Python<'py>,
-    info_type: u32,
-    sn: u32,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] info_type: u32,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] sn: u32,
     payload: BytesLike,
-    type_byte: u8,
-    flag: u8,
-    session: u16,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] type_byte: u8,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] flag: u8,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u16>")] session: u16,
 ) -> PyResult<Bound<'py, PyBytes>> {
     let out = haier::encode_uss(info_type, sn, &payload, type_byte, flag, session)
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
@@ -1302,7 +1321,7 @@ pub fn haier_decode_uss<'py>(
 pub fn haier_drain_uss_frames<'py>(
     py: Python<'py>,
     buf: BytesLike,
-    stop_type: Option<u32>,
+    #[pyo3(from_py_with = "crate::py_util::extract_opt_int_strict::<u32>")] stop_type: Option<u32>,
 ) -> PyResult<(Bound<'py, PyList>, usize)> {
     let (msgs, consumed) =
         maybe_allow_threads!(py, buf.len(), haier::drain_uss_frames(&buf, stop_type))
@@ -1327,7 +1346,7 @@ pub fn haier_drain_uss_frames<'py>(
 pub fn haier_hello_frame<'py>(
     py: Python<'py>,
     device_id: &str,
-    sn: u32,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] sn: u32,
 ) -> PyResult<Bound<'py, PyBytes>> {
     let out = haier::hello_frame(device_id, sn).map_err(map_haier_err)?;
     Ok(PyBytes::new_bound(py, &out))
@@ -1336,11 +1355,11 @@ pub fn haier_hello_frame<'py>(
 #[pyfunction]
 #[pyo3(signature = (info_type, info_code, session, payload, expected_version = None))]
 pub fn haier_parse_hello_resp(
-    info_type: u32,
-    info_code: u32,
-    session: u16,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] info_type: u32,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] info_code: u32,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u16>")] session: u16,
     payload: BytesLike,
-    expected_version: Option<u32>,
+    #[pyo3(from_py_with = "crate::py_util::extract_opt_int_strict::<u32>")] expected_version: Option<u32>,
 ) -> PyResult<(u16, u32)> {
     haier::parse_hello_resp_raw(info_type, info_code, session, &payload, expected_version)
         .map_err(map_haier_err)
@@ -1350,7 +1369,7 @@ pub fn haier_parse_hello_resp(
 #[pyo3(signature = (frame_type, cmd, data = None))]
 pub fn haier_build_epp_frame<'py>(
     py: Python<'py>,
-    frame_type: u8,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] frame_type: u8,
     cmd: BytesLike,
     data: Option<BytesLike>,
 ) -> PyResult<Bound<'py, PyBytes>> {
@@ -1365,7 +1384,7 @@ pub fn haier_build_cae_op_request<'py>(
     py: Python<'py>,
     epp_frame: BytesLike,
     device_id: &str,
-    counter: u32,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u32>")] counter: u32,
 ) -> PyResult<Bound<'py, PyBytes>> {
     let out =
         haier::build_cae_op_request(&epp_frame, device_id, counter).map_err(map_haier_err)?;
@@ -1388,9 +1407,9 @@ pub fn haier_epp_frame_parts<'py>(
 #[pyfunction]
 pub fn haier_read_epp_field(
     data: BytesLike,
-    start_word: i64,
-    start_bit: i64,
-    length: i64,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i64>")] start_word: i64,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i64>")] start_bit: i64,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i64>")] length: i64,
 ) -> Option<u128> {
     haier::read_epp_field(&data, start_word, start_bit, length)
 }
@@ -1588,8 +1607,8 @@ pub fn haier_derive_uhome_key<'py>(
 #[pyo3(signature = (seq, msg_type, payload, aes_key = None, iv = None))]
 pub fn haier_pack_uhome_frame<'py>(
     py: Python<'py>,
-    seq: u16,
-    msg_type: u8,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u16>")] seq: u16,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] msg_type: u8,
     payload: BytesLike,
     aes_key: Option<BytesLike>,
     iv: Option<BytesLike>,
@@ -1679,7 +1698,7 @@ pub fn tplink_pack_tcp_frame<'py>(py: Python<'py>, plain: BytesLike) -> Bound<'p
 pub fn tplink_unpack_tcp_frame<'py>(
     py: Python<'py>,
     frame: BytesLike,
-    max_bytes: usize,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<usize>")] max_bytes: usize,
 ) -> PyResult<Bound<'py, PyBytes>> {
     let out = maybe_allow_threads!(py, frame.len(), tplink::unpack_tcp_frame(&frame, max_bytes))
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
@@ -1827,7 +1846,7 @@ pub fn homeconnect_decode_b64_key<'py>(
 #[pyo3(signature = (timeout_ms = 1500, target_host = None))]
 pub fn upnp_igd_discover(
     py: Python<'_>,
-    timeout_ms: u64,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] timeout_ms: u64,
     target_host: Option<&str>,
 ) -> PyResult<Vec<String>> {
     py.allow_threads(|| rust_discover_igd_ssdp(timeout_ms, target_host))
@@ -1839,7 +1858,7 @@ pub fn upnp_igd_discover(
 pub fn upnp_igd_fetch_description<'py>(
     py: Python<'py>,
     location_url: &str,
-    timeout_ms: u64,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] timeout_ms: u64,
 ) -> PyResult<Bound<'py, PyDict>> {
     let desc = py
         .allow_threads(|| rust_fetch_igd_description(location_url, timeout_ms))
@@ -1862,7 +1881,7 @@ pub fn upnp_igd_poll_status<'py>(
     wan_conn_control_url: &str,
     wan_conn_service_type: &str,
     wan_cfg_control_url: Option<&str>,
-    timeout_ms: u64,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] timeout_ms: u64,
 ) -> PyResult<Bound<'py, PyDict>> {
     let st = py
         .allow_threads(|| {
@@ -1888,7 +1907,11 @@ pub fn upnp_igd_poll_status<'py>(
 
 #[pyfunction]
 #[pyo3(signature = (host, timeout_ms = 2000))]
-pub fn miwifi_fetch_init_info(py: Python<'_>, host: &str, timeout_ms: u64) -> PyResult<String> {
+pub fn miwifi_fetch_init_info(
+    py: Python<'_>,
+    host: &str,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] timeout_ms: u64,
+) -> PyResult<String> {
     py.allow_threads(|| rust_fetch_miwifi_init_info(host, timeout_ms))
         .map_err(|e| PyRuntimeError::new_err(e.to_string()))
 }
@@ -1955,7 +1978,7 @@ pub fn hkdf_sha256<'py>(
     salt: BytesLike,
     ikm: BytesLike,
     info: BytesLike,
-    out_len: usize,
+    #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<usize>")] out_len: usize,
 ) -> PyResult<Bound<'py, PyBytes>> {
     let out = maybe_allow_threads!(
         py,

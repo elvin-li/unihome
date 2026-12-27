@@ -540,7 +540,14 @@ class SgccHub(EcosystemAdapter):
                 with contextlib.suppress(Exception):
                     self._flush_store_sync()
                     self._account_data_changed = False
-            self.cooldown_until = max(self.cooldown_until, float(api.cooldown_until or 0.0))
+            raw_cd = getattr(api, "cooldown_until", None)
+            if not isinstance(raw_cd, bool) and raw_cd is not None:
+                try:
+                    cd_val = float(raw_cd)
+                except (TypeError, ValueError, OverflowError):
+                    cd_val = 0.0
+                if math.isfinite(cd_val) and cd_val > self.cooldown_until:
+                    self.cooldown_until = cd_val
             # one SGCCApi (cookie jar, HTTP opener) per sync: release it, also after a failure
             close = getattr(api, "close", None)
             if callable(close):

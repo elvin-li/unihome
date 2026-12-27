@@ -204,7 +204,7 @@ def _ble_convs_map(model: str | int | None) -> dict[int, tuple[_cat.Conv, ...]] 
     table = _ble_eid_table()
     hit = table.get(model)
     if hit is None and isinstance(model, str):
-        if model.isdigit():
+        if model.isascii() and model.isdigit():
             hit = table.get(int(model))
         if hit is None:
             hit = table.get(model.lower())

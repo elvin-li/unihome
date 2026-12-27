@@ -14,13 +14,16 @@ nothing is vendored.
 """
 from __future__ import annotations
 
+import builtins
 from collections.abc import Mapping
+import sys
 from typing import Any
 
 from unihome.core.bus import EventBus
 from unihome.core.types import TransportKind
 from unihome.platforms._lan_common import (
     SimpleLanPlatformMixin,
+    coerce_port,
     expand_exports,
     extract_spec_loader,
     resolve_lazy_export,
@@ -193,10 +196,18 @@ def entry_platform_options(options: Mapping[str, Any]) -> dict[str, Any] | None:
         protocol.DEFAULT_UDP_GATEWAY_ADDR if mode == "udp" else protocol.DEFAULT_GATEWAY_ADDR
     )
     gw_raw = zh.get("gateway_addr")
+    gw_addr = default_gw
+    if not isinstance(gw_raw, bool) and gw_raw not in (None, ""):
+        try:
+            parsed_gw = int(gw_raw)
+        except (TypeError, ValueError):
+            parsed_gw = -1
+        if 0 <= parsed_gw <= 255:
+            gw_addr = parsed_gw
     t: dict[str, Any] = {
         "host": host,
-        "port": int(zh.get("port") or default_port),
-        "gateway_addr": default_gw if gw_raw is None else int(gw_raw),
+        "port": coerce_port(zh.get("port"), default_port),
+        "gateway_addr": gw_addr,
     }
     if zh.get("units"):
         t["units"] = list(zh["units"])
@@ -205,9 +216,12 @@ def entry_platform_options(options: Mapping[str, Any]) -> dict[str, Any] | None:
 
 def __getattr__(name: str) -> Any:
     if name == "protocol":
-        from .protocol import DEFAULT_PORT as _  # noqa: F401
-
-        return globals()["protocol"]
+        mod_name = f"{__name__}.protocol"
+        _proto = sys.modules.get(mod_name)
+        if _proto is None:
+            _proto = builtins.__import__(mod_name, globals(), None, ("__name__",), 0)
+        globals()["protocol"] = _proto
+        return _proto
     return resolve_lazy_export(__name__, globals(), name, _EXPORTS, lambda: ZhongHongPlatform)
 
 

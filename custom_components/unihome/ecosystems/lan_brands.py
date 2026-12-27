@@ -187,7 +187,12 @@ async def async_discover_aqara_whois(
         for target in targets:
             with contextlib.suppress(OSError):
                 transport.sendto(payload, (target, 4321))
-        await asyncio.sleep(max(0.05, float(timeout)))
+        if isinstance(timeout, bool) or not isinstance(timeout, (int, float)):
+            eff_timeout = 1.4
+        else:
+            raw_t = float(timeout)
+            eff_timeout = min(30.0, max(0.05, raw_t)) if math.isfinite(raw_t) and raw_t > 0.0 else 1.4
+        await asyncio.sleep(eff_timeout)
     except OSError:
         return []
     finally:

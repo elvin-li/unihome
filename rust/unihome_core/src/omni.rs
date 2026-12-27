@@ -165,7 +165,13 @@ impl OmniSwitchboard {
     }
 
     #[pyo3(signature = (entity_id, did="", generation=0))]
-    pub fn is_command_valid(&self, py: Python<'_>, entity_id: &str, did: &str, generation: u64) -> bool {
+    pub fn is_command_valid(
+        &self,
+        py: Python<'_>,
+        entity_id: &str,
+        did: &str,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] generation: u64,
+    ) -> bool {
         py.allow_threads(|| self.inner.is_command_valid(entity_id, did, generation))
     }
 
@@ -177,7 +183,7 @@ impl OmniSwitchboard {
     pub fn report_command_outcome(
         &self,
         py: Python<'_>,
-        command_id: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] command_id: u64,
         outcome: &str,
         reason: &str,
     ) -> Vec<String> {
@@ -219,7 +225,11 @@ impl OmniSwitchboard {
     }
 
     #[pyo3(signature = (max_items=256))]
-    pub fn drain_driver_commands_json(&self, py: Python<'_>, max_items: usize) -> PyResult<String> {
+    pub fn drain_driver_commands_json(
+        &self,
+        py: Python<'_>,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<usize>")] max_items: usize,
+    ) -> PyResult<String> {
         let res = py.allow_threads(|| {
             let cmds = self.inner.drain_driver_commands(max_items);
             serde_json::to_string(&cmds)
@@ -231,7 +241,7 @@ impl OmniSwitchboard {
     pub fn drain_driver_commands_py<'py>(
         &self,
         py: Python<'py>,
-        max_items: usize,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<usize>")] max_items: usize,
     ) -> PyResult<Bound<'py, PyList>> {
         let cmds = py.allow_threads(|| self.inner.drain_driver_commands(max_items));
         let out = PyList::empty_bound(py);
@@ -258,7 +268,7 @@ impl OmniSwitchboard {
         &self,
         py: Python<'_>,
         target: &str,
-        max_items: usize,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<usize>")] max_items: usize,
     ) -> PyResult<String> {
         let tag = OriginTag::parse(target);
         let res = py.allow_threads(|| {
@@ -322,7 +332,7 @@ impl BatchStaggerQueue {
         value_json: &str,
         lane: &str,
         gateway_key: &str,
-        now_ms: Option<u64>,
+        #[pyo3(from_py_with = "crate::py_util::extract_opt_int_strict::<u64>")] now_ms: Option<u64>,
     ) -> PyResult<u64> {
         let ts = now_ms.unwrap_or_else(current_epoch_ms);
         let lane = GatewayLane::parse(lane);
@@ -338,8 +348,8 @@ impl BatchStaggerQueue {
     pub fn pop_ready_json(
         &self,
         py: Python<'_>,
-        now_ms: Option<u64>,
-        max_items: usize,
+        #[pyo3(from_py_with = "crate::py_util::extract_opt_int_strict::<u64>")] now_ms: Option<u64>,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<usize>")] max_items: usize,
     ) -> PyResult<String> {
         let ts = now_ms.unwrap_or_else(current_epoch_ms);
         let res = py.allow_threads(|| {
@@ -355,8 +365,8 @@ impl BatchStaggerQueue {
         &self,
         py: Python<'py>,
         items: &Bound<'py, PyAny>,
-        now_ms: Option<u64>,
-        max_items: Option<usize>,
+        #[pyo3(from_py_with = "crate::py_util::extract_opt_int_strict::<u64>")] now_ms: Option<u64>,
+        #[pyo3(from_py_with = "crate::py_util::extract_opt_int_strict::<usize>")] max_items: Option<usize>,
     ) -> PyResult<Bound<'py, PyList>> {
         let ts = now_ms.unwrap_or_else(current_epoch_ms);
         let mut parsed_batch: Vec<(String, String, Value, GatewayLane, String)> = Vec::new();
@@ -652,8 +662,8 @@ impl PyNativePollScheduler {
 pub fn bucket_light_group_turn_on_py(
     members: Vec<(String, bool, bool, bool, bool, u32, u32, bool)>,
     has_transition: bool,
-    brightness: Option<u16>,
-    color_temp_kelvin: Option<u32>,
+    #[pyo3(from_py_with = "crate::py_util::extract_opt_int_strict::<u16>")] brightness: Option<u16>,
+    #[pyo3(from_py_with = "crate::py_util::extract_opt_int_strict::<u32>")] color_temp_kelvin: Option<u32>,
     rgb_color: Option<(u8, u8, u8)>,
     has_effect: bool,
 ) -> Vec<(Vec<String>, bool, Option<u16>, Option<u32>, Option<(u8, u8, u8)>, bool)> {

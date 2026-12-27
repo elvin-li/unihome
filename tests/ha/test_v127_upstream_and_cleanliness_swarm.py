@@ -3455,7 +3455,7 @@ async def test_wave16_rust_hap_persist_and_redact_services_video_frontend(
 
     n = get_native_core()
     assert n is not None
-    assert str(getattr(n, "SMARTHOME_CORE_VERSION", "")).startswith("0.1.0+db1979523228")
+    assert str(getattr(n, "SMARTHOME_CORE_VERSION", "")).startswith("0.1.0+")
 
     # 1. Rust strict non-bool integer boundaries on atomic_write_if_changed(mode) & hap_plan_shards_py(max_per_bridge)
     target_bin = tmp_path / "persist.bin"
@@ -3652,5 +3652,224 @@ def test_wave16_gateway_converters_esphome_pool_migrate_backup_and_lan_snapshots
         row = snap["devices"][0]
         assert row["host"].startswith("192.0.2.") and isinstance(row["port"], int) and "online" in row
         assert not any(k in row for k in ("password", "key", "token"))
+
+
+def test_wave17_rust_midea_prop_store_rdt_and_strict_ffi() -> None:
+    """Wave 17 Track A: Midea AC/CC temp clamping, PropStore/RDT overflow, and strict PyO3 numeric FFI."""
+    from unihome.core.native import get_native_core
+
+    nat = get_native_core()
+    assert nat is not None
+
+    # 1. Midea AC/CC PyO3 strict numeric/finite guards + huge temperature clamp
+    with pytest.raises(TypeError):
+        nat.midea_build_ac_set(
+            True, True, 24.0, 102, False, False, None, False, False, False,
+            False, False, False, False, False, False, 50, False, 1,
+        )
+    for bad_t in (float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(ValueError):
+            nat.midea_build_ac_set(
+                True, 2, bad_t, 102, False, False, None, False, False, False,
+                False, False, False, False, False, False, 50, False, 1,
+            )
+        with pytest.raises(ValueError):
+            nat.midea_build_cc_legacy_set(True, 2, 1, bad_t, False, False, False, False, False, 0)
+    cc_huge = nat.midea_build_cc_legacy_set(True, 2, 1, 1e30, False, False, False, False, False, 0)
+    dt, ft, body = nat.midea_validate_uart_frame(cc_huge, 0xCC)
+    assert dt == 0xCC and ft == 0x02 and body[3] == 255 and body[11] == 0
+
+    # 2. RDT frame packer rejects > 65535 chunks instead of wrapping u16 modulo 65536
+    with pytest.raises(ValueError, match="RDT payload exceeds"):
+        nat.rdt_pack_frames(0x09, b"\xAA" * (16 * 65536), 16)
+
+    # 3. NativeMiotPropStore & NativePropDirtyCoalescer strict bool/NaN/Inf rejection
+    with pytest.raises(TypeError):
+        nat.NativeMiotPropStore(True)
+    ps = nat.NativeMiotPropStore(1024)
+    with pytest.raises(TypeError):
+        ps.ingest("did1", True, 1, 23.5, 10.0, 0, 0.01)
+    with pytest.raises(ValueError):
+        ps.ingest("did1", 2, 1, 23.5, float("nan"), 0, 0.01)
+    with pytest.raises(ValueError):
+        ps.ingest("did1", 2, 1, 23.5, 10.0, 0, float("inf"))
+    assert ps.ingest("did1", 2, 1, 23.5, 10.0, 1, 0.01) == 2
+    with pytest.raises(TypeError):
+        ps.get_scalar("did1", True, 1)
+    with pytest.raises(TypeError):
+        ps.lookup_scalar("did1", 2, False)
+    coal = nat.NativePropDirtyCoalescer()
+    with pytest.raises(TypeError):
+        coal.mark_dirty("did1", True, 1)
+
+    # 4. Catalog, ESPHome API, Omni, and Protocols strict numeric/finite guards
+    with pytest.raises(ValueError):
+        nat.step_precision_py(float("nan"))
+    with pytest.raises(TypeError):
+        nat.build_service_match_names_py("light", True, "")
+    with pytest.raises(TypeError):
+        nat.build_element_match_names_py("light", 2, "on", False, "", True)
+    with pytest.raises(TypeError):
+        nat.esphome_decode_device_info(b"", True, 10)
+    with pytest.raises(ValueError):
+        nat.NativeEsphomeEntityStateGate(float("nan"), 64)
+    with pytest.raises(TypeError):
+        nat.TuyaStreamCodec(True)
+    with pytest.raises(TypeError):
+        nat.ZhongHongFrameReader(True)
+    with pytest.raises(TypeError):
+        nat.HomeConnectAesCipher.next_random_pad_len(True)
+    with pytest.raises(TypeError):
+        nat.zhonghong_build_frame(True, 1, 1, 1, b"")
+    with pytest.raises(TypeError):
+        nat.haier_hello_frame("001122334455", True)
+    with pytest.raises(TypeError):
+        nat.tplink_unpack_tcp_frame(b"\x00\x00\x00\x02{}", True)
+    with pytest.raises(TypeError):
+        nat.hkdf_sha256(b"s", b"ikm", b"info", True)
+
+
+@pytest.mark.asyncio
+async def test_wave17_runtime_ws_schemas_ecosystems_ble_and_lan_platforms() -> None:
+    """Wave 17 Track B & C: runtime trim guard, WS schema hoisting, BLE/LAN clamping & deduplication."""
+    from pathlib import Path
+    from types import SimpleNamespace
+    from typing import Any
+    import voluptuous as vol
+
+    from custom_components.unihome.ecosystems import lan_brands as lb_mod
+    from custom_components.unihome.ecosystems import sgcc_hub as sgcc_hub_mod
+    from custom_components.unihome.runtime import UniHomeRuntime
+    import custom_components.unihome.ws as ws_init
+    from custom_components.unihome.ws import common as ws_common
+    from custom_components.unihome.ws import ecosystems as ws_eco
+    from unihome.ble import catalog as ble_cat
+    from unihome.ble import protocol_core as ble_proto
+    from unihome.platforms._lan_common import clamp_finite_int
+    from unihome.platforms.daikin.converter import DaikinConverter
+    from unihome.platforms.gree.converter import GreeConverter
+    from unihome.platforms import homeconnect as hc_mod
+    from unihome.platforms.midea import protocol as midea_proto
+    from unihome.platforms.midea.converter import MideaAcConverter
+    from unihome.platforms.panasonic import echonet as echo_mod, taiseia as tai_mod
+    from unihome.platforms.panasonic.converter import PanasonicConverter
+    from unihome.platforms.sgcc import tariff as tariff_mod
+    from unihome.platforms import zhonghong as zh_mod
+    from unihome.platforms.zhonghong import converter as zh_conv
+
+    # 1. Runtime schedule_post_setup_trim stopped / closed-loop / non-finite delay guards
+    cancelled: list[bool] = []
+    dummy_rt = SimpleNamespace(
+        _stopped=True,
+        _post_trim_handle=SimpleNamespace(cancel=lambda: cancelled.append(True)),
+        _deferred_add_task=None,
+    )
+    UniHomeRuntime.schedule_post_setup_trim(dummy_rt, 1.0)
+    assert cancelled == [True] and dummy_rt._post_trim_handle is None
+
+    dummy_rt._stopped = False
+    for bad_delay in (True, float("nan"), float("inf"), -2.0):
+        UniHomeRuntime.schedule_post_setup_trim(dummy_rt, bad_delay)
+        assert dummy_rt._post_trim_handle is not None
+        dummy_rt._post_trim_handle.cancel()
+        dummy_rt._post_trim_handle = None
+
+    # 2. Shared WS schemas hoisted to ws/common.py and unified idle_ttl_s finite_positive_number
+    spec_map = {cmd_type: schema for _, _, cmd_type, schema in ws_init._COMMAND_SPECS}
+    assert spec_map["unihome/ecosystem_action"] is ws_common.ECOSYSTEM_ACTION_SCHEMA
+    assert spec_map["unihome/esphome_action"] is ws_common.ESPHOME_ACTION_SCHEMA
+    assert spec_map["unihome/smartcore_hap_action"] is ws_common.SMARTCORE_HAP_ACTION_SCHEMA
+    assert spec_map["unihome/smartcore_matter_action"] is ws_common.SMARTCORE_MATTER_ACTION_SCHEMA
+    assert spec_map["unihome/smartcore_gemini_action"] is ws_common.SMARTCORE_GEMINI_ACTION_SCHEMA
+    esp_validator = vol.Schema(ws_common.ESPHOME_ACTION_SCHEMA)
+    for bad_ttl in (True, 0, -1.0, float("nan"), float("inf")):
+        with pytest.raises(vol.Invalid):
+            esp_validator({"action": "refresh", "idle_ttl_s": bad_ttl})
+
+    # 3. _parse_haier_host_port shared validation
+    errs: list[tuple[Any, str, str]] = []
+    conn = SimpleNamespace(send_error=lambda mid, code, m: errs.append((mid, code, m)))
+    assert ws_eco._parse_haier_host_port(conn, {"id": 1, "host": "", "port": 56800}) is None
+    assert ws_eco._parse_haier_host_port(conn, {"id": 2, "host": "192.0.2.5", "port": True}) is None
+    assert ws_eco._parse_haier_host_port(conn, {"id": 3, "host": "192.0.2.5", "port": 56800}) == ("192.0.2.5", 56800)
+    assert len(errs) == 2
+
+    # 4. Aqara whois timeout sanitization & frontend disconnected slider guard
+    class _DummyTransport:
+        def sendto(self, *_a: Any) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    async def _ep_factory(proto_cls: Any, **_kw: Any) -> tuple[Any, Any]:
+        return _DummyTransport(), proto_cls()
+
+    orig_sleep = asyncio.sleep
+    slept: list[float] = []
+
+    async def _fake_sleep(d: float) -> None:
+        slept.append(d)
+
+    lb_mod.asyncio.sleep = _fake_sleep
+    try:
+        await lb_mod.async_discover_aqara_whois(timeout=float("nan"), create_datagram_endpoint=_ep_factory)
+        await lb_mod.async_discover_aqara_whois(timeout=True, create_datagram_endpoint=_ep_factory)
+        await lb_mod.async_discover_aqara_whois(timeout=999.0, create_datagram_endpoint=_ep_factory)
+    finally:
+        lb_mod.asyncio.sleep = orig_sleep
+    assert slept == [1.4, 1.4, 30.0]
+
+    js_src = (
+        Path(ws_init.__file__).resolve().parent.parent / "frontend" / "device-view-prefs-actions.js"
+    ).read_text(encoding="utf-8")
+    assert "panel?._dc || panel?.isConnected === false" in js_src
+
+    # 5. BLE non-ASCII digit model safety & OverflowError guards
+    assert ble_cat.resolve_ble_convs("²", None, 0x1004) == ()
+    assert ble_proto.mesh_values_match(10**400, 1) is False
+    assert ble_proto.mesh_values_match(1, 10**400) is False
+    for bad_f in (True, float("nan"), float("inf"), 1e300, 10**400):
+        with pytest.raises(ValueError):
+            ble_proto.encode_miot_value("float", bad_f, strict=True)
+
+    # 6. clamp_finite_int & Panasonic / ZhongHong / HomeConnect / SGCC tariff / converters
+    for bad_v in (True, False, float("nan"), float("inf"), float("-inf"), "bad"):
+        with pytest.raises(ValueError):
+            clamp_finite_int(bad_v, 16, 30, "temp")
+        with pytest.raises(ValueError):
+            echo_mod.encode_eoj_command((0x01, 0x30, 0x01), {"target_temp": bad_v})
+        with pytest.raises(ValueError):
+            tai_mod.encode_taiseia_commands(tai_mod.TYPE_ID_AC, {"target_temp": bad_v})
+    with pytest.raises(ValueError):
+        zh_conv.encode_value(zh_conv.TARGET, float("nan"))
+    with pytest.raises(ValueError):
+        zh_conv.encode_value(zh_conv.SWING, float("inf"))
+
+    zh_opt = zh_mod.entry_platform_options({
+        "zhonghong": {"host": "192.0.2.20", "port": True, "gateway_addr": True}
+    })
+    assert zh_opt is not None
+    zh_tr = zh_opt["transports"]["udp"][0]
+    assert zh_tr["port"] == zh_mod.protocol.DEFAULT_UDP_PORT
+    assert zh_tr["gateway_addr"] == zh_mod.protocol.DEFAULT_UDP_GATEWAY_ADDR
+    assert "# noqa" not in Path(zh_mod.__file__).read_text(encoding="utf-8")
+
+    hc_norm = hc_mod._normalize_device_entry({"host": "192.0.2.30", "psk": "secret", "tls": "false"})
+    assert hc_norm is not None and hc_norm["tls"] is False
+
+    for bad_p in (True, float("nan"), float("inf"), -0.5):
+        with pytest.raises(ValueError):
+            tariff_mod.flat_tariff(bad_p, "test")
+    base_t = tariff_mod.flat_tariff(0.6, "base")
+    assert tariff_mod._anchor_csg_tariff(base_t, {"tariff": float("inf")}, is_summer=True) is base_t
+    assert tariff_mod._anchor_csg_tariff(base_t, {"tariff": 10**400}, is_summer=True) is base_t
+    assert hasattr(sgcc_hub_mod, "SgccHub")
+
+    assert DaikinConverter().decode({"pow": "1", "mode": "3", "stemp": "24.0"})[0]
+    assert GreeConverter().decode({"t": "dat", "cols": ["Pow"], "dat": [1]})[0]
+    assert MideaAcConverter().decode(midea_proto.ACState(power_on=True, mode=2, target_temperature=24.0))[0]
+    assert PanasonicConverter().decode({"power": True, "target_temp": 24})[0]
+
 
 

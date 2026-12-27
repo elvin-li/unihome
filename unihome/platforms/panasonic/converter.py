@@ -28,6 +28,7 @@ from unihome.platforms._lan_common import (
     make_prefixed_did,
     norm_mac_colon,
     opt_int,
+    props_map_to_values,
     spec_prop,
 )
 DID_PREFIX = "panasonic:"
@@ -533,7 +534,7 @@ class PanasonicConverter:
             props = _extract_cloud_common(model, payload)
         else:
             props = self._decode_lan_map(model, payload)
-        return [PropValue(PropKey(did, s, p), v, source=src) for (s, p), v in props.items()], []
+        return props_map_to_values(did, props, source=src), []
 
     def _decode_lan_map(self, model: str, payload: Mapping[str, Any]) -> dict[tuple[int, int], Any]:
         out: dict[tuple[int, int], Any] = {}

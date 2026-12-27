@@ -386,8 +386,8 @@ impl PyOmniStateEngine {
         &self,
         py: Python<'_>,
         event: &Bound<'_, PyAny>,
-        now_mono_ms: Option<u64>,
-        now_epoch_ms: Option<u64>,
+        #[pyo3(from_py_with = "crate::py_util::extract_opt_int_strict::<u64>")] now_mono_ms: Option<u64>,
+        #[pyo3(from_py_with = "crate::py_util::extract_opt_int_strict::<u64>")] now_epoch_ms: Option<u64>,
     ) -> PyResult<u32> {
         let mono_ms = now_mono_ms.unwrap_or_else(monotonic_ms);
 
@@ -501,7 +501,7 @@ impl PyOmniStateEngine {
         py: Python<'_>,
         did: &str,
         items: &Bound<'_, PyAny>,
-        now_epoch_ms: Option<u64>,
+        #[pyo3(from_py_with = "crate::py_util::extract_opt_int_strict::<u64>")] now_epoch_ms: Option<u64>,
     ) -> PyResult<u32> {
         let mut updates = Vec::new();
         for item in items.iter()? {
@@ -593,9 +593,9 @@ impl PyOmniStateEngine {
     pub fn drain_prepared_lanes_py<'py>(
         &self,
         py: Python<'py>,
-        max_items: usize,
-        now_mono_ms: Option<u64>,
-        self_ctx_ttl_ms: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<usize>")] max_items: usize,
+        #[pyo3(from_py_with = "crate::py_util::extract_opt_int_strict::<u64>")] now_mono_ms: Option<u64>,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] self_ctx_ttl_ms: u64,
     ) -> PyResult<Bound<'py, PyList>> {
         let mono_ms = now_mono_ms.unwrap_or_else(monotonic_ms);
         let lanes = py.allow_threads(|| {
@@ -660,22 +660,30 @@ impl PyOmniStateEngine {
     pub fn register_self_context(
         &self,
         ctx_id: String,
-        ttl_ms: u64,
-        now_mono_ms: Option<u64>,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] ttl_ms: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_opt_int_strict::<u64>")] now_mono_ms: Option<u64>,
     ) {
         let mono_ms = now_mono_ms.unwrap_or_else(monotonic_ms);
         self.inner.register_self_context(ctx_id, mono_ms, ttl_ms);
     }
 
     #[pyo3(signature = (ttl_ms=2500, now_mono_ms=None))]
-    pub fn generate_self_context(&self, ttl_ms: u64, now_mono_ms: Option<u64>) -> String {
+    pub fn generate_self_context(
+        &self,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u64>")] ttl_ms: u64,
+        #[pyo3(from_py_with = "crate::py_util::extract_opt_int_strict::<u64>")] now_mono_ms: Option<u64>,
+    ) -> String {
         let mono_ms = now_mono_ms.unwrap_or_else(monotonic_ms);
         self.inner
             .generate_and_register_self_context(mono_ms, ttl_ms)
     }
 
     #[pyo3(signature = (ctx_id, now_mono_ms=None))]
-    pub fn check_self_context(&self, ctx_id: &str, now_mono_ms: Option<u64>) -> bool {
+    pub fn check_self_context(
+        &self,
+        ctx_id: &str,
+        #[pyo3(from_py_with = "crate::py_util::extract_opt_int_strict::<u64>")] now_mono_ms: Option<u64>,
+    ) -> bool {
         let mono_ms = now_mono_ms.unwrap_or_else(monotonic_ms);
         self.inner.check_self_context(ctx_id, mono_ms)
     }
@@ -1076,7 +1084,9 @@ pub struct PyNativeMiotPropStore {
 impl PyNativeMiotPropStore {
     #[new]
     #[pyo3(signature = (max_total_slots = 131072))]
-    pub fn new(max_total_slots: usize) -> Self {
+    pub fn new(
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<usize>")] max_total_slots: usize,
+    ) -> Self {
         Self {
             inner: smartcore_omni::MiotPropStore::new(max_total_slots),
         }
@@ -1086,18 +1096,23 @@ impl PyNativeMiotPropStore {
     pub fn ingest(
         &self,
         did: &str,
-        siid: i32,
-        piid: i32,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i32>")] siid: i32,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i32>")] piid: i32,
         val: &Bound<'_, PyAny>,
-        ts: f64,
-        source_tag: u8,
-        float_eps: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] ts: f64,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<u8>")] source_tag: u8,
+        #[pyo3(from_py_with = "crate::py_util::extract_finite_f64_strict")] float_eps: f64,
     ) -> u8 {
         let scalar = py_to_prop_scalar(val);
         self.inner.ingest(did, siid, piid, scalar, ts, source_tag, float_eps)
     }
 
-    pub fn invalidate_key(&self, did: &str, siid: i32, piid: i32) -> bool {
+    pub fn invalidate_key(
+        &self,
+        did: &str,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i32>")] siid: i32,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i32>")] piid: i32,
+    ) -> bool {
         self.inner.invalidate_key(did, siid, piid)
     }
 
@@ -1117,8 +1132,8 @@ impl PyNativeMiotPropStore {
         &self,
         py: Python<'_>,
         did: &str,
-        siid: i32,
-        piid: i32,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i32>")] siid: i32,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i32>")] piid: i32,
     ) -> Option<(PyObject, f64, u8)> {
         use smartcore_omni::PropScalar;
 
@@ -1139,8 +1154,8 @@ impl PyNativeMiotPropStore {
         &self,
         py: Python<'_>,
         did: &str,
-        siid: i32,
-        piid: i32,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i32>")] siid: i32,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i32>")] piid: i32,
     ) -> Option<(bool, PyObject)> {
         use smartcore_omni::PropScalar;
 
@@ -1212,7 +1227,12 @@ impl PyNativePropDirtyCoalescer {
         }
     }
 
-    pub fn mark_dirty(&self, did: &str, siid: i32, piid: i32) -> (bool, usize) {
+    pub fn mark_dirty(
+        &self,
+        did: &str,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i32>")] siid: i32,
+        #[pyo3(from_py_with = "crate::py_util::extract_int_strict::<i32>")] piid: i32,
+    ) -> (bool, usize) {
         self.inner.mark_dirty(did, siid, piid)
     }
 
