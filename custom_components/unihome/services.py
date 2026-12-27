@@ -417,15 +417,13 @@ async def _renew_devices(hass: HomeAssistant, call: ServiceCall) -> dict[str, An
         from . import async_locked_reload
 
         rt.reload_scheduled = True
+        task = hass.async_create_task(async_locked_reload(hass, entry.entry_id))
+        if type(task).__name__ == "Task" and callable(getattr(task, "add_done_callback", None)):
+            def _on_reload_done(fut: Any) -> None:
+                if getattr(fut, "cancelled", lambda: False)() or getattr(fut, "exception", lambda: None)() is not None:
+                    rt.reload_scheduled = False
 
-        async def _run_reload() -> None:
-            try:
-                await async_locked_reload(hass, entry.entry_id)
-            except Exception as err:
-                rt.reload_scheduled = False
-                _LOG.warning("renew_devices reload failed: %s", err)
-
-        hass.async_create_task(_run_reload())
+            task.add_done_callback(_on_reload_done)
     return {"devices": summary.get("devices", 0), "with_token": summary.get("with_token", 0),
             "bindkeys": summary.get("bindkeys", 0), "rooms": summary.get("rooms", [])}
 async def _refresh_spec(hass: HomeAssistant, call: ServiceCall) -> dict[str, Any]:

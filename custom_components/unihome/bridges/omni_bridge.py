@@ -928,7 +928,7 @@ class SmartCoreOmniManager(ManagedBridge):
             if callable(fd_fn) and callable(add_reader):
                 with suppress(Exception):
                     fd = fd_fn()
-                    if isinstance(fd, int) and fd >= 0:
+                    if isinstance(fd, int) and not isinstance(fd, bool) and fd >= 0:
                         add_reader(fd, self._on_switchboard_wakeup)
                         self._wakeup_fd = fd
                         self._on_switchboard_wakeup()

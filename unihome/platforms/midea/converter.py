@@ -160,13 +160,22 @@ def parse_did(did: str) -> str | None:
 
 def model_for_device_type(device_type: int) -> str:
     """Map a Midea appliance type byte to its UniHome catalog model id."""
-    if int(device_type) == P.DeviceType.COMMERCIAL_AC:
+    dtype = int(device_type)
+    if dtype == P.DeviceType.HOMLUX_BLE:
+        from .homlux_ble import MODEL_HOMLUX_FAN_LIGHT
+
+        return MODEL_HOMLUX_FAN_LIGHT
+    if dtype == P.DeviceType.COMMERCIAL_AC:
         return MODEL_CC
     return MODEL_AC
 
 
 def spec_for_model(model: str) -> tuple[str, dict[str, Any]]:
     """Return ``(urn, spec_doc)`` for *model*."""
+    from .homlux_ble import MODEL_HOMLUX_FAN_LIGHT, SPEC_DOC_HOMLUX_FAN_LIGHT, URN_HOMLUX_FAN_LIGHT
+
+    if model == MODEL_HOMLUX_FAN_LIGHT:
+        return URN_HOMLUX_FAN_LIGHT, SPEC_DOC_HOMLUX_FAN_LIGHT
     if model == MODEL_CC:
         return URN_CC, _get_spec_doc_cc()
     return URN_AC, _get_spec_doc_ac()
@@ -181,20 +190,34 @@ def device_info(
     sn: str = "",
     ssid: str = "",
     version: int = 2,
+    mac: str = "",
 ) -> DeviceInfo:
-    """Construct :class:`DeviceInfo` for a Midea LAN device."""
+    """Construct :class:`DeviceInfo` for a Midea LAN or HomLux BLE device."""
     model = model_for_device_type(device_type)
     urn, _ = spec_for_model(model)
-    ident = device_id if device_id not in (None, "", 0) else (sn or host)
-    did = make_did(ident)
-    default_name = (
-        f"Midea VRF {ident}" if model == MODEL_CC else f"Midea AC {ident}"
+    is_homlux = int(device_type) == P.DeviceType.HOMLUX_BLE
+    norm_mac = mac.strip().replace(":", "").replace("-", "").upper() if mac else ""
+    ident = (
+        (norm_mac.lower() if is_homlux and norm_mac else None)
+        or (device_id if device_id not in (None, "", 0) else None)
+        or norm_mac.lower()
+        or sn
+        or host
     )
+    did = make_did(ident)
+    if is_homlux:
+        default_name = f"Midea HomLux {norm_mac or ident}"
+    elif model == MODEL_CC:
+        default_name = f"Midea VRF {ident}"
+    else:
+        default_name = f"Midea AC {ident}"
     extra: dict[str, Any] = {
         "manufacturer": "Midea",
         "device_type": int(device_type),
         "protocol_version": int(version),
     }
+    if norm_mac:
+        extra["mac"] = norm_mac
     if sn:
         extra["sn"] = sn
     if ssid:

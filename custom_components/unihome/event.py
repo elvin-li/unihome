@@ -70,6 +70,8 @@ _ACTION_ALIASES: dict[str, tuple[str, ...]] = {
     "double": ("double-click", "double_click"),
     "long": ("long-press", "long_press", "hold", "long_click_press"),
     "hold": ("long-press", "long_press", "long_click_press"),
+    "long_release": ("long_press_release", "long-press-release", "release"),
+    "long_press_release": ("long_press_release", "long-press-release", "release"),
     "doorbell": ("ring",),
 }
 
@@ -94,6 +96,37 @@ def resolve_event_type(
     opts: Mapping[str, Any] = getattr(desc, "options", None) or {}
     ev_types = event_types(desc) if types is None else types
     args = getattr(ev, "args", None) or []
+    value_map = opts.get("value_map")
+    type_arg = opts.get("type_arg")
+    if isinstance(value_map, Mapping) and value_map and type_arg is not None:
+        saw_type_arg = False
+        for a in args:
+            if isinstance(a, dict) and a.get("piid") == type_arg and a.get("value") is not None:
+                saw_type_arg = True
+                raw_val = a["value"]
+                mapped_type = value_map.get(raw_val)
+                if mapped_type is None:
+                    mapped_type = value_map.get(str(raw_val))
+                return str(mapped_type) if (mapped_type is not None and str(mapped_type) in ev_types) else None
+        if saw_type_arg or opts.get("button_index") is None:
+            return None
+    btn_idx_opt = opts.get("button_index")
+    if btn_idx_opt is not None:
+        for a in args:
+            if isinstance(a, dict) and a.get("button") is not None and a.get("press") is not None:
+                try:
+                    raw_btn = int(a["button"])
+                except (TypeError, ValueError):
+                    return None
+                if raw_btn + 1 != int(btn_idx_opt):
+                    return None
+                t = str(a["press"])
+                if t in ev_types:
+                    return t
+                for alias in _ACTION_ALIASES.get(t, ()):
+                    if alias in ev_types:
+                        return alias
+                return None
     for a in args:
         if isinstance(a, dict) and a.get("action") is not None:
             t = str(a["action"])
@@ -103,7 +136,6 @@ def resolve_event_type(
                 if alias in ev_types:
                     return alias
             return None
-    type_arg = opts.get("type_arg")
     if type_arg is not None:
         for a in args:
             if isinstance(a, dict) and a.get("piid") == type_arg and a.get("value") is not None:
@@ -113,6 +145,31 @@ def resolve_event_type(
     if mapped:
         return str(mapped[0]) if len(mapped) == 1 else None
     return ev_types[0] if len(ev_types) == 1 else None
+
+
+def resolve_prop_event_type(
+    desc: Any,
+    pv: Any,
+    *,
+    types: Sequence[str] | None = None,
+) -> str | None:
+    """Resolve an event_type from a property update mirroring a multi-button event."""
+    opts: Mapping[str, Any] = getattr(desc, "options", None) or {}
+    source_props = opts.get("source_props") or ()
+    value_map = opts.get("value_map")
+    if not source_props or not isinstance(value_map, Mapping):
+        return None
+    ref = (getattr(pv, "siid", None), getattr(pv, "piid", None))
+    if not any(len(sp) == 2 and (int(sp[0]), int(sp[1])) == ref for sp in source_props):
+        return None
+    val = getattr(pv, "value", None)
+    if val is None or isinstance(val, bool):
+        return None
+    ev_types = event_types(desc) if types is None else types
+    mapped_type = value_map.get(val)
+    if mapped_type is None:
+        mapped_type = value_map.get(str(val))
+    return str(mapped_type) if (mapped_type is not None and str(mapped_type) in ev_types) else None
 
 
 _NAME_ARG_KEYS = ("source_name", "scene_name", "name")
@@ -261,6 +318,25 @@ class UniHomeEvent(UniHomeEntity, EventEntity):
         if etype is None:
             return False
         self._trigger_event(etype, event_attributes(ev, self.rt.hub.spec_for(self.did)))
+        return True
+
+    def _handle_prop(self, pv: Any) -> bool:
+        etype = resolve_prop_event_type(
+            self.desc,
+            pv,
+            types=getattr(self, "_attr_event_types", None),
+        )
+        if etype is None:
+            return False
+        attrs: dict[str, Any] = {
+            "source_prop": [getattr(pv, "siid", None), getattr(pv, "piid", None)],
+            "value": getattr(pv, "value", None),
+            "received_at": datetime.now(UTC).isoformat(timespec="milliseconds"),
+        }
+        src = getattr(pv, "source", None)
+        if src is not None:
+            attrs["source"] = getattr(src, "value", None) or str(src)
+        self._trigger_event(etype, attrs)
         return True
 
 

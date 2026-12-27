@@ -26,7 +26,7 @@ def _get_last_save_mono(hass: Any) -> float | None:
     data = getattr(hass, "data", None)
     if isinstance(data, dict):
         val = data.get(_LAST_SAVE_KEY)
-        return float(val) if isinstance(val, (int, float)) else None
+        return float(val) if isinstance(val, (int, float)) and not isinstance(val, bool) else None
     try:
         return _LAST_SAVE_FALLBACK.get(hass)
     except TypeError:

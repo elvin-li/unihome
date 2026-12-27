@@ -62,6 +62,8 @@ def pack_frame(
         if isinstance(payload, dict)
         else payload
     )
+    if aes_key is not None and iv is not None and len(iv) != _IV_LEN:
+        raise HaierProtocolError("invalid AES IV: must be 16 bytes")
     iv_bytes = iv if iv is not None else (os.urandom(_IV_LEN) if aes_key is not None else None)
     try:
         return get_native_core().haier_pack_uhome_frame(

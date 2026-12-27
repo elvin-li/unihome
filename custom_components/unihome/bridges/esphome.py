@@ -266,13 +266,15 @@ def _coerce_entity_category(raw: Any) -> EntityCategory | None:
         return EntityCategory.DIAGNOSTIC
     return None
 def _mireds_to_kelvin(mireds: float | None) -> int | None:
-    if not mireds or mireds <= 0:
+    f = _finite_float(mireds)
+    if f is None or f <= 0:
         return None
-    return max(1, round(1_000_000.0 / float(mireds)))
+    return max(1, round(1_000_000.0 / f))
 def _kelvin_to_mireds(kelvin: float | None) -> float | None:
-    if not kelvin or kelvin <= 0:
+    f = _finite_float(kelvin)
+    if f is None or f <= 0:
         return None
-    return round(1_000_000.0 / float(kelvin), 2)
+    return round(1_000_000.0 / f, 2)
 def _ratio_to_pct(val: Any) -> int | None:
     f = _finite_float(val)
     if f is None:
@@ -785,7 +787,7 @@ class UniHomeEspLight(_UniHomeEspEntity, LightEntity):
 
     @staticmethod
     def _map_color_mode_single(m: Any) -> ColorMode | None:
-        val = int(m) if isinstance(m, int) else -1
+        val = int(m) if isinstance(m, int) and not isinstance(m, bool) else -1
         name = str(getattr(m, "name", m) or "").upper()
         if val in (35, 39, 47, 51) or "RGB" in name:
             return ColorMode.RGB
@@ -2310,7 +2312,7 @@ class EspHomeHaBridge(ManagedBridge):
             if self._update_entities.get(node_id) is ent:
                 self._update_entities.pop(node_id, None)
             key = getattr(ent, "_key", None)
-            if isinstance(key, int) and self._entities_by_key.get((node_id, key)) is ent:
+            if isinstance(key, int) and not isinstance(key, bool) and self._entities_by_key.get((node_id, key)) is ent:
                 self._entities_by_key.pop((node_id, key), None)
             node_ents = self._entities_by_node.get(node_id)
             if node_ents:

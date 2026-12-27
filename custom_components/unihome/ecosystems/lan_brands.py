@@ -1002,6 +1002,7 @@ def _build_stored_device(
     if brand == "midea":
         _set_if(rec, "token", _resolve_secret(cfg.get("token"), prev.get("token")))
         _set_if(rec, "key", _resolve_secret(cfg.get("key"), prev.get("key")))
+        _set_if(rec, "ble_gateway", _opt_str(cfg.get("ble_gateway") or prev.get("ble_gateway")))
         if (dtype := cfg.get("device_type", prev.get("device_type"))) not in (None, ""):
             rec["device_type"] = dtype
         if "is_fe" in cfg or "is_fe" in prev:
@@ -1124,10 +1125,16 @@ async def _probe_single_brand_device(
         res = await _probe_fn(host=host, port=port, timeout=2.5)
     elif brand == "midea":
         from unihome.platforms.midea import probe_midea_lan
+        from unihome.platforms.midea import _parse_device_type as _parse_midea_dtype
 
+        try:
+            m_dtype = _parse_midea_dtype(cfg.get("device_type", prev.get("device_type")))
+        except (TypeError, ValueError):
+            m_dtype = _cfg_int(cfg, prev, "device_type", 0xAC)
         res = await probe_midea_lan(
             host=host, port=port, device_id=_cfg_int(cfg, prev, "device_id", 0),
-            token=sec("token"), key=sec("key"), device_type=_cfg_int(cfg, prev, "device_type", 0xAC), timeout=2.5,
+            token=sec("token"), key=sec("key"), device_type=m_dtype, timeout=2.5,
+            mac=op("mac"),
         )
     elif brand == "daikin":
         from unihome.platforms.daikin import probe_daikin_lan

@@ -26,6 +26,41 @@ from unihome.transports.base import Transport
 _EXPORTS = expand_exports({
     ".client": ("MideaConfig", "MideaLanClient", "async_discover_midea", "probe_midea_lan"),
     ".converter": ("DID_PREFIX", "MODEL_AC", "MODEL_CC", "SPEC_DOC_AC", "SPEC_DOC_CC", "URN_AC", "URN_CC", "MideaAcConverter", "MideaCcConverter"),
+    ".homlux_ble": (
+        "CODE_TO_SCENE",
+        "MODEL_HOMLUX_FAN_LIGHT",
+        "SCENE_TO_CODE",
+        "SPEC_DOC_HOMLUX_FAN_LIGHT",
+        "URN_HOMLUX_FAN_LIGHT",
+        "DecodedHomluxTxFrame",
+        "HomluxBleFanLightController",
+        "HomluxState",
+        "decode_homlux_adv_frame",
+        "decode_homlux_state_adv",
+        "encode_homlux_adv_frame",
+        "esphome_service_payload_for_command",
+        "homlux_state_to_props",
+        "midea_build_cmd",
+        "midea_encode_table",
+        "midea_end_packet",
+        "midea_fan_delay",
+        "midea_fan_nature",
+        "midea_fan_off",
+        "midea_fan_on",
+        "midea_fan_reverse",
+        "midea_kelvin_to_val",
+        "midea_light_brightness",
+        "midea_light_brightness_only",
+        "midea_light_color_temp",
+        "midea_light_off",
+        "midea_light_on",
+        "midea_light_scene",
+        "midea_make_packet",
+        "midea_pct_to_val",
+        "normalize_mac",
+        "raw_to_kelvin",
+        "raw_to_percent",
+    ),
     ".protocol": ("DeviceType", "CCControlId"),
     ".security": ("MideaProtocolError", "MideaAuthError"),
     ".transport": ("MideaTransport",),
@@ -49,6 +84,8 @@ _PASSTHROUGH_KEYS = (
     "poll_interval",
     "readback_delay",
     "confirm_window",
+    "mac",
+    "ble_gateway",
 )
 
 
@@ -61,6 +98,8 @@ def _parse_device_type(raw: Any) -> int:
             return 0xCC
         if text in ("ac", "0xac"):
             return 0xAC
+        if text in ("homlux_ble", "homlux", "fan_ble", "0xfb"):
+            return 0xFB
         return int(text, 0)
     return int(raw)
 
@@ -135,6 +174,17 @@ class MideaPlatform(SimpleLanPlatformMixin, Platform):
                     converter=CONVERTER_CC.name,
                     verified=True,
                 ),
+                DeviceModel(
+                    model="midea.fan.homlux_ble",
+                    name="Midea HomLux BLE Fan Light",
+                    vendor="Midea",
+                    role="device",
+                    family="FanLight",
+                    protocol="ble",
+                    transports=("lan",),
+                    converter=CONVERTER_AC.name,
+                    verified=True,
+                ),
             ),
         )
 
@@ -161,11 +211,15 @@ class MideaPlatform(SimpleLanPlatformMixin, Platform):
             else int(raw_did or 0)
         )
 
+        dtype = _parse_device_type(opts.get("device_type"))
+        host_raw = str(opts.get("host") or ("ble" if dtype == 0xFB else "")).strip()
+        if not host_raw:
+            raise KeyError("host")
         cfg = MideaConfig(
-            host=str(opts["host"]).strip(),
+            host=host_raw,
             port=port,
             device_id=device_id,
-            device_type=_parse_device_type(opts.get("device_type")),
+            device_type=dtype,
             version=version,
             token=str(opts.get("token") or "").strip(),
             key=str(opts.get("key") or "").strip(),
@@ -174,11 +228,16 @@ class MideaPlatform(SimpleLanPlatformMixin, Platform):
             ssid=str(opts.get("ssid") or "").strip(),
             is_fe=is_fe,
             timeout=coerce_finite_float(opts.get("timeout"), 2.5, min_value=0.1, name="midea timeout"),
+            mac=str(opts.get("mac") or "").strip(),
+            ble_gateway=str(opts.get("ble_gateway") or "").strip(),
         )
+        p_map = providers if isinstance(providers, Mapping) else {}
         return MideaTransport(
             bus,
             [cfg],
             spec_loader=extract_spec_loader(providers),
+            esphome_manager=p_map.get("esphome_manager") or getattr(providers, "esphome", None),
+            ble_adapter=p_map.get("ble_adapter") or getattr(providers, "ble_adapter", None),
             poll_interval=coerce_finite_float(opts.get("poll_interval"), 4.0, min_value=0.5, name="midea poll_interval"),
             readback_delay=coerce_finite_float(opts.get("readback_delay"), 0.4, min_value=0.0, name="midea readback_delay"),
             confirm_window=coerce_finite_float(opts.get("confirm_window"), 6.0, min_value=0.0, name="midea confirm_window"),
@@ -186,8 +245,15 @@ class MideaPlatform(SimpleLanPlatformMixin, Platform):
 
 
 def _normalize_device_entry(raw: Mapping[str, Any]) -> dict[str, Any] | None:
+    raw_in = raw
+    try:
+        is_homlux = _parse_device_type(raw.get("device_type")) == 0xFB
+    except (TypeError, ValueError):
+        is_homlux = False
+    if is_homlux and not str(raw.get("host") or raw.get("ip") or "").strip() and str(raw.get("mac") or "").strip():
+        raw_in = {**raw, "host": str(raw.get("ble_gateway") or "ble").strip() or "ble"}
     return normalize_lan_device_entry(
-        raw,
+        raw_in,
         default_port=_DEFAULT_PORT,
         passthrough_keys=_PASSTHROUGH_KEYS,
     )

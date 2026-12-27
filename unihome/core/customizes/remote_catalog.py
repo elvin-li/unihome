@@ -4,12 +4,17 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import gzip
 import hashlib
 import os
 import re
+import threading
 import time
 import urllib.parse
+from collections.abc import Mapping
+from functools import lru_cache
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 from unihome.core._io import atomic_write_bytes
@@ -18,6 +23,113 @@ from unihome.net.jsonwire import loads as _json_loads
 
 CATALOG_REPO = "elvin-li/miot-catalog"
 URN_DEVICE_PREFIX = "urn:miot-spec-v2:device:"
+PROFILES_FILE = Path(__file__).with_name("data") / "miot_profiles.json.gz"
+BLE_TEMPLATES_FILE = Path(__file__).with_name("data") / "miot_ble_templates.json.gz"
+_BLE_TEMPLATES_LOCK = threading.RLock()
+_EMPTY_BLE_TEMPLATES: Mapping[str, Any] = MappingProxyType({})
+_ACCESS_CHAR_MAP: dict[str, str] = {"r": "read", "w": "write", "n": "notify"}
+
+
+@lru_cache(maxsize=1)
+def _load_bundled_ble_templates_cached() -> Mapping[str, dict[str, Any]]:
+    try:
+        with gzip.open(BLE_TEMPLATES_FILE, "rb") as f:
+            doc = _json_loads(f.read())
+    except (FileNotFoundError, OSError, ValueError):
+        return _EMPTY_BLE_TEMPLATES
+    if not isinstance(doc, dict):
+        return _EMPTY_BLE_TEMPLATES
+    return MappingProxyType(doc)
+
+
+def load_bundled_ble_templates() -> Mapping[str, dict[str, Any]]:
+    """Thread-safe cached loader for the bundled compact MIoT BLE/Mesh spec templates."""
+    with _BLE_TEMPLATES_LOCK:
+        return _load_bundled_ble_templates_cached()
+
+
+def clear_bundled_ble_templates_cache() -> None:
+    """Release the cached bundled MIoT BLE/Mesh templates."""
+    with _BLE_TEMPLATES_LOCK:
+        _load_bundled_ble_templates_cached.cache_clear()
+
+
+def expand_compact_ble_template(urn: str, tpl: Mapping[str, Any]) -> dict[str, Any]:
+    """Expand a compact ``miot_ble_templates.json.gz`` entry into a MIoT-Spec-v2 document."""
+    services: list[dict[str, Any]] = []
+    for svc in tpl.get("s") or ():
+        if not isinstance(svc, Mapping):
+            continue
+        st = str(svc.get("t") or "custom")
+        svc_type = st if st.startswith("urn:") else f"urn:miot-spec-v2:service:{st}:00007800:miot:1"
+        svc_doc: dict[str, Any] = {
+            "iid": int(svc["i"]),
+            "type": svc_type,
+            "description": str(svc.get("d") or st),
+        }
+        props_out: list[dict[str, Any]] = []
+        for p in svc.get("p") or ():
+            if not isinstance(p, Mapping):
+                continue
+            pt = str(p.get("t") or "value")
+            prop_type = pt if pt.startswith("urn:") else f"urn:miot-spec-v2:property:{pt}:00000000:miot:1"
+            acc_raw = str(p.get("a") or "")
+            access = [_ACCESS_CHAR_MAP[ch] for ch in acc_raw if ch in _ACCESS_CHAR_MAP]
+            p_doc: dict[str, Any] = {
+                "iid": int(p["i"]),
+                "type": prop_type,
+                "description": str(p.get("d") or pt),
+                "format": str(p.get("f") or "uint8"),
+                "access": access,
+            }
+            if p.get("u"):
+                p_doc["unit"] = str(p["u"])
+            vr = p.get("vr")
+            if isinstance(vr, (list, tuple)) and len(vr) >= 2:
+                p_doc["value-range"] = [vr[0], vr[1], vr[2] if len(vr) >= 3 else 1]
+            vl = p.get("vl")
+            if isinstance(vl, (list, tuple)) and vl:
+                p_doc["value-list"] = [
+                    {"value": item[0], "description": str(item[1])}
+                    if isinstance(item, (list, tuple)) and len(item) >= 2
+                    else dict(item)
+                    for item in vl
+                    if isinstance(item, (list, tuple, Mapping))
+                ]
+            props_out.append(p_doc)
+        if props_out:
+            svc_doc["properties"] = props_out
+        evs_out: list[dict[str, Any]] = []
+        for e in svc.get("e") or ():
+            if not isinstance(e, Mapping):
+                continue
+            et = str(e.get("t") or "event")
+            ev_type = et if et.startswith("urn:") else f"urn:miot-spec-v2:event:{et}:00005000:miot:1"
+            e_doc: dict[str, Any] = {
+                "iid": int(e["i"]),
+                "type": ev_type,
+                "description": str(e.get("d") or et),
+                "arguments": [int(x) for x in (e.get("arg") or ())],
+            }
+            evs_out.append(e_doc)
+        if evs_out:
+            svc_doc["events"] = evs_out
+        services.append(svc_doc)
+    return {"type": urn, "description": urn.split(":")[3] if ":" in urn else urn, "services": services}
+
+
+def lookup_bundled_ble_spec_doc(urn: str) -> dict[str, Any] | None:
+    """Return an expanded MIoT-Spec-v2 dict for *urn* from bundled BLE/Mesh templates if present."""
+    key = (urn or "").strip()
+    if not key:
+        return None
+    tpls = load_bundled_ble_templates()
+    tpl = tpls.get(key)
+    if not isinstance(tpl, Mapping):
+        return None
+    return expand_compact_ble_template(key, tpl)
+_PROFILES_LOCK = threading.RLock()
+_EMPTY_PROFILES: Mapping[str, Any] = MappingProxyType({})
 SHARD_URLS = (
     f"https://raw.githubusercontent.com/{CATALOG_REPO}/main/dist/v1/shards/{{bucket}}.json",
     f"https://cdn.jsdelivr.net/gh/{CATALOG_REPO}@main/dist/v1/shards/{{bucket}}.json",
@@ -34,6 +146,54 @@ _REQUEST_HEADERS = {
     "User-Agent": "unihome/remote-catalog",
     "Accept-Encoding": "gzip",
 }
+
+
+@lru_cache(maxsize=1)
+def _load_bundled_profiles_cached() -> Mapping[str, dict[str, Any]]:
+    try:
+        with gzip.open(PROFILES_FILE, "rb") as f:
+            doc = _json_loads(f.read())
+    except (FileNotFoundError, OSError, ValueError):
+        return _EMPTY_PROFILES
+    profiles = doc.get("profiles") if isinstance(doc, dict) else None
+    if not isinstance(profiles, dict):
+        return _EMPTY_PROFILES
+    return MappingProxyType(profiles)
+
+
+def load_bundled_profiles() -> Mapping[str, dict[str, Any]]:
+    """Thread-safe cached loader for the bundled 4-ecosystem MIoT category profiles."""
+    with _PROFILES_LOCK:
+        return _load_bundled_profiles_cached()
+
+
+def clear_bundled_profiles_cache() -> None:
+    """Release the cached bundled MIoT profiles."""
+    with _PROFILES_LOCK:
+        _load_bundled_profiles_cached.cache_clear()
+
+
+def lookup_device_profile(model_or_urn: str) -> dict[str, Any] | None:
+    """Return the audited 4-ecosystem profile for a model, URN, or bare category name."""
+    raw = (model_or_urn or "").strip()
+    if not raw:
+        return None
+    profiles = load_bundled_profiles()
+    if not profiles:
+        return None
+    if raw in profiles:
+        return profiles[raw]
+    low = raw.lower()
+    if low in profiles:
+        return profiles[low]
+    from .catalog import _category_from_urn, bundled_model_urn
+
+    urn = raw if low.startswith("urn:") else (bundled_model_urn(raw) or bundled_model_urn(low) or "")
+    if urn:
+        cat = _category_from_urn(urn)
+        if cat and cat in profiles:
+            return profiles[cat]
+    return None
 
 
 def shard_bucket(model: str) -> str:
@@ -146,6 +306,9 @@ async def _async_load_profiles(
     inline = shard_doc.get("profiles")
     if isinstance(inline, dict):
         return inline
+    bundled = load_bundled_profiles()
+    if bundled:
+        return dict(bundled)
     rel_path = str(shard_doc.get("profiles_url") or "").strip().lstrip("/")
     if not rel_path:
         if shard_doc.get("schema_version") == 2:

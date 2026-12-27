@@ -97,6 +97,8 @@ def _button(conv: Conv, value: Any) -> dict[str, Any]:
 
 
 def _cube(value: Any) -> dict[str, Any]:
+    if isinstance(value, bool):
+        return {}
     v = _num(value)
     if not isinstance(v, int):
         return {}

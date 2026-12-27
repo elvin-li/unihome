@@ -30,6 +30,8 @@ class MideaConfig:
     ssid: str = ""
     is_fe: bool | None = None
     timeout: float = 2.5
+    mac: str = ""
+    ble_gateway: str = ""
 
 
 def _hex_or_bytes(value: str | bytes | None) -> bytes:
@@ -321,9 +323,33 @@ async def probe_midea_lan(
     timeout: float = 2.5,
     *,
     version: int | None = None,
+    mac: str = "",
     open_connection: Callable[..., Any] | None = None,
 ) -> dict[str, Any]:
-    """Probe a single Midea LAN device via TCP and return reachability + decoded state."""
+    """Probe a single Midea LAN/HomLux-BLE device and return reachability + decoded state."""
+    if int(device_type) == P.DeviceType.HOMLUX_BLE:
+        from .homlux_ble import normalize_mac
+
+        try:
+            norm = normalize_mac(mac or host)
+        except ValueError as exc:
+            return {
+                "reachable": False,
+                "host": host,
+                "port": int(port),
+                "device_id": int(device_id),
+                "device_type": int(device_type),
+                "error": f"{type(exc).__name__}: {exc}",
+            }
+        return {
+            "reachable": True,
+            "host": host or "ble",
+            "port": int(port),
+            "device_id": int(device_id),
+            "device_type": int(device_type),
+            "mac": norm,
+            "protocol": "homlux_ble",
+        }
     client = MideaLanClient(
         host,
         port,

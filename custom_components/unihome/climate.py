@@ -29,6 +29,7 @@ _KEYWORDS: tuple[tuple[tuple[str, ...], HVACMode], ...] = (
 )
 SWING_ON, SWING_OFF = "on", "off"
 _OFF_RE = re.compile(r"^(?:off|idle|stop|power ?off|shut ?down|关闭|关机|关|待机|空闲|停止)$")
+_PLACEHOLDER_MODE_RE = re.compile(r"^(?:other|unknown|none|null|undefined|n/?a|其他|其它|未知|无)$", re.IGNORECASE)
 _LOG = logging.getLogger(__name__)
 
 
@@ -92,7 +93,9 @@ class UniHomeClimate(UniHomeEntity, ClimateEntity):
         # HVAC mode -> MIoT mode value (first match wins for writes; all matching values map on read)
         self._mode_map = {}
         mode_vlist = self.vlist("mode")
-        self._known_mode_vals = tuple(v for v, _ in mode_vlist)
+        self._known_mode_vals = tuple(
+            v for v, d in mode_vlist if not _PLACEHOLDER_MODE_RE.match(str(d).strip())
+        )
         val_to_hvac: list[tuple[Any, HVACMode]] = []
         for v, d in mode_vlist:
             m = hvac_for(d)

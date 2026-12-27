@@ -510,39 +510,33 @@ class _LayeredCustomizes(Customizes):
     def model_options(self, model: str) -> dict[str, Any]:
         b_globs, b_exacts = self._base_pairs_models(model)
         u_globs, u_exacts = self._ordered_pairs(model, self._u_models)
-        u_glob_map = {pat: opts for pat, _, opts in u_globs}
+        u_glob_low = {pat.lower(): opts for pat, _, opts in u_globs}
         merged_globs: list[tuple[int, Any]] = []
         seen_globs: set[str] = set()
         for pat, spec_s, opts in b_globs:
-            if pat in u_glob_map:
+            p_low = pat.lower()
+            if p_low in u_glob_low:
                 merged_opt = _clone(opts)
-                merged_opt.update(_clone(u_glob_map[pat]))
+                merged_opt.update(_clone(u_glob_low[p_low]))
                 merged_globs.append((spec_s, merged_opt))
-                seen_globs.add(pat)
+                seen_globs.add(p_low)
             else:
                 merged_globs.append((spec_s, opts))
         for pat, spec_s, opts in u_globs:
-            if pat not in seen_globs:
-                merged_globs.append((spec_s, opts))
+            if pat.lower() not in seen_globs:
+                merged_globs.append((spec_s, _clone(opts)))
         merged_globs.sort(key=lambda t: t[0])
 
         out: dict[str, Any] = {}
         for _, opts in merged_globs:
             _merge_opts(out, opts)
         if b_exacts or u_exacts:
-            u_exact_map = {pat: opts for pat, opts in u_exacts}
-            seen_exacts: set[str] = set()
-            for pat, opts in b_exacts:
-                if pat in u_exact_map:
-                    pat_opt = _clone(opts)
-                    pat_opt.update(_clone(u_exact_map[pat]))
-                    _merge_opts(out, pat_opt)
-                    seen_exacts.add(pat)
-                else:
-                    _merge_opts(out, opts)
-            for pat, opts in u_exacts:
-                if pat not in seen_exacts:
-                    _merge_opts(out, _clone(opts))
+            exact_acc: dict[str, Any] = {}
+            for _, opts in b_exacts:
+                _merge_opts(exact_acc, opts)
+            for _, opts in u_exacts:
+                exact_acc.update(_clone(opts))
+            _merge_opts(out, exact_acc)
         return out
 
     def entity_options(self, model: str) -> dict[str, dict[str, Any]]:
@@ -602,10 +596,7 @@ class _LayeredCustomizes(Customizes):
             if isinstance(v, Mapping):
                 sk = str(k)
                 clean = _norm_opts(_clone(v))
-                if ":" in sk:
-                    _merge_opts(merged_user.setdefault(sk, {}), clean)
-                else:
-                    merged_user.setdefault(sk, {}).update(clean)
+                _merge_opts(merged_user.setdefault(sk, {}), clean)
         return self._base.with_user(merged_user)
 
 
@@ -783,7 +774,9 @@ def clear_shipped_cache() -> None:
         _LAYERED = None
         _shipped_cached.cache_clear()
     from unihome.core.customizes.catalog import clear_market_index_cache
+    from unihome.core.customizes.miio2miot import clear_cache as clear_miio_cache
     from unihome.core.customizes.names import clear_caches as clear_name_caches
 
     clear_market_index_cache()
+    clear_miio_cache()
     clear_name_caches()

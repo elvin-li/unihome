@@ -318,6 +318,8 @@ class UniHomeVacuum(UniHomeEntity, StateVacuumEntity):
                 from homeassistant.helpers.event import async_track_time_interval
 
                 self._publish_vacuum_map(None)
+                if self._map_stop is not None:
+                    self._map_stop()
                 self._map_stop = async_track_time_interval(
                     self.hass, self._vacuum_map_tick, self._map_interval, cancel_on_shutdown=True
                 )

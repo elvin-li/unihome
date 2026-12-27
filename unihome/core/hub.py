@@ -157,6 +157,9 @@ _BLE_BUTTON_EVENT_NAMES: dict[str, tuple[str, ...]] = {
     "long_press": ("long-press", "long_press", "hold"),
     "long-press": ("long-press", "long_press", "hold"),
     "hold": ("long-press", "long_press", "hold"),
+    "long_release": ("long-press-release", "long_press_release", "release"),
+    "long_press_release": ("long-press-release", "long_press_release", "release"),
+    "long-press-release": ("long-press-release", "long_press_release", "release"),
 }
 
 
@@ -1129,14 +1132,45 @@ class Hub:
                     break
             if target is not None:
                 break
+        bridged_value: int | None = button
+        from_compound = bool(press and m_comp is not None) if 'm_comp' in locals() else False
+        if target is None:
+            from unihome.core.entities import _parse_multi_button_event
+
+            for svc in (*primary_svcs, *other_svcs):
+                for e in svc.events.values():
+                    if e.siid == _BLE_BUTTON_VIRTUAL_SIID and e.eiid in _BLE_BUTTON_VIRTUAL_EIIDS:
+                        continue
+                    plan = _parse_multi_button_event(svc, e)
+                    if plan is None:
+                        continue
+                    if fallback_code is not None and fallback_code in plan.value_map:
+                        target = e
+                        bridged_value = fallback_code
+                        break
+                    eff_btn = (
+                        button
+                        if from_compound
+                        else ((button + 1) if (button is not None and 0 <= button < 12) else None)
+                    )
+                    if eff_btn is not None:
+                        for v_code, (b_idx, etype) in plan.value_map.items():
+                            if b_idx == eff_btn and etype in want_names:
+                                target = e
+                                bridged_value = v_code
+                                break
+                    if target is not None:
+                        break
+                if target is not None:
+                    break
         if target is None:
             return
         target_key = (did, target.siid, target.eiid)
         if target_key in self._bridging_events:
             return
         bridged_args = (
-            [{"piid": target.arguments[0], "value": button}]
-            if target.arguments and button is not None
+            [{"piid": target.arguments[0], "value": bridged_value}]
+            if target.arguments and bridged_value is not None
             else []
         )
         ts = getattr(ev, "ts", None)

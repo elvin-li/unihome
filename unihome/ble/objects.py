@@ -535,7 +535,8 @@ def _dec_device_reset(eid: int, d: bytes, n: int) -> list[Reading]:
     del eid, d, n
     return [Reading("action", {"action": "device_reset"}, "event")]
 def _dec_es5b_custom_event(eid: int, d: bytes, n: int) -> list[Reading]:
-    del eid
+    if n == 4:
+        return _dec_custom_u32_event(eid, d, n)
     if n < 1:
         return []
     code = d[0]
@@ -750,6 +751,36 @@ def _dec_miot_door_state(eid: int, d: bytes, n: int, *, model: str = "") -> list
     return []
 
 
+_CUSTOM_U32_BUTTON_EIDS: tuple[int, ...] = (
+    0x0446,
+    0x0449,
+    *range(0x485A, 0x485F),
+    *range(0x4A5D, 0x4A62),
+    *range(0x4C5A, 0x4C5F),
+    *range(0x4E5D, 0x4E62),
+    *range(0x505A, 0x505F),
+    *range(0x525D, 0x5262),
+    *range(0x545A, 0x545F),
+    *range(0x565D, 0x5661),
+    *range(0x585A, 0x585F),
+)
+
+
+def _dec_custom_u32_event(eid: int, d: bytes, n: int) -> list[Reading]:
+    del eid
+    if n != 4:
+        return []
+    val = _U32_LE.unpack_from(d, 0)[0]
+    if ((val >> 24) & 0xFF) != 0x11 or (val & 0xFF) != 0x00:
+        return []
+    btn_byte = (val >> 8) & 0xFF
+    act_byte = (val >> 16) & 0xFF
+    press = {0x03: "click", 0x04: "double_click", 0x05: "long_press", 0x0B: "long_press_release"}.get(act_byte)
+    if press is not None and 1 <= btn_byte <= 12:
+        return [Reading("button", {"button": btn_byte - 1, "value": val, "press": press}, "event")]
+    return []
+
+
 _DECODERS: dict[int, Callable[[int, bytes, int], list[Reading]]] = {
     0x0003: _dec_motion_on,
     0x0006: _dec_fingerprint,
@@ -759,6 +790,9 @@ _DECODERS: dict[int, Callable[[int, bytes, int], list[Reading]]] = {
     0x000B: _dec_lock,
     0x000F: _dec_motion_light,
     0x0010: _dec_action,
+    0x03E9: _dec_battery_low,
+    0x03EB: _dec_battery,
+    **dict.fromkeys(_CUSTOM_U32_BUTTON_EIDS, _dec_custom_u32_event),
     0x1001: _dec_button_1001,
     0x1004: _dec_temp_x10,
     0x1005: _dec_switch_temp,

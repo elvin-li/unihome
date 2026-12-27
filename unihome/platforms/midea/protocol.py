@@ -82,6 +82,7 @@ class DeviceType(IntEnum):
 
     AIR_CONDITIONER = 0xAC
     COMMERCIAL_AC = 0xCC
+    HOMLUX_BLE = 0xFB
 
 
 class FrameType(IntEnum):

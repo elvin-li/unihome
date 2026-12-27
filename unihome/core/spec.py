@@ -940,6 +940,16 @@ class SpecLoader:
         if urn:
             self._model_urn[model] = urn
             return urn
+        fetch_shard = getattr(self._fetcher, "fetch_catalog_entry", None)
+        if callable(fetch_shard):
+            try:
+                shard_entry = await fetch_shard(model, cache_dir=self._dir)
+            except Exception:
+                shard_entry = None
+            shard_urn = shard_entry.get("urn") if isinstance(shard_entry, dict) else None
+            if isinstance(shard_urn, str) and shard_urn:
+                self._model_urn[model] = shard_urn
+                return shard_urn
         await self._ensure_index()
         urn = self._model_urn.get(model)
         if not urn:
@@ -1137,8 +1147,14 @@ class SpecLoader:
     def trim_caches(self) -> int:
         """Release transient disk-backed caches (translations & full model index) to reduce RAM."""
         from unihome.core.customizes.catalog import clear_market_index_cache
+        from unihome.core.customizes.remote_catalog import (
+            clear_bundled_ble_templates_cache,
+            clear_bundled_profiles_cache,
+        )
 
         clear_market_index_cache()
+        clear_bundled_profiles_cache()
+        clear_bundled_ble_templates_cache()
         try:
             from unihome.core import spec_store
 
@@ -1233,12 +1249,22 @@ class SpecLoader:
                 except SpecError:
                     _LOG.warning("ignoring corrupt spec cache for %s", urn)
         if self._fetcher is None:
+            from unihome.core.customizes.remote_catalog import lookup_bundled_ble_spec_doc
+
+            bundled_doc = await asyncio.to_thread(lookup_bundled_ble_spec_doc, urn)
+            if bundled_doc is not None:
+                return await asyncio.to_thread(self._parse, bundled_doc, urn=urn)
             raise SpecError(f"spec {urn!r} not cached and no fetcher")
         try:
             doc = await self._fetcher.fetch_instance(urn)
-        except SpecError:
-            raise
         except Exception as e:
+            from unihome.core.customizes.remote_catalog import lookup_bundled_ble_spec_doc
+
+            bundled_doc = await asyncio.to_thread(lookup_bundled_ble_spec_doc, urn)
+            if bundled_doc is not None:
+                return await asyncio.to_thread(self._parse, bundled_doc, urn=urn)
+            if isinstance(e, SpecError):
+                raise
             raise SpecError(f"fetch {urn!r} failed: {e}") from e
         spec = await asyncio.to_thread(self._parse, doc, urn=urn)
         if path is not None and self._generation == gen and self._urn_gen.get(urn, 0) == ugen:

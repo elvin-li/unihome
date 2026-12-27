@@ -23,18 +23,18 @@ _EMPTY_MAP: Mapping[str, Any] = MappingProxyType({})
 
 
 @lru_cache(maxsize=1)
-def _load_market_index_cached() -> tuple[Mapping[str, str], Mapping[str, Any]]:
+def _load_market_index_cached() -> tuple[Mapping[str, str], dict[str, Any]]:
     """Load the compressed released MIoT model index from disk (empty on missing/corrupt)."""
     try:
         with gzip.open(MARKET_INDEX_FILE, "rb") as f:
             doc = json.load(f)
     except FileNotFoundError:
-        return _EMPTY_MAP, _EMPTY_MAP
+        return _EMPTY_MAP, {}
     except (OSError, ValueError) as exc:
         _LOG.warning("unreadable bundled market index %s: %s", MARKET_INDEX_FILE.name, type(exc).__name__)
-        return _EMPTY_MAP, _EMPTY_MAP
+        return _EMPTY_MAP, {}
     if not isinstance(doc, dict):
-        return _EMPTY_MAP, _EMPTY_MAP
+        return _EMPTY_MAP, {}
     raw_models = doc.get("models")
     models: dict[str, str] = (
         {k: v for k, v in raw_models.items() if isinstance(k, str) and isinstance(v, str)}
@@ -63,10 +63,10 @@ def _load_market_index_cached() -> tuple[Mapping[str, str], Mapping[str, Any]]:
         )
     raw_meta = doc.get("meta")
     meta = dict(raw_meta) if isinstance(raw_meta, dict) else {}
-    return MappingProxyType(models), MappingProxyType(meta)
+    return MappingProxyType(models), meta
 
 
-def load_market_index() -> tuple[Mapping[str, str], Mapping[str, Any]]:
+def load_market_index() -> tuple[Mapping[str, str], dict[str, Any]]:
     """Thread-safe cached loader for the compressed released MIoT model index."""
     with _INDEX_LOCK:
         return _load_market_index_cached()

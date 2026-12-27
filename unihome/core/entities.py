@@ -133,10 +133,13 @@ _PRIMARY_SERVICES: dict[str, Platform] = {
     "thermostat": Platform.CLIMATE,
     "heater": Platform.CLIMATE,
     "ptc-bath-heater": Platform.CLIMATE,
+    "electric-blanket": Platform.CLIMATE,
+    "towel-rack": Platform.CLIMATE,
     "fan": Platform.FAN,
     "ceiling-fan": Platform.FAN,
     "air-purifier": Platform.FAN,
     "air-fresh": Platform.FAN,
+    "hood": Platform.FAN,
     "curtain": Platform.COVER,
     "window-opener": Platform.COVER,
     "airer": Platform.COVER,
@@ -146,6 +149,7 @@ _PRIMARY_SERVICES: dict[str, Platform] = {
     "dehumidifier": Platform.HUMIDIFIER,
     "vacuum": Platform.VACUUM,
     "sweep": Platform.VACUUM,
+    "mopping-machine": Platform.VACUUM,
     "lock": Platform.LOCK,
     "physical-controls-locked": Platform.SWITCH,
     "speaker": Platform.MEDIA_PLAYER,
@@ -160,6 +164,7 @@ _PRIMARY_SERVICES: dict[str, Platform] = {
     "electronic-valve": Platform.VALVE,
     "water-valve": Platform.VALVE,
     "gas-valve": Platform.VALVE,
+    "water-faucet": Platform.VALVE,
     "ota": Platform.UPDATE,
     "firmware-upgrade": Platform.UPDATE,
 }
@@ -816,6 +821,158 @@ def _has_centiwatt_desc(desc: str | None) -> bool:
     return any(tok in low for tok in _CENTIWATT_COMMENT_TOKENS)
 
 
+@dataclass(frozen=True, slots=True)
+class _MultiBtnEventPlan:
+    """Per-button event plan synthesized from a multi-button value_list event argument."""
+
+    arg_piid: int
+    button_indices: tuple[int, ...]
+    event_types: tuple[str, ...]
+    value_map: dict[int, tuple[int, str]]
+
+
+_ORDINAL_BUTTON_WORDS: dict[str, int] = {
+    "first": 1, "1st": 1, "one": 1,
+    "second": 2, "2nd": 2, "two": 2,
+    "third": 3, "3rd": 3, "three": 3,
+    "fourth": 4, "4th": 4, "four": 4,
+    "fifth": 5, "5th": 5, "five": 5,
+    "sixth": 6, "6th": 6, "six": 6,
+    "seventh": 7, "7th": 7, "seven": 7,
+    "eighth": 8, "8th": 8, "eight": 8,
+    "ninth": 9, "9th": 9, "nine": 9,
+    "tenth": 10, "10th": 10, "ten": 10,
+    "eleventh": 11, "11th": 11,
+    "twelfth": 12, "12th": 12,
+}
+
+_MULTI_BTN_ORDINAL_RE = re.compile(
+    r"^\s*(first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|"
+    r"1st|2nd|3rd|[4-9]th|1[0-2]th)\s+(?:button|key|switch)\s+(.+?)\s*$",
+    re.IGNORECASE,
+)
+_MULTI_BTN_NUMBER_RE = re.compile(
+    r"^\s*(?:button|key|switch)\s*#?\s*(\d{1,2})\s+(.+?)\s*$",
+    re.IGNORECASE,
+)
+_ZH_BTN_WORDS: dict[str, int] = {
+    "一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6,
+    "七": 7, "八": 8, "九": 9, "十": 10, "十一": 11, "十二": 12,
+}
+_MULTI_BTN_ZH_RE = re.compile(
+    r"^\s*(?:第\s*)?(?:按键|键|开关)?\s*(1[0-2]|[1-9]|十一|十二|[一二三四五六七八九十])\s*(?:号)?(?:按键|键|开关)?\s*[-_:\s]*\s*(长按松开|长按释放|单击|双击|三击|长按|按压|松开|旋转)\s*$"
+)
+_MULTI_BTN_ACTION_MAP: tuple[tuple[str, str], ...] = (
+    ("长按松开", "long_press_release"),
+    ("长按释放", "long_press_release"),
+    ("双击", "double_click"),
+    ("三击", "triple_click"),
+    ("长按", "long_press"),
+    ("单击", "click"),
+    ("按压", "click"),
+    ("松开", "release"),
+    ("旋转", "rotate"),
+    ("long press release", "long_press_release"),
+    ("long-press release", "long_press_release"),
+    ("long_press_release", "long_press_release"),
+    ("long click release", "long_press_release"),
+    ("long_click_release", "long_press_release"),
+    ("double click", "double_click"),
+    ("double-click", "double_click"),
+    ("double_click", "double_click"),
+    ("double press", "double_click"),
+    ("triple click", "triple_click"),
+    ("triple-click", "triple_click"),
+    ("triple_click", "triple_click"),
+    ("long press", "long_press"),
+    ("long-press", "long_press"),
+    ("long_press", "long_press"),
+    ("long click", "long_press"),
+    ("long_click", "long_press"),
+    ("single click", "click"),
+    ("single-click", "click"),
+    ("single_click", "click"),
+    ("single press", "click"),
+    ("click", "click"),
+    ("press", "click"),
+    ("release", "release"),
+    ("rotate", "rotate"),
+)
+
+
+def _norm_multi_btn_action(raw: str) -> str | None:
+    low = re.sub(r"\s+", " ", raw.strip().lower())
+    for needle, canonical in _MULTI_BTN_ACTION_MAP:
+        if low == needle:
+            return canonical
+    return None
+
+
+def _parse_multi_button_event(svc: SpecService, e: SpecEvent) -> _MultiBtnEventPlan | None:
+    """Detect multi-button BLE event arguments (e.g. zerone.remote.lywx8 siid=2 eiid=1097).
+
+    Returns a plan mapping integer argument values to ``(button_index, event_type)`` when
+    an event argument's ``value_list`` describes actions across at least 2 distinct buttons.
+    """
+    if not e.arguments:
+        return None
+    if svc.name not in (
+        "customized-service-for-ble",
+        "switch-sensor",
+        "switch-sensor-for-ble",
+        "remote-control",
+    ) and not svc.name.startswith("switch-sensor"):
+        return None
+    for arg_piid in e.arguments:
+        prop = svc.properties.get(arg_piid)
+        if prop is None or not prop.value_list:
+            continue
+        value_map: dict[int, tuple[int, str]] = {}
+        btn_set: set[int] = set()
+        etype_order: list[str] = []
+        for item in prop.value_list:
+            if isinstance(item, tuple) and len(item) == 2:
+                val, desc = item
+            else:
+                val = getattr(item, "value", None)
+                desc = getattr(item, "description", None)
+            if not isinstance(val, int) or isinstance(val, bool) or not isinstance(desc, str):
+                continue
+            m = _MULTI_BTN_ORDINAL_RE.match(desc)
+            if m:
+                btn_idx = _ORDINAL_BUTTON_WORDS.get(m.group(1).lower())
+                action_raw = m.group(2)
+            else:
+                m2 = _MULTI_BTN_NUMBER_RE.match(desc)
+                if m2:
+                    btn_idx = int(m2.group(1))
+                    action_raw = m2.group(2)
+                else:
+                    m3 = _MULTI_BTN_ZH_RE.match(desc)
+                    if not m3:
+                        continue
+                    tok = m3.group(1)
+                    btn_idx = int(tok) if tok.isascii() and tok.isdigit() else _ZH_BTN_WORDS.get(tok)
+                    action_raw = m3.group(2)
+            if btn_idx is None or btn_idx < 1:
+                continue
+            etype = _norm_multi_btn_action(action_raw)
+            if etype is None:
+                continue
+            value_map[val] = (btn_idx, etype)
+            btn_set.add(btn_idx)
+            if etype not in etype_order:
+                etype_order.append(etype)
+        if len(btn_set) >= 2 and value_map and etype_order:
+            return _MultiBtnEventPlan(
+                arg_piid=arg_piid,
+                button_indices=tuple(sorted(btn_set)),
+                event_types=tuple(etype_order),
+                value_map=value_map,
+            )
+    return None
+
+
 class _Builder:
     __slots__ = (
         "_has_primary",
@@ -1038,6 +1195,8 @@ class _Builder:
             return False
         sp = self.take(svc, ent, "speed", "speed-level", "stepless-fan-level")
         fl = self.take(svc, ent, "fan_level", "fan-level")
+        if fl is None and sp is None and svc.name == "hood":
+            fl = self.take_sibling(ent, "fan_level", ("fan-control",), "fan-level")
         if fl and fl.value_list:
             if sp is not None:
                 ent.options["preset_modes"] = [i.description for i in fl.value_list]
@@ -1648,6 +1807,22 @@ class _Builder:
         for svc in services:
             if svc.name in _INTERNAL_CAMERA_SERVICES:
                 continue
+            multi_btn_plans: dict[int, _MultiBtnEventPlan] = {}
+            for e in svc.events.values():
+                if not self.ok_event(e):
+                    continue
+                plan = _parse_multi_button_event(svc, e)
+                if plan is not None:
+                    multi_btn_plans[e.eiid] = plan
+            if multi_btn_plans and svc.name == "customized-service-for-ble":
+                # Suppress raw uint32 sensor(s) mirroring the customized button event service.
+                for p in svc.properties.values():
+                    if (
+                        p.format == "uint32"
+                        and not p.writable
+                        and (p.name.startswith("customized-property") or p.name.startswith("customized-argument"))
+                    ):
+                        self.used_props.add((p.siid, p.piid))
             if svc.name != "virtual-service":
                 for p in svc.properties.values():
                     if not self.ok_prop(p):
@@ -1715,10 +1890,45 @@ class _Builder:
                     options=opts,
                     disabled=b_disabled,
                 ))
+            mirror_props = [
+                [svc.siid, p.piid]
+                for p in svc.properties.values()
+                if p.format == "uint32" and not p.writable and p.name.startswith("customized-property")
+            ]
             for e in svc.events.values():
                 if not self.ok_event(e):
                     continue
-                ev_opts: dict[str, Any] = {"event_type": e.name, "arguments": list(e.arguments)}
+                plan = multi_btn_plans.get(e.eiid)
+                if plan is not None:
+                    for btn_idx in plan.button_indices:
+                        val_map = {
+                            str(val): etype
+                            for val, (b_idx, etype) in plan.value_map.items()
+                            if b_idx == btn_idx
+                        }
+                        ev_opts: dict[str, Any] = {
+                            "event_types": list(plan.event_types),
+                            "type_arg": plan.arg_piid,
+                            "value_map": val_map,
+                            "button_index": btn_idx,
+                            "device_class": "button",
+                            "arguments": list(e.arguments),
+                        }
+                        if mirror_props:
+                            ev_opts["source_props"] = [list(r) for r in mirror_props]
+                        self.add(EntityDesc(
+                            platform=Platform.EVENT,
+                            key=f"button_{btn_idx}",
+                            name=f"Button {btn_idx}",
+                            siid=e.siid,
+                            events={"event": EventRef(e.siid, e.eiid)},
+                            device_class="button",
+                            options=ev_opts,
+                            primary=(btn_idx == plan.button_indices[0] and not self._has_primary),
+                            disabled=False,
+                        ))
+                    continue
+                ev_opts = {"event_type": e.name, "arguments": list(e.arguments)}
                 if _norm_dash(e.name) in _DIAGNOSTIC_EVENTS:
                     ev_opts["entity_category"] = "diagnostic"
                 self.add(EntityDesc(
