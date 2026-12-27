@@ -191,7 +191,7 @@ def _parse_scene(value: Any) -> int:
         if not math.isfinite(fval):
             raise ValueError(f"unsupported scene id: {value!r}")
         sid = int(fval)
-        if sid in _SCENE_IDS or sid >= 0:
+        if sid >= 0:
             return sid
         raise ValueError(f"unsupported scene id: {value!r}")
     if isinstance(value, str):

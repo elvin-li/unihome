@@ -105,7 +105,10 @@ async def ws_system_optimizer_config(
             raw_h = msg["trim_interval_hours"]
             if isinstance(raw_h, bool):
                 raise ValueError("trim_interval_hours must be an integer")
-            cfg["trim_interval_hours"] = max(1, min(168, int(raw_h)))
+            try:
+                cfg["trim_interval_hours"] = max(1, min(168, int(raw_h)))
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise ValueError("trim_interval_hours must be an integer") from exc
 
         entry = getattr(rt, "entry", None)
         if entry is not None:

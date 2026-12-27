@@ -86,7 +86,7 @@ def _parse_client_permission(val: Any) -> int:
         return int(val)
     try:
         return int(val)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 1
 
 

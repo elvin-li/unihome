@@ -1085,7 +1085,7 @@ def _cfg_int(cfg: Mapping[str, Any], prev: Mapping[str, Any], key: str, default:
             return default
     try:
         return int(raw) if raw not in (None, "") else default
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
 def _scan_timeout(raw_val: Any) -> float:
     if raw_val in (None, ""):

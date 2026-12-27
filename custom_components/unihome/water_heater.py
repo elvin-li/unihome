@@ -39,7 +39,7 @@ def _map_kettle_status(raw: Any, desc: str | None) -> str | None:
         return None
     try:
         code = int(raw)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     if code in (0, 1):
         return STATE_OFF

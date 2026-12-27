@@ -841,10 +841,14 @@ class UniHomeEntity(Entity):
         else:
             self._attr_native_temperature_unit = unit
         tr = self.desc_opts.get("temp_range")
-        if tr:
-            self._attr_min_temp, self._attr_max_temp = float(tr[0]), float(tr[1])
+        if isinstance(tr, (list, tuple)) and len(tr) >= 2:
+            tmin, tmax = safe_float(tr[0]), safe_float(tr[1])
+            if tmin is not None and tmax is not None:
+                self._attr_min_temp, self._attr_max_temp = tmin, tmax
             if with_step and len(tr) > 2 and tr[2]:
-                self._attr_target_temperature_step = float(tr[2])
+                tstep = safe_float(tr[2])
+                if tstep is not None and tstep > 0:
+                    self._attr_target_temperature_step = tstep
     async def async_restore_last_value(self, role: str = "value") -> str | None:
         """Return the last persisted HA state string when the cached prop value is None."""
         if self.pv(role) is not None:
@@ -881,7 +885,11 @@ class UniHomeEntity(Entity):
         r = getattr(p, "value_range", None)
         if r is None:
             return None
-        return float(r.min), float(r.max), (float(r.step) if r.step else None)
+        rmin, rmax = safe_float(r.min), safe_float(r.max)
+        if rmin is None or rmax is None:
+            return None
+        rstep = safe_float(r.step) if r.step else None
+        return rmin, rmax, (rstep if rstep is not None and rstep > 0 else None)
     def _value_labels_bundle(
         self,
     ) -> tuple[list[tuple[Any, str]], list[str], dict[Any, str], dict[str, str], dict[str, Any]]:
@@ -1401,6 +1409,8 @@ class EntityManager:
                     if aref is not None and ("siid" not in static_tpl or platform == "button"):
                         static_tpl["siid"] = int(aref.siid)
                         static_tpl["aiid"] = int(aref.aiid)
+                        if platform == "button":
+                            static_tpl.pop("piid", None)
 
                     built_entries.append((d, d.key, platform, is_disabled_default, has_value_ref, siid, piid, static_tpl))
                 entries = tuple(built_entries)
@@ -1739,8 +1749,8 @@ class EntityManager:
                         existing_keys = {d.key for d in descs}
                         for attr_key, label in (("power_cost_today", "Today Power Cost"), ("power_cost_month", "Month Power Cost")):
                             if (not attrs or attr_key in attrs) and attr_key not in existing_keys:
-                                ratio = (eopts.get(attr_key) or {}).get("value_ratio")
-                                if ratio is None:
+                                ratio = safe_float((eopts.get(attr_key) or {}).get("value_ratio"))
+                                if ratio is None or ratio == 0.0:
                                     ratio = 0.01 if stype == "stat_day_v3" else 0.001
                                 descs.append(EntityDesc(
                                     platform=Platform.SENSOR,
@@ -2053,6 +2063,7 @@ class EntityManager:
                         claimed_props: set[tuple[int, int]] | None = None
                         claimed_actions: set[tuple[int, int]] | None = None
                         force_prune = urn_shifted or did.startswith("haier:")
+                        pruned_uids: set[str] = set()
                         for reg_e in did_entries:
                             ruid = str(getattr(reg_e, "unique_id", "") or "")
                             reg_domain = str(
@@ -2063,6 +2074,8 @@ class EntityManager:
                                 continue
                             if force_prune:
                                 self._remove_reg_entry(ent_reg, did, reg_e)
+                                if ruid:
+                                    pruned_uids.add(ruid)
                                 continue
                             suffix = ruid[len(prefix):]
                             m = _ORPHAN_SUFFIX_RE.fullmatch(suffix)
@@ -2075,6 +2088,8 @@ class EntityManager:
                                     }
                                 if (int(m.group(1)), int(m.group(2))) in claimed_props:
                                     self._remove_reg_entry(ent_reg, did, reg_e)
+                                    if ruid:
+                                        pruned_uids.add(ruid)
                                     continue
                             mb = _ORPHAN_BUTTON_RE.fullmatch(suffix)
                             if mb:
@@ -2086,6 +2101,18 @@ class EntityManager:
                                     }
                                 if (int(mb.group(1)), int(mb.group(2))) in claimed_actions:
                                     self._remove_reg_entry(ent_reg, did, reg_e)
+                                    if ruid:
+                                        pruned_uids.add(ruid)
+                        if pruned_uids:
+                            did_entries = [
+                                e for e in did_entries if str(getattr(e, "unique_id", "") or "") not in pruned_uids
+                            ]
+                            known_did = self._known_by_did.get(did)
+                            for ruid in pruned_uids:
+                                self.known.discard(ruid)
+                                if known_did is not None:
+                                    known_did.discard(ruid)
+                                self.objects.pop(ruid, None)
                 except Exception:
                     _LOG.debug("superseded entity cleanup skipped for %s", did, exc_info=True)
         if did_entries is None and getattr(self.rt, "hass", None) is not None and any(
@@ -2140,15 +2167,16 @@ class EntityManager:
                     self.descs.setdefault(did, []).append(desc)
                 if already_disabled_in_reg:
                     continue
-                added += 1
                 if platform in self._adders:
                     ent = self._make(self._adders[platform][1], (self.rt, info), desc, use_dev)
                     if ent is not None:
                         ent_uid = getattr(ent, "_attr_unique_id", uid)
                         self.objects[ent_uid] = ent
                         by_platform.setdefault(platform, []).append(ent)
+                        added += 1
                 else:
                     self._pending.setdefault(platform, []).append(((self.rt, info), desc, use_dev))
+                    added += 1
         for platform, ents in by_platform.items():
             self._adders[platform][0](ents)
         self.by_device[did] = self.by_device.get(did, 0) + added

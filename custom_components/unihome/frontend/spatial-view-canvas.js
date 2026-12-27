@@ -128,12 +128,10 @@ export function drawStudioCanvas(st) {
         else ctx.lineTo(px, py);
       });
       ctx.closePath();
-      ctx.fillStyle = defCol;
       ctx.fillStyle = col;
       ctx.globalAlpha = 0.14;
       ctx.fill();
       ctx.globalAlpha = 1;
-      ctx.strokeStyle = defCol;
       ctx.strokeStyle = col;
       ctx.lineWidth = 2;
       ctx.stroke();
@@ -485,7 +483,8 @@ export function syncStudioSidebar(st) {
       if (st._calibPairs.length) {
         rmseEl.textContent = `已采点 ${st._calibPairs.length} 个`;
       } else if (st._calibResult) {
-        rmseEl.textContent = `RMSE ${(st._calibResult.rmse_m * 100).toFixed(1)} cm${st._calibResult.high_residual_warning ? " ⚠" : " ✓"}`;
+        const _rm = Number(st._calibResult.rmse_m);
+        rmseEl.textContent = `RMSE ${Number.isFinite(_rm) ? (_rm * 100).toFixed(1) : "–"} cm${st._calibResult.high_residual_warning ? " ⚠" : " ✓"}`;
       } else {
         rmseEl.textContent = "";
       }

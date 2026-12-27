@@ -342,8 +342,12 @@ class UniHomeConfigFlow(CloudLoginSteps, ReauthSteps, ConfigFlow, domain=DOMAIN)
         if user_input is not None:
             mode = user_input.get(CONF_MODE)
             if mode not in (MODE_CLOUD, MODE_LOCAL):
-                return self.async_show_form(step_id="user", data_schema=_mode_schema(),
-                                            errors={"base": "invalid_mode"})
+                return self.async_show_form(
+                    step_id="user",
+                    data_schema=_mode_schema(),
+                    errors={"base": "invalid_mode"},
+                    description_placeholders={"panel": f"/{PANEL_URL_PATH}"},
+                )
             self._enable_esphome = bool(user_input.get("enable_esphome", True))
             await self.async_set_unique_id(DOMAIN)
             self._abort_if_unique_id_configured()

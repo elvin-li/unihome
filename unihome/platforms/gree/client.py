@@ -128,8 +128,16 @@ async def probe_gree_lan(
         )
         waiter = loop.create_future()
         proto.set_waiter(waiter)
-        transport.sendto(build_scan_packet())
-        raw = await asyncio.wait_for(waiter, timeout=max(0.1, float(timeout)))
+        try:
+            transport.sendto(build_scan_packet())
+            raw = await asyncio.wait_for(waiter, timeout=max(0.1, float(timeout)))
+        finally:
+            if proto._waiter is waiter:
+                proto.set_waiter(None)
+            if not waiter.done():
+                waiter.cancel()
+            elif not waiter.cancelled():
+                waiter.exception()
         rtt_ms = round((time.monotonic() - t0) * 1000.0, 2)
         dev = parse_scan_response(raw, host=host_clean, port=port_i)
         return {
@@ -245,8 +253,8 @@ class GreeLanClient:
             deadline = time.monotonic() + eff_timeout
             waiter = loop.create_future()
             proto.set_waiter(waiter)
-            transport.sendto(packet)
             try:
+                transport.sendto(packet)
                 while True:
                     rem = deadline - time.monotonic()
                     if rem <= 0:
@@ -270,6 +278,10 @@ class GreeLanClient:
             finally:
                 if proto._waiter is waiter:
                     proto.set_waiter(None)
+                if not waiter.done():
+                    waiter.cancel()
+                elif not waiter.cancelled():
+                    waiter.exception()
 
     async def scan(self) -> GreeDeviceDiscovery:
         """Send unicast ``scan`` to ``cfg.host`` and update device identity & cipher version."""

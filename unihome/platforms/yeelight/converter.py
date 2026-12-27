@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
+from functools import partial
 from typing import Any
 
 from unihome.core.types import ActionCall, DeviceInfo, PropKey, PropValue
@@ -72,7 +73,7 @@ def device_info(
     )
 
 
-_parse_int = opt_int
+_parse_int = partial(opt_int, allow_bool=False, round_float=True)
 
 
 def decode_payload(payload: Mapping[str, Any]) -> dict[tuple[int, int], Any]:

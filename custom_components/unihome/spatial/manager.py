@@ -77,7 +77,12 @@ def parse_spatial_history_args(msg: dict[str, Any]) -> tuple[float | None, float
     raw_cap = msg.get("max_points")
     if isinstance(raw_cap, bool):
         raise ValueError("max_points must be an integer")
-    cap = max(1, min(5000, int(1200 if raw_cap is None else raw_cap)))
+    if isinstance(raw_cap, float) and (not math.isfinite(raw_cap) or not raw_cap.is_integer()):
+        raise ValueError("max_points must be an integer")
+    try:
+        cap = max(1, min(5000, int(1200 if raw_cap is None else raw_cap)))
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("max_points must be an integer") from exc
     s_ts = msg.get("start_ts")
     e_ts = msg.get("end_ts")
     out_s: float | None = None
@@ -278,8 +283,8 @@ class SpatialRadarManager:
                 svg_uri = generate_auto_floorplan_svg(
                     cur_rooms,
                     floor_name=str(meta.get("title") or meta.get("floor_name") or "1F"),
-                    width_m=float(meta.get("physical_width_m") or meta.get("width_m") or 12.0),
-                    height_m=float(meta.get("physical_height_m") or meta.get("height_m") or 9.0),
+                    width_m=_util.safe_bounded_float(meta.get("physical_width_m") if meta.get("physical_width_m") is not None else meta.get("width_m"), 12.0, lo=0.5, hi=500.0),
+                    height_m=_util.safe_bounded_float(meta.get("physical_height_m") if meta.get("physical_height_m") is not None else meta.get("height_m"), 9.0, lo=0.5, hi=500.0),
                 )
                 self.facade.engine.upsert_map("default", {"bg_image": svg_uri, "image_url": svg_uri}, None)
 
@@ -489,11 +494,14 @@ class SpatialRadarManager:
                 occ = bool(val)
                 self.facade.engine.ingest_1d_sector(rname, 1 if occ else 0, occ, now, None)
                 self._wake_ev.set()
-            elif siid == 100 and piid in (0x40, 0x41) and not isinstance(val, bool) and isinstance(val, (int, float)) and math.isfinite(float(val)):
-                dist_m = float(val) / 1000.0 if piid == 0x40 else float(val)
-                ring = min(7, max(0, int(dist_m / 0.75)))
-                self.facade.engine.ingest_1d_sector(rname, 1 << ring, dist_m > 0.05, now, dist_m)
-                self._wake_ev.set()
+            elif siid == 100 and piid in (0x40, 0x41) and not isinstance(val, bool) and isinstance(val, (int, float)):
+                with contextlib.suppress(OverflowError):
+                    fval = float(val)
+                    if math.isfinite(fval):
+                        dist_m = fval / 1000.0 if piid == 0x40 else fval
+                        ring = min(7, max(0, int(dist_m / 0.75)))
+                        self.facade.engine.ingest_1d_sector(rname, 1 << ring, dist_m > 0.05, now, dist_m)
+                        self._wake_ev.set()
 
     def _on_unihome_event(self, ev: Any) -> None:
         did = str(getattr(ev, "did", ""))

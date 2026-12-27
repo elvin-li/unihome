@@ -238,6 +238,7 @@ async def async_register_panel(hass: HomeAssistant) -> None:
             if old_extra:
                 with contextlib.suppress(KeyError):
                     frontend.remove_extra_js_url(hass, old_extra)
+                data.pop(key, None)
             with contextlib.suppress(KeyError):
                 frontend.add_extra_js_url(hass, target_url)
                 data[key] = target_url

@@ -152,11 +152,12 @@ class CuratorStore:
         serialized = self._serialize(hot)
         if serialized == self._last_saved_hot_json:
             return
-        self._last_saved_hot_json = serialized
         if not immediate and self._can_delay_save():
+            self._last_saved_hot_json = serialized
             self._store.async_delay_save(self._hot_payload, HOT_SAVE_DELAY_S)
         else:
             await self._store.async_save(hot)
+            self._last_saved_hot_json = serialized
 
     async def _async_save_snapshots_locked(self) -> None:
         if self._data is None:

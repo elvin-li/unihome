@@ -249,7 +249,12 @@ class ShellyLanClient(LanHttpSessionMixin):
             status, doc = await self._request_json(
                 "GET", "/rpc/Shelly.GetDeviceInfo", allow_404=True
             )
-            if status == 200 and isinstance(doc, Mapping) and int(doc.get("gen") or 0) >= 2:
+            raw_gen = doc.get("gen") if isinstance(doc, Mapping) else None
+            gen_num = 0
+            if raw_gen is not None and not isinstance(raw_gen, bool):
+                with contextlib.suppress(TypeError, ValueError, OverflowError):
+                    gen_num = int(raw_gen)
+            if status == 200 and isinstance(doc, Mapping) and gen_num >= 2:
                 info = P.parse_shelly_info(doc)
             else:
                 _, doc = await self._request_json("GET", "/shelly")

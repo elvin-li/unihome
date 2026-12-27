@@ -564,11 +564,15 @@ class SmartCoreOmniManager(ManagedBridge):
                 bri = _val("brightness")
                 if bri is not None:
                     attrs["brightness"] = bri
-                ct = _val("color_temp_kelvin") or _val("color_temperature")
+                ct = _val("color_temp_kelvin")
+                if ct is None:
+                    ct = _val("color_temperature")
                 if ct is not None:
                     attrs["color_temp_kelvin"] = ct
             elif domain == "fan":
-                pct = _val("percentage") or _val("speed")
+                pct = _val("percentage")
+                if pct is None:
+                    pct = _val("speed")
                 if pct is not None:
                     attrs["percentage"] = pct
             return state_str, attrs
@@ -587,7 +591,9 @@ class SmartCoreOmniManager(ManagedBridge):
         if domain == "climate":
             on_val = _val("on")
             mode_val = _val("mode")
-            cur_t = _val("temperature") or _val("current_temperature")
+            cur_t = _val("temperature")
+            if cur_t is None:
+                cur_t = _val("current_temperature")
             tgt_t = _val("target_temperature")
             if cur_t is not None:
                 attrs["current_temperature"] = cur_t

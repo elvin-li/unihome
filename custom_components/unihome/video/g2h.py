@@ -13,6 +13,7 @@ import hashlib
 import io
 import json
 import logging
+import math
 import re
 import socket
 import time
@@ -1077,7 +1078,8 @@ def _collect_mdns_sync(zc: Any, service_types: tuple[str, ...], wait_s: float) -
     if uncached:
         uncached.sort(key=lambda item: 0 if _is_likely_camera_mdns(item[0], item[1]) else 1)
         uncached = uncached[:24]
-        deadline = time.monotonic() + min(2.0, max(0.8, float(wait_s)))
+        _ws = float(wait_s)
+        deadline = time.monotonic() + (min(2.0, max(0.8, _ws)) if math.isfinite(_ws) else 0.8)
         executor = ThreadPoolExecutor(max_workers=min(6, len(uncached)))
         try:
             futs = {
@@ -1122,7 +1124,7 @@ async def async_scan_lan_video_candidates(
             _collect_mdns_sync,
             zc,
             ("_aqara-setup._tcp.local.", "_hap._tcp.local.", "_rtsp._tcp.local.", "_ezviz._tcp.local."),
-            max(0.4, min(float(timeout), 4.0)),
+            max(0.4, min(float(timeout), 4.0)) if math.isfinite(float(timeout)) else 1.6,
         )
     except Exception:
         records = []

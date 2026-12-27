@@ -95,9 +95,23 @@ def _normalize_bridge_record(raw: dict[str, Any], backend: str) -> dict[str, Any
         or raw.get("manual_pairing_code")
         or ""
     ).strip()
-    passcode = comm.get("passcode") or comm.get("pin") or raw.get("passcode") or raw.get("pin")
-    discriminator = comm.get("discriminator") or raw.get("discriminator")
-    if not manual and isinstance(passcode, int) and isinstance(discriminator, int):
+    passcode = comm.get("passcode")
+    if passcode is None:
+        passcode = comm.get("pin")
+    if passcode is None:
+        passcode = raw.get("passcode")
+    if passcode is None:
+        passcode = raw.get("pin")
+    discriminator = comm.get("discriminator")
+    if discriminator is None:
+        discriminator = raw.get("discriminator")
+    if (
+        not manual
+        and isinstance(passcode, int)
+        and not isinstance(passcode, bool)
+        and isinstance(discriminator, int)
+        and not isinstance(discriminator, bool)
+    ):
         try:
             manual = compute_manual_pairing_code(passcode, discriminator)
         except ValueError:
@@ -122,7 +136,7 @@ def _normalize_bridge_record(raw: dict[str, Any], backend: str) -> dict[str, Any
         "backend": backend,
         "port": raw.get("port") or 5540,
         "status": str(state).lower() if not isinstance(state, dict) else "running",
-        "device_count": raw.get("deviceCount") or raw.get("device_count") or len(raw.get("devices") or ()),
+        "device_count": raw["deviceCount"] if raw.get("deviceCount") is not None else (raw["device_count"] if raw.get("device_count") is not None else len(raw.get("devices") or ())),
         "commissioned": bool(comm.get("isCommissioned") or comm.get("commissioned") or raw.get("commissioned")),
         "fabric_count": len(comm.get("fabrics") or ()) if isinstance(comm.get("fabrics"), list) else int(raw.get("fabric_count") or 0),
         "commissioning": {
@@ -153,7 +167,7 @@ def _flatten_devices(node: Any, out: list[dict[str, Any]], *, depth: int = 0) ->
                 "entity_id": str(eid or ""),
                 "name": str(node.get("name") or node.get("label") or eid or ""),
                 "device_type": str(node.get("deviceType") or node.get("device_type") or ""),
-                "endpoint": node.get("endpoint") or node.get("number"),
+                "endpoint": node["endpoint"] if node.get("endpoint") is not None else node.get("number"),
             }
         )
     if isinstance(endpoints, list) and depth < 4:

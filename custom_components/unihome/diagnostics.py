@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from contextlib import suppress
+from pathlib import Path
 import re
 from typing import TYPE_CHECKING, Any
 
@@ -69,11 +70,13 @@ def async_redact_data(
 
 
 def _has_nonempty(v: Any) -> bool:
-    if v in (None, "", {}, [], ()):
+    if v is None:
         return False
-    if isinstance(v, dict):
+    if isinstance(v, (str, bytes, bytearray)):
+        return bool(v)
+    if isinstance(v, Mapping):
         return any(_has_nonempty(x) for x in v.values())
-    if isinstance(v, (list, tuple)):
+    if isinstance(v, (list, tuple, set, frozenset)):
         return any(_has_nonempty(x) for x in v)
     return True
 
@@ -89,7 +92,7 @@ def _secret_key(k: str, v: Any, _lk: str | None = None) -> bool:
         return True
     # Redact secret-named text/bytes and non-empty collections (e.g. passwords/tokens dicts),
     # while keeping numeric/bool counters and flags (e.g. with_token: 3, central_cert: True).
-    if isinstance(v, (str, bytes, dict, list, tuple)):
+    if isinstance(v, (str, bytes, bytearray, Mapping, list, tuple, set, frozenset)):
         return bool(_SECRET_RE.search(lk))
     return False
 
@@ -152,6 +155,12 @@ def redact(obj: Any) -> Any:
         return out
     if isinstance(obj, (list, tuple)):
         return [redact(v) for v in obj]
+    if isinstance(obj, (set, frozenset)):
+        return [redact(v) for v in sorted(obj, key=str)]
+    if isinstance(obj, (bytes, bytearray)):
+        return f"<bytes:{len(obj)}>"
+    if isinstance(obj, Path):
+        return _MAC_RE.sub(REDACTED, scrub(str(obj)))
     if isinstance(obj, str):
         return _MAC_RE.sub(REDACTED, scrub(obj))
     return obj
@@ -211,7 +220,8 @@ def _device_row(
 ) -> dict[str, Any]:
     from .runtime import sw_version
 
-    info = rt.hub.device(did)
+    hub = getattr(rt, "hub", None)
+    info = hub.device(did) if hub is not None else None
     if info is None:
         return {"did": did, "missing": True}
     last_seen_map = getattr(rt, "last_seen", None) or {}
@@ -234,7 +244,7 @@ def _device_row(
         "has_spec": rt.hub.spec_for(did) is not None,
         # Reason a device's MIoT spec failed to resolve (for model-support diagnostics).
         "spec_error": (getattr(rt.hub, "spec_errors", None) or {}).get(did),
-        "entities": rt.manager.by_device.get(did, 0),
+        "entities": rt.manager.by_device.get(did, 0) if getattr(rt, "manager", None) is not None else 0,
         "excluded": did in excluded_set,
         "pinned": pins_map.get(did),
         "last_seen": last_seen_map.get(did),
@@ -333,11 +343,11 @@ async def async_get_config_entry_diagnostics(
             out["voice_audit"] = audit_voice_readiness(rt)
         except Exception as e:
             out["voice_audit"] = {"error": type(e).__name__}
-        dids = list(rt.hub.devices)
+        dids = list(rt.hub.devices) if getattr(rt, "hub", None) is not None else []
         batch_fn = getattr(rt, "_routes_batch", None)
         routes = batch_fn(dids) if callable(batch_fn) else {}
         out["devices"] = [_device_row(rt, d, _route=routes.get(d)) for d in dids]
-        out["recent_logs"] = list(rt.logs.records)[-50:]
+        out["recent_logs"] = list(rt.logs.records)[-50:] if getattr(rt, "logs", None) is not None else []
         sc = getattr(rt, "attached_smartcore", None)
         if sc is not None:
             try:
@@ -449,8 +459,11 @@ async def async_get_device_diagnostics(
         return {}
     from .const import DOMAIN
 
+    hub = getattr(rt, "hub", None)
+    if hub is None:
+        return {}
     for dom, did in _util.iter_pairs(getattr(device, "identifiers", set())):
-        if dom == DOMAIN and did and (info := rt.hub.device(did)) is not None:
+        if dom == DOMAIN and did and (info := hub.device(did)) is not None:
             customizes_data = await _async_customizes(
                 hass, rt.hub.spec_for(did), info.model
             )

@@ -105,6 +105,8 @@ _clean_haier_id = norm_mac_compact
 def _clamp_spec_value(spec: HaierAttrSpec, value: Any) -> Any:
     if not isinstance(value, bool) and isinstance(value, (int, float)):
         fval = float(value)
+        if not math.isfinite(fval):
+            raise ValueError(f"non-finite attribute value: {value!r}")
         if spec.min_value is not None:
             fval = max(spec.min_value, fval)
         if spec.max_value is not None:

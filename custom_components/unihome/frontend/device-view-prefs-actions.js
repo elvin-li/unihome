@@ -220,6 +220,7 @@ export async function handlePrefsAndLgAction({ fn, el, ds, panel, WS, isZh, s, d
       panel._s.devDid = ret.devCfg ? "" : String(ret.devDid || "");
       panel._s.devTab = ret.devCfg ? "" : String(ret.devTab || "control");
       const restoreScroll = () => {
+        if (panel._dc || panel.isConnected === false) return;
         const nb = panel._dlg?.querySelector?.(".dlg-body, .dlg-b");
         if (nb) nb.scrollTop = Number(ret.scrollTop) || 0;
         const nt = panel._dlg?.querySelector?.(".dev-tabs");
@@ -593,13 +594,16 @@ export async function handleChange({ el, ds, panel }) {
           config: { did: targetDid, selected: !!el.checked },
         });
       } catch (err) {
-        el.checked = !el.checked;
-        if (panel._renderDlg) panel._renderDlg();
-        else panel._render(1);
+        if (!panel._dc && panel.isConnected !== false) {
+          el.checked = !el.checked;
+          if (panel._renderDlg) panel._renderDlg();
+          else panel._render(1);
+        }
         throw err;
       }
       bumpClipCacheVersion();
       if (prev && areClipUrlsFresh(prev.clips)) _setDevClipsCache(targetDid, prev.clips, res?.device || null);
+      if (panel._dc || panel.isConnected === false) return;
       if (res?.video && panel._s?.eco) panel._s.eco.video = res.video;
       panel._toast(s.saved);
       return panel._renderDlg ? panel._renderDlg() : panel._render(1);

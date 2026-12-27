@@ -682,7 +682,7 @@ def __getattr__(name: str) -> Any:
 
 @callback
 def async_register_commands(hass: HomeAssistant) -> None:
-    """Register all 106 admin WS command schemas upfront while deferring submodule imports."""
+    """Register all 122 WS command schemas upfront while deferring submodule imports."""
     data = hass.data.setdefault(DOMAIN, {})
     if data.get("ws_registered"):
         return

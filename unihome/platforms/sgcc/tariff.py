@@ -698,7 +698,9 @@ def daily_costs(
     by_month = group_by_month(daily)
     bills = {
         m["month"]: m for m in months
-        if m.get("month") and (float(m.get("total_charge") or 0.0) > 0)
+        if m.get("month")
+        and math.isfinite(float(m.get("total_charge") or 0.0))
+        and (float(m.get("total_charge") or 0.0) > 0)
     }
     out: list[dict[str, Any]] = []
     for month in sorted(set(by_month) | set(bills)):
@@ -755,7 +757,7 @@ def month_status(
     usage = sum(d["usage"] for d in est)
     row_costs = [
         float(r["charge"])
-        if isinstance(r.get("charge"), (int, float)) and not isinstance(r.get("charge"), bool) and float(r["charge"]) >= 0
+        if isinstance(r.get("charge"), (int, float)) and not isinstance(r.get("charge"), bool) and math.isfinite(float(r["charge"])) and float(r["charge"]) >= 0
         else d["cost"]
         for r, d in zip(sorted_rows, est, strict=True)
     ]
@@ -772,7 +774,7 @@ def month_status(
     ladder = meta.get("csg_ladder") if isinstance(meta, dict) else None
     if isinstance(ladder, dict) and (not ladder.get("month") or str(ladder.get("month")) == month):
         raw_tc = ladder.get("total_cost")
-        if isinstance(raw_tc, (int, float)) and not isinstance(raw_tc, bool) and float(raw_tc) >= 0:
+        if isinstance(raw_tc, (int, float)) and not isinstance(raw_tc, bool) and math.isfinite(float(raw_tc)) and float(raw_tc) >= 0:
             cost = float(raw_tc)
         raw_tier = ladder.get("tier")
         if isinstance(raw_tier, int) and not isinstance(raw_tier, bool) and raw_tier in (1, 2, 3):

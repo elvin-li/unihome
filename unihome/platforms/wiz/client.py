@@ -167,7 +167,7 @@ class WizLanClient:
                 if resp_method is not None and resp_method != method:
                     continue
                 resp_id = msg.get("id")
-                if resp_id is not None and resp_id != req_id:
+                if resp_id is not None and (isinstance(resp_id, bool) or resp_id != req_id):
                     continue
                 P.validate_response(msg)
                 result = msg.get("result")

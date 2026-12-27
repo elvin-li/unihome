@@ -23,7 +23,7 @@ from unihome.platforms.sgcc.client import ApiError
 
 from .. import ecosystems as _eco_mod
 from .._util import accepts_kw, ha_config_dir, maybe_await, run_blocking, update_entry_options
-from ..core.redact import scrub
+from ..core.redact import MASK, scrub
 from ..core.stack_adapter import central_ssh_known_hosts
 from ..ecosystems import (
     bridges as _bridges_mod,
@@ -62,6 +62,11 @@ def __getattr__(name: str) -> Any:
         globals()[name] = val
         return val
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+def _esphome_port(raw: Any, default: int = 6053) -> int:
+    p = safe_int(raw)
+    return p if p is not None and 1 <= p <= 65535 else default
+
+
 def _scrub_err_msg(err: BaseException) -> str:
     """Scrub secrets/tokens from exception messages before returning to WebSocket clients."""
     return scrub(str(err))[:200]
@@ -365,7 +370,7 @@ def _iter_ha_esphome_entries(
             title,
             nid,
             host,
-            int(data.get("port") or 6053),
+            _esphome_port(data.get("port")),
             _extract_ha_esphome_mac(entry, data),
         )
 def _ha_esphome_secrets_for(hass: Any, proxy_id: str, host: str) -> dict[str, str]:
@@ -615,7 +620,7 @@ def _collect_proxies(hass: HomeAssistant, rt: Any) -> list[dict[str, Any]]:
                     "node_id": str(p.get("node_id") or pid),
                     "name": str(p.get("name") or prev.get("name") or pid),
                     "host": str(p.get("host") or prev.get("host") or ""),
-                    "port": int(p.get("port") or prev.get("port") or 6053),
+                    "port": _esphome_port(p.get("port"), _esphome_port(prev.get("port"))),
                     "connected": bool(p.get("connected", False)),
                     "source": "mesh_pool",
                 }
@@ -648,7 +653,7 @@ def _collect_proxies(hass: HomeAssistant, rt: Any) -> list[dict[str, Any]]:
                     "proxy_id": pid,
                     "node_id": str(getattr(p, "node_id", pid) or pid),
                     "host": str(getattr(p, "host", "") or by_key.get(pid, {}).get("host", "")),
-                    "port": int(getattr(p, "port", 6053) or 6053),
+                    "port": _esphome_port(getattr(p, "port", 6053)),
                     "connected": bool(getattr(p, "connected", False)),
                     "source": "mesh_pool",
                 }
@@ -1772,7 +1777,8 @@ async def ws_sgcc_save(hass: HomeAssistant, connection: Any, msg: dict, rt: Any)
         "fresh_hours": max(1, min(48, raw_fresh)),
     }
     try:
-        explicit_pwd = bool(str(msg.get("password") or ""))
+        raw_pwd = str(msg.get("password") or "")
+        explicit_pwd = bool(raw_pwd) and raw_pwd != MASK
         creds_changed = acct != stored.get("account") or pwd != stored.get("password")
         if raw_sgcc_session:
             await rt.sgcc.async_import_sgcc_session(raw_sgcc_session, account=acct)
@@ -2320,7 +2326,13 @@ def ws_haier_save(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> N
         if hasattr(hass, "async_create_task") and getattr(rt, "entry", None) is not None:
             ident_k = mac_val or host
             mgr = _haier_cloud_mod.haier_manager(hass, rt.entry)
-            hass.async_create_task(mgr.async_save_local_keys({ident_k: (final_key, vers_int)}))
+            async def _save_hk() -> None:
+                try:
+                    await mgr.async_save_local_keys({ident_k: (final_key, vers_int)})
+                except Exception as err:
+                    _LOG.debug("haier local key persist failed: %s", _scrub_err_msg(err))
+
+            hass.async_create_task(_save_hk())
     if existing is not None:
         existing.update(rec)
     else:
@@ -2331,20 +2343,28 @@ def ws_haier_save(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> N
     connection.send_result(msg["id"], {"ok": True, "haier_lan": _eco_mod.redact_haier_devices(devs)})
 
 
-@make_ws_cmd("unihome/router_wan_status", {}, pass_rt=True)
-async def ws_router_wan_status(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
-    """Return current RouterWanCoordinator status and resolved target host."""
-    opts = getattr(rt.entry, "options", None) or {}
-    rw_opt = opts.get("router_wan") if isinstance(opts.get("router_wan"), Mapping) else {}
+def _router_wan_status_payload(entry: Any, rt: Any, *, enabled: bool | None = None) -> dict[str, Any]:
+    if enabled is None:
+        opts = getattr(entry, "options", None) or {}
+        rw_opt = opts.get("router_wan") if isinstance(opts.get("router_wan"), Mapping) else {}
+        eff_enabled = bool(rw_opt.get("enabled", False))
+    else:
+        eff_enabled = bool(enabled)
     coord = getattr(rt, "attached_router_wan", None)
     data = getattr(coord, "data", None) if coord is not None else None
-    connection.send_result(msg["id"], {
-        "enabled": bool(rw_opt.get("enabled", False)),
-        "host": _router_wan_mod.resolve_router_wan_host(rt.entry),
+    return {
+        "enabled": eff_enabled,
+        "host": _router_wan_mod.resolve_router_wan_host(entry),
         "running": coord is not None,
         "last_update_success": bool(getattr(coord, "last_update_success", False)) if coord is not None else False,
         "data": dict(data) if isinstance(data, Mapping) else None,
-    })
+    }
+
+
+@make_ws_cmd("unihome/router_wan_status", {}, pass_rt=True)
+async def ws_router_wan_status(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
+    """Return current RouterWanCoordinator status and resolved target host."""
+    connection.send_result(msg["id"], _router_wan_status_payload(rt.entry, rt))
 
 
 @make_ws_cmd(
@@ -2396,16 +2416,10 @@ async def ws_router_wan_adopt(hass: HomeAssistant, connection: Any, msg: dict, r
                 if callable(ensure):
                     await ensure()
 
-        coord = getattr(rt, "attached_router_wan", None)
-        data = getattr(coord, "data", None) if coord is not None else None
         return {
             "adopted": adopted,
             "count": len(adopted),
-            "enabled": bool(cur_rw.get("enabled", False)),
-            "host": _router_wan_mod.resolve_router_wan_host(rt.entry),
-            "running": coord is not None,
-            "last_update_success": bool(getattr(coord, "last_update_success", False)) if coord is not None else False,
-            "data": dict(data) if isinstance(data, Mapping) else None,
+            **_router_wan_status_payload(rt.entry, rt, enabled=bool(cur_rw.get("enabled", False))),
         }
 
     await _answer(connection, msg, _work)

@@ -14,6 +14,7 @@ from unihome.platforms._lan_common import (
     make_lazy_spec_getattr,
     norm_mac_colon,
     norm_mac_compact,
+    opt_int,
     parse_prefixed_did,
     props_map_to_values,
     spec_prop,
@@ -161,17 +162,8 @@ def make_device_info(
 
 
 def _as_int(raw: Any, default: int | None = None) -> int | None:
-    if isinstance(raw, bool):
-        return int(raw)
-    if raw is None or raw == "":
-        return default
-    try:
-        val = float(raw)
-    except (TypeError, ValueError, OverflowError):
-        return default
-    if not math.isfinite(val):
-        return default
-    return round(val)
+    res = opt_int(raw, allow_bool=True, round_float=True)
+    return default if res is None else res
 
 
 def _as_float(value: Any) -> float | None:

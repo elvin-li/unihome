@@ -200,7 +200,7 @@ class HaierAccountManager(EcosystemAdapter):
     def __init__(self, hass: HomeAssistant, entry: Any) -> None:
         self.hass = hass
         self.entry = entry
-        self._store: Any = make_private_store(hass, STORE_VERSION, STORE_KEY)
+        self._store: Any = make_private_store(hass, STORE_VERSION, STORE_KEY, store_cls=Store)
         self._loaded = False
         self._creds: HaierCredentials | None = None
         self._locks: dict[str, asyncio.Lock] = {}

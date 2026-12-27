@@ -1064,9 +1064,15 @@ class MqttBridge:
         db_cfg = _HEARTBEAT_NUMERIC_DEADBANDS.get((pv.key.siid, pv.key.piid))
         if db_cfg is None:
             return False
+        try:
+            fval = float(pv.value)
+        except (TypeError, ValueError, OverflowError):
+            return False
+        if not math.isfinite(fval):
+            return False
         now_ms = max(0, int(self.clock() * 1000.0))
         return not gate.should_emit_numeric(
-            pv.key.did, pv.key.siid, pv.key.piid, float(pv.value), now_ms, db_cfg[0], db_cfg[1]
+            pv.key.did, pv.key.siid, pv.key.piid, fval, now_ms, db_cfg[0], db_cfg[1]
         )
     def _fanout_zigbee_decoded(
         self,
@@ -1135,7 +1141,7 @@ class MqttBridge:
                 act = a0.get("action")
                 act_short = (
                     act
-                    if act in _BTN_EIID
+                    if isinstance(act, str) and act in _BTN_EIID
                     else next((s for s in _BTN_EIID if isinstance(act, str) and act.endswith("_" + s)), None)
                 )
                 if act_short is not None:
@@ -1221,7 +1227,7 @@ class MqttBridge:
                 self._mark_offline(did)
                 continue
             self._touch(did)
-            if isinstance(rssi, (int, float)) and not isinstance(rssi, bool):
+            if isinstance(rssi, (int, float)) and not isinstance(rssi, bool) and math.isfinite(rssi):
                 dev = self.devices.get(did)
                 if dev is not None:
                     dev.extra["rssi"] = rssi
@@ -1250,27 +1256,21 @@ class MqttBridge:
         )
     def _observe_mesh_group_payload(self, data: dict[str, Any]) -> None:
         """Cache mesh group membership when reported on ``miio/report`` or ``central/report``."""
-        relevant = self._has_group_payload_keys(data)
-        sub_p = data.get("params")
-        sub_r = data.get("result")
-        if not relevant:
-            for sub in (sub_p, sub_r):
-                if isinstance(sub, dict) and self._has_group_payload_keys(sub):
-                    relevant = True
-                    break
-                if isinstance(sub, list) and any(
-                    isinstance(it, dict) and self._has_group_payload_keys(it) for it in sub
-                ):
-                    relevant = True
-                    break
-        if not relevant:
-            return
-        containers: list[dict[str, Any]] = [data]
-        for sub in (sub_p, sub_r):
+        containers: list[dict[str, Any]] = []
+        if self._has_group_payload_keys(data):
+            containers.append(data)
+        for sub in (data.get("params"), data.get("result")):
             if isinstance(sub, dict):
-                containers.append(sub)
+                if self._has_group_payload_keys(sub):
+                    containers.append(sub)
             elif isinstance(sub, list):
-                containers.extend(it for it in sub if isinstance(it, dict))
+                for it in sub:
+                    if isinstance(it, dict) and self._has_group_payload_keys(it):
+                        containers.append(it)
+        if not containers:
+            return
+        if containers[0] is not data:
+            containers.insert(0, data)
         for obj in containers:
             gdid = obj.get("group_did") or obj.get("group_id")
             if is_strict_int(gdid):

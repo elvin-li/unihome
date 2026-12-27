@@ -297,7 +297,9 @@ def _solve_slam_affine(calib_pts: Any, w_px: int, h_px: int) -> tuple[float, flo
                 continue
             v, m = item.get("vacuum"), item.get("map")
             if isinstance(v, dict) and isinstance(m, dict):
-                with contextlib.suppress(TypeError, ValueError, OverflowError):
+                with contextlib.suppress(KeyError, TypeError, ValueError, OverflowError):
+                    if any(isinstance(c, bool) for c in (v["x"], v["y"], m["x"], m["y"])):
+                        continue
                     vx, vy, mx, my = float(v["x"]), float(v["y"]), float(m["x"]), float(m["y"])
                     if all(math.isfinite(c) for c in (vx, vy, mx, my)):
                         pts.append((vx, vy, mx, my))
@@ -492,6 +494,8 @@ async def async_build_floorplan_from_vacuum(
     raw_bboxes: list[tuple[int, float, float, float, float]] = []
     for idx, rm in enumerate(raw_rooms):
         if all(k in rm for k in ("x0", "y0", "x1", "y1")):
+            if any(isinstance(rm[k], bool) for k in ("x0", "y0", "x1", "y1")):
+                continue
             with contextlib.suppress(TypeError, ValueError, OverflowError):
                 vals = (float(rm["x0"]), float(rm["y0"]), float(rm["x1"]), float(rm["y1"]))
                 if all(math.isfinite(v) for v in vals):
@@ -590,7 +594,7 @@ async def async_build_floorplan_from_vacuum(
 
     pos = cat.get("charger_position") or cat.get("vacuum_position")
     px_pct, py_pct = 50.0, 50.0
-    if isinstance(pos, dict) and "x" in pos and "y" in pos:
+    if isinstance(pos, dict) and "x" in pos and "y" in pos and not isinstance(pos["x"], bool) and not isinstance(pos["y"], bool):
         with contextlib.suppress(TypeError, ValueError, OverflowError):
             px_pct, py_pct = to_pct(float(pos["x"]), float(pos["y"]))
     cur_map = (mgr.facade.engine.stream_payload().get("maps") or {}).get(safe_map) or {}

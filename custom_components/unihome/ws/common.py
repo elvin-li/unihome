@@ -107,6 +107,10 @@ ECOSYSTEM_ACTION_SCHEMA: dict[Any, Any] = {
         "archive_list",
         "archive_delete",
         "ble_self_heal",
+        "panasonic_cloud_login",
+        "panasonic_cloud_sync",
+        "panasonic_cloud_logout",
+        "panasonic_cloud_status",
     )),
     vol.Optional("brand", default=""): str,
     vol.Optional("enabled"): vol.Any(bool, str, None),
@@ -254,6 +258,23 @@ SMARTCORE_GEMINI_ACTION_SCHEMA: dict[Any, Any] = {
 }
 
 
+def _finite_num(v: Any) -> float:
+    """Voluptuous validator rejecting bool and NaN/Inf."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        raise vol.Invalid("expected finite number")
+    f = float(v)
+    if not math.isfinite(f):
+        raise vol.Invalid("expected finite number")
+    return f
+
+
+def _opt_finite_num(v: Any) -> float | None:
+    """Voluptuous validator allowing None or a finite int/float (rejecting bool/NaN/Inf)."""
+    if v is None:
+        return None
+    return _finite_num(v)
+
+
 def _is_valid_port(port: Any, *, allow_zero: bool = False) -> bool:
     """Return True if *port* is an integer TCP/UDP port within range."""
     lo = 0 if allow_zero else 1
@@ -369,7 +390,13 @@ def _activate_cloud_after_login(
             upd_kw["options"] = new_opts
         hass.config_entries.async_update_entry(entry, **upd_kw)
     if not will_reload:
-        hass.async_create_task(async_locked_reload(hass, entry.entry_id))
+        async def _reload() -> None:
+            try:
+                await async_locked_reload(hass, entry.entry_id)
+            except Exception as err:
+                _LOG.debug("cloud login reload failed: %s", scrub(str(err))[:200])
+
+        hass.async_create_task(_reload())
 
 
 def _rt_option(rt: Any, key: str, default: Any = None) -> Any:

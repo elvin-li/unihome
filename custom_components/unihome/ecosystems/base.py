@@ -26,12 +26,15 @@ class _InMemoryStore:
         self._data = None
 
 
-def make_private_store(hass: Any, version: int, key: str) -> Any:
+def make_private_store(hass: Any, version: int, key: str, *, store_cls: Any = None) -> Any:
     """Create a private HA ``Store`` or fall back to ``_InMemoryStore`` when ``hass.config`` is absent."""
-    if hass is not None and callable(getattr(getattr(hass, "config", None), "path", None)):
-        from homeassistant.helpers.storage import Store
+    from homeassistant.helpers.storage import Store as _RealStore
 
-        return Store(hass, version, key, private=True)
+    cls = _RealStore if store_cls is None else store_cls
+    if cls is not _RealStore or (
+        hass is not None and callable(getattr(getattr(hass, "config", None), "path", None))
+    ):
+        return cls(hass, version, key, private=True)
     return _InMemoryStore()
 
 

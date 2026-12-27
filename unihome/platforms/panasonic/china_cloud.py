@@ -421,10 +421,13 @@ class PanasonicChinaSession:
                 if isinstance(sa, Mapping):
                     for ext_k, val in sa.items():
                         int_k = protocol.status_all_field_map.get(ext_k, ext_k)
-                        try:
-                            results[int_k] = int(val)
-                        except (TypeError, ValueError):
+                        if isinstance(val, bool):
                             results[int_k] = val
+                        else:
+                            try:
+                                results[int_k] = int(val)
+                            except (TypeError, ValueError, OverflowError):
+                                results[int_k] = val
 
         if protocol.aux_get_url and protocol.aux_sensor_keys:
             with contextlib.suppress(Exception):

@@ -77,7 +77,7 @@ def _check_v1_errors(payload: Any) -> None:
         if isinstance(err, Mapping):
             etype = err.get("type")
             desc = str(err.get("description") or "Hue v1 error")
-            if etype in (1, 4):
+            if not isinstance(etype, bool) and etype in (1, 4):
                 raise P.HueAuthError(desc)
             raise P.HueProtocolError(f"Hue v1 error {etype}: {desc}")
 

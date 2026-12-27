@@ -495,7 +495,7 @@ class _UniHomeLightGroupBase(LightEntity):
             self._safe_write_ha_state()
     def _fast_edge_pair(self) -> tuple[bool | None, bool]:
         if not self._entity_ids:
-            return (None, False if self._disabled else False)
+            return (None, False)
         hass = getattr(self, "hass", None)
         states = getattr(hass, "states", None) if hass is not None else None
         if states is None:

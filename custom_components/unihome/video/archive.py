@@ -692,7 +692,17 @@ def _read_disk_clip_state_sync(
         return None
     if not isinstance(meta, dict) or str(meta.get("file_id") or "") != fid:
         return None
-    return (float(meta.get("duration_s") or 0.0), bool(meta.get("is_over", True)))
+    return (_safe_duration_s(meta.get("duration_s")), bool(meta.get("is_over", True)))
+
+
+def _safe_duration_s(raw: Any) -> float:
+    if raw is None or isinstance(raw, bool):
+        return 0.0
+    try:
+        val = float(raw)
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+    return val if math.isfinite(val) and val >= 0.0 else 0.0
 
 
 def _clip_present_on_disk_sync(
@@ -725,9 +735,10 @@ def prune_archive_sync(
             sdid = sanitize_did(str(raw_did or ""))
             parsed_ov: dict[str, int] = {}
             for k in ("max_mb", "max_days", "max_files"):
-                if k in raw_ov and raw_ov[k] is not None:
-                    with contextlib.suppress(TypeError, ValueError):
-                        parsed_ov[k] = int(raw_ov[k])
+                raw_val = raw_ov.get(k)
+                if raw_val is not None and not isinstance(raw_val, bool):
+                    with contextlib.suppress(TypeError, ValueError, OverflowError):
+                        parsed_ov[k] = int(raw_val)
             if parsed_ov:
                 ov_by_sdid[sdid] = parsed_ov
 
@@ -1479,7 +1490,7 @@ class VideoClipArchive:
         file_id = str(ev["file_id"])
         is_alarm = bool(ev.get("is_alarm", True))
         create_ms = int(ev.get("create_time_ms") or 0)
-        dur_s = float(ev.get("duration_s") or 0.0)
+        dur_s = _safe_duration_s(ev.get("duration_s"))
         event_type = str(ev.get("event_type") or "Event")
 
         m3u8_text: str | None = None
@@ -1796,7 +1807,7 @@ class VideoClipArchive:
                     for ev in sorted(events, key=lambda e: int(e.get("create_time_ms") or 0)):
                         fid = str(ev["file_id"])
                         skey = (sdid, fid)
-                        dur_s = float(ev.get("duration_s") or 0.0)
+                        dur_s = _safe_duration_s(ev.get("duration_s"))
                         is_over = bool(ev.get("is_over", True))
                         create_ms = int(ev.get("create_time_ms") or 0)
                         if not is_over and create_ms > 0 and (now_ms - create_ms) < 120_000:

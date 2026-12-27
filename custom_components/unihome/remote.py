@@ -187,10 +187,13 @@ def _extract_learned_code(res: Any) -> tuple[str, int] | None:
         code = res.get("code")
         if isinstance(code, str) and code.strip():
             raw_freq = res.get("freq", DEFAULT_IR_FREQ)
-            try:
-                freq = int(raw_freq)
-            except (TypeError, ValueError):
+            if isinstance(raw_freq, bool):
                 freq = DEFAULT_IR_FREQ
+            else:
+                try:
+                    freq = int(raw_freq)
+                except (TypeError, ValueError, OverflowError):
+                    freq = DEFAULT_IR_FREQ
             return code.strip(), freq if freq > 0 else DEFAULT_IR_FREQ
         inner = res.get("result")
         if inner is not None and inner is not res:
@@ -364,14 +367,17 @@ class UniHomeRemote(UniHomeEntity, RemoteEntity):
         finally:
             if dirty or self._store.has_unpersisted:
                 await self._store.async_flush(delay=len(cmds) > 1)
-                self.async_write_ha_state()
+                if getattr(self, "hass", None) is not None or "async_write_ha_state" in getattr(self, "__dict__", {}):
+                    self.async_write_ha_state()
 
     async def async_delete_command(self, **kwargs: Any) -> None:
         command = kwargs.get("command")
         cmds = [command] if isinstance(command, str) else list(command or ())
         device = str(kwargs.get("device") or _DEFAULT_DEVICE).strip() or _DEFAULT_DEVICE
         removed = await self._store.async_delete(self.did, device, [str(c).strip() for c in cmds if str(c).strip()])
-        if removed > 0:
+        if removed > 0 and (
+            getattr(self, "hass", None) is not None or "async_write_ha_state" in getattr(self, "__dict__", {})
+        ):
             self.async_write_ha_state()
 
 

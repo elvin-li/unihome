@@ -473,7 +473,14 @@ def encode_aux_state_bytes(state: AuxHvacState) -> bytes:
     unk1 = 0b1101
     unk2 = 0b101
 
-    temp = round(max(TEMP_MIN, min(TEMP_MAX, float(state.target_temp))) * 2.0) / 2.0
+    if isinstance(state.target_temp, bool):
+        raise ValueError(f"invalid target_temp: {state.target_temp!r}")
+    tf = float(state.target_temp)
+    if not (TEMP_MIN - 1000.0 <= tf <= TEMP_MAX + 1000.0) and tf != tf:
+        raise ValueError(f"invalid target_temp: {state.target_temp!r}")
+    if tf == float("inf") or tf == float("-inf"):
+        raise ValueError(f"invalid target_temp: {state.target_temp!r}")
+    temp = round(max(TEMP_MIN, min(TEMP_MAX, tf)) * 2.0) / 2.0
     mode = HvacMode(state.mode)
     speed = HvacSpeed(state.speed)
     preset = HvacPreset(state.preset)

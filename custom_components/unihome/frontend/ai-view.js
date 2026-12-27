@@ -252,7 +252,7 @@ export function render({ data, busy, esc = _esc, icon, draft, lang, rooms, panel
     ensureAiLang(resolvedLang)
       .then(() => {
         panel._aiLangLoading = "";
-        panel._render?.(1);
+        if (!panel._dc && panel.isConnected !== false) panel._render?.(1);
       })
       .catch(() => {
         panel._aiLangLoading = "";
@@ -771,7 +771,7 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
       const allowed = !!el.checked;
       const r = await call(panel, WS.AI_ALLOW, { did: ds.did, allowed });
       const list = (r && r.allowed) || [];
-      ai.st = { ...ai.st, allowed: list, devices: (ai.st.devices || []).map((x) => ({ ...x, allowed: list.includes(x.did) })) };
+      ai.st = { ...(ai.st || {}), allowed: list, devices: (ai.st?.devices || []).map((x) => ({ ...x, allowed: list.includes(x.did) })) };
       return panel._render();
     }
     case "allow_all": {

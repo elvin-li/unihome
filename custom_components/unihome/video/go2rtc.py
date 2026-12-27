@@ -38,7 +38,7 @@ from webrtc_models import RTCIceCandidateInit
 
 from .._util import cancel_and_await, format_url_host, run_blocking
 from ..native import try_native_core as _native_core
-from unihome.net.engine import kill_process, read_bounded_response
+from unihome.net.engine import finish_cleanup, kill_process, read_bounded_response
 
 if TYPE_CHECKING:
     import aiohttp
@@ -910,7 +910,7 @@ class Go2RtcSupervisor:
             with contextlib.suppress(Exception):
                 await sess.close()
         proc, self._proc = self._proc, None
-        await kill_process(proc, terminate_timeout=3.0)
+        await finish_cleanup(kill_process(proc, terminate_timeout=3.0), grace=4.0)
         stderr_task, self._stderr_task = self._stderr_task, None
         await cancel_and_await(stderr_task)
         sock, self._sock_path = self._sock_path, None

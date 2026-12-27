@@ -13,6 +13,7 @@ import datetime as dt
 import functools
 import http.client
 import json
+import math
 from pathlib import Path
 import time
 from typing import Any
@@ -514,9 +515,9 @@ class CSGApi:
                 return None
             try:
                 val = float(v)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 return None
-            return val if val >= 0 else None
+            return val if math.isfinite(val) and val >= 0 else None
 
         daily_charges: dict[str, float] = {}
         daily_powers: dict[str, float] = {}

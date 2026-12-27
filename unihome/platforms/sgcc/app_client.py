@@ -465,7 +465,7 @@ class SGCCAppApi:
         self.user_id = _first_non_empty(info.get("userId"), info.get("userID"), biz.get("userId"), "0")
         try:
             life = int(float(biz.get("tokenExpireTime") or APP_TOKEN_FALLBACK_S))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             life = APP_TOKEN_FALLBACK_S
         self.expires_at = self._clock() + max(300, life)
         self.pending_code_key = ""

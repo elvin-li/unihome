@@ -64,7 +64,7 @@ def _state_needs_accessory_mode(state: Any) -> bool:
     if dom == "remote":
         try:
             sf = int(attrs_map.get("supported_features") or 0)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             sf = 0
         return bool(sf & 4)
     return False

@@ -834,10 +834,16 @@ class UniHomeEspLight(_UniHomeEspEntity, LightEntity):
         b = getattr(st, "blue", None)
         if r is None or g is None or b is None:
             return None
+        try:
+            rf, gf, bf = float(r), float(g), float(b)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if not (math.isfinite(rf) and math.isfinite(gf) and math.isfinite(bf)):
+            return None
         return (
-            max(0, min(255, round(float(r) * 255.0))),
-            max(0, min(255, round(float(g) * 255.0))),
-            max(0, min(255, round(float(b) * 255.0))),
+            max(0, min(255, round(rf * 255.0))),
+            max(0, min(255, round(gf * 255.0))),
+            max(0, min(255, round(bf * 255.0))),
         )
 
     @property
@@ -855,7 +861,9 @@ class UniHomeEspLight(_UniHomeEspEntity, LightEntity):
     async def async_turn_on(self, **kwargs: Any) -> None:
         cmd: dict[str, Any] = {"state": True}
         if ATTR_BRIGHTNESS in kwargs:
-            cmd["brightness"] = max(0.0, min(1.0, float(kwargs[ATTR_BRIGHTNESS]) / 255.0))
+            bri_raw = float(kwargs[ATTR_BRIGHTNESS])
+            if math.isfinite(bri_raw):
+                cmd["brightness"] = max(0.0, min(1.0, bri_raw / 255.0))
         if ATTR_RGB_COLOR in kwargs:
             r, g, b = kwargs[ATTR_RGB_COLOR]
             cmd["rgb"] = (float(r) / 255.0, float(g) / 255.0, float(b) / 255.0)

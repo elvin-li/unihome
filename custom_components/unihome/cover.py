@@ -101,12 +101,16 @@ class UniHomeCover(UniHomeEntity, CoverEntity):
         self._target2current = bool(o.get("target2current_position"))
         dev_f = safe_float(o.get("deviated_position"))
         self._deviated = int(dev_f) if dev_f is not None else 0
-        pr = o.get("position_range") or (0, 100)
-        self._range = (float(pr[0]), float(pr[1]))
+        pr = o.get("position_range")
+        p0 = safe_float(pr[0]) if isinstance(pr, (list, tuple)) and len(pr) >= 2 else None
+        p1 = safe_float(pr[1]) if isinstance(pr, (list, tuple)) and len(pr) >= 2 else None
+        self._range = (p0, p1) if p0 is not None and p1 is not None else (0.0, 100.0)
         pr_pos = self.prange("position")
         self._cur_range = (pr_pos[0], pr_pos[1]) if pr_pos and pr_pos[1] > pr_pos[0] else self._range
-        tr = o.get("tilt_range") or (0, 100)
-        self._tilt_range = (float(tr[0]), float(tr[1]))
+        tr = o.get("tilt_range")
+        t0 = safe_float(tr[0]) if isinstance(tr, (list, tuple)) and len(tr) >= 2 else None
+        t1 = safe_float(tr[1]) if isinstance(tr, (list, tuple)) and len(tr) >= 2 else None
+        self._tilt_range = (t0, t1) if t0 is not None and t1 is not None else (0.0, 100.0)
         pr_tilt = self.prange("tilt_position")
         self._cur_tilt_range = (pr_tilt[0], pr_tilt[1]) if pr_tilt and pr_tilt[1] > pr_tilt[0] else self._tilt_range
         f = CoverEntityFeature(0)

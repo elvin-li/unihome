@@ -7,6 +7,7 @@ import contextlib
 from dataclasses import dataclass, field
 import hashlib
 import hmac
+import math
 import os
 import socket
 import struct
@@ -325,7 +326,8 @@ def parse_sysinfo_discovery(
     sysinfo = sys_section.get("get_sysinfo") if isinstance(sys_section, Mapping) else payload
     if not isinstance(sysinfo, Mapping):
         return None
-    if sysinfo.get("err_code", 0) != 0:
+    raw_ec = sysinfo.get("err_code", 0)
+    if isinstance(raw_ec, bool) or raw_ec != 0:
         return None
     mac = norm_mac_compact(
         sysinfo.get("mac") or sysinfo.get("mic_mac") or sysinfo.get("ethernet_mac") or ""
@@ -402,7 +404,10 @@ async def async_discover_tplink(
         for target in targets:
             with contextlib.suppress(OSError):
                 transport.sendto(probe_packet, (target, int(port)))
-        await asyncio.sleep(max(0.01, float(timeout)))
+        sleep_s = float(timeout)
+        if not math.isfinite(sleep_s):
+            raise ValueError(f"invalid discovery timeout: {timeout!r}")
+        await asyncio.sleep(max(0.01, sleep_s))
     finally:
         transport.close()
     return sorted(

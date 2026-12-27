@@ -137,7 +137,7 @@ class LanWhoisDiscovery:
             else:
                 try:
                     port = int(raw_port or 9898)
-                except (TypeError, ValueError):
+                except (TypeError, ValueError, OverflowError):
                     port = 9898
                 if not 1 <= port <= 65535:
                     port = 9898

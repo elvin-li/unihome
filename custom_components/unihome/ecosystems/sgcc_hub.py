@@ -162,11 +162,18 @@ class SgccHub(EcosystemAdapter):
                     continue
                 seen = self._published_stat_points.setdefault(str(sid), {})
                 for start_key, pair in pts.items():
-                    if isinstance(pair, (list, tuple)) and len(pair) == 2:
+                    if (
+                        isinstance(pair, (list, tuple))
+                        and len(pair) == 2
+                        and not isinstance(pair[0], bool)
+                        and not isinstance(pair[1], bool)
+                    ):
                         try:
-                            seen.setdefault(str(start_key), (float(pair[0]), float(pair[1])))
-                        except (TypeError, ValueError):
+                            p0, p1 = float(pair[0]), float(pair[1])
+                        except (TypeError, ValueError, OverflowError):
                             continue
+                        if math.isfinite(p0) and math.isfinite(p1):
+                            seen.setdefault(str(start_key), (p0, p1))
                 self._trim_stat_points(seen)
         raw_segs = get_meta("published_stat_segments") if callable(get_meta) else None
         if isinstance(raw_segs, dict):
@@ -178,7 +185,13 @@ class SgccHub(EcosystemAdapter):
                 }
     def _load_last_sync_at_sync(self) -> float:
         if not self._meta_loaded:
-            val = float(self._store.get_meta("last_sync_at") or 0.0)
+            raw_ts = self._store.get_meta("last_sync_at")
+            val = 0.0
+            if raw_ts is not None and not isinstance(raw_ts, bool):
+                with contextlib.suppress(TypeError, ValueError, OverflowError):
+                    cand = float(raw_ts)
+                    if math.isfinite(cand):
+                        val = cand
             self.last_sync_at = max(self.last_sync_at, val)
             self._meta_loaded = True
         self._load_published_stats_sync()

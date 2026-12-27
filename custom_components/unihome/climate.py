@@ -111,9 +111,11 @@ class UniHomeClimate(UniHomeEntity, ClimateEntity):
         if self.has("target_humidity"):
             f |= ClimateEntityFeature.TARGET_HUMIDITY
             hr = self.desc_opts.get("humidity_range") or self.prange("target_humidity")
-            if hr:
-                self._attr_min_humidity = float(hr[0])
-                self._attr_max_humidity = float(hr[1])
+            if isinstance(hr, (list, tuple)) and len(hr) >= 2:
+                hlo, hhi = safe_float(hr[0]), safe_float(hr[1])
+                if hlo is not None and hhi is not None:
+                    self._attr_min_humidity = hlo
+                    self._attr_max_humidity = hhi
         if self.has("preset") and self.vlist("preset"):
             f |= ClimateEntityFeature.PRESET_MODE
             self._attr_preset_modes = self.vlist_descriptions("preset")

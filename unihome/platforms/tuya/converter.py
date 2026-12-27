@@ -348,7 +348,7 @@ def device_info(
     extra: dict[str, Any] = {
         "manufacturer": "Tuya",
         "tuya_version": str(version or "3.3"),
-        "temp_scale": float(temp_scale or 1.0),
+        "temp_scale": _safe_temp_scale(temp_scale),
     }
     if product_key:
         extra["product_key"] = str(product_key)
@@ -373,6 +373,16 @@ _SWITCH_PROPS = frozenset({SW_1, SW_2, SW_3, SW_4})
 _SWITCH_SCALE10_PROPS = frozenset({SW_POWER, SW_VOLTAGE})
 _CLIMATE_TEMP_PROPS = frozenset({CLIMATE_TARGET_TEMP, CLIMATE_CURRENT_TEMP})
 _COVER_POS_PROPS = frozenset({COVER_TARGET_POS, COVER_CURRENT_POS})
+
+
+def _safe_temp_scale(raw: Any) -> float:
+    if raw is None or isinstance(raw, bool):
+        return 1.0
+    try:
+        val = float(raw)
+    except (TypeError, ValueError, OverflowError):
+        return 1.0
+    return val if math.isfinite(val) and val > 0.0 else 1.0
 
 
 def _as_bool(val: Any) -> bool:
@@ -520,7 +530,7 @@ class _BaseTuyaConverter:
             return {}
         extra = device.extra if device is not None else {}
         dp_map = extra.get("dp_map") if isinstance(extra, Mapping) else None
-        temp_scale = float(extra.get("temp_scale", 1.0) or 1.0) if isinstance(extra, Mapping) else 1.0
+        temp_scale = _safe_temp_scale(extra.get("temp_scale", 1.0)) if isinstance(extra, Mapping) else 1.0
         return self.decode_props(dps, dp_map=dp_map, temp_scale=temp_scale)
 
     def decode(
@@ -544,7 +554,7 @@ class _BaseTuyaConverter:
     ) -> dict[str, Any]:
         extra = device.extra if device is not None else {}
         dp_map = extra.get("dp_map") if isinstance(extra, Mapping) else None
-        temp_scale = float(extra.get("temp_scale", 1.0) or 1.0) if isinstance(extra, Mapping) else 1.0
+        temp_scale = _safe_temp_scale(extra.get("temp_scale", 1.0)) if isinstance(extra, Mapping) else 1.0
         by_prop = self._by_prop
         dps: dict[str, Any] = {}
         for pv in values:
@@ -643,7 +653,7 @@ class TuyaClimateConverter(_BaseTuyaConverter):
         dp_map: Mapping[str, str] | None = None,
         temp_scale: float = 1.0,
     ) -> dict[tuple[int, int], Any]:
-        scale = float(temp_scale or 1.0)
+        scale = _safe_temp_scale(temp_scale)
         out: dict[tuple[int, int], Any] = {}
         for b in self.bindings:
             dp_id = self._dp_for_binding(b, dp_map)
@@ -673,7 +683,7 @@ class TuyaClimateConverter(_BaseTuyaConverter):
         *,
         temp_scale: float = 1.0,
     ) -> Any:
-        scale = float(temp_scale or 1.0)
+        scale = _safe_temp_scale(temp_scale)
         if prop == CLIMATE_ON:
             return _as_bool(value)
         if prop == CLIMATE_TARGET_TEMP:

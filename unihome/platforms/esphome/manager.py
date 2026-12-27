@@ -198,7 +198,7 @@ def _fast_int(val: Any, default: int) -> int:
         return default
     try:
         return int(val)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
 def _strip_quotes(raw: str) -> str:
     raw = raw.split("#", 1)[0].strip()
@@ -1048,7 +1048,7 @@ class EspHomeManager:
                     return
                 rt.ble_slots_free = max(0, free)
                 rt.ble_slots_limit = max(0, limit)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 return
 
         try:
@@ -1085,19 +1085,22 @@ class EspHomeManager:
             raw_advs = getattr(resp, "advertisements", None)
             advs = raw_advs if raw_advs is not None else (resp if isinstance(resp, (list, tuple)) else (resp,))
             for item in advs:
+                def _record_adv_rx(ts: float) -> None:
+                    rt.adv_rx_count += 1
+                    elapsed = ts - rt.adv_rx_window_start
+                    if elapsed < 0.001:
+                        elapsed = 0.001
+                    rt.adv_rx_per_s = rt.adv_rx_count / elapsed
+                    if elapsed >= 5.0:
+                        rt.adv_rx_window_start = ts
+                        rt.adv_rx_count = 0
+
                 if isinstance(item, Advertisement):
                     if item.source_node != node_id:
                         item.source_node = node_id
                     if not item.rx_mono:
                         item.rx_mono = now
-                    rt.adv_rx_count += 1
-                    elapsed = now - rt.adv_rx_window_start
-                    if elapsed < 0.001:
-                        elapsed = 0.001
-                    rt.adv_rx_per_s = rt.adv_rx_count / elapsed
-                    if elapsed >= 5.0:
-                        rt.adv_rx_window_start = now
-                        rt.adv_rx_count = 0
+                    _record_adv_rx(now)
                     _emit_ble_adv(item)
                     continue
                 addr = getattr(item, "address", None)
@@ -1153,14 +1156,7 @@ class EspHomeManager:
                             source_node=node_id,
                             rx_mono=now,
                         )
-                    rt.adv_rx_count += 1
-                    elapsed = now - rt.adv_rx_window_start
-                    if elapsed < 0.001:
-                        elapsed = 0.001
-                    rt.adv_rx_per_s = rt.adv_rx_count / elapsed
-                    if elapsed >= 5.0:
-                        rt.adv_rx_window_start = now
-                        rt.adv_rx_count = 0
+                    _record_adv_rx(now)
                     _emit_ble_adv(adv)
                 except Exception:
                     continue
@@ -1429,8 +1425,8 @@ class EspHomeManager:
         async with rt.lock:
             rt.last_active = time.monotonic()
             target_key = self._entities_by_name(rt).get(entity_name)
-            entity_items = rt.iter_entity_meta()
             if target_key is None:
+                entity_items = rt.iter_entity_meta()
                 target_key = next(
                     (k for k, meta in entity_items if meta.get("object_id") == entity_name),
                     None,
@@ -1623,6 +1619,9 @@ class EspHomeManager:
         for raw_name, metric_key, unit, precision in ESP_FIELDS:
             key = by_name.get(raw_name)
             if key is None or not rt.has_state(key):
+                continue
+            raw_st = rt.raw_states.get(key)
+            if bool(getattr(raw_st, "missing_state", False)):
                 continue
             val = rt.get_state(key)
             if isinstance(val, float) and not math.isfinite(val):

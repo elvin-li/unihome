@@ -50,6 +50,27 @@ def safe_int(val: Any, default: int = 0) -> int:
         return default
 
 
+def safe_bounded_float(
+    val: Any,
+    default: float,
+    *,
+    lo: float | None = None,
+    hi: float | None = None,
+) -> float:
+    """Parse *val* as finite float within ``[lo, hi]``, returning *default* on invalid/out-of-range inputs."""
+    if isinstance(val, bool) or val is None:
+        return default
+    try:
+        num = float(val)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    if not (num == num and abs(num) != float("inf")):
+        return default
+    if (lo is not None and num < lo) or (hi is not None and num > hi):
+        return default
+    return num
+
+
 def has_running_loop() -> bool:
     """Return ``True`` when called from inside an active asyncio event loop."""
     try:

@@ -562,7 +562,13 @@ def get_manager(hass: Any, rt: Any) -> XiaoAiManager:
             managers.pop(key, None)
         mgr.bridge.configure(BridgeSettings())          # loop ends at once
         if not mgr._closed:
-            hass.async_create_task(mgr.async_stop())
+            async def _safe_stop() -> None:
+                try:
+                    await mgr.async_stop()
+                except Exception as err:
+                    _LOG.warning("xiaoai bridge stop on unload failed: %s", err)
+
+            hass.async_create_task(_safe_stop())
 
     entry = getattr(rt, "entry", None)
     if entry is not None and callable(getattr(entry, "async_on_unload", None)):

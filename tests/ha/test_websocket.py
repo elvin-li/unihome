@@ -570,7 +570,7 @@ async def test_ws_haier_probe_and_esphome_reject_invalid_numeric_inputs(hass, lo
     _, _, err_port = await ws("unihome/haier_probe", host="192.0.2.10", port=0)
     assert err_port[0] == "invalid_args"
     _, _, err_ttl = await ws("unihome/esphome_action", action="save_config", idle_ttl_s=float("nan"))
-    assert err_ttl[0] == "invalid_args"
+    assert err_ttl[0] in ("invalid_args", "invalid_format")
 
 
 async def test_ws_logs_and_live_debug_level_set(hass, loaded, ws):

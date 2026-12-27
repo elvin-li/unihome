@@ -438,7 +438,11 @@ class CatalogFiltersBusMixin:
         rebuilt = 0
         entities = 0
         for did in targets:
+            if getattr(self, "_stopped", False):
+                break
             info = self.hub.device(did)
+            if info is None:
+                continue
             urn = info.urn or getattr(self.hub.spec_for(did), "type", "")
             try:
                 if urn not in done_urns:

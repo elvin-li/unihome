@@ -55,6 +55,16 @@ def _decode_nickname(raw: Any) -> str:
     return text
 
 
+def _is_err_code_zero(section: Mapping[str, Any]) -> bool:
+    raw_ec = section.get("err_code", 0)
+    if isinstance(raw_ec, bool):
+        return False
+    try:
+        return int(raw_ec) == 0
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
 def _check_err_code(section: Mapping[str, Any], context: str) -> None:
     for key in ("err_code", "error_code"):
         if key in section:
@@ -212,14 +222,20 @@ class TpLinkLanClient(LanHttpSessionMixin):
                 self._klap_session = None
                 status, raw, seq, klap = await self._send_klap_once(session, payload)
             if status in (401, 403):
+                self._klap_session = None
                 raise P.TpLinkAuthError(f"KLAP request rejected with HTTP {status}")
             if status != 200:
+                self._klap_session = None
                 raise P.TpLinkProtocolError(f"KLAP request HTTP {status}")
             if not raw or (len(raw) & 15) != 0:
                 self._klap_session = None
                 raise P.TpLinkProtocolError(f"KLAP invalid ciphertext length: {len(raw)}")
-            plain = klap.decrypt(raw, seq=seq)
-            decoded = P.decode_json_response(plain)
+            try:
+                plain = klap.decrypt(raw, seq=seq)
+                decoded = P.decode_json_response(plain)
+            except P.TpLinkProtocolError:
+                self._klap_session = None
+                raise
             _check_err_code(decoded, "klap")
             return decoded
 
@@ -278,13 +294,13 @@ class TpLinkLanClient(LanHttpSessionMixin):
                     ls_sec = ls_resp.get("smartlife.iot.smartbulb.lightingservice", {})
                     if isinstance(ls_sec, Mapping) and isinstance(ls_sec.get("get_light_state"), Mapping):
                         gt = ls_sec["get_light_state"]
-                        if gt.get("err_code", 0) == 0:
+                        if _is_err_code_zero(gt):
                             light_state = gt if isinstance(gt, dict) else dict(gt)
         else:
             em_sec = resp.get("emeter") if combined else None
             if isinstance(em_sec, Mapping) and isinstance(em_sec.get("get_realtime"), Mapping):
                 rt = em_sec["get_realtime"]
-                if rt.get("err_code", 0) == 0:
+                if _is_err_code_zero(rt):
                     emeter = rt if isinstance(rt, dict) else dict(rt)
                     self._supports_emeter = True
                 else:
@@ -295,7 +311,7 @@ class TpLinkLanClient(LanHttpSessionMixin):
                     em_sec = em_resp.get("emeter")
                     if isinstance(em_sec, Mapping) and isinstance(em_sec.get("get_realtime"), Mapping):
                         rt = em_sec["get_realtime"]
-                        if rt.get("err_code", 0) == 0:
+                        if _is_err_code_zero(rt):
                             emeter = rt if isinstance(rt, dict) else dict(rt)
                             self._supports_emeter = True
                         else:

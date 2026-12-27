@@ -841,7 +841,7 @@ class SGCCApi:
             return False
         try:
             life = int(float(biz.get("expiresIn") or 1800))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             life = 1800
         self.bearer_deadline = self._clock() + max(60, life - BEARER_SAFETY_S)
         self.save_state()

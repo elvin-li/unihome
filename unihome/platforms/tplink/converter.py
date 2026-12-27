@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 import colorsys
+import math
 from typing import Any
 
 from unihome.core.types import ActionCall, DeviceInfo, PropKey, PropValue
@@ -143,8 +144,11 @@ def device_info(
 
 def hsv_to_rgb_int(hue: int, saturation: int) -> int:
     """Convert Kasa/Tapo HSV (``hue`` 0..360, ``saturation`` 0..100) to packed 24-bit RGB."""
-    h = (float(hue) % 360.0) / 360.0
-    s = max(0.0, min(100.0, float(saturation))) / 100.0
+    h_f, s_f = float(hue), float(saturation)
+    if not (math.isfinite(h_f) and math.isfinite(s_f)):
+        raise ValueError(f"non-finite HSV color value: ({hue!r}, {saturation!r})")
+    h = (h_f % 360.0) / 360.0
+    s = max(0.0, min(100.0, s_f)) / 100.0
     r, g, b = colorsys.hsv_to_rgb(h, s, 1.0)
     return (round(r * 255.0) << 16) | (round(g * 255.0) << 8) | round(b * 255.0)
 

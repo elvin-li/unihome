@@ -246,7 +246,7 @@ class UniHomeCamera(_WebRTCCameraMixin, UniHomeEntity, Camera):
                 attrs["motion_detection"] = md
         if self.has("battery_level"):
             bat = self.pv("battery_level")
-            if bat is not None:
+            if bat is not None and not (isinstance(bat, float) and not math.isfinite(bat)):
                 attrs["battery_level"] = bat
         if self._p2p_capable:
             video = getattr(self.rt, "video", None)

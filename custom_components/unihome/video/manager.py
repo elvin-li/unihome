@@ -2499,7 +2499,7 @@ class VideoManager:
             filter_did = str(raw_cfg.get("filter_did") or "").strip() or None
             try:
                 lim = min(200, max(1, int(raw_cfg.get("limit") or 60)))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 lim = 60
             res = await self.archive.async_sync(did=did_s)
             out: dict[str, Any] = {
@@ -2517,7 +2517,7 @@ class VideoManager:
             did_s = str(raw_cfg.get("filter_did") or raw_cfg.get("did") or "").strip() or None
             try:
                 lim = min(200, max(1, int(raw_cfg.get("limit") or 60)))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 lim = 60
             out_list: dict[str, Any] = {
                 "ok": True,
@@ -2535,7 +2535,7 @@ class VideoManager:
                 raise ValueError("did and filename are required")
             try:
                 lim = min(200, max(1, int(raw_cfg.get("limit") or 60)))
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 lim = 60
             deleted = await self.archive.async_delete_clip(did_s, fn_s)
             return {

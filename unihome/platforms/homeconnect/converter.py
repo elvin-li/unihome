@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, datetime, timedelta
+import math
 from typing import Any
 
 from unihome.core.types import ActionCall, DeviceInfo, Event, PropKey, PropValue, TransportKind
@@ -658,16 +659,24 @@ class HomeConnectConverter:
                     )
                 )
             elif role == _ROLE_PROGRESS:
-                try:
-                    pct = max(0, min(100, round(float(val)))) if val not in (None, "") else 0
-                except (TypeError, ValueError):
-                    pct = 0
+                pct = 0
+                if val not in (None, "") and not isinstance(val, bool):
+                    try:
+                        fv = float(val)
+                        if math.isfinite(fv):
+                            pct = max(0, min(100, round(fv)))
+                    except (TypeError, ValueError, OverflowError):
+                        pct = 0
                 props.append(PropValue(PropKey(did, *PROGRESS), pct, source=TransportKind.MIIO_LAN))
             elif role == _ROLE_REMAINING:
-                try:
-                    secs = max(0.0, float(val)) if val not in (None, "") else 0.0
-                except (TypeError, ValueError):
-                    secs = 0.0
+                secs = 0.0
+                if val not in (None, "") and not isinstance(val, bool):
+                    try:
+                        fv = float(val)
+                        if math.isfinite(fv):
+                            secs = max(0.0, fv)
+                    except (TypeError, ValueError, OverflowError):
+                        secs = 0.0
                 st["remaining_secs"] = secs
                 saw_op_or_rem = True
                 mins = max(0, round(secs / 60))
@@ -691,10 +700,14 @@ class HomeConnectConverter:
                 st["options"][uid] = b
                 props.append(PropValue(PropKey(did, *HYGIENE_PLUS), b, source=TransportKind.MIIO_LAN))
             elif role == _ROLE_START_IN_RELATIVE:
-                try:
-                    delay_secs = max(0, min(86400, round(float(val)))) if val not in (None, "") else 0
-                except (TypeError, ValueError):
-                    delay_secs = 0
+                delay_secs = 0
+                if val not in (None, "") and not isinstance(val, bool):
+                    try:
+                        fv = float(val)
+                        if math.isfinite(fv):
+                            delay_secs = max(0, min(86400, round(fv)))
+                    except (TypeError, ValueError, OverflowError):
+                        delay_secs = 0
                 st["options"][uid] = delay_secs
                 props.append(PropValue(PropKey(did, *START_IN_RELATIVE), delay_secs, source=TransportKind.MIIO_LAN))
             elif role == _ROLE_REMOTE_CONTROL_ACTIVE:

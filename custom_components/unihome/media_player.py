@@ -90,7 +90,8 @@ class UniHomeMediaPlayer(UniHomeEntity, MediaPlayerEntity):
         if fv is None:
             return
         scaled = linear_scale(fv, 0.0, 1.0, *self._vol_range())
-        assert scaled is not None
+        if scaled is None:
+            return
         await self.async_set_roles({"volume": round(scaled)})
 
 

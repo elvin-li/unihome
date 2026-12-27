@@ -66,11 +66,10 @@ def _load_market_index_cached() -> tuple[Mapping[str, str], Mapping[str, Any]]:
     return MappingProxyType(models), MappingProxyType(meta)
 
 
-def load_market_index() -> tuple[Mapping[str, str], dict[str, Any]]:
+def load_market_index() -> tuple[Mapping[str, str], Mapping[str, Any]]:
     """Thread-safe cached loader for the compressed released MIoT model index."""
     with _INDEX_LOCK:
-        models, meta = _load_market_index_cached()
-        return models, dict(meta)
+        return _load_market_index_cached()
 
 
 load_market_index.cache_info = _load_market_index_cached.cache_info  # type: ignore[attr-defined]

@@ -35,10 +35,14 @@ class UniHomeSiren(UniHomeEntity, RestoreEntity, SirenEntity):
         self._tones = tones or None
         if self._tones:
             self._attr_available_tones = self._tones
-        self._vol_range: tuple[float, float] = tuple(opts.get("volume_range") or (0.0, 100.0))  # type: ignore[assignment]
-        self._dur_range: tuple[float, float] | None = (
-            tuple(opts["duration_range"]) if opts.get("duration_range") else None  # type: ignore[assignment]
-        )
+        vr = opts.get("volume_range")
+        v0 = safe_float(vr[0]) if isinstance(vr, (list, tuple)) and len(vr) >= 2 else None
+        v1 = safe_float(vr[1]) if isinstance(vr, (list, tuple)) and len(vr) >= 2 else None
+        self._vol_range: tuple[float, float] = (v0, v1) if v0 is not None and v1 is not None else (0.0, 100.0)
+        dr = opts.get("duration_range")
+        d0 = safe_float(dr[0]) if isinstance(dr, (list, tuple)) and len(dr) >= 2 else None
+        d1 = safe_float(dr[1]) if isinstance(dr, (list, tuple)) and len(dr) >= 2 else None
+        self._dur_range: tuple[float, float] | None = (d0, d1) if d0 is not None and d1 is not None else None
 
         features = SirenEntityFeature(0)
         if self.has("on") or self.has_action("turn_on"):

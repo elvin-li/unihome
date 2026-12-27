@@ -1,4 +1,3 @@
-# ruff: noqa: E402
 """Home Assistant Store-backed account manager for Panasonic Smart China (``app.psmartcloud.com``).
 
 Zero startup overhead when unconfigured: nothing is read from ``Store`` or network
@@ -14,9 +13,11 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.storage import Store
 
 from .._util import update_entry_options
 from ..const import DOMAIN
+from .base import EcosystemAdapter, make_private_store
 
 if TYPE_CHECKING:
     from unihome.platforms.panasonic.china_cloud import PanasonicChinaCredentials, PanasonicChinaSession
@@ -28,9 +29,6 @@ INJECT_PANASONIC_SESSION = "panasonic_cloud_session"
 
 def _is_legacy_flat_panasonic(raw: Mapping[str, Any]) -> bool:
     return any(k in raw for k in ("ss_id", "username", "password", "device_tokens"))
-
-
-from .base import EcosystemAdapter, make_private_store
 
 
 class PanasonicAccountManager(EcosystemAdapter):
@@ -47,7 +45,7 @@ class PanasonicAccountManager(EcosystemAdapter):
     def __init__(self, hass: HomeAssistant, entry: Any) -> None:
         self.hass = hass
         self.entry = entry
-        self._store: Any = make_private_store(hass, STORE_VERSION, STORE_KEY)
+        self._store: Any = make_private_store(hass, STORE_VERSION, STORE_KEY, store_cls=Store)
         self._loaded = False
         self._creds: PanasonicChinaCredentials | None = None
         self._session_obj: PanasonicChinaSession | None = None

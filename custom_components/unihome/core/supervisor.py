@@ -23,6 +23,7 @@ from __future__ import annotations
 
 
 import asyncio
+import math
 import collections
 import contextlib
 import logging
@@ -376,7 +377,15 @@ class ReadScheduler:
 
     @staticmethod
     def _to_sched_us(ts_s: float) -> int:
-        return max(0, round(float(ts_s) * 1_000_000.0))
+        if isinstance(ts_s, bool):
+            return 0
+        try:
+            scaled = float(ts_s) * 1_000_000.0
+        except (TypeError, ValueError, OverflowError):
+            return 0
+        if not math.isfinite(scaled) or scaled <= 0.0:
+            return 0
+        return round(scaled)
 
     def _reconcile_direct_mutations(self, now: float, *, full: bool = False) -> None:
         """Sync direct external test mutations on ``_pending`` / ``_pending_boot`` into ``_deadlines``."""
@@ -696,7 +705,6 @@ class ReadScheduler:
         self._ready_gen.clear()
         for did in list(self._did_gen):
             self._did_gen[did] += 1
-        self._queued_ready.clear()
         self._armed_due = None
         if self._handle is not None:
             self._handle.cancel()
@@ -733,7 +741,7 @@ def source_timestamp(ev: Any) -> Any:
         if isinstance(a, dict):
             for k in SOURCE_TS_KEYS:
                 v = a.get(k)
-                if isinstance(v, (int, float)) and not isinstance(v, bool):
+                if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
                     return v
     return None
 def _freeze_val(v: Any) -> Any:
@@ -811,7 +819,11 @@ class EventGate:
         now = float(self.clock())
         src = kind_str(ev.source) if getattr(ev, "source", None) is not None else ""
         raw_ts = getattr(ev, "ts", None)
-        ts_num = float(raw_ts) if isinstance(raw_ts, (int, float)) and not isinstance(raw_ts, bool) else None
+        ts_num = (
+            float(raw_ts)
+            if isinstance(raw_ts, (int, float)) and not isinstance(raw_ts, bool) and math.isfinite(raw_ts)
+            else None
+        )
         bound = self.watch.replay_bound(src) if src else None
         sts = source_timestamp(ev)
         ng = self._native_gate

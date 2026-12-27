@@ -223,14 +223,15 @@ class UniHomeFan(UniHomeEntity, FanEntity):
     async def async_turn_on(self, percentage: int | None = None, preset_mode: str | None = None,
                             **kwargs: Any) -> None:
         values: dict[str, Any] = {} if self.desc_opts.get("ignore_fan_switch") else {"on": True}
-        if percentage is not None and (self._speed or self._levels):
-            if percentage <= 0:
+        pct_f = safe_float(percentage) if percentage is not None else None
+        if pct_f is not None and (self._speed or self._levels):
+            if pct_f <= 0:
                 await self.async_turn_off()
                 return
             if self._speed:
-                values["speed"] = speed_from_pct(percentage, *self._speed, self._speed_step)
+                values["speed"] = speed_from_pct(pct_f, *self._speed, self._speed_step)
             else:
-                idx = max(0, min(len(self._levels) - 1, math.ceil(percentage * len(self._levels) / 100) - 1))
+                idx = max(0, min(len(self._levels) - 1, math.ceil(pct_f * len(self._levels) / 100) - 1))
                 values["fan_level"] = self._levels[idx][0]
         if preset_mode is not None and self._preset_role:
             values[self._preset_role] = self.lookup(self._preset_role, preset_mode)

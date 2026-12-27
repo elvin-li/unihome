@@ -153,6 +153,7 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
       const busy = (panel._busy ||= new Set());
       const bKey = `clip:${targetDid}:sync`;
       if (busy.has(bKey)) return;
+      const openDid = panel._s?.devDid;
       busy.add(bKey);
       renderDlg();
       try {
@@ -163,12 +164,13 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
         });
         bumpClipCacheVersion();
         _setDevClipsCache(targetDid, res?.clips || [], res?.device || null);
+        if (panel._dc || panel.isConnected === false || panel._s?.devDid !== openDid) return;
         if (res?.video && panel._s?.eco) panel._s.eco.video = res.video;
         const sc = Number(res?.saved || 0);
         panel._toast(isZh ? (sc > 0 ? `已归档 ${sc} 条新录像` : "同步完成，暂无新录像") : (sc > 0 ? `Archived ${sc} new clip(s)` : "Up to date"));
       } finally {
         busy.delete(bKey);
-        renderDlg();
+        if (!panel._dc && panel.isConnected !== false) renderDlg();
       }
       return;
     }
@@ -183,6 +185,7 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
       const busy = (panel._busy ||= new Set());
       const bKey = `clip:${fDid}:del`;
       if (busy.has(bKey)) return;
+      const openDid = panel._s?.devDid;
       delete draft.dev_clip_del_confirm;
       busy.add(bKey);
       renderDlg();
@@ -192,16 +195,17 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
           action: "archive_delete",
           config: { did: cDid, filename: cFn, filter_did: fDid, limit: 24 },
         });
+        bumpClipCacheVersion();
+        _setDevClipsCache(fDid, res?.clips || [], res?.device || null);
+        if (panel._dc || panel.isConnected === false || panel._s?.devDid !== openDid) return;
         if (draft.dev_clip_playing && String(draft.dev_clip_playing).includes(cFn)) {
           delete draft.dev_clip_playing; delete draft.dev_clip_poster; delete draft.dev_clip_title; delete draft.dev_clip_did;
         }
-        bumpClipCacheVersion();
-        _setDevClipsCache(fDid, res?.clips || [], res?.device || null);
         if (res?.video && panel._s?.eco) panel._s.eco.video = res.video;
         panel._toast(s.saved);
       } finally {
         busy.delete(bKey);
-        renderDlg();
+        if (!panel._dc && panel.isConnected !== false) renderDlg();
       }
       return;
     }
@@ -214,6 +218,7 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
     }
     case "cam_refresh": {
       if (!ds.eid || draft.cam_busy) return;
+      const openDid = panel._s?.devDid;
       draft.cam_busy = true;
       draft.cam_err = false;
       panel._render();
@@ -223,6 +228,7 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
           action: "refresh_still",
           config: { entity_id: ds.eid },
         });
+        if (panel._dc || panel.isConnected === false || panel._s?.devDid !== openDid) return;
         if (res && res.has_image === false) {
           draft.cam_err = true;
           panel._toast(isZh ? "暂无抓拍画面，可直接点击实况直通观看" : "No snapshot available; use Live WebRTC");
@@ -231,12 +237,14 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
           draft.cam_ts = Date.now();
         }
       } catch (err) {
-        draft.cam_err = true;
-        panel._toast?.(err?.message || (isZh ? "刷新抓拍失败" : "Failed to refresh snapshot"));
+        if (!panel._dc && panel.isConnected !== false && panel._s?.devDid === openDid) {
+          draft.cam_err = true;
+          panel._toast?.(err?.message || (isZh ? "刷新抓拍失败" : "Failed to refresh snapshot"));
+        }
         throw err;
       } finally {
         draft.cam_busy = false;
-        panel._render();
+        if (!panel._dc && panel.isConnected !== false) panel._render();
       }
       return;
     }

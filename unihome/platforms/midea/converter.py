@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import asdict
+import math
 from typing import Any
 
 from unihome.core.types import ActionCall, DeviceInfo, Event, PropKey, PropValue, TransportKind
@@ -310,7 +311,13 @@ def encode_cc_set(
             m = int(updates[MODE])
             controls.append((P.CCControlId.MODE, P.INDEX_TO_FE_MODE.get(m, 0x05)))
         if TARGET_TEMP in updates:
-            temp = max(16.0, min(32.0, float(updates[TARGET_TEMP])))
+            raw_t = updates[TARGET_TEMP]
+            if isinstance(raw_t, bool):
+                raise ValueError(f"invalid target temperature: {raw_t!r}")
+            tf = float(raw_t)
+            if not math.isfinite(tf):
+                raise ValueError(f"invalid target temperature: {raw_t!r}")
+            temp = max(16.0, min(32.0, tf))
             controls.append((P.CCControlId.TARGET_TEMPERATURE, round((temp + 40.0) * 2.0)))
         if FAN_LEVEL in updates:
             lvl = max(1, min(8, int(updates[FAN_LEVEL])))
@@ -330,7 +337,8 @@ def encode_cc_set(
             return updates[prop]
         return base.get(prop, default)
 
-    fan_lvl = int(_val(FAN_LEVEL) or 8)
+    raw_fan_lvl = _val(FAN_LEVEL, None)
+    fan_lvl = 8 if raw_fan_lvl is None else int(raw_fan_lvl)
     return P.build_cc_legacy_set(
         power=_to_bool(_val(ON, False)),
         mode=int(_val(MODE) or P.CCMode.COOL),

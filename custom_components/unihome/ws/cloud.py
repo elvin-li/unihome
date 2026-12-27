@@ -129,7 +129,11 @@ async def ws_cloud_logout(hass: HomeAssistant, connection: Any, msg: dict) -> No
     rt = _need_cloud_rt(hass, connection, msg)
     if rt is None:
         return
-    await rt.account.async_logout()
+    try:
+        await rt.account.async_logout()
+    except Exception as err:
+        _fail(connection, msg, err, prefix="cloud logout failed", log_label="cloud logout")
+        return
     rt.reload_scheduled = True
     if isinstance(getattr(rt, "applied_options", None), dict):
         rt.applied_options["auto_import_xh"] = False
@@ -137,7 +141,14 @@ async def ws_cloud_logout(hass: HomeAssistant, connection: Any, msg: dict) -> No
     from .. import async_locked_reload
 
     rt.panel_push("cloud", rt.cloud_payload())
-    hass.async_create_task(async_locked_reload(hass, rt.entry.entry_id))
+
+    async def _reload() -> None:
+        try:
+            await async_locked_reload(hass, rt.entry.entry_id)
+        except Exception as err:
+            _LOG.debug("cloud logout reload failed: %s", scrub(str(err))[:200])
+
+    hass.async_create_task(_reload())
     connection.send_result(msg["id"], {"logged_in": False})
 
 
@@ -155,7 +166,11 @@ async def ws_cloud_import_xh(hass: HomeAssistant, connection: Any, msg: dict) ->
     if not uid or region not in CLOUD_REGIONS:
         connection.send_error(msg["id"], "invalid_format", "valid user_id and region are required")
         return
-    ok = await rt.account.async_import_xiaomi_home(user_id=uid, region=region)
+    try:
+        ok = await rt.account.async_import_xiaomi_home(user_id=uid, region=region)
+    except Exception as err:
+        _fail(connection, msg, err, prefix="xiaomi_home import failed", log_label="cloud import_xh")
+        return
     if not ok:
         connection.send_error(msg["id"], "failed", "xiaomi_home account import failed")
         return

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import replace
+import math
 from typing import Any
 
 from unihome.core.types import ActionCall, DeviceInfo, Event, PropKey, PropValue, TransportKind
@@ -417,7 +418,12 @@ class BroadlinkAcConverter(_BaseBroadlinkConverter):
             elif prop == AC_MODE:
                 state = replace(state, mode=_coerce_enum(value, P.HvacMode, _MODE_ALIASES))
             elif prop == AC_TARGET_TEMP:
-                temp = round(max(P.TEMP_MIN, min(P.TEMP_MAX, float(value))) * 2.0) / 2.0
+                if isinstance(value, bool):
+                    raise ValueError(f"invalid target_temp: {value!r}")
+                tf = float(value)
+                if not math.isfinite(tf):
+                    raise ValueError(f"invalid target_temp: {value!r}")
+                temp = round(max(P.TEMP_MIN, min(P.TEMP_MAX, tf)) * 2.0) / 2.0
                 state = replace(state, target_temp=temp)
             elif prop == AC_PRESET:
                 state = replace(state, preset=_coerce_enum(value, P.HvacPreset, _PRESET_ALIASES))

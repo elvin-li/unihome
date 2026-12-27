@@ -199,7 +199,8 @@ async def async_collect_proactive_diagnostics(
 
         if domain == "sensor" and dc == "battery" and raw_val is not None and 0.0 <= raw_val <= 100.0:
             pct = int(round(raw_val))
-            mv_raw = safe_float(attrs.get("voltage_mv") or attrs.get("battery_voltage_mv"))
+            _vmv = attrs.get("voltage_mv")
+            mv_raw = safe_float(_vmv if _vmv is not None else attrs.get("battery_voltage_mv"))
             mv = int(round(mv_raw)) if mv_raw is not None else None
             diag = _eval_coin_cell(nc, pct, mv, ambient_temp_c)
             st_code = str(diag.get("status") or "healthy")
@@ -264,7 +265,16 @@ async def async_collect_proactive_diagnostics(
         mac = str(getattr(info, "mac", None) or extra.get("mac") or "").upper()
         rssi_row = rssi_map.get(mac) or {}
         rssi = safe_float(rssi_row.get("rssi") if rssi_row else extra.get("rssi"))
-        proxy_cnt = int(rssi_row.get("proxy_count") or extra.get("proxy_count") or 1)
+        _pc = rssi_row.get("proxy_count")
+        if _pc is None:
+            _pc = extra.get("proxy_count")
+        if _pc is None or isinstance(_pc, bool):
+            proxy_cnt = 1
+        else:
+            try:
+                proxy_cnt = int(_pc)
+            except (TypeError, ValueError, OverflowError):
+                proxy_cnt = 1
         if rssi is not None and rssi <= -82.0 and proxy_cnt <= 1:
             blindspots.append({
                 "did": str(did),

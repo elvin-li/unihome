@@ -182,6 +182,18 @@ export async function handleEcoMediaAction({ fn, el, ds, panel, WS, s, d, eco, l
     d.vid_add_open = !d.vid_add_open;
     return panel._render();
   }
+  const loadArchiveClips = (fDid) =>
+    busyCall(panel, "vid:vid_arc_list", async () => {
+      const cfg = { limit: 60 };
+      if (fDid) cfg.filter_did = fDid;
+      const r = await ecoWs("video", "archive_list", { config: cfg });
+      if (panel._dc || panel.isConnected === false || String(d.vid_arc_filter_did || "").trim() !== fDid) return;
+      if (r && Array.isArray(r.clips)) {
+        d.vid_arc_clips = r.clips;
+        d.vid_arc_loaded_did = fDid;
+        d.vid_arc_loaded_ver = getClipCacheVersion();
+      }
+    });
   if (fn === "vid_toggle_archive") {
     d.vid_archive_open = !d.vid_archive_open;
     const curVer = getClipCacheVersion();
@@ -190,16 +202,7 @@ export async function handleEcoMediaAction({ fn, el, ds, panel, WS, s, d, eco, l
     if (d.vid_archive_open && (!Array.isArray(d.vid_arc_clips) || !clipsFresh || d.vid_arc_loaded_did !== fDid || d.vid_arc_loaded_ver !== curVer)) {
       if (!clipsFresh || d.vid_arc_loaded_did !== fDid) d.vid_arc_clips = null;
       panel._render();
-      return busyCall(panel, "vid:vid_arc_list", async () => {
-        const cfg = { limit: 60 };
-        if (fDid) cfg.filter_did = fDid;
-        const r = await ecoWs("video", "archive_list", { config: cfg });
-        if (r && Array.isArray(r.clips)) {
-          d.vid_arc_clips = r.clips;
-          d.vid_arc_loaded_did = fDid;
-          d.vid_arc_loaded_ver = getClipCacheVersion();
-        }
-      });
+      return loadArchiveClips(fDid);
     }
     return panel._render();
   }
@@ -218,16 +221,7 @@ export async function handleEcoMediaAction({ fn, el, ds, panel, WS, s, d, eco, l
       d.vid_arc_clips = null;
       panel._render();
       const fDid = String(d.vid_arc_filter_did || "").trim();
-      return busyCall(panel, "vid:vid_arc_list", async () => {
-        const cfg = { limit: 60 };
-        if (fDid) cfg.filter_did = fDid;
-        const r = await ecoWs("video", "archive_list", { config: cfg });
-        if (r && Array.isArray(r.clips)) {
-          d.vid_arc_clips = r.clips;
-          d.vid_arc_loaded_did = fDid;
-          d.vid_arc_loaded_ver = getClipCacheVersion();
-        }
-      });
+      return loadArchiveClips(fDid);
     }
     return panel._render();
   }
@@ -249,16 +243,7 @@ export async function handleEcoMediaAction({ fn, el, ds, panel, WS, s, d, eco, l
     delete d.vid_arc_del_confirm;
     delete d.vid_arc_err;
     panel._render();
-    return busyCall(panel, "vid:vid_arc_list", async () => {
-      const cfg = { limit: 60 };
-      if (fDid) cfg.filter_did = fDid;
-      const r = await ecoWs("video", "archive_list", { config: cfg });
-      if (r && Array.isArray(r.clips)) {
-        d.vid_arc_clips = r.clips;
-        d.vid_arc_loaded_did = fDid;
-        d.vid_arc_loaded_ver = getClipCacheVersion();
-      }
-    });
+    return loadArchiveClips(fDid);
   }
   if (fn === "vid_arc_dev") {
     const did = String((ds && ds.did) || "").trim();
@@ -293,16 +278,7 @@ export async function handleEcoMediaAction({ fn, el, ds, panel, WS, s, d, eco, l
       delete d.vid_arc_playing; delete d.vid_arc_poster; delete d.vid_arc_play_title;
       panel._render();
       const fDid = String(d.vid_arc_filter_did || "").trim();
-      return busyCall(panel, "vid:vid_arc_list", async () => {
-        const cfg = { limit: 60 };
-        if (fDid) cfg.filter_did = fDid;
-        const r = await ecoWs("video", "archive_list", { config: cfg });
-        if (r && Array.isArray(r.clips)) {
-          d.vid_arc_clips = r.clips;
-          d.vid_arc_loaded_did = fDid;
-          d.vid_arc_loaded_ver = getClipCacheVersion();
-        }
-      });
+      return loadArchiveClips(fDid);
     }
     delete d.vid_arc_del_confirm;
     if (d.eco_rtc_eid) {

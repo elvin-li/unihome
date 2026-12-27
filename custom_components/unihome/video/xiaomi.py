@@ -10,6 +10,7 @@ import contextlib
 from dataclasses import dataclass
 import json
 import logging
+import math
 import os
 import time
 from typing import Any
@@ -180,7 +181,7 @@ def build_xiaomi_p2p_url(
         try:
             v_num = int(vendor_id)
             q["vendor"] = _VENDOR_NAMES.get(v_num, str(v_num))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             q["vendor"] = str(vendor_id)
     target = host or did
     return f"xiaomi://{target}?{urlencode(q)}"
@@ -1104,15 +1105,16 @@ class XiaomiVideoAuth:
                     is_over = bool(int(raw_extra["is_over"]))
             try:
                 create_ms = int(ev.get("createTime") or 0)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 create_ms = 0
             try:
-                dur_s = max(0.0, float(ev.get("duration") or 0.0))
-            except (TypeError, ValueError):
+                raw_dur = float(ev.get("duration") or 0.0)
+                dur_s = max(0.0, raw_dur) if math.isfinite(raw_dur) else 0.0
+            except (TypeError, ValueError, OverflowError):
                 dur_s = 0.0
             try:
                 exp_ms = int(ev.get("expireTime") or 0)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 exp_ms = 0
             out.append({
                 "did": did_s,

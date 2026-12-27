@@ -1354,14 +1354,14 @@ class MeshResetSelfHealer:
                 try:
                     raw_pdid = r.get("pdid")
                     pdid = int(raw_pdid) if raw_pdid is not None and raw_pdid != "" else 0
-                except (TypeError, ValueError):
+                except (TypeError, ValueError, OverflowError):
                     pdid = 0
                 if not norm_mac or not scan_did:
                     continue
                 try:
                     raw_rssi = r.get("rssi")
                     rssi = int(raw_rssi) if raw_rssi is not None and raw_rssi != "" else -75
-                except (TypeError, ValueError):
+                except (TypeError, ValueError, OverflowError):
                     rssi = -75
                 hits_by_mac.setdefault(norm_mac, []).append(
                     GatewayScanHit(
@@ -1595,7 +1595,7 @@ class MeshResetSelfHealer:
                 return
             try:
                 port = int(row.get("port") or row.get("ssh_port") or 22)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 port = 22
             if (host, port) in seen:
                 return

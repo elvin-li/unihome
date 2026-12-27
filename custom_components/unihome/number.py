@@ -44,10 +44,13 @@ class UniHomeNumber(UniHomeEntity, NumberEntity):
         step = raw_step if raw_step is not None and raw_step > 0 else 1.0
         self._int = step.is_integer() and lo.is_integer()
         if ratio is not None and ratio != 1.0:
-            scaled_lo = float(apply_value_ratio(lo, ratio))
-            scaled_hi = float(apply_value_ratio(hi, ratio))
-            lo, hi = min(scaled_lo, scaled_hi), max(scaled_lo, scaled_hi)
-            step = abs(float(apply_value_ratio(step, ratio))) or step
+            scaled_lo = safe_float(apply_value_ratio(lo, ratio))
+            scaled_hi = safe_float(apply_value_ratio(hi, ratio))
+            scaled_step = safe_float(apply_value_ratio(step, ratio))
+            if scaled_lo is not None and scaled_hi is not None:
+                lo, hi = min(scaled_lo, scaled_hi), max(scaled_lo, scaled_hi)
+            if scaled_step is not None and abs(scaled_step) > 0:
+                step = abs(scaled_step)
         self._attr_native_min_value = lo
         self._attr_native_max_value = hi
         self._attr_native_step = step

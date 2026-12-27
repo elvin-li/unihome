@@ -39,10 +39,7 @@ _V2_SIGN_LEN = 16
 _V3_HEADER_LEN = 6
 _V3_SIGN_LEN = 32
 
-_ZERO_CBC = bytes(16)
-
 _TS_STRUCT = struct.Struct("8B")
-_V2_HDR_STRUCT = struct.Struct("<2s2sH2s4s8sQ12x")
 _V3_HDR_STRUCT = struct.Struct(">2sHBB")
 _U16_LE = struct.Struct("<H")
 _U16_BE = struct.Struct(">H")

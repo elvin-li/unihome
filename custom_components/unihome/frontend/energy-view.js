@@ -508,6 +508,8 @@ export function render({ data, busy, esc = _esc, icon, lang, draft, states, pane
 ${accts}</div>`;
 }
 
+const _isDead = (panel) => !!(panel?._dc || panel?.isConnected === false);
+
 async function _saveConfig(panel, WS, d, cur) {
   const s = panel._s;
   const prov = d.provider !== undefined ? d.provider : (cur.provider || "sgcc");
@@ -523,6 +525,7 @@ async function _saveConfig(panel, WS, d, cur) {
     tariff_override: d.tariff_override !== undefined ? d.tariff_override : (cur.tariff_override || ""),
     fresh_hours: parseInt(d.fresh_hours !== undefined ? d.fresh_hours : cur.fresh_hours, 10) || 8,
   });
+  if (_isDead(panel)) return false;
   if (r && r.sgcc) s.energy = r.sgcc;
   if (s.lazyDraft) {
     const keep = {};
@@ -530,6 +533,7 @@ async function _saveConfig(panel, WS, d, cur) {
     for (const k of Object.keys(d)) if (k.startsWith("acct_open_")) keep[k] = d[k];
     s.lazyDraft.energy = keep;
   }
+  return true;
 }
 
 export async function handleAction({ fn, ds, panel, WS }) {
@@ -546,8 +550,7 @@ export async function handleAction({ fn, ds, panel, WS }) {
   }
   if (fn === "save") {
     return busyCall(panel, "sgcc_save", async () => {
-      await _saveConfig(panel, WS, d, cur);
-      panel._toast(panel.t.saved);
+      if (await _saveConfig(panel, WS, d, cur)) panel._toast(panel.t.saved);
     });
   }
   if (fn === "sgcc_sms_send" || fn === "sgcc_sms_login") {
@@ -555,6 +558,7 @@ export async function handleAction({ fn, ds, panel, WS }) {
       const phone = String(d.account || "").trim();
       if (fn === "sgcc_sms_send") {
         const res = await panel._ws(WS.SGCC_SMS_SEND, { phone });
+        if (_isDead(panel)) return;
         if (res && res.code_key) d.sgcc_sms = { code_key: res.code_key, business_type: res.business_type || "login" };
         panel._toast(locStr.csg_send);
       } else {
@@ -565,6 +569,7 @@ export async function handleAction({ fn, ds, panel, WS }) {
           code_key: String(meta.code_key || ""),
           business_type: String(meta.business_type || ""),
         });
+        if (_isDead(panel)) return;
         if (r && r.sgcc) s.energy = r.sgcc;
         delete d.sgcc_code;
         delete d.sgcc_sms;
@@ -575,19 +580,24 @@ export async function handleAction({ fn, ds, panel, WS }) {
   if (fn === "csg_qr_start" || fn === "csg_qr_poll" || fn === "csg_sms_send" || fn === "csg_sms_login") {
     return busyCall(panel, "csg_auth", async () => {
       if (fn === "csg_qr_start") {
-        d.csg_qr = await panel._ws(WS.CSG_QR_START, { channel: d.csg_chan || "app" });
+        const qr = await panel._ws(WS.CSG_QR_START, { channel: d.csg_chan || "app" });
+        if (_isDead(panel)) return;
+        d.csg_qr = qr;
       } else if (fn === "csg_qr_poll") {
         const lid = d.csg_qr && d.csg_qr.login_id;
         if (lid) {
           const r = await panel._ws(WS.CSG_QR_POLL, { login_id: lid });
+          if (_isDead(panel) || !d.csg_qr || d.csg_qr.login_id !== lid) return;
           if (r && r.done && r.sgcc) { s.energy = r.sgcc; delete d.csg_qr; panel._toast(panel.t.saved); }
           else panel._toast(locStr.csg_qr_pending);
         }
       } else if (fn === "csg_sms_send") {
         await panel._ws(WS.CSG_SMS_SEND, { phone: d.csg_phone || "" });
+        if (_isDead(panel)) return;
         panel._toast(locStr.csg_send);
       } else if (fn === "csg_sms_login") {
         const r = await panel._ws(WS.CSG_SMS_LOGIN, { phone: d.csg_phone || "", code: d.csg_code || "", password: "" });
+        if (_isDead(panel)) return;
         if (r && r.sgcc) s.energy = r.sgcc;
         delete d.csg_code;
         panel._toast(panel.t.saved);
@@ -597,16 +607,20 @@ export async function handleAction({ fn, ds, panel, WS }) {
   if (fn === "sync") {
     return busyCall(panel, "sgcc_sync", async () => {
       if (d.account || d.password || d.auth_token || d.sgcc_session) {
-        await _saveConfig(panel, WS, d, cur);
+        if (!(await _saveConfig(panel, WS, d, cur))) return;
       }
       try {
         const r = await panel._ws(WS.SGCC_SYNC, { force: true });
+        if (_isDead(panel)) return;
         if (r && r.status) s.energy = r.status;
         panel._toast(panel.t.saved);
       } catch (err) {
-        try {
-          s.energy = await panel._ws(WS.SGCC_STATUS);
-        } catch {}
+        if (!_isDead(panel)) {
+          try {
+            const st = await panel._ws(WS.SGCC_STATUS);
+            if (!_isDead(panel)) s.energy = st;
+          } catch {}
+        }
         throw err;
       }
     });

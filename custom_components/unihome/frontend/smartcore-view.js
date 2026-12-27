@@ -96,8 +96,20 @@ function _maybeAutoLoad(panel, d) {
   if (d.status || d._sc_loading || d._sc_loaded) return;
   if ((d._sc_err_cnt || 0) >= 3 || (d._sc_retry_at && Date.now() < d._sc_retry_at)) return;
   d._sc_loading = true;
-  Promise.resolve(panel._ws("unihome/smartcore_status", {}))
+  let req;
+  try {
+    req = Promise.resolve(panel._ws("unihome/smartcore_status", {}));
+  } catch (err) {
+    d._sc_loading = false;
+    d._sc_err = err?.message || err?.code || String(err || "Error");
+    d._sc_err_cnt = (d._sc_err_cnt || 0) + 1;
+    d._sc_retry_at = Date.now() + 5000;
+    return;
+  }
+  req
     .then((res) => {
+      d._sc_loading = false;
+      if (panel._dc || panel.isConnected === false) return;
       if (res && res.ok === false) {
         d._sc_err = res.detail ? `${res.error || "error"}: ${res.detail}` : (res.error || res.message || "Error");
         d._sc_err_cnt = (d._sc_err_cnt || 0) + 1;
@@ -112,6 +124,8 @@ function _maybeAutoLoad(panel, d) {
       panel._render?.();
     })
     .catch((err) => {
+      d._sc_loading = false;
+      if (panel._dc || panel.isConnected === false) return;
       d._sc_err = err?.message || err?.code || String(err || "Error");
       d._sc_err_cnt = (d._sc_err_cnt || 0) + 1;
       d._sc_retry_at = Date.now() + 5000;
@@ -385,7 +399,7 @@ export function renderSmartCoreCard({ busy, esc = _esc, icon, lang, panel }) {
           <button type="button" class="btn sm pri" data-a="lazy" data-mod="smartcore" data-fn="sc_gem_save" ${scBusy ? "disabled" : ""}>${isZh ? "保存并应用" : "Save Gemini Config"}</button>
           <button type="button" class="btn sm" data-a="lazy" data-mod="smartcore" data-fn="sc_gem_sync" ${scBusy ? "disabled" : ""}>${isZh ? "同步 HA 设备与别名图" : "Sync HomeGraph"}</button>
         </div>
-        <div class="sc-hint">${isZh ? "图谱设备" : "Graph Devices"}: ${esc(gMetrics.graph_devices || 0)} · ${isZh ? "Token 压缩率" : "Token Saved"}: ${esc((gMetrics.last_compression_pct || 0).toFixed(1))}% · ${isZh ? "快筛命中" : "Fast Hits"}: ${esc(gMetrics.fast_hits || 0)}</div>
+        <div class="sc-hint">${isZh ? "图谱设备" : "Graph Devices"}: ${esc(gMetrics.graph_devices || 0)} · ${isZh ? "Token 压缩率" : "Token Saved"}: ${esc((Number.isFinite(Number(gMetrics.last_compression_pct)) ? Number(gMetrics.last_compression_pct) : 0).toFixed(1))}% · ${isZh ? "快筛命中" : "Fast Hits"}: ${esc(gMetrics.fast_hits || 0)}</div>
         <div class="sc-field mt8"><label for="sc-gem-test">${isZh ? "测试本地快筛 / 指令" : "Test Fast-Intent / Command"}</label><div class="sc-pwd-row"><input id="sc-gem-test" name="test_text" type="text" ${NO_AUTO} data-bind="lazy.smartcore.g_test_txt" data-enter="lazy" data-mod="smartcore" data-fn="sc_gem_test" placeholder="${isZh ? "关闭客厅所有灯" : "turn off all living room lights"}" value="${esc(d.g_test_txt || "")}"><button type="button" class="btn sm" data-a="lazy" data-mod="smartcore" data-fn="sc_gem_test" ${scBusy ? "disabled" : ""}>${isZh ? "本地测速" : "Dry-Run"}</button><button type="button" class="btn sm pri" data-a="lazy" data-mod="smartcore" data-fn="sc_gem_run" ${scBusy ? "disabled" : ""}>${isZh ? "执行" : "Run"}</button></div></div>
         ${fastTestRes ? `<div class="sc-alert ok sc-undo-bar"><span>${esc(fastTestRes.answer || "")} <small>(${esc(fastTestRes.latency_us || 0)} μs · ${esc(fastTestRes.used_fast_intent ? (isZh ? "本地快筛命中" : "Fast Intent") : (isZh ? "LLM 路径" : "LLM Path"))})</small></span>${(fastTestRes.undo_available || gemini.undo_available) ? `<button type="button" class="btn sm" data-a="lazy" data-mod="smartcore" data-fn="sc_gem_undo" data-tok="${esc(fastTestRes.undo_token || gemini.undo_token || "")}" ${scBusy ? "disabled" : ""}>${_icon("undo", 14)}${esc(isZh ? "15秒撤销" : "15s Undo")}</button>` : ""}</div>` : ""}
         ${(!fastTestRes && (gemini.undo_available || gemini.last_undo_token)) ? `<div class="sc-alert ok sc-undo-bar"><span>${esc(isZh ? "最近一次语音/快捷控制仍在可回滚窗口内" : "Last action is still within the 15s rollback window")}</span><button type="button" class="btn sm" data-a="lazy" data-mod="smartcore" data-fn="sc_gem_undo" data-tok="${esc(gemini.undo_token || gemini.last_undo_token || "")}" ${scBusy ? "disabled" : ""}>${_icon("undo", 14)}${esc(isZh ? "15秒撤销" : "15s Undo")}</button></div>` : ""}
@@ -670,7 +684,8 @@ export async function handleAction({ fn, ds, panel, WS }) {
     });
   }
   if (fn === "sc_matter_rm_fabric_confirm") {
-    const fidx = parseInt(ds?.fidx || "0", 10);
+    const fidx = parseInt(ds?.fidx ?? "", 10);
+    if (!Number.isFinite(fidx) || fidx < 0) return;
     const ok = await _confirmModal(panel, {
       title: isZh ? `移除 Fabric #${fidx}` : `Remove Fabric #${fidx}`,
       body: isZh

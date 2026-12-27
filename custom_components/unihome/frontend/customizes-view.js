@@ -173,7 +173,7 @@ export function render({ data, busy, esc = _esc, icon, lang, draft, panel }) {
   const q = (d.q || "").trim().toLowerCase();
   const sh = data.shipped || {};
   const mk = data.market || {};
-  const loaded = (data.loaded_models || []).filter((m) => !q || m.model.toLowerCase().includes(q) || (m.name || "").toLowerCase().includes(q));
+  const loaded = (data.loaded_models || []).filter((m) => !q || (m.model || "").toLowerCase().includes(q) || (m.name || "").toLowerCase().includes(q));
   const searchRes = d.searchRes || null;
   const marketItems = searchRes && Array.isArray(searchRes.items) ? searchRes.items : [];
   const user = data.user || {};
@@ -261,7 +261,7 @@ export async function handleAction({ fn, ds, panel, WS }) {
   }
   const scope = d.scope === "market" ? "market" : "home";
   const q = (d.q || "").trim().toLowerCase();
-  const loaded = (data.loaded_models || []).filter((m) => !q || m.model.toLowerCase().includes(q) || (m.name || "").toLowerCase().includes(q));
+  const loaded = (data.loaded_models || []).filter((m) => !q || (m.model || "").toLowerCase().includes(q) || (m.name || "").toLowerCase().includes(q));
   const marketItems = d.searchRes?.items || [];
   const model = (d.model ?? (scope === "market" ? (marketItems[0]?.model ?? "") : (loaded[0]?.model ?? ""))).trim();
   if (!model) return;
@@ -278,7 +278,12 @@ export async function handleAction({ fn, ds, panel, WS }) {
     if (d.sensors !== undefined) rule.sensor_properties = split(d.sensors);
     if (d.switches !== undefined) rule.switch_properties = split(d.switches);
     if (d.extra && d.extra.trim()) {
-      const parsed = JSON.parse(d.extra);
+      let parsed;
+      try {
+        parsed = JSON.parse(d.extra);
+      } catch {
+        throw new Error("extra must be valid JSON");
+      }
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
         throw new Error("extra must be a JSON object");
       }

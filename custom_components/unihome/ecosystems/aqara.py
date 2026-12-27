@@ -127,7 +127,7 @@ def _haier_port(raw: Any) -> int:
     try:
         p = int(raw)
         return p if 1 <= p <= 65535 else 56800
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 56800
 
 
@@ -294,7 +294,7 @@ def zhonghong_hub_row(
         port = 0 if raw_port is None or isinstance(raw_port, bool) else int(raw_port)
         if not 0 <= port <= 65535:
             port = 0
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         port = 0
     default_port = 43708 if mode == "udp" else 9999
     snap_port = snap.get("port")
@@ -308,7 +308,7 @@ def zhonghong_hub_row(
         gateway_addr = 0 if gw_raw is None or isinstance(gw_raw, bool) else int(gw_raw)
         if not 0 <= gateway_addr <= 255:
             gateway_addr = 0
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         gateway_addr = 0
     health = getattr(live, "health", None) if live is not None else None
     connected = bool(

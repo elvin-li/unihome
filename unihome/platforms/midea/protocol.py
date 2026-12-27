@@ -225,20 +225,6 @@ class ACState:
     error_code: int = 0
 
 
-def _decode_ac_temp(raw: int, dec: int) -> float | None:
-    if raw == 0xFF:
-        return None
-    temp = (raw - 50) / 2
-    frac = dec / 10.0
-    if frac:
-        return float(int(temp)) + (frac if temp >= 0 else -frac)
-    return float(temp)
-
-
-_AC_QUERY_PREFIX = bytes([0x41, 0x81, 0x00, 0xFF, 0x03, 0xFF, 0x00, 0x02, *([0x00] * 12), 0x03])
-_CC_LEGACY_TAIL = b"\x00" * 12
-
-
 def build_ac_query(*, msg_id: int | None = None) -> bytes:
     """Build an 0xAC 0x41 state query frame via Rust."""
     mid = _next_msg_id() if msg_id is None else (msg_id & 0xFF)

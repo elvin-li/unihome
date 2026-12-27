@@ -236,6 +236,15 @@ def decode_taiseia_state(type_id: int, regs: Mapping[int, int]) -> dict[str, Any
     return state
 
 
+def _parse_fan_level(raw: Any) -> int:
+    raw_fan = str(raw).strip().lower()
+    if raw_fan == "auto":
+        return 0
+    tail = raw_fan.removeprefix("level_")
+    val = int(tail) if (tail.isascii() and tail.isdigit()) else 1
+    return max(0, min(8, val))
+
+
 def encode_taiseia_commands(type_id: int, changes: Mapping[str, Any]) -> list[tuple[int, int]]:
     """Encode normalized property updates into ``(service_id, u16_value)`` writes."""
     writes: list[tuple[int, int]] = []
@@ -267,22 +276,13 @@ def encode_taiseia_commands(type_id: int, changes: Mapping[str, Any]) -> list[tu
         if "target_humidity" in changes:
             writes.append((0x04, clamp_finite_int(changes["target_humidity"], 30, 85, "target_humidity")))
         if "fan_level" in changes:
-            raw_fan = str(changes["fan_level"]).strip().lower()
-            tail = raw_fan.removeprefix("level_")
-            val = 0 if raw_fan == "auto" else int(tail) if (tail.isascii() and tail.isdigit()) else 1
-            writes.append((0x0E, max(0, min(8, val))))
+            writes.append((0x0E, _parse_fan_level(changes["fan_level"])))
     elif type_id == TYPE_ID_PURIFIER:
         if "fan_level" in changes:
-            raw_fan = str(changes["fan_level"]).strip().lower()
-            tail = raw_fan.removeprefix("level_")
-            val = 0 if raw_fan == "auto" else int(tail) if (tail.isascii() and tail.isdigit()) else 1
-            writes.append((0x01, max(0, min(8, val))))
+            writes.append((0x01, _parse_fan_level(changes["fan_level"])))
     elif type_id == TYPE_ID_ERV:
         if "fan_level" in changes:
-            raw_fan = str(changes["fan_level"]).strip().lower()
-            tail = raw_fan.removeprefix("level_")
-            val = 0 if raw_fan == "auto" else int(tail) if (tail.isascii() and tail.isdigit()) else 1
-            writes.append((0x02, max(0, min(8, val))))
+            writes.append((0x02, _parse_fan_level(changes["fan_level"])))
     return writes
 
 

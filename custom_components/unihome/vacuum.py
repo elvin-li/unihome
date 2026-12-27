@@ -339,6 +339,8 @@ class UniHomeVacuum(UniHomeEntity, StateVacuumEntity):
         if self._map_auto_waiter == token:
             return
         self._map_auto_waiter = token
+        if self._map_tick_task is not None and not self._map_tick_task.done():
+            self._map_tick_task.cancel()
         self._map_tick_task = self.hass.async_create_background_task(
             self._async_vacuum_map_tick(token), "unihome vacuum map tick"
         )

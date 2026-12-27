@@ -515,9 +515,8 @@ class _LayeredCustomizes(Customizes):
         seen_globs: set[str] = set()
         for pat, spec_s, opts in b_globs:
             if pat in u_glob_map:
-                merged_opt: dict[str, Any] = {}
-                _merge_opts(merged_opt, opts)
-                _merge_opts(merged_opt, _clone(u_glob_map[pat]))
+                merged_opt = _clone(opts)
+                merged_opt.update(_clone(u_glob_map[pat]))
                 merged_globs.append((spec_s, merged_opt))
                 seen_globs.add(pat)
             else:
@@ -531,12 +530,19 @@ class _LayeredCustomizes(Customizes):
         for _, opts in merged_globs:
             _merge_opts(out, opts)
         if b_exacts or u_exacts:
-            exact_acc: dict[str, Any] = {}
-            for _, opts in b_exacts:
-                _merge_opts(exact_acc, opts)
-            for _, opts in u_exacts:
-                _merge_opts(exact_acc, _clone(opts))
-            _merge_opts(out, exact_acc)
+            u_exact_map = {pat: opts for pat, opts in u_exacts}
+            seen_exacts: set[str] = set()
+            for pat, opts in b_exacts:
+                if pat in u_exact_map:
+                    pat_opt = _clone(opts)
+                    pat_opt.update(_clone(u_exact_map[pat]))
+                    _merge_opts(out, pat_opt)
+                    seen_exacts.add(pat)
+                else:
+                    _merge_opts(out, opts)
+            for pat, opts in u_exacts:
+                if pat not in seen_exacts:
+                    _merge_opts(out, _clone(opts))
         return out
 
     def entity_options(self, model: str) -> dict[str, dict[str, Any]]:
@@ -594,8 +600,12 @@ class _LayeredCustomizes(Customizes):
                 merged_user[f"{m}:{p}"] = _clone(opts)
         for k, v in user.items():
             if isinstance(v, Mapping):
+                sk = str(k)
                 clean = _norm_opts(_clone(v))
-                _merge_opts(merged_user.setdefault(str(k), {}), clean)
+                if ":" in sk:
+                    _merge_opts(merged_user.setdefault(sk, {}), clean)
+                else:
+                    merged_user.setdefault(sk, {}).update(clean)
         return self._base.with_user(merged_user)
 
 

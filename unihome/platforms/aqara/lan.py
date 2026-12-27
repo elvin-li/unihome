@@ -18,6 +18,7 @@ import asyncio
 import contextlib
 import functools
 import logging
+import math
 import socket
 import struct
 import weakref
@@ -335,7 +336,8 @@ class AqaraLanTransport(Transport):
                     if (t := spawn_bg_task(self._bg_tasks, _read_initial(sid))) is not None
                 ]
                 if tasks:
-                    budget = min(0.8, max(0.05, float(self.config.timeout)))
+                    _to = float(self.config.timeout)
+                    budget = min(0.8, max(0.05, _to)) if math.isfinite(_to) else 0.8
                     await asyncio.wait(tasks, timeout=budget)
         except BaseException as exc:
             self._started = False

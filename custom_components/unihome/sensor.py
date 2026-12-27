@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+import contextlib
 import datetime as dt
 import math
 import time
@@ -165,12 +166,8 @@ class UniHomeSensor(UniHomeEntity, RestoreEntity, SensorEntity):
         self._dc_name: str | None = None
         dc = desc.device_class
         self._enum = dc == "enum"
-        raw_ratio = self.desc_opts.get("value_ratio")
-        self._ratio = (
-            float(raw_ratio)
-            if isinstance(raw_ratio, (int, float)) and not isinstance(raw_ratio, bool) and raw_ratio != 0
-            else None
-        )
+        rf = safe_float(self.desc_opts.get("value_ratio"))
+        self._ratio = rf if rf is not None and rf != 0.0 else None
         if self._enum:
             self._attr_device_class = coerce_device_class(SensorDeviceClass, dc)
             self._attr_native_unit_of_measurement = None
@@ -456,10 +453,26 @@ class UniHomeLinkStat(UniHomeEntity, SensorEntity):
             return
         if getattr(self, "_coalesce_handle", None) is not None:
             return
-        if self.stat == "rssi" and isinstance(val, (int, float)) and isinstance(prev_val, (int, float)):
+        if (
+            self.stat == "rssi"
+            and isinstance(val, (int, float))
+            and not isinstance(val, bool)
+            and isinstance(prev_val, (int, float))
+            and not isinstance(prev_val, bool)
+            and math.isfinite(val)
+            and math.isfinite(prev_val)
+        ):
             if abs(float(val) - float(prev_val)) < 3.0:
                 return
-        elif self.stat == "latency" and isinstance(val, (int, float)) and isinstance(prev_val, (int, float)):
+        elif (
+            self.stat == "latency"
+            and isinstance(val, (int, float))
+            and not isinstance(val, bool)
+            and isinstance(prev_val, (int, float))
+            and not isinstance(prev_val, bool)
+            and math.isfinite(val)
+            and math.isfinite(prev_val)
+        ):
             if abs(float(val) - float(prev_val)) < max(1.0, abs(float(prev_val)) * 0.1):
                 return
         self._schedule_coalesced_write(_LINK_STAT_COALESCE_S)
@@ -476,7 +489,12 @@ class UniHomeLinkStat(UniHomeEntity, SensorEntity):
                 return None
             if ts == getattr(self, "_last_ts", _MISSING) and self._last_dt is not None:
                 return self._last_dt
-            res = dt.datetime.fromtimestamp(ts, dt.UTC)
+            if isinstance(ts, bool) or not isinstance(ts, (int, float)) or not math.isfinite(ts):
+                return None
+            try:
+                res = dt.datetime.fromtimestamp(ts, dt.UTC)
+            except (OSError, OverflowError, ValueError):
+                return None
             self._last_ts = ts
             self._last_dt = res
             return res
@@ -512,7 +530,16 @@ class UniHomeLinkStat(UniHomeEntity, SensorEntity):
                 m = {}
         else:
             m = rt.path_metrics(did)
-        return sum(int(s.get("error", 0)) + int(s.get("timeout", 0)) for s in m.values() if isinstance(s, dict))
+        total = 0
+        for s in m.values():
+            if not isinstance(s, dict):
+                continue
+            for k in ("error", "timeout"):
+                v = s.get(k)
+                if v is not None and not isinstance(v, bool):
+                    with contextlib.suppress(TypeError, ValueError, OverflowError):
+                        total += int(v)
+        return total
 
 
 class UniHomeCloudStatSensor(UniHomeEntity, RestoreEntity, SensorEntity):

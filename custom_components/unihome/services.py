@@ -134,6 +134,8 @@ def _int(data: dict, key: str, *, upper: int = 1000) -> int:
         raise HomeAssistantError(f"{key} out of range")
     return n
 def _device(rt: Any, data: dict) -> str:
+    if getattr(rt, "hub", None) is None:
+        raise _ha_error("UniHome is not loaded", translation_key="not_loaded")
     did = str(data.get("did") or "")
     if rt.hub.device(did) is None:
         raise _ha_error(f"unknown UniHome device {did!r}", translation_key="unknown_device")
@@ -187,7 +189,9 @@ async def _get_property(hass: HomeAssistant, call: ServiceCall) -> dict[str, Any
         raise HomeAssistantError(
             f"passive BLE property {siid}.{piid} on {did} has no cached broadcast value yet (code {code})"
         ) from err
-    if pv is not None and pv.code == 0:
+    if pv is None:
+        raise HomeAssistantError(f"property {siid}.{piid} on {did} returned no value")
+    if pv.code == 0:
         notify = getattr(rt, "_notify", None)
         if callable(notify):
             notify(did, "prop", (siid, piid))
@@ -324,6 +328,8 @@ async def _send_command(hass: HomeAssistant, call: ServiceCall) -> dict[str, Any
     method = str(call.data.get("method") or "").strip()
     if not method or len(method) > 64:
         raise HomeAssistantError("method is required")
+    if getattr(rt, "stack", None) is None:
+        raise _ha_error("UniHome is not loaded", translation_key="not_loaded")
     for t in rt.stack.transports:
         req = getattr(t, "request", None)
         if callable(req) and t.can_reach(did):
@@ -406,11 +412,20 @@ async def _renew_devices(hass: HomeAssistant, call: ServiceCall) -> dict[str, An
     except Exception as e:
         raise HomeAssistantError(f"UniHome: {e}" if type(e).__name__ == "LoginError"
                                  else f"device sync failed: {type(e).__name__}") from e
-    if not rt.reload_scheduled:
+    entry = getattr(rt, "entry", None)
+    if not rt.reload_scheduled and entry is not None:
         from . import async_locked_reload
 
         rt.reload_scheduled = True
-        hass.async_create_task(async_locked_reload(hass, rt.entry.entry_id))
+
+        async def _run_reload() -> None:
+            try:
+                await async_locked_reload(hass, entry.entry_id)
+            except Exception as err:
+                rt.reload_scheduled = False
+                _LOG.warning("renew_devices reload failed: %s", err)
+
+        hass.async_create_task(_run_reload())
     return {"devices": summary.get("devices", 0), "with_token": summary.get("with_token", 0),
             "bindkeys": summary.get("bindkeys", 0), "rooms": summary.get("rooms", [])}
 async def _refresh_spec(hass: HomeAssistant, call: ServiceCall) -> dict[str, Any]:
@@ -497,6 +512,8 @@ async def async_run_speaker_text(
         mina_res = await _try_mina()
         if mina_res is not None:
             return mina_res
+    if getattr(rt, "hub", None) is None:
+        raise _ha_error("UniHome is not loaded", translation_key="not_loaded")
     await rt.hub.ensure_spec(did)
     siid, aiid, params = speaker_call(rt.hub.spec_for(did), text, mode, silent)
     try:
@@ -561,7 +578,7 @@ def _gateway_transport(rt: Any, gateway: str | None) -> Any:
     gws = [t for t in getattr(rt.stack, "transports", None) or ()
            if sa.kind_str(getattr(t, "kind", "")) == "gateway_root" and callable(getattr(t, "control", None))]
     if gateway:
-        info = rt.hub.device(gateway)
+        info = rt.hub.device(gateway) if getattr(rt, "hub", None) is not None else None
         host = getattr(info, "ip", None) if info is not None else gateway
         gws = [t for t in gws if getattr(getattr(t, "config", None), "host", None) == host]
     if len(gws) != 1:
@@ -586,7 +603,9 @@ async def _gateway_control(hass: HomeAssistant, call: ServiceCall) -> dict[str, 
     raw_seconds = call.data.get("seconds")
     if raw_seconds is None:
         seconds = 60
-    elif isinstance(raw_seconds, bool):
+    elif isinstance(raw_seconds, bool) or (
+        isinstance(raw_seconds, float) and (not math.isfinite(raw_seconds) or not raw_seconds.is_integer())
+    ):
         raise HomeAssistantError("seconds must be a positive integer")
     else:
         try:

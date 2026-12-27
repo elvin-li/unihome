@@ -110,7 +110,7 @@ export function _ensureDevClips(panel, did, openDid) {
     _setDevClipsCache(did, [], null);
   }).finally(() => {
     _CLIP_INFLIGHT.delete(key);
-    if (panel?._s?.devDid === openDid) {
+    if (!panel?._dc && panel?.isConnected !== false && panel?._s?.devDid === openDid) {
       if (typeof panel._renderDlg === "function") panel._renderDlg();
       else if (typeof panel._render === "function") panel._render(1);
     }
@@ -490,7 +490,7 @@ export function _ensureDevLog(panel, did, eids, range) {
     _logCacheSet(key, { at: Date.now() - (_LOG_TTL_MS - 10_000), items: [] });
   }).finally(() => {
     _LOG_INFLIGHT.delete(key);
-    if (panel?._s?.devDid === did && (!panel?._s?.devTab || panel._s.devTab === "sensors")) {
+    if (!panel?._dc && panel?.isConnected !== false && panel?._s?.devDid === did && (!panel?._s?.devTab || panel._s.devTab === "sensors")) {
       if (typeof panel._renderDlg === "function") panel._renderDlg();
       else if (typeof panel._render === "function") panel._render(1);
     }

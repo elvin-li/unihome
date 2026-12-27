@@ -161,8 +161,8 @@ class RouterWanCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     def _resolve_interval(rw: Mapping[str, Any]) -> timedelta:
         raw_iv = rw.get("scan_interval_s")
         if raw_iv is not None and not isinstance(raw_iv, bool):
-            with contextlib.suppress(TypeError, ValueError):
-                return timedelta(seconds=max(10, int(raw_iv)))
+            with contextlib.suppress(TypeError, ValueError, OverflowError):
+                return timedelta(seconds=min(86400 * 365, max(10, int(raw_iv))))
         return DEFAULT_SCAN_INTERVAL
 
     def apply_options(self) -> dict[str, bool]:

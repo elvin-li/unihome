@@ -554,7 +554,7 @@ async def async_probe_protocol(
         raise ValueError("invalid mqtt_port")
     try:
         mqtt_port = int(raw_mp)
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, OverflowError) as exc:
         raise ValueError("invalid mqtt_port") from exc
     if not (1 <= mqtt_port <= 65535):
         raise ValueError("invalid mqtt_port")

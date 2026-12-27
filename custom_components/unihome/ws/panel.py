@@ -740,11 +740,13 @@ async def ws_device_extended_detail(hass: HomeAssistant, connection: Any, msg: d
     if ble_tr is not None:
         rust_stats_fn = getattr(ble_tr, "rust_engine_stats", None)
         if callable(rust_stats_fn):
-            ble_stats = dict(rust_stats_fn())
+            raw_stats = rust_stats_fn()
+            ble_stats = dict(raw_stats) if isinstance(raw_stats, Mapping) else {}
         mac = str(getattr(info, "mac", "") or "").strip()
         obs_fn = getattr(ble_tr, "proxy_observations_for", None)
         if mac and callable(obs_fn):
-            proxy_rssi = dict(obs_fn(mac))
+            raw_obs = obs_fn(mac)
+            proxy_rssi = dict(raw_obs) if isinstance(raw_obs, Mapping) else {}
 
     spec_summary: dict[str, Any] = {}
     if info is not None:

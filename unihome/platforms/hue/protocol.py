@@ -51,7 +51,12 @@ class HueDiscoveryInfo:
 
 def kelvin_to_mirek(k: int) -> int:
     """Convert color temperature in Kelvin to clamped Hue mirek (153..500)."""
-    val = int(k)
+    if isinstance(k, bool):
+        raise ValueError(f"invalid Kelvin temperature: {k!r}")
+    fk = float(k)
+    if not math.isfinite(fk):
+        raise ValueError(f"invalid Kelvin temperature: {k!r}")
+    val = round(fk)
     if val <= 0:
         return MAX_MIREK
     return max(MIN_MIREK, min(MAX_MIREK, round(1_000_000 / val)))
@@ -59,7 +64,12 @@ def kelvin_to_mirek(k: int) -> int:
 
 def mirek_to_kelvin(m: int) -> int:
     """Convert Hue mirek value to color temperature in Kelvin."""
-    val = max(1, int(m))
+    if isinstance(m, bool):
+        raise ValueError(f"invalid mirek value: {m!r}")
+    fm = float(m)
+    if not math.isfinite(fm):
+        raise ValueError(f"invalid mirek value: {m!r}")
+    val = max(1, round(fm))
     return round(1_000_000 / val)
 
 
@@ -71,6 +81,8 @@ def _linear_to_srgb(c: float) -> int:
 
 def rgb_to_xy(rgb: int) -> tuple[float, float]:
     """Convert 24-bit sRGB integer ``0xRRGGBB`` to CIE 1931 ``(x, y)`` chromaticity."""
+    if isinstance(rgb, bool):
+        raise ValueError(f"invalid RGB integer: {rgb!r}")
     val = int(rgb) & 0xFFFFFF
     r_i = (val >> 16) & 0xFF
     g_i = (val >> 8) & 0xFF

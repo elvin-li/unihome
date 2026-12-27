@@ -400,7 +400,7 @@ export function render({ data, busy, esc = _esc, icon, lang, draft, panel }) {
     if (d.focus_guide && st.optimizer) {
       const targetGuide = d.focus_guide;
       delete d.focus_guide;
-      setTimeout(() => { focusGuideElement(panel, targetGuide); }, 0);
+      setTimeout(() => { if (!panel?._dc && panel?.isConnected !== false) focusGuideElement(panel, targetGuide); }, 0);
     }
     return `${cssHtml}<div class="mig-page">${tabBar}${renderOptimizerTab(st, d, busy, s, icon, esc, isZh, panel)}</div>`;
   }

@@ -127,9 +127,15 @@ class PollingVrfMixin:
                 await sa.maybe_await(self.stack.rescan())
         except Exception as e:
             _base.rt._LOG.warning("rescan after cloud login failed: %s", type(e).__name__)
-        self.supervisor.look_soon()          # subscribe to the health of paths the rescan added
+        if getattr(self, "_stopped", False):
+            return 0
+        sup = getattr(self, "supervisor", None)
+        if sup is not None:
+            sup.look_soon()          # subscribe to the health of paths the rescan added
         n = 0
         for _name, t in self._router_transports():
+            if getattr(self, "_stopped", False):
+                return n
             if sa.kind_str(t.kind) not in ("cloud_http", "cloud_mqtt"):
                 continue
             lister = getattr(t, "list_devices", None)
@@ -138,9 +144,16 @@ class PollingVrfMixin:
                     await lister()
                 except Exception as e:
                     _base.rt._LOG.debug("cloud device list after login failed: %s", type(e).__name__)
-            self.supervisor.on_path_back(t)
+                if getattr(self, "_stopped", False):
+                    return n
+            if sup is not None:
+                sup.on_path_back(t)
             n += 1
+        if getattr(self, "_stopped", False):
+            return n
         await self.async_sync_scenes()
+        if getattr(self, "_stopped", False):
+            return n
         consume_removed = getattr(self.account, "consume_removed_dids", None)
         if callable(consume_removed):
             pending_removed = consume_removed()
@@ -175,6 +188,8 @@ class PollingVrfMixin:
                         await rm(force_remove=True)
                     except Exception:
                         _base.rt._LOG.debug("scene removal failed for %s", sid)
+            if getattr(self, "_stopped", False) or self._scene_adder is None:
+                return len(self._scene_entities)
             to_add: list[Any] = []
             for sid, row in wanted.items():
                 if sid in self._scene_entities:
@@ -1089,6 +1104,10 @@ class PollingVrfMixin:
                     return 0
                 raise
             except Exception as err:
+                if not read_task.done():
+                    read_task.cancel()
+                    with contextlib.suppress(BaseException):
+                        await read_task
                 _base.rt._LOG.debug("vrf %s poll failed for %s: %s", kind, did, type(err).__name__)
                 if (
                     not getattr(self, "_stopped", False)
@@ -1253,6 +1272,12 @@ class PollingVrfMixin:
             def _cleanup(done: _base.rt.asyncio.Task[Any]) -> None:
                 if tasks.get(did) is done:
                     tasks.pop(did, None)
+                if not done.cancelled():
+                    exc = done.exception()
+                    if exc is not None:
+                        _base.rt._LOG.debug(
+                            "vrf write confirm task failed for %s: %s", did, type(exc).__name__
+                        )
 
             task.add_done_callback(_cleanup)
 
@@ -1905,35 +1930,24 @@ class PollingVrfMixin:
                 if k is not None:
                     by_did.setdefault(k.did, []).append(pv)
             ok_count = 0
-            eligible_set = set(cloud_eligible_dids)
-            for did in cloud_eligible_dids:
-                pvs = by_did.get(did, ())
-                if pvs and not any(getattr(pv, "code", -1) == 0 for pv in pvs):
-                    _back_off(did)
-                    continue
-                poll_backoff.pop(did, None)
-                _notify_read(did, pvs)
-                ok_count += 1
-            for did in cloud_meter_dids:
-                if did in eligible_set:
-                    continue
-                pvs = by_did.get(did, ())
-                if pvs and not any(getattr(pv, "code", -1) == 0 for pv in pvs):
-                    _back_off(did)
-                    continue
-                poll_backoff.pop(did, None)
-                _notify_read(did, pvs)
-            seen_dids = eligible_set | set(cloud_meter_dids)
-            for did in cloud_unpushed_dids:
-                if did in seen_dids:
-                    continue
-                seen_dids.add(did)
-                pvs = by_did.get(did, ())
-                if pvs and not any(getattr(pv, "code", -1) == 0 for pv in pvs):
-                    _back_off(did)
-                    continue
-                poll_backoff.pop(did, None)
-                _notify_read(did, pvs)
+            seen_dids: set[str] = set()
+            for group, count_ok in (
+                (cloud_eligible_dids, True),
+                (cloud_meter_dids, False),
+                (cloud_unpushed_dids, False),
+            ):
+                for did in group:
+                    if did in seen_dids:
+                        continue
+                    seen_dids.add(did)
+                    pvs = by_did.get(did, ())
+                    if pvs and not any(getattr(pv, "code", -1) == 0 for pv in pvs):
+                        _back_off(did)
+                        continue
+                    poll_backoff.pop(did, None)
+                    _notify_read(did, pvs)
+                    if count_ok:
+                        ok_count += 1
             return ok_count
 
         def _poll_one(did: str) -> Any:
