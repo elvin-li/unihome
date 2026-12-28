@@ -1212,7 +1212,7 @@ class CatalogFiltersBusMixin:
                 avail_src = payload[2] if len(payload) > 2 else getattr(payload, "source", "")
                 healer.note_live_device_activity(did=did, source=sa.kind_str(avail_src))
             if did in self.pending_pins:
-                self.hass.loop.call_soon(self._retry_pin, did)
+                self._retry_pin(did)
             if (
                 did not in self._refreshed
                 and did not in self._refreshing
@@ -1263,7 +1263,7 @@ class CatalogFiltersBusMixin:
         # Excluded devices are neither added nor pushed entity updates.
         self.supervisor.wake()
         if info.did in self.pending_pins:
-            self.hass.loop.call_soon(self._retry_pin, info.did)
+            self._retry_pin(info.did)
         if getattr(self, "_initial_sync_done", True):
             self._spawn(self.async_add_device(info.did))
         if (

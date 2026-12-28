@@ -628,7 +628,7 @@ export function renderDeviceDialog({ dev, panel, esc = _esc, icon, sparkline, lo
     const lgDevGroup = renderDeviceLightGroupSection(dev, panel, d, esc, icon, isZh);
 
     const paths = dev.paths || [], fbSuffix = isZh ? " · 云端备用" : " · fallback";
-    const pathOpts = [`<option value="">${esc(s.path_auto)}</option>`].concat(paths.map((p) => opt(p.name, `${pathLabel(p.name)}${p.routable === false ? fbSuffix : ""}${p.p50_ms != null ? ` · ${fmtMs(p.p50_ms)} ${s.ms}` : ""}`, dev.pinned === p.name, p.available === false || p.routable === false, esc)));
+    const pathOpts = [`<option value="">${esc(s.path_auto)}</option>`].concat(paths.map((p) => opt(p.name, `${pathLabel(p.name)}${p.routable === false ? fbSuffix : ""}${p.p50_ms != null ? ` · ${fmtMs(p.p50_ms)} ${s.ms}` : ""}`, dev.pinned === p.name, p.routable === false || (p.available === false && !p.configured && dev.pinned !== p.name), esc)));
     const _allTopoDevs = panel?._devs || panel?._s?.devices || [];
     const _parentDev = dev.parent_did ? _allTopoDevs.find((x) => x && x.did === dev.parent_did) : null;
     const _childCnt = _allTopoDevs.filter((x) => x && x.parent_did === dev.did).length;

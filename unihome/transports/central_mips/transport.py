@@ -248,6 +248,7 @@ class CentralMipsTransport(Transport):
         self._unsub_prop: Callable[[], None] | None = self.bus.subscribe(B.PROP, self._on_bus_prop)
         self._excluded: set[str] = set()
         self._devlist_known = False
+        self._seeded_fallback_active = False
         self._refresh_task: asyncio.Task | None = None
         self._changed: set[str] = set()
         self._devlist_timeouts: int = 0
@@ -854,6 +855,7 @@ class CentralMipsTransport(Transport):
                             old_devs = self._devices
                             self._devices = seeded
                             self._devlist_known = False
+                            self._seeded_fallback_active = True
                             self._deferred_devices = (old_devs, seeded)
                             await self._sync_subscriptions()
                         else:
@@ -901,6 +903,7 @@ class CentralMipsTransport(Transport):
         bridge, self._ssh_bridge = self._ssh_bridge, None
         self.channel = None
         self._local_bus = False
+        self._seeded_fallback_active = False
         self.health.connected = False
         if self.state == "connected":
             self.state = "idle"
@@ -1055,7 +1058,7 @@ class CentralMipsTransport(Transport):
             extra.setdefault("pushAvailable", True)
             out[did] = replace(
                 d,
-                online=d.online,
+                online=False if d.online is False else None,
                 extra=extra,
             )
         return out
@@ -1169,6 +1172,7 @@ class CentralMipsTransport(Transport):
         old = self._devices
         self._devices = new
         self._devlist_known = True
+        self._seeded_fallback_active = False
         for did in old.keys() - self._devices.keys():
             self._last_op_rtt_ms.pop(did, None)
             self._pushed_keys.pop(did, None)
@@ -1319,6 +1323,34 @@ class CentralMipsTransport(Transport):
         # the hub controls a device only when it is online and spec-v2 capable
         return (dev is not None and dev.online is not False
                 and _flag_enabled(dev.extra.get("specV2Access")))
+    def is_standby_for(self, did: str) -> bool:
+        """Keep unconfirmed cloud-seeded entries behind live direct LAN transports."""
+        return (
+            self._seeded_fallback_active
+            and not self._devlist_known
+            and not self.is_device_confirmed_online(did)
+        )
+    def _demote_unreachable_dids(
+        self,
+        dids: Iterable[str],
+        *,
+        unsupported: bool = False,
+        all_offline_codes: bool = False,
+    ) -> None:
+        seeded_unverified = self._seeded_fallback_active and not self._devlist_known
+        for did in set(dids):
+            was_confirmed = self.is_device_confirmed_online(did)
+            dev = self._devices.get(did)
+            if unsupported:
+                if seeded_unverified and not was_confirmed and dev is not None:
+                    dev.extra["specV2Access"] = False
+                continue
+            self._confirmed_online_dids.pop(did, None)
+            if all_offline_codes or (seeded_unverified and not was_confirmed):
+                if dev is not None:
+                    dev.online = False
+                if did not in self._excluded:
+                    self.bus.publish(B.AVAILABILITY, B.AvailEvent(did, False, self.kind, origin=self))
     def _record_did_rtts(self, rtt_by_did: dict[str, list[float]]) -> None:
         link_ms = (
             float(self.health.rtt_ms_ewma)
@@ -1381,6 +1413,8 @@ class CentralMipsTransport(Transport):
             self._drain_stale_pending(batch_rids)
         self._record_did_rtts(rtt_by_did)
         if keys and all(isinstance(r, BaseException) for r in results):
+            if any("timed out" in str(r).lower() or "timeout" in str(r).lower() for r in results):
+                self._demote_unreachable_dids(k.did for k in keys)
             if countable_errs:
                 first_msg = str(countable_errs[0])
                 self._record_error(f"{P.M_GET} timeout" if "timed out" in first_msg else first_msg)
@@ -1394,8 +1428,11 @@ class CentralMipsTransport(Transport):
             for k, r in zip(keys, results, strict=True)
         ]
         if out and all(o.code in (-4003, -4004) for o in out):
+            self._demote_unreachable_dids((o.key.did for o in out), unsupported=True)
             raise NotSupported("central_mips: property not supported on hub")
         if out and all(o.code in (CODE_TIMEOUT, P.CODE_HUB_TIMEOUT, -704042011, -704083036) for o in out):
+            all_offline_codes = all(o.code in (-704042011, -704083036) for o in out)
+            self._demote_unreachable_dids((o.key.did for o in out), all_offline_codes=all_offline_codes)
             if countable_errs:
                 raise TransportError("get_props failed: hub could not reach device") from countable_errs[0]
             raise TransportError("get_props failed: hub could not reach device")
@@ -1403,6 +1440,7 @@ class CentralMipsTransport(Transport):
             if pv.code == 0:
                 self._prop_diff.invalidate_key(pv.key.did, pv.key.siid, pv.key.piid)
                 self._invalidate_native_prop(pv.key.did, pv.key.siid, pv.key.piid)
+                self._mark_confirmed_online(pv.key.did)
         return out
     async def set_props(self, values: Iterable[PropValue]) -> list[PropValue]:
         values = list(values)
@@ -1446,17 +1484,11 @@ class CentralMipsTransport(Transport):
             self._record_error(f"{P.M_SET} timeout" if "timed out" in first_msg else first_msg)
         self._record_did_rtts(rtt_by_did)
         if out and all(o.code in (-4003, -4004) for o in out):
+            self._demote_unreachable_dids((o.key.did for o in out), unsupported=True)
             raise NotSupported("central_mips: device not bound to hub")
         if out and all(o.code in (CODE_TIMEOUT, P.CODE_HUB_TIMEOUT, -704042011, -704083036) for o in out):
             all_offline_codes = all(o.code in (-704042011, -704083036) for o in out)
-            for did in {o.key.did for o in out}:
-                self._confirmed_online_dids.pop(did, None)
-                if all_offline_codes:
-                    dev = self._devices.get(did)
-                    if dev is not None:
-                        dev.online = False
-                    if did not in self._excluded:
-                        self.bus.publish(B.AVAILABILITY, B.AvailEvent(did, False, self.kind, origin=self))
+            self._demote_unreachable_dids((o.key.did for o in out), all_offline_codes=all_offline_codes)
             if errs:
                 ambig = next((e for e in errs if isinstance(e, AmbiguousTransportError)), None)
                 cause = ambig or errs[0]
@@ -1483,19 +1515,38 @@ class CentralMipsTransport(Transport):
                 # Speaker TTS / NLP text directives depend on Xiaomi Cloud MiBrain synthesis;
                 # local Central Hub MIPS action either returns a silent no-op or times out (-10006).
                 raise NotSupported("central_mips: speaker text action requires cloud MiBrain")
-        res = await self._request(
-            P.M_RPC,
-            P.action_payload(call.did, call.siid, call.aiid, list(call.params),
-                             self._next_rpc_id(), local_bus=self._local_bus),
-        )
+        try:
+            res = await self._request(
+                P.M_RPC,
+                P.action_payload(call.did, call.siid, call.aiid, list(call.params),
+                                 self._next_rpc_id(), local_bus=self._local_bus),
+            )
+        except Exception as exc:
+            if "timed out" in str(exc).lower() or "timeout" in str(exc).lower():
+                self._demote_unreachable_dids((call.did,))
+            raise
         if isinstance(res, dict) and isinstance(res.get("result"), dict) and "code" in res["result"]:
             body = dict(res["result"])
-            if body.get("code") == 0:
+            code = body.get("code")
+            if code == 0:
                 self._mark_confirmed_online(call.did)
+            elif code in (-4003, -4004):
+                self._demote_unreachable_dids((call.did,), unsupported=True)
+            elif code in (CODE_TIMEOUT, P.CODE_HUB_TIMEOUT, -704042011, -704083036):
+                self._demote_unreachable_dids(
+                    (call.did,), all_offline_codes=code in (-704042011, -704083036)
+                )
             return body
         if isinstance(res, dict) and isinstance(res.get("error"), dict):
             err = dict(res["error"])
             err.setdefault("code", CODE_NO_RESULT)
+            code = err.get("code")
+            if code in (-4003, -4004):
+                self._demote_unreachable_dids((call.did,), unsupported=True)
+            elif code in (CODE_TIMEOUT, P.CODE_HUB_TIMEOUT, -704042011, -704083036):
+                self._demote_unreachable_dids(
+                    (call.did,), all_offline_codes=code in (-704042011, -704083036)
+                )
             return err
         return {"code": CODE_NO_RESULT, "message": "invalid result"}
     # ------------------------------------------------------------------ scenes

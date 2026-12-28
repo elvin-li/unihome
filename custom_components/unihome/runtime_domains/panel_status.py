@@ -974,6 +974,8 @@ class PanelStatusMixin:
             else None
         )
         metrics = None if callable(fast_summary) else self.path_metrics(did)
+        pending_pins = getattr(self, "pending_pins", None) or {}
+        saved_pin = self.pins.get(did) or pending_pins.get(did)
         paths = []
         for name, t in (_transports if _transports is not None else self._router_transports()):
             kind_s = sa.kind_str(t.kind)
@@ -981,42 +983,69 @@ class PanelStatusMixin:
                 reachable = bool(t.can_reach(did))
             except Exception:
                 continue
+            h = getattr(t, "health", None)
+            h_connected = bool(getattr(h, "connected", False))
+            configured_offline = False
             if not reachable:
                 if kind_s not in _base.rt.LOCAL_KINDS:
                     continue
                 has_p = getattr(t, "has_push", None)
-                try:
-                    if not (callable(has_p) and bool(has_p(did))):
+                has_live_push = False
+                if callable(has_p):
+                    try:
+                        has_live_push = bool(has_p(did))
+                    except Exception:
+                        has_live_push = False
+                if not has_live_push:
+                    has_cfg = getattr(t, "has_configured_device", None)
+                    is_cfg = False
+                    if h_connected and callable(has_cfg):
+                        try:
+                            is_cfg = bool(has_cfg(did))
+                        except Exception:
+                            is_cfg = False
+                    if not is_cfg and saved_pin != name:
                         continue
-                except Exception:
-                    continue
-            h = getattr(t, "health", None)
+                    configured_offline = True
             if fast_summary is not None:
                 p50, is_open = fast_summary(t, did, name)
             else:
                 m = (metrics or {}).get(name) or {}
                 p50 = m.get("p50_ms")
                 is_open = m.get("circuit") == "open"
-            if p50 is None:
+            if p50 is None and not configured_offline:
                 p50 = getattr(h, "rtt_ms_ewma", None)
-            paths.append({
+            path_row: dict[str, Any] = {
                 "name": name,
                 "kind": kind_s,
                 "p50_ms": p50,
-                "available": bool(getattr(h, "connected", False)) and not is_open,
-            })
-        pinned = route.get("pinned", self.pins.get(did))
+                "available": (not configured_offline) and h_connected and not is_open,
+            }
+            if configured_offline:
+                path_row["configured"] = True
+            paths.append(path_row)
+        pinned = route.get("pinned") or saved_pin
         sources_fn = getattr(self.hub, "sources_view", None) or self.hub.sources
         sources = sorted(sa.kind_str(s) for s in sources_fn(did))
-        chosen_path = route.get("path") or (paths[0]["name"] if paths else None)
-        chosen_kind = route.get("kind") or (paths[0]["kind"] if paths else None)
+        chosen_path = (
+            route.get("path")
+            or (pinned if pinned and any(p["name"] == pinned for p in paths) else None)
+            or next((p["name"] for p in paths if p.get("available")), None)
+            or (paths[0]["name"] if paths else None)
+        )
+        chosen_kind = route.get("kind") or next(
+            (p["kind"] for p in paths if p["name"] == chosen_path),
+            paths[0]["kind"] if paths else None,
+        )
         chosen_p50 = route.get("p50_ms")
         if chosen_p50 is None and chosen_path:
             for p_row in paths:
                 if p_row.get("name") == chosen_path and p_row.get("p50_ms") is not None:
                     chosen_p50 = p_row["p50_ms"]
                     break
-        fallbacks = list(route.get("fallbacks") or [p["name"] for p in paths[1:]])
+        fallbacks = list(
+            route.get("fallbacks") or [p["name"] for p in paths if p["name"] != chosen_path]
+        )
         promoted_local_push = False
         if not pinned and (not chosen_kind or chosen_kind in bdg.CLOUD_KINDS):
             for p_row in paths:
@@ -1370,6 +1399,9 @@ class PanelStatusMixin:
         if name is not None and self._router_pin(did, name, quiet=True):
             self.pins[did] = name
             del self.pending_pins[did]
+            mark_fn = getattr(self, "_mark_dirty", None)
+            if callable(mark_fn):
+                mark_fn(did, state_only=True)
     def _router_pin(self, did: str, name: str | None, *, quiet: bool = False) -> bool:
         pin = getattr(self.stack.router, "pin", None)
         if not callable(pin):

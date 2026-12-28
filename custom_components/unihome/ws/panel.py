@@ -238,6 +238,17 @@ def ws_path_set(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> Non
             rt.applied_options["pins"] = dict(pins)
         update_entry_options(hass, rt.entry, pins=pins)
         rt.apply_pins()
+    if path and did in (getattr(rt, "pending_pins", None) or {}):
+        trs_fn = getattr(rt, "_router_transports", None)
+        spawn_fn = getattr(rt, "_spawn", None)
+        if callable(trs_fn) and callable(spawn_fn):
+            for t_name, t_obj in trs_fn():
+                if t_name == path and callable(getattr(t_obj, "probe_device_now", None)):
+                    spawn_fn(t_obj.probe_device_now(did, timeout=1.0, attempts=2))
+                    break
+    mark_fn = getattr(rt, "_mark_dirty", None)
+    if callable(mark_fn):
+        mark_fn(did, state_only=True)
     connection.send_result(msg["id"], {"did": did, "path": path or None})
 # ------------------------------------------------------------------ import filters
 

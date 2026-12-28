@@ -1068,7 +1068,7 @@ class MiioLanTransport(Transport):
                 sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
     def _maybe_send_subnet_wake(self, dev: _Dev, *, offline_recovery: bool = False) -> bool:
         """Send a rate-limited directed ``/24`` broadcast probe to bypass expired/incomplete ARP."""
-        if self._udp is None or dev.last_seen <= 0.0:
+        if self._udp is None or (not offline_recovery and dev.last_seen <= 0.0):
             return False
         target = _dev_broadcast_addr(dev)
         if target is None:
@@ -1146,6 +1146,22 @@ class MiioLanTransport(Transport):
             else:
                 return False
         return not (target.rpc_backoff_until and now < target.rpc_backoff_until)
+    def has_configured_device(self, did: str) -> bool:
+        """Return True when *did* is a configured LAN Wi-Fi device (or child) on this transport."""
+        if self._udp is None or did in self._excluded:
+            return False
+        now = time.monotonic()
+        dev = self._devs.get(did)
+        if dev is not None:
+            if dev.rpc_unsupported and not (dev.rpc_unsupported_until and now >= dev.rpc_unsupported_until):
+                return False
+            return True
+        child = self._children.get(did)
+        if child is None:
+            return False
+        if child.rpc_unsupported and not (child.rpc_unsupported_until and now >= child.rpc_unsupported_until):
+            return False
+        return child.parent_did in self._devs and child.parent_did not in self._excluded
     def can_reach(self, did: str) -> bool:
         if self._udp is None or did in self._excluded:
             return False
@@ -1609,8 +1625,8 @@ class MiioLanTransport(Transport):
             attempts = 1 if dev.online is False else (1 + PU.FAST_PINGS)
             for probe_try in range(attempts):
                 dtim_idle = probe_try == 0 and dev.last_seen > 0.0 and (time.monotonic() - dev.last_seen) >= 2.0
-                if dev.last_seen > 0.0 and (
-                    (attempts > 1 and probe_try >= attempts - 2)
+                if (
+                    (dev.last_seen > 0.0 and attempts > 1 and probe_try >= attempts - 2)
                     or dev.online is False
                 ):
                     self._maybe_send_subnet_wake(dev, offline_recovery=dev.online is False)
@@ -1656,7 +1672,8 @@ class MiioLanTransport(Transport):
                 dev.uplink_seen = False
                 self._clear_pushed_keys(dev.info.did)
                 if dev.last_seen == 0.0:
-                    dev.dead_until = max(dev.dead_until, now + 300.0)
+                    if not self.subscribe:
+                        dev.dead_until = max(dev.dead_until, now + 300.0)
                     dev.fails = max(dev.fails, self.offline_after)
                     if not was_offline:
                         dev.online = False
@@ -1666,9 +1683,10 @@ class MiioLanTransport(Transport):
                     dev.fails = max(dev.fails, self.offline_after - 1)
                     if not was_offline:
                         self._mark(dev, False, "keepalive: no answer", now=now)
+                non_sub_host = dev.sub_unsupported or dev.plain_hellos >= 2
                 if was_offline:
                     interval = min(300.0, max(PU.KA_MIN, interval * 2))
-                elif dev.sub_unsupported or dev.plain_hellos >= 2:
+                elif non_sub_host:
                     interval = 300.0
                 else:
                     interval = PU.KA_MIN

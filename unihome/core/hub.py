@@ -474,6 +474,7 @@ class Hub:
         self._next_origin_token: int = 0
         self._lan_verify_tasks: dict[str, asyncio.Task[None]] = {}
         self._lan_verify_last_ts: OrderedDict[str, float] = OrderedDict()
+        self._lan_wake_ts: OrderedDict[str, float] = OrderedDict()
 
     @property
     def _state(self) -> MutableMapping[PropKey, PropValue]:
@@ -502,6 +503,7 @@ class Hub:
                 t.cancel()
         self._lan_verify_tasks.clear()
         self._lan_verify_last_ts.clear()
+        self._lan_wake_ts.clear()
     def forget_device(self, did: str, *, keep_device: bool = False) -> None:
         """Prune cached state, push timestamps, write timestamps, and specs for *did*."""
         if not did:
@@ -530,6 +532,7 @@ class Hub:
             if vt is not None and not vt.done():
                 vt.cancel()
             self._lan_verify_last_ts.pop(did, None)
+            self._lan_wake_ts.pop(did, None)
             t = self._spec_tasks.pop(did, None)
             if t is not None and not t.done():
                 t.cancel()
@@ -1861,6 +1864,7 @@ class Hub:
             out.append(PropValue(key=PropKey(did, siid, piid), value=v))
         if not out:
             return []
+        await self._maybe_wake_configured_lan(did)
         self._write_seq += 1
         write_seq = self._write_seq
         t0 = time.monotonic()
@@ -2108,6 +2112,37 @@ class Hub:
         if bad or not res:
             code = bad[0].code if bad else -1
             raise HubError(f"set {did} {siid}.{piid} failed: code {code}")
+    async def _maybe_wake_configured_lan(self, did: str) -> None:
+        """Send a fast UDP wake probe before control when a configured miio_lan device is marked offline."""
+        trs = getattr(self.router, "transports", None)
+        if not trs:
+            return
+        target_trs: list[Any] = []
+        for t in trs() if callable(trs) else trs:
+            if getattr(t, "kind", None) is not TransportKind.MIIO_LAN:
+                continue
+            has_cfg = getattr(t, "has_configured_device", None)
+            probe_fn = getattr(t, "probe_device_now", None)
+            can_reach = getattr(t, "can_reach", None)
+            if not (callable(has_cfg) and callable(probe_fn) and callable(can_reach)):
+                continue
+            if has_cfg(did) and not can_reach(did):
+                target_trs.append(t)
+        if not target_trs:
+            return
+        now = time.monotonic()
+        last = self._lan_wake_ts.get(did)
+        if last is not None and (now - last) < 3.0:
+            return
+        if did in self._lan_wake_ts:
+            self._lan_wake_ts.move_to_end(did)
+        elif len(self._lan_wake_ts) >= 4096:
+            self._lan_wake_ts.popitem(last=False)
+        self._lan_wake_ts[did] = now
+        for t in target_trs:
+            with contextlib.suppress(Exception):
+                if await t.probe_device_now(did, timeout=0.45, attempts=2):
+                    break
     async def action(
         self, did: str, siid: int, aiid: int, params: Iterable[Any] = (), *, clamp: bool = False
     ) -> dict:
@@ -2119,6 +2154,7 @@ class Hub:
                 if a is None:
                     raise SpecValueError(f"{did}: no action {siid}.{aiid} in spec")
                 params = coerce_action_params(spec, a, params, clamp=clamp)
+        await self._maybe_wake_configured_lan(did)
         return await self.router.call_action(ActionCall(did=did, siid=siid, aiid=aiid, params=params))
     async def refresh(self, did: str, *, concurrency_keys: int = 8) -> list[PropValue]:
         """Read active readable props of a device, one batch at a time.
