@@ -146,7 +146,7 @@ class SgccHub(EcosystemAdapter):
     async def _run_blocking(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
         return await _util.run_blocking(self.hass, fn, *args, **kwargs)
     @staticmethod
-    def _trim_stat_points(seen: dict[str, tuple[float, float]], limit: int = 450) -> None:
+    def _trim_stat_points(seen: dict[str, Any], limit: int = 450) -> None:
         if len(seen) > limit:
             for old_k in sorted(seen)[: len(seen) - limit]:
                 del seen[old_k]
@@ -180,9 +180,11 @@ class SgccHub(EcosystemAdapter):
             for sid, segs in raw_segs.items():
                 if not isinstance(segs, dict):
                     continue
-                self._published_stat_segments[str(sid)] = {
+                seg_map = {
                     str(k): str(v) for k, v in segs.items() if k and v
                 }
+                self._trim_stat_points(seg_map)
+                self._published_stat_segments[str(sid)] = seg_map
     def _load_last_sync_at_sync(self) -> float:
         if not self._meta_loaded:
             raw_ts = self._store.get_meta("last_sync_at")
@@ -669,7 +671,9 @@ class SgccHub(EcosystemAdapter):
                 for st in delta_items:
                     seen[str(st["start"])] = (float(st["state"]), float(st["sum"]))
                 self._trim_stat_points(seen)
-                pub_segs.setdefault(stat_id, {}).update(next_segs)
+                seg_slot = pub_segs.setdefault(stat_id, {})
+                seg_slot.update(next_segs)
+                self._trim_stat_points(seg_slot)
             return len(deltas)
 
         try:
@@ -696,7 +700,9 @@ class SgccHub(EcosystemAdapter):
             for st in delta_items:
                 seen[str(st["start"])] = (float(st["state"]), float(st["sum"]))
             self._trim_stat_points(seen)
-            pub_segs.setdefault(stat_id, {}).update(next_segs)
+            seg_slot = pub_segs.setdefault(stat_id, {})
+            seg_slot.update(next_segs)
+            self._trim_stat_points(seg_slot)
         return len(deltas)
     def _compact_published_stats(self) -> dict[str, dict[str, list[float]]] | None:
         if self._stats_importer is not None or not self._published_stat_points:

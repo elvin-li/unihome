@@ -993,19 +993,31 @@ class Stack:
                     self._backfill_esphome_mesh_formats(t)
             return await self._rescan_locked()
     # -- lifecycle --------------------------------------------------------
+    def _needs_ble_templates_preload(self) -> bool:
+        if self.ble_source is not None or any(t.kind is TransportKind.ESPHOME_MESH for t in self.transports):
+            return True
+        if self.providers.tokens is not None:
+            with contextlib.suppress(Exception):
+                for d in self.providers.tokens.devices() or ():
+                    did = str(getattr(d, "did", "") or "")
+                    proto = str(getattr(d, "protocol", "") or "").strip().lower()
+                    if did.startswith("blt.") or proto in ("ble", "bt", "mesh", "ble_mesh"):
+                        return True
+        return False
     async def start(self) -> None:
         async with self._lock:
             if self.started:
                 return
             self.started = True
             try:
-                from unihome.core.customizes.remote_catalog import (
-                    _load_bundled_ble_templates_cached,
-                    load_bundled_ble_templates,
-                )
+                if self._needs_ble_templates_preload():
+                    from unihome.core.customizes.remote_catalog import (
+                        _load_bundled_ble_templates_cached,
+                        load_bundled_ble_templates,
+                    )
 
-                if _load_bundled_ble_templates_cached.cache_info().currsize == 0:
-                    await asyncio.to_thread(load_bundled_ble_templates)
+                    if _load_bundled_ble_templates_cached.cache_info().currsize == 0:
+                        await asyncio.to_thread(load_bundled_ble_templates)
                 if self.hub is not None:
                     await _maybe_await(self.hub.start())     # subscribe before transports publish devices
                     on_spec = getattr(self.hub, "on_spec", None)
@@ -1117,6 +1129,13 @@ class Stack:
         if self.ble is not None and hasattr(self.ble, "forget_cache"):
             self.ble.forget_cache()
         if TransportKind.ESPHOME_MESH in added:
+            from unihome.core.customizes.remote_catalog import (
+                _load_bundled_ble_templates_cached,
+                load_bundled_ble_templates,
+            )
+
+            if _load_bundled_ble_templates_cached.cache_info().currsize == 0:
+                await asyncio.to_thread(load_bundled_ble_templates)
             replay_fn = getattr(self.ble_source, "replay_mesh_proxies", None) if self.ble_source is not None else None
             if callable(replay_fn):
                 replay_fn()

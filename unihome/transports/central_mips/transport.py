@@ -242,6 +242,8 @@ class CentralMipsTransport(Transport):
         self._deferred_devices: tuple[dict[str, DeviceInfo], dict[str, DeviceInfo]] | None = None
         self._devices: dict[str, DeviceInfo] = {}
         self._confirmed_online_dids: dict[str, float] = {}
+        self._demoted_wifi_dids: set[str] = set()
+        self._demoted_wifi_unavail_spec: set[str] = set()
         self._subscribed: set[str] = set()
         self._pushed_keys: dict[str, dict[tuple[int, int], float]] = {}
         self._prop_diff = _PROP_DIFF_CACHE_CLS(32768)
@@ -1170,6 +1172,14 @@ class CentralMipsTransport(Transport):
             inv(did, siid, piid)
     def _apply_devices(self, new: dict[str, DeviceInfo], *, publish: bool = True) -> None:
         old = self._devices
+        if self._demoted_wifi_dids or self._demoted_wifi_unavail_spec:
+            for did, d in new.items():
+                if not self._is_top_level_wifi(d) or self.is_device_confirmed_online(did):
+                    continue
+                if did in self._demoted_wifi_dids and d.online is True:
+                    d.online = False
+                if did in self._demoted_wifi_unavail_spec:
+                    d.extra["specV2Access"] = False
         self._devices = new
         self._devlist_known = True
         self._seeded_fallback_active = False
@@ -1177,6 +1187,8 @@ class CentralMipsTransport(Transport):
             self._last_op_rtt_ms.pop(did, None)
             self._pushed_keys.pop(did, None)
             self._confirmed_online_dids.pop(did, None)
+            self._demoted_wifi_dids.discard(did)
+            self._demoted_wifi_unavail_spec.discard(did)
             lock = self._did_locks.get(did)
             if lock is not None and not lock.locked():
                 self._did_locks.pop(did, None)
@@ -1204,6 +1216,8 @@ class CentralMipsTransport(Transport):
         if not did:
             return False
         now = time.monotonic()
+        self._demoted_wifi_dids.discard(did)
+        self._demoted_wifi_unavail_spec.discard(did)
         dev = self._devices.get(did)
         was_offline = dev is not None and dev.online is False
         was_confirmed = self.is_device_confirmed_online(did)
@@ -1223,12 +1237,19 @@ class CentralMipsTransport(Transport):
             prev = old.get(d.did)
             if d.online is False:
                 self._confirmed_online_dids.pop(d.did, None)
-            elif prev is not None and prev.online is False and d.online is True:
+            elif (
+                prev is not None
+                and prev.online is False
+                and d.online is True
+                and not self._is_top_level_wifi(d)
+            ):
                 self._mark_confirmed_online(d.did, emit=False)
             if d.online is not None and (prev is None or prev.online != d.online):
                 self.bus.publish(B.AVAILABILITY, B.AvailEvent(d.did, d.online, self.kind, origin=self))
         for did in old.keys() - new.keys():
             self._confirmed_online_dids.pop(did, None)
+            self._demoted_wifi_dids.discard(did)
+            self._demoted_wifi_unavail_spec.discard(did)
             self.bus.publish(B.AVAILABILITY, B.AvailEvent(did, False, self.kind, origin=self))
         self.bus.publish(B.DEVICES, B.DevicesEvent(self.kind, list(devs), origin=self))
     async def set_excluded(self, excluded: Iterable[str]) -> None:
@@ -1323,33 +1344,49 @@ class CentralMipsTransport(Transport):
         # the hub controls a device only when it is online and spec-v2 capable
         return (dev is not None and dev.online is not False
                 and _flag_enabled(dev.extra.get("specV2Access")))
-    def is_standby_for(self, did: str) -> bool:
-        """Keep unconfirmed cloud-seeded entries behind live direct LAN transports."""
+    @staticmethod
+    def _is_top_level_wifi(dev: DeviceInfo | None) -> bool:
         return (
-            self._seeded_fallback_active
-            and not self._devlist_known
-            and not self.is_device_confirmed_online(did)
+            dev is not None
+            and not dev.parent_did
+            and str(dev.protocol or "").strip().lower() == "wifi"
         )
+
+    def is_standby_for(self, did: str) -> bool:
+        """Keep unconfirmed cloud-seeded or top-level Wi-Fi entries behind live direct LAN."""
+        if self.is_device_confirmed_online(did):
+            return False
+        if self._seeded_fallback_active and not self._devlist_known:
+            return True
+        return did not in self._last_op_rtt_ms and self._is_top_level_wifi(self._devices.get(did))
+
     def _demote_unreachable_dids(
         self,
         dids: Iterable[str],
         *,
         unsupported: bool = False,
+        unbound_write: bool = False,
         all_offline_codes: bool = False,
     ) -> None:
         seeded_unverified = self._seeded_fallback_active and not self._devlist_known
         for did in set(dids):
             was_confirmed = self.is_device_confirmed_online(did)
             dev = self._devices.get(did)
+            is_wifi = self._is_top_level_wifi(dev)
             if unsupported:
-                if seeded_unverified and not was_confirmed and dev is not None:
+                if not was_confirmed and dev is not None and (seeded_unverified or unbound_write or is_wifi):
                     dev.extra["specV2Access"] = False
+                    if is_wifi and len(self._demoted_wifi_unavail_spec) < 8192:
+                        self._demoted_wifi_unavail_spec.add(did)
                 continue
             self._confirmed_online_dids.pop(did, None)
-            if all_offline_codes or (seeded_unverified and not was_confirmed):
+            if all_offline_codes or (not was_confirmed and (seeded_unverified or is_wifi)):
+                was_online = dev.online if dev is not None else None
                 if dev is not None:
                     dev.online = False
-                if did not in self._excluded:
+                if is_wifi and len(self._demoted_wifi_dids) < 8192:
+                    self._demoted_wifi_dids.add(did)
+                if was_online is not False and did not in self._excluded:
                     self.bus.publish(B.AVAILABILITY, B.AvailEvent(did, False, self.kind, origin=self))
     def _record_did_rtts(self, rtt_by_did: dict[str, list[float]]) -> None:
         link_ms = (
@@ -1484,7 +1521,9 @@ class CentralMipsTransport(Transport):
             self._record_error(f"{P.M_SET} timeout" if "timed out" in first_msg else first_msg)
         self._record_did_rtts(rtt_by_did)
         if out and all(o.code in (-4003, -4004) for o in out):
-            self._demote_unreachable_dids((o.key.did for o in out), unsupported=True)
+            self._demote_unreachable_dids(
+                (o.key.did for o in out), unsupported=True, unbound_write=True
+            )
             raise NotSupported("central_mips: device not bound to hub")
         if out and all(o.code in (CODE_TIMEOUT, P.CODE_HUB_TIMEOUT, -704042011, -704083036) for o in out):
             all_offline_codes = all(o.code in (-704042011, -704083036) for o in out)
@@ -1531,7 +1570,7 @@ class CentralMipsTransport(Transport):
             if code == 0:
                 self._mark_confirmed_online(call.did)
             elif code in (-4003, -4004):
-                self._demote_unreachable_dids((call.did,), unsupported=True)
+                self._demote_unreachable_dids((call.did,), unsupported=True, unbound_write=(code == -4003))
             elif code in (CODE_TIMEOUT, P.CODE_HUB_TIMEOUT, -704042011, -704083036):
                 self._demote_unreachable_dids(
                     (call.did,), all_offline_codes=code in (-704042011, -704083036)
@@ -1542,7 +1581,7 @@ class CentralMipsTransport(Transport):
             err.setdefault("code", CODE_NO_RESULT)
             code = err.get("code")
             if code in (-4003, -4004):
-                self._demote_unreachable_dids((call.did,), unsupported=True)
+                self._demote_unreachable_dids((call.did,), unsupported=True, unbound_write=(code == -4003))
             elif code in (CODE_TIMEOUT, P.CODE_HUB_TIMEOUT, -704042011, -704083036):
                 self._demote_unreachable_dids(
                     (call.did,), all_offline_codes=code in (-704042011, -704083036)

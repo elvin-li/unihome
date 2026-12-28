@@ -977,6 +977,10 @@ class PanelStatusMixin:
         pending_pins = getattr(self, "pending_pins", None) or {}
         saved_pin = self.pins.get(did) or pending_pins.get(did)
         paths = []
+        path_by_name: dict[str, dict[str, Any]] = {}
+        first_avail_row: dict[str, Any] | None = None
+        first_local_avail_row: dict[str, Any] | None = None
+        has_ble_path = False
         for name, t in (_transports if _transports is not None else self._router_transports()):
             kind_s = sa.kind_str(t.kind)
             try:
@@ -1015,59 +1019,62 @@ class PanelStatusMixin:
                 is_open = m.get("circuit") == "open"
             if p50 is None and not configured_offline:
                 p50 = getattr(h, "rtt_ms_ewma", None)
+            is_avail = (not configured_offline) and h_connected and not is_open
             path_row: dict[str, Any] = {
                 "name": name,
                 "kind": kind_s,
                 "p50_ms": p50,
-                "available": (not configured_offline) and h_connected and not is_open,
+                "available": is_avail,
             }
             if configured_offline:
                 path_row["configured"] = True
             paths.append(path_row)
+            path_by_name[name] = path_row
+            if kind_s == "ble":
+                has_ble_path = True
+            if is_avail:
+                if first_avail_row is None:
+                    first_avail_row = path_row
+                if first_local_avail_row is None and kind_s in _base.rt.LOCAL_KINDS and kind_s != "ble":
+                    first_local_avail_row = path_row
         pinned = route.get("pinned") or saved_pin
         sources_fn = getattr(self.hub, "sources_view", None) or self.hub.sources
         sources = sorted(sa.kind_str(s) for s in sources_fn(did))
         chosen_path = (
             route.get("path")
-            or (pinned if pinned and any(p["name"] == pinned for p in paths) else None)
-            or next((p["name"] for p in paths if p.get("available")), None)
+            or (pinned if pinned and pinned in path_by_name else None)
+            or (first_avail_row["name"] if first_avail_row is not None else None)
             or (paths[0]["name"] if paths else None)
         )
-        chosen_kind = route.get("kind") or next(
-            (p["kind"] for p in paths if p["name"] == chosen_path),
-            paths[0]["kind"] if paths else None,
+        chosen_row = path_by_name.get(chosen_path) if chosen_path else None
+        chosen_kind = route.get("kind") or (
+            chosen_row["kind"] if chosen_row is not None else (paths[0]["kind"] if paths else None)
         )
         chosen_p50 = route.get("p50_ms")
-        if chosen_p50 is None and chosen_path:
-            for p_row in paths:
-                if p_row.get("name") == chosen_path and p_row.get("p50_ms") is not None:
-                    chosen_p50 = p_row["p50_ms"]
-                    break
-        fallbacks = list(
-            route.get("fallbacks") or [p["name"] for p in paths if p["name"] != chosen_path]
-        )
+        if chosen_p50 is None and chosen_row is not None:
+            chosen_p50 = chosen_row.get("p50_ms")
+        raw_fb = route.get("fallbacks")
+        fallbacks = list(raw_fb) if raw_fb else [p["name"] for p in paths if p["name"] != chosen_path]
         promoted_local_push = False
-        if not pinned and (not chosen_kind or chosen_kind in bdg.CLOUD_KINDS):
-            for p_row in paths:
-                if p_row.get("available") and p_row.get("kind") in _base.rt.LOCAL_KINDS and p_row.get("kind") != "ble":
-                    if chosen_path and chosen_path != p_row["name"] and chosen_path not in fallbacks:
-                        fallbacks.insert(0, chosen_path)
-                    chosen_path = p_row["name"]
-                    chosen_kind = p_row["kind"]
-                    chosen_p50 = p_row.get("p50_ms")
-                    promoted_local_push = True
-                    break
+        if not pinned and (not chosen_kind or chosen_kind in bdg.CLOUD_KINDS) and first_local_avail_row is not None:
+            if chosen_path and chosen_path != first_local_avail_row["name"] and chosen_path not in fallbacks:
+                fallbacks.insert(0, chosen_path)
+            chosen_path = first_local_avail_row["name"]
+            chosen_kind = first_local_avail_row["kind"]
+            chosen_p50 = first_local_avail_row.get("p50_ms")
+            promoted_local_push = True
         ble = getattr(getattr(self, "stack", None), "ble", None)
         can_reach_ble = getattr(ble, "can_reach", None) if ble is not None else None
         router_push = getattr(router, "push_sources", None)
         ble_seen = bool(
-            "ble" in sources
+            has_ble_path
+            or "ble" in sources
             or (callable(can_reach_ble) and can_reach_ble(did))
             or (callable(router_push) and any(sa.kind_str(k) == "ble" for k in (router_push(did) or ())))
         )
         promoted_ble = False
         if ble_seen:
-            if not any(p.get("kind") == "ble" for p in paths):
+            if not has_ble_path:
                 ble_entry = {"name": "ble", "kind": "ble", "p50_ms": None, "available": True}
                 if not chosen_kind or chosen_kind in bdg.CLOUD_KINDS:
                     paths.insert(0, ble_entry)

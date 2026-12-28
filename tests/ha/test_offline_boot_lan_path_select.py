@@ -254,4 +254,215 @@ def test_frontend_pathset_allows_configured_offline_lan_selection() -> None:
     panel_js = (fe_dir / "unihome-panel.js").read_text(encoding="utf-8")
     dev_js = (fe_dir / "device-view.js").read_text(encoding="utf-8")
     assert "p.routable===!1||(p.available===!1&&!p.configured&&d.pinned!==p.name)" in panel_js
+    assert "d.pinned===d.path?` · ${t.path_pinned}`" in panel_js
     assert "p.routable === false || (p.available === false && !p.configured && dev.pinned !== p.name)" in dev_js
+
+
+@pytest.mark.asyncio
+async def test_real_devlist_central_mips_wifi_standby_and_demotion(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Even when requestDevList succeeded (_devlist_known=True), unconfirmed top-level Wi-Fi appliances
+    yield auto-routing to live miio_lan and immediately demote stale online/specV2Access on failure."""
+    bus = EventBus()
+    fan = DeviceInfo(
+        did=FAN_DID,
+        model="xiaomi.fan.p45",
+        name="小米智能直流变频塔扇2",
+        ip="192.0.2.167",
+        token=FAKE_TOKEN,
+        protocol="wifi",
+        online=True,
+        extra={"specV2Access": True, "pushAvailable": True},
+    )
+    zigbee_sub = DeviceInfo(
+        did="lumi.158d0001",
+        model="lumi.switch.b1lacn02",
+        parent_did="central.gw1",
+        protocol="zigbee",
+        online=True,
+        extra={"specV2Access": True, "pushAvailable": True},
+    )
+    cm = CentralMipsTransport(bus, {"host": "127.0.0.1", "port": 18883})
+    cm._mqtt = SimpleNamespace(connected=True, disconnect=AsyncMock())  # type: ignore[assignment]
+    cm.state = "connected"
+    cm.health.connected = True
+    cm.health.rtt_ms_ewma = 1.6
+    cm._apply_devices({fan.did: fan, zigbee_sub.did: zigbee_sub}, publish=False)
+    assert cm._devlist_known is True
+    assert cm._seeded_fallback_active is False
+
+    # Zigbee child subdevice is NOT standby, whereas unconfirmed top-level Wi-Fi fan IS standby.
+    assert cm.is_standby_for(zigbee_sub.did) is False
+    assert cm.is_standby_for(FAN_DID) is True
+
+    miio = MiioLanTransport(bus, [fan], bind_host="127.0.0.1", subscribe=True, timeout=0.05, retries=0)
+    monkeypatch.setattr(miio, "_start_keepalive", lambda *_a, **_kw: None)
+    await miio.start()
+    try:
+        dev = miio._devs[FAN_DID]
+        miio._rtt(0.013, dev)
+        dev.last_seen = 100.0
+        miio._mark(dev, True)
+
+        router = TransportRouter([cm, miio], bus)
+        snap = router.snapshot([FAN_DID, zigbee_sub.did])
+        # Direct miio_lan (13 ms) automatically beats unconfirmed Central Hub MQTT EWMA (1.6 ms) for Wi-Fi fan!
+        assert snap[FAN_DID]["path"] == "miio_lan"
+        assert snap[zigbee_sub.did]["path"] == "central_mips"
+
+        # If miio_lan goes offline (fan unplugged) and Central Hub times out, stale Wi-Fi online=True clears immediately.
+        dev.online = False
+
+        async def _hub_timeout(*_a: Any, **_kw: Any) -> Any:
+            return {"error": {"code": -10006, "message": "hub timeout"}}
+
+        monkeypatch.setattr(cm, "_request", _hub_timeout)
+        with pytest.raises(TransportError):
+            await cm.get_props([PropKey(FAN_DID, 2, 1)])
+        assert cm.can_reach(FAN_DID) is False
+    finally:
+        await miio.stop()
+
+
+@pytest.mark.asyncio
+async def test_wave2_and_wave3_memory_singleflight_and_antiflap_guards(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify Wave-2/3 memory, singleflight UDP wake, central anti-flapping, BLE ring wrap, and WebRTC unsub."""
+    import asyncio as _aio
+    from custom_components.unihome.__init__ import _preload_assist_pipeline
+    from custom_components.unihome.ecosystems.sgcc_hub import SgccHub
+    from custom_components.unihome.runtime import _spec_loader_of
+    from custom_components.unihome.video.go2rtc import _FallbackGo2RtcWsClient
+    import custom_components.unihome.video as vid_mod
+    from unihome.ble.adapter import BleAdapter
+    from unihome.stack import Stack
+
+    # 1. _spec_loader_of resolves hub.specs or stack.providers.spec_loader.
+    trimmed: list[str] = []
+    fake_loader = SimpleNamespace(trim_caches=lambda: trimmed.append("trimmed"))
+    rt = UniHomeRuntime.__new__(UniHomeRuntime)
+    rt.hub = SimpleNamespace(specs=None)
+    rt.stack = SimpleNamespace(providers=SimpleNamespace(spec_loader=fake_loader))
+    rt.manager = None
+    assert _spec_loader_of(rt) is fake_loader
+    rt.trim_runtime_caches()
+    assert trimmed == ["trimmed"]
+
+    # 2. Lazy VideoManager auto-starts on first rt.video access after rt._started_at > 0.
+    rt_vid = UniHomeRuntime.__new__(UniHomeRuntime)
+    rt_vid.hass = SimpleNamespace(data={})
+    rt_vid.entry = SimpleNamespace(entry_id="e_vid", data={}, options={"video": {"enabled": True}})
+    rt_vid._pending_switch_adder = None
+    rt_vid._started_at = 123.0
+    rt_vid._stopped = False
+    rt_vid.option = lambda k, default=None: rt_vid.entry.options.get(k, default)
+    started_calls: list[str] = []
+
+    class _FakeVidMgr:
+        def __init__(self, *_a: Any, **_kw: Any) -> None:
+            pass
+
+        def start(self) -> None:
+            started_calls.append("start")
+
+    monkeypatch.setattr(vid_mod, "VideoManager", _FakeVidMgr)
+    assert rt_vid.attached_video is None
+    assert isinstance(rt_vid.video, _FakeVidMgr)
+    assert started_calls == ["start"]
+
+    # 3. Stack._needs_ble_templates_preload & _preload_assist_pipeline guards.
+    st = Stack.__new__(Stack)
+    st.ble_source = None
+    st.transports = []
+    wifi_dev = DeviceInfo(did=FAN_DID, model="xiaomi.fan.p45", protocol="wifi")
+    st.providers = SimpleNamespace(tokens=SimpleNamespace(devices=lambda: [wifi_dev]))
+    assert st._needs_ble_templates_preload() is False
+    ble_dev = DeviceInfo(did="blt.3.abc123", model="miaomiaoce.sensor_ht.t2", protocol="ble")
+    st.providers = SimpleNamespace(tokens=SimpleNamespace(devices=lambda: [wifi_dev, ble_dev]))
+    assert st._needs_ble_templates_preload() is True
+    await _preload_assist_pipeline(SimpleNamespace(config=SimpleNamespace(components={"http"})))  # type: ignore[arg-type]
+
+    # 4. CentralMipsTransport demoted Wi-Fi anti-flapping across stale getDevList + deduplicated AvailEvent(False).
+    bus = EventBus()
+    avail_events: list[tuple[str, bool]] = []
+    bus.subscribe(topics.AVAILABILITY, lambda ev: avail_events.append((ev[0], ev[1])))
+    cm = CentralMipsTransport(bus, {"host": "127.0.0.1", "port": 18883})
+    cm._mqtt = SimpleNamespace(connected=True, disconnect=AsyncMock())  # type: ignore[assignment]
+    cm.state = "connected"
+    cm.health.connected = True
+    fan_on = DeviceInfo(
+        did=FAN_DID,
+        model="xiaomi.fan.p45",
+        protocol="wifi",
+        online=True,
+        extra={"specV2Access": True, "pushAvailable": True},
+    )
+    cm._apply_devices({FAN_DID: fan_on}, publish=True)
+    avail_events.clear()
+    cm._demote_unreachable_dids([FAN_DID])
+    assert avail_events == [(FAN_DID, False)]
+    cm._demote_unreachable_dids([FAN_DID])
+    assert avail_events == [(FAN_DID, False)]
+    stale_refresh = DeviceInfo(
+        did=FAN_DID,
+        model="xiaomi.fan.p45",
+        protocol="wifi",
+        online=True,
+        extra={"specV2Access": True, "pushAvailable": True},
+    )
+    cm._apply_devices({FAN_DID: stale_refresh}, publish=True)
+    assert cm.can_reach(FAN_DID) is False
+    assert cm.is_device_confirmed_online(FAN_DID) is False
+    assert avail_events == [(FAN_DID, False)]
+    cm._mark_confirmed_online(FAN_DID, emit=True)
+    assert cm.can_reach(FAN_DID) is True
+    assert avail_events[-1] == (FAN_DID, True)
+
+    # 5. MiioLanTransport.probe_device_now singleflight coalescing prevents concurrent UDP probe storms.
+    miio = MiioLanTransport(
+        bus,
+        [DeviceInfo(did=FAN_DID, model="xiaomi.fan.p45", ip="192.0.2.167", token=FAKE_TOKEN, protocol="wifi")],
+        bind_host="127.0.0.1",
+        timeout=0.05,
+        retries=0,
+    )
+    miio._udp = SimpleNamespace(close=lambda: None)  # type: ignore[assignment]
+    miio.add_device(DeviceInfo(did=FAN_DID, model="xiaomi.fan.p45", ip="192.0.2.167", token=FAKE_TOKEN, protocol="wifi"))
+    probe_calls = 0
+
+    async def _fake_wait_probe(_dev: Any, _tmo: float) -> float | None:
+        nonlocal probe_calls
+        probe_calls += 1
+        await _aio.sleep(0.03)
+        return 0.012
+
+    monkeypatch.setattr(miio, "_wait_probe_wake", _fake_wait_probe)
+    results = await _aio.gather(*(miio.probe_device_now(FAN_DID, timeout=0.4, attempts=2) for _ in range(8)))
+    assert results == [True] * 8
+    assert probe_calls == 1
+    assert miio._inflight_probes == {}
+
+    # 6. BleAdapter._proxy_num ring wrap past 65,534 advances cursor & pops evicted keys.
+    adap = BleAdapter.__new__(BleAdapter)
+    adap._proxy_id_cursor = 0
+    adap._proxy_id_rev = ["", *[f"p{i}" for i in range(1, 65535)]]
+    adap._proxy_id_map = {f"p{i}": i for i in range(1, 65535)}
+    assert len(adap._proxy_id_rev) == 65535
+    assert adap._proxy_num("new_a") == 1
+    assert adap._proxy_num("new_b") == 2
+    assert "p1" not in adap._proxy_id_map
+    assert "p2" not in adap._proxy_id_map
+    assert len(adap._proxy_id_map) == 65534
+
+    # 7. _FallbackGo2RtcWsClient.subscribe returns working unsub & SgccHub._trim_stat_points bounds segments.
+    fb_ws = _FallbackGo2RtcWsClient(None, "unix", source="cam1")  # type: ignore[arg-type]
+    unsub = fb_ws.subscribe(lambda _m: None)
+    assert fb_ws._cb is not None
+    unsub()
+    assert fb_ws._cb is None
+    segs = {f"2025-{i:04d}": "seg" for i in range(500)}
+    SgccHub._trim_stat_points(segs, limit=450)
+    assert len(segs) == 450
+

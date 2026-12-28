@@ -233,20 +233,25 @@ class XiaomiHubTransport(Transport):
         if self._unsub:
             self._unsub()
             self._unsub = None
-        await cancel_tasks(self._tasks, exclude_current=False)
-        self._tasks = []
+        tasks, self._tasks = self._tasks, []
+        await cancel_tasks(tasks, exclude_current=False)
         if self._devices_handle:
             self._devices_handle.cancel()
             self._devices_handle = None
         client, self._client = self._client, None
-        if client:
-            await client.close()
-        self._on_disconnected()
-        if self._http:
-            await self._http.close()
-            self._http = None
-        self._state = "stopped"
-        self._first_sweep.clear()
+        http, self._http = self._http, None
+        try:
+            if client:
+                await client.close()
+        finally:
+            self._on_disconnected()
+            if http:
+                await http.close()
+            if self._http:
+                late_http, self._http = self._http, None
+                await late_http.close()
+            self._state = "stopped"
+            self._first_sweep.clear()
     def status(self) -> dict[str, Any]:
         """Small, secret-free summary for the HA panel's "xiaomihub link" card."""
         br = self._hub_bridge or {}

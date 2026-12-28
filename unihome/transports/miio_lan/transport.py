@@ -419,6 +419,7 @@ class MiioLanTransport(Transport):
         self._rediscover_step: int = 0
         self._last_subnet_wake: dict[str, float] = {}
         self._last_subnet_wake_offline: dict[str, float] = {}
+        self._inflight_probes: dict[str, asyncio.Task[bool]] = {}
         self._tasks: set[asyncio.Task] = set()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._unsub_devices: Callable[[], None] | None = None
@@ -567,6 +568,8 @@ class MiioLanTransport(Transport):
             self._unsub_devices()
             self._unsub_devices = None
         tasks = [t for t in self._tasks if not t.done()]
+        tasks.extend(t for t in self._inflight_probes.values() if not t.done())
+        self._inflight_probes.clear()
         for dev in self._devs.values():
             if dev.ka_task is not None:
                 tasks.append(dev.ka_task)
@@ -1731,24 +1734,37 @@ class MiioLanTransport(Transport):
                     dev.rtt_warm = True
                 self._rtt(elapsed, dev)
     async def probe_device_now(self, did: str, *, timeout: float = 1.5, attempts: int = 2) -> bool:
-        """Send bounded direct UDP wake probes to *did* without mutating failure counters."""
+        """Send bounded singleflight UDP wake probes to *did* without mutating failure counters."""
         if self._udp is None or did in self._excluded:
             return False
         dev = self._devs.get(did)
         if dev is None:
             return False
-        tries = max(1, int(attempts))
-        per_try = max(0.2, float(timeout) / tries)
-        for i in range(tries):
-            if i > 0:
-                await asyncio.sleep(0.25)
-            rtt_s = await self._wait_probe_wake(dev, per_try)
-            if rtt_s is not None:
-                if rtt_s >= 0.0:
-                    self._rtt(rtt_s, dev)
-                self._mark(dev, True, now=time.monotonic())
-                return True
-        return False
+        existing = self._inflight_probes.get(did)
+        if existing is not None and not existing.done():
+            return await asyncio.shield(existing)
+
+        async def _run_probe() -> bool:
+            tries = max(1, int(attempts))
+            per_try = max(0.2, float(timeout) / tries)
+            for i in range(tries):
+                if i > 0:
+                    await asyncio.sleep(0.25)
+                rtt_s = await self._wait_probe_wake(dev, per_try)
+                if rtt_s is not None:
+                    if rtt_s >= 0.0:
+                        self._rtt(rtt_s, dev)
+                    self._mark(dev, True, now=time.monotonic())
+                    return True
+            return False
+
+        task = asyncio.create_task(_run_probe())
+        self._inflight_probes[did] = task
+        try:
+            return await asyncio.shield(task)
+        finally:
+            if self._inflight_probes.get(did) is task and task.done():
+                self._inflight_probes.pop(did, None)
     async def ping(self, did: str | None = None) -> float:
         """Cheap 32-byte UDP probe; follows up once past DTIM sleep threshold and returns RTT in ms."""
         if self._udp is None:

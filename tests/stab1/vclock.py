@@ -81,12 +81,29 @@ class VirtualLoop(asyncio.SelectorEventLoop):
         return [t for t in asyncio.all_tasks(self) if not t.done()]
 
 
+def _is_macos_syslog_fd(fd: int) -> bool:
+    import socket as _sock
+
+    s = None
+    try:
+        s = _sock.socket(fileno=fd)
+        peer = s.getpeername()
+        return isinstance(peer, str) and peer.endswith("/var/run/syslog")
+    except OSError:
+        return False
+    finally:
+        if s is not None:
+            s.detach()
+
+
 def open_fd_set(limit: int = 4096) -> set[int]:
     out = set()
     for fd in range(limit):
         try:
             os.fstat(fd)
         except OSError:
+            continue
+        if _is_macos_syslog_fd(fd):
             continue
         out.add(fd)
     return out

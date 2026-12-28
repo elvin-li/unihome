@@ -625,8 +625,9 @@ def _has_ha_component(hass: Any, *names: str) -> bool:
         return True
     return any(n in comps for n in names)
 async def _preload_assist_pipeline(hass: HomeAssistant) -> None:
-    """Import ``assist_pipeline`` off the event loop when Assist is available."""
-    if not _has_ha_component(hass, "assist_pipeline"):
+    """Import ``assist_pipeline`` off the event loop when Assist is explicitly loaded."""
+    comps = getattr(getattr(hass, "config", None), "components", None)
+    if not comps or "assist_pipeline" not in comps:
         return
     try:
         from homeassistant.helpers.importlib import async_import_module

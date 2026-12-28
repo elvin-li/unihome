@@ -325,6 +325,7 @@ class BleAdapter:
         "_mesh_nodes_listeners",
         "_observe_rssi_fn",
         "_pin_dev_fn",
+        "_proxy_id_cursor",
         "_proxy_id_map",
         "_proxy_id_rev",
         "_proxy_obs",
@@ -374,6 +375,7 @@ class BleAdapter:
         self._seed_v4_fn = fn if callable(fn := getattr(eng, "seed_mibeacon_v4_state", None)) else None
         self._set_tracked_macs_fn = fn if callable(fn := getattr(eng, "set_tracked_macs", None)) else None
         self._registered_keys: dict[int, tuple[bytes, int]] = {}
+        self._proxy_id_cursor: int = 0
         self._proxy_id_map: dict[str, int] = {}
         self._proxy_id_rev: list[str] = [""]
         self._unknown_seen: OrderedDict[str, _UnknownRec] = OrderedDict()
@@ -685,10 +687,15 @@ class BleAdapter:
             return 0
         pid = self._proxy_id_map.get(source_node)
         if pid is None:
-            pid = ((len(self._proxy_id_rev) - 1) % 65534) + 1
-            if pid == len(self._proxy_id_rev):
+            if len(self._proxy_id_rev) < 65535:
+                pid = len(self._proxy_id_rev)
                 self._proxy_id_rev.append(source_node)
             else:
+                pid = (self._proxy_id_cursor % 65534) + 1
+                self._proxy_id_cursor = pid
+                old_node = self._proxy_id_rev[pid]
+                if old_node:
+                    self._proxy_id_map.pop(old_node, None)
                 self._proxy_id_rev[pid] = source_node
             self._proxy_id_map[source_node] = pid
         return pid

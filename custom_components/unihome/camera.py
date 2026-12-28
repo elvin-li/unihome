@@ -182,6 +182,11 @@ class UniHomeCamera(_WebRTCCameraMixin, UniHomeEntity, Camera):
             f |= CameraEntityFeature.STREAM
         self._attr_supported_features = f
 
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        if self._p2p_capable:
+            _ = getattr(self.rt, "video", None)
+
     def _raw_stream_url(self) -> str | None:
         raw = self.pv("stream_url") if self.has("stream_url") else None
         if raw is None:

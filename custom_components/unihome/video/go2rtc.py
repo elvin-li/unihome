@@ -133,7 +133,7 @@ def _discover_webrtc_network_profile() -> tuple[list[str], frozenset[str]]:
     """Identify physical LAN IPv4s (preferred first) and blackholed TUN/VPN interface IPs."""
     blocked: set[str] = set()
     primary_ips: list[str] = []
-    for probe_dst in ("192.168.1.1", "192.168.0.1", "10.0.0.1", "172.16.0.1"):
+    for probe_dst in ("192.168.31.1", "192.168.1.1", "192.168.0.1", "10.0.0.1", "172.16.0.1"):
         with contextlib.suppress(OSError), socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
             s.connect((probe_dst, 80))
             local_ip = str(s.getsockname()[0] or "").strip()
@@ -376,6 +376,7 @@ class _ActiveSession:
     answer_sent_at: float = 0.0
     pending_candidates: list[Any] | None = None
     flush_task: asyncio.Task[None] | None = None
+    ws_unsub: Callable[[], None] | None = None
 @dataclass(frozen=True, slots=True)
 class _FallbackWebRTCAnswer:
     sdp: str
@@ -402,8 +403,14 @@ class _FallbackGo2RtcWsClient:
         self._connect_lock = asyncio.Lock()
         self._closed = False
 
-    def subscribe(self, cb: Callable[[Any], None]) -> None:
+    def subscribe(self, cb: Callable[[Any], None]) -> Callable[[], None]:
         self._cb = cb
+
+        def _unsub() -> None:
+            if self._cb is cb:
+                self._cb = None
+
+        return _unsub
 
     async def _ensure_connected(self) -> aiohttp.ClientWebSocketResponse:
         if self._closed:
@@ -470,6 +477,7 @@ class _FallbackGo2RtcWsClient:
 
     async def close(self) -> None:
         self._closed = True
+        self._cb = None
         rx_task, self._rx_task = self._rx_task, None
         if rx_task is not None:
             if not rx_task.done():
@@ -1037,6 +1045,17 @@ class UniHomeWebRTCProvider(CameraWebRTCProvider):
         ):
             if stream_id in self._stream_cleaned_gen:
                 self._stream_gen[stream_id] = self._stream_cleaned_gen.pop(stream_id) + 1
+            if len(self._stream_gen) > 512:
+                for cand_id in list(self._stream_gen):
+                    if len(self._stream_gen) <= 512:
+                        break
+                    if (
+                        cand_id != stream_id
+                        and cand_id not in self._pending_teardowns
+                        and not self._stream_in_use(cand_id)
+                    ):
+                        self._stream_gen.pop(cand_id, None)
+                        self._stream_cleaned_gen.pop(cand_id, None)
     async def handle_async_webrtc_cleanup(
         self,
         stream_id: str,
@@ -1045,7 +1064,11 @@ class UniHomeWebRTCProvider(CameraWebRTCProvider):
         *,
         session_id: str | None = None,
         stream_gen: int | None = None,
+        ws_unsub: Callable[[], None] | None = None,
     ) -> None:
+        if callable(ws_unsub):
+            with contextlib.suppress(Exception):
+                ws_unsub()
         if ws_client is not None:
             with contextlib.suppress(Exception):
                 await ws_client.close()
@@ -1077,7 +1100,14 @@ class UniHomeWebRTCProvider(CameraWebRTCProvider):
         popped = self._sessions.pop(session_id, None)
         if popped is not None:
             await cancel_and_await(popped.flush_task)
-            await self.handle_async_webrtc_cleanup(stream_id, camera, popped.ws_client, session_id=session_id)
+            await self.handle_async_webrtc_cleanup(
+                stream_id,
+                camera,
+                popped.ws_client,
+                session_id=session_id,
+                ws_unsub=popped.ws_unsub,
+            )
+            popped.ws_unsub = None
             return True, True
         if not session_registered:
             await cleanup_unregistered(ws_client)
@@ -1305,7 +1335,9 @@ class UniHomeWebRTCProvider(CameraWebRTCProvider):
                 elif isinstance(message, WsError):
                     send_message(ErrCls("unihome_webrtc_offer_failed", scrub_media_url(message.error)))
 
-            ws_client.subscribe(on_messages)
+            unsub_cb = ws_client.subscribe(on_messages)
+            if callable(unsub_cb):
+                active_sess.ws_unsub = unsub_cb
             config = camera.async_get_webrtc_client_configuration()
             relay_ice = _filter_go2rtc_ice_servers(config.configuration.ice_servers)
             await ws_client.send(WebRTCOffer(offer_sdp, relay_ice))
@@ -1426,12 +1458,14 @@ class UniHomeWebRTCProvider(CameraWebRTCProvider):
         eff_gen = stream_gen if stream_gen is not None else self._begin_stream_teardown(sess.stream_id)
         try:
             await cancel_and_await(sess.flush_task)
+            unsub_cb, sess.ws_unsub = sess.ws_unsub, None
             await self.handle_async_webrtc_cleanup(
                 sess.stream_id,
                 sess.camera,
                 sess.ws_client,
                 session_id=getattr(sess, "session_id", None),
                 stream_gen=eff_gen,
+                ws_unsub=unsub_cb,
             )
         finally:
             if owns_pending or stream_gen is None:

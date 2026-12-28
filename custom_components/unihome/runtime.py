@@ -474,6 +474,12 @@ def _gc_and_trim_os_allocator() -> dict[str, Any]:
         return {"allocator": "darwin", "purged": False}
 
     return {"allocator": "unknown", "purged": False}
+def _spec_loader_of(rt: Any) -> Any:
+    hub_specs = getattr(getattr(rt, "hub", None), "specs", None)
+    if hub_specs is not None:
+        return hub_specs
+    stack = getattr(rt, "stack", None)
+    return getattr(stack, "spec_loader", None) or getattr(getattr(stack, "providers", None), "spec_loader", None)
 def _trim_all_caches(loader: Any) -> None:
     """Release transient spec/miio2miot/derived customizes and label caches.
 
@@ -1159,6 +1165,10 @@ class UniHomeRuntime(PollingVrfMixin, BleMeshOpsMixin, CatalogFiltersBusMixin, P
             if callable(pending_sw):
                 self._pending_switch_adder = None
                 mgr.attach_switch_platform(pending_sw)
+            if float(getattr(self, "_started_at", 0.0) or 0.0) > 0.0 and not getattr(self, "_stopped", False):
+                vid_cfg = self.option("video")
+                if not isinstance(vid_cfg, Mapping) or vid_cfg.get("enabled", True) is not False:
+                    mgr.start()
         return mgr
 
     @video.setter
@@ -1238,18 +1248,13 @@ class UniHomeRuntime(PollingVrfMixin, BleMeshOpsMixin, CatalogFiltersBusMixin, P
             self._post_trim_handle = None
             if getattr(self, "_stopped", False):
                 return
-            _trim_all_caches(getattr(getattr(self, "stack", None), "spec_loader", None))
+            _trim_all_caches(_spec_loader_of(self))
             self._spawn_gc_trim()
 
         self._post_trim_handle = loop.call_later(eff_delay, _run_trim)
     def trim_runtime_caches(self) -> None:
         """Trim transient integration, spec, and manager caches on the event loop."""
-        _trim_all_caches(getattr(getattr(self, "stack", None), "spec_loader", None))
-        specs = getattr(getattr(self, "hub", None), "specs", None)
-        trim_specs = getattr(specs, "trim_caches", None)
-        if callable(trim_specs):
-            with contextlib.suppress(Exception):
-                trim_specs()
+        _trim_all_caches(_spec_loader_of(self))
         mgr = getattr(self, "manager", None)
         trim_mgr = getattr(mgr, "trim_caches", None)
         if callable(trim_mgr):
@@ -1983,10 +1988,10 @@ class UniHomeRuntime(PollingVrfMixin, BleMeshOpsMixin, CatalogFiltersBusMixin, P
         vid_opt = self.option("video")
         if self.attached_video is not None or (
             isinstance(vid_opt, Mapping)
+            and vid_opt.get("enabled", True) is not False
             and (
                 vid_opt.get("sources")
                 or vid_opt.get("lock_cameras")
-                or vid_opt.get("enabled") is True
                 or (isinstance(vid_opt.get("archive"), Mapping) and vid_opt["archive"].get("enabled"))
             )
         ):
@@ -2620,7 +2625,7 @@ class UniHomeRuntime(PollingVrfMixin, BleMeshOpsMixin, CatalogFiltersBusMixin, P
                 cache_obj.clear()
         self._ext_reg_idx = None
         self._ext_reg_idx_fp = None
-        _trim_all_caches(getattr(getattr(self, "stack", None), "spec_loader", None))
+        _trim_all_caches(_spec_loader_of(self))
         router = getattr(getattr(self, "stack", None), "router", None)
         if router is not None and getattr(self, "hass", None) is not None:
             await _bounded_stop("latency seed save", lambda: async_save_seeds(self.hass, router), min(3.0, stop_timeout))
