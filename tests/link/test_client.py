@@ -415,13 +415,13 @@ async def test_frame_auth_tampered_mac_aborts_link():
 
 
 async def test_frame_auth_proof_mismatch_and_downgrade_detection():
-    # 1. Server claims FEATURE_FRAME_AUTH in WELCOME but sends legacy proof (features=0)
+    # 1. Server claims FEATURE_FRAME_AUTH in WELCOME but sends mismatched/forged proof (features=0x02)
     async def bad_proof_srv(r, w):
         _, _, body = await C.read_frame(r)
         cnonce = body[2]
         snonce = b"P" * 16
-        legacy_sproof = server_proof(KEY.encode(), cnonce, snonce, features=0)
-        w.write(C.encode_frame(C.WELCOME, 0, [C.VERSION, "badproof", snonce, True, legacy_sproof, FEATURE_FRAME_AUTH]))
+        forged_sproof = server_proof(KEY.encode(), cnonce, snonce, features=0x02)
+        w.write(C.encode_frame(C.WELCOME, 0, [C.VERSION, "badproof", snonce, True, forged_sproof, FEATURE_FRAME_AUTH]))
         await w.drain()
         await asyncio.sleep(0.1)
         w.close()
@@ -436,6 +436,36 @@ async def test_frame_auth_proof_mismatch_and_downgrade_detection():
             ).connect()
     finally:
         s1.close()
+
+    # 1b. XiaomiHub v0.6.7 canonical LINK-03 server (features=0 proof + WELCOME/READY[FEATURE_FRAME_AUTH])
+    async def v067_srv(r, w):
+        _, _, body = await C.read_frame(r)
+        cnonce = body[2]
+        snonce = b"V" * 16
+        v067_sproof = server_proof(KEY.encode(), cnonce, snonce, features=0)
+        w.write(C.encode_frame(C.WELCOME, 0, [C.VERSION, "xh-v067", snonce, True, v067_sproof, FEATURE_FRAME_AUTH]))
+        await w.drain()
+        ft_a, _, abody = await C.read_frame(r)
+        assert ft_a == C.AUTH and abody == [client_proof(KEY.encode(), cnonce, snonce, features=0)]
+        w.write(C.encode_frame(C.READY, 0, [FEATURE_FRAME_AUTH]))
+        await w.drain()
+        await asyncio.sleep(0.05)
+        w.close()
+
+    s1b = await asyncio.start_server(v067_srv, "127.0.0.1", 0)
+    c1b = LinkClient(
+        Endpoint("tcp", "127.0.0.1", s1b.sockets[0].getsockname()[1]),
+        key=KEY.encode(),
+        keepalive=0.0,
+    )
+    try:
+        await c1b.connect()
+        assert c1b.authenticated is True
+        assert c1b.frame_auth is True
+        assert c1b.server_name == "xh-v067"
+    finally:
+        await c1b.close()
+        s1b.close()
 
     # 2. Server negotiates FEATURE_FRAME_AUTH in WELCOME then strips it in READY
     async def downgrade_ready_srv(r, w):

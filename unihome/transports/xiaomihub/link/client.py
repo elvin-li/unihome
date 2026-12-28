@@ -502,10 +502,20 @@ class LinkClient:
         if self._key or not ep.local or want_frame_auth:
             if not self._key:
                 raise LinkAuthError("shared key required for non-loopback link")
-            if not isinstance(sproof, bytes) or not hmac.compare_digest(
-                    sproof, server_proof(self._key, cnonce, snonce, features=proof_features)):
+            if not isinstance(sproof, bytes):
                 raise LinkAuthError("server did not prove the shared key")
-            proof = client_proof(self._key, cnonce, snonce, features=proof_features)
+            if hmac.compare_digest(
+                sproof, server_proof(self._key, cnonce, snonce, features=proof_features)
+            ):
+                cproof_features = proof_features
+            elif proof_features and hmac.compare_digest(
+                sproof, server_proof(self._key, cnonce, snonce, features=0)
+            ):
+                # XiaomiHub v0.6.7 canonical LINK-03 proof (features=0 HMAC + READY[FEATURE_FRAME_AUTH])
+                cproof_features = 0
+            else:
+                raise LinkAuthError("server did not prove the shared key")
+            proof = client_proof(self._key, cnonce, snonce, features=cproof_features)
         elif auth_required:
             raise LinkAuthError("server requires a key")
         self._writer.write(C.encode_frame(C.AUTH, 0, [proof]))
