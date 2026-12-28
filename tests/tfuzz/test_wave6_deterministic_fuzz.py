@@ -578,7 +578,11 @@ def test_fuzz_spatial_engine() -> None:
                  rng.choice((*_EDGE_FLOATS, 0.0)), rng.choice((*_EDGE_FLOATS, 0.0)), rng.choice((False, True)))
                 for _ in range(rng.randint(0, 4))
             ]
-            eng.ingest_points(radar, pts, rng.uniform(0.0, 1e9))
+            if any(not math.isfinite(v) for pt in pts for v in pt[1:5]):
+                with pytest.raises(ValueError):
+                    eng.ingest_points(radar, pts, rng.uniform(0.0, 1e9))
+            else:
+                eng.ingest_points(radar, pts, rng.uniform(0.0, 1e9))
         elif i % 4 == 1:
             with pytest.raises(ValueError):
                 eng.ingest_points(radar, [], rng.choice(_NON_FINITE))

@@ -552,7 +552,17 @@ def _merge_ha_into_native(
         fallbacks = matched_native.setdefault("fallbacks", [])
         if matched_native.get("path") != dom and dom not in fallbacks:
             fallbacks.append(dom)
-        if (not matched_native.get("path") and ext_avail) or (not matched_native.get("online") and any_avail):
+        has_avail_local_native = any(
+            isinstance(p, Mapping)
+            and p.get("name") != dom
+            and not p.get("bridged_ha")
+            and p.get("available") is True
+            and str(p.get("kind") or "") not in ("cloud_http", "cloud_mqtt")
+            for p in paths
+        )
+        if (not matched_native.get("path") and ext_avail) or (
+            matched_native.get("online") is False and not has_avail_local_native and any_avail
+        ):
             old_path = matched_native.get("path")
             if old_path and old_path != dom and old_path not in fallbacks:
                 fallbacks.insert(0, old_path)

@@ -1811,6 +1811,8 @@ class SmartCoreOmniManager(ManagedBridge):
                     else:
                         seen_color = True
             return [(service, p)]
+        if dom == "light" and svc == "turn_off":
+            return [(service, {k: p[k] for k in ("transition", "flash") if k in p})]
         if dom == "climate":
             p.pop("rotation_speed", None)
             p.pop("percentage", None)

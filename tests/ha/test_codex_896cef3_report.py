@@ -112,7 +112,7 @@ async def test_light_group_resolve_members_meta_single_home_lookup_and_ambiguity
     assert rt.resolve_devices_home_batch([("dev_0", "客厅")])[0] == "家A"
 
 
-async def test_light_group_coalesces_64_member_burst_and_preserves_edges(hass):
+async def test_light_group_coalesces_64_member_burst_and_preserves_edges(hass, monkeypatch):
     """Report §2: 64 simultaneous member off->on transitions write immediate edge + 1 coalesced write."""
     class _StateBus:
         def __init__(self) -> None:
@@ -144,53 +144,49 @@ async def test_light_group_coalesces_64_member_burst_and_preserves_edges(hass):
     def _capture_write(self_ent) -> None:
         writes.append((self_ent.is_on, self_ent.brightness, self_ent.color_temp_kelvin))
 
-    # Instrument the base class write hook without bypassing @final async_write_ha_state snapshot.
-    orig_base = UniHomeLightGroupEntity.__mro__[1]._async_write_ha_state
-    UniHomeLightGroupEntity.__mro__[1]._async_write_ha_state = _capture_write
-    try:
-        hass.states.gets = 0
-        ent.async_write_ha_state()
-        assert len(writes) == 1
-        assert writes[-1] == (False, None, None)
-        # Single pass over 64 entities + 1 pre-write edge check would be 64*2 at most; cached snapshot makes properties free.
-        assert hass.states.gets <= 128
+    # Instrument the base class write hook via monkeypatch so teardown removes it cleanly from __dict__.
+    monkeypatch.setattr(UniHomeLightGroupEntity.__mro__[1], "_async_write_ha_state", _capture_write, raising=False)
+    hass.states.gets = 0
+    ent.async_write_ha_state()
+    assert len(writes) == 1
+    assert writes[-1] == (False, None, None)
+    # Single pass over 64 entities + 1 pre-write edge check would be 64*2 at most; cached snapshot makes properties free.
+    assert hass.states.gets <= 128
 
-        writes.clear()
-        hass.states.gets = 0
-        # Flip all 64 lights in one event-loop turn.
-        for idx, eid in enumerate(eids):
-            hass.states.set_raw(
-                eid,
-                "on",
-                {
-                    "supported_color_modes": ["brightness", "color_temp"],
-                    "brightness": 120 + (idx % 20),
-                    "color_temp_kelvin": 4000,
-                },
-            )
-            ent._on_member_event()
-
-        # First member edge writes immediately; remaining 63 members coalesce into one tick flush.
-        assert len(writes) == 1
-        assert writes[0][0] is True
-        await asyncio.sleep(0.18)
-        assert len(writes) == 2
-        assert writes[-1][0] is True
-        assert writes[-1][2] == 4000
-        # Without per-write snapshot caching, 2 writes x ~9 properties x 64 members would be > 1,100 gets.
-        assert hass.states.gets <= 280
-
-        # Cancellation guard on removal.
-        hass.states.set_raw(eids[0], "on", {"supported_color_modes": ["brightness"], "brightness": 255})
+    writes.clear()
+    hass.states.gets = 0
+    # Flip all 64 lights in one event-loop turn.
+    for idx, eid in enumerate(eids):
+        hass.states.set_raw(
+            eid,
+            "on",
+            {
+                "supported_color_modes": ["brightness", "color_temp"],
+                "brightness": 120 + (idx % 20),
+                "color_temp_kelvin": 4000,
+            },
+        )
         ent._on_member_event()
-        assert ent._coalesce_handle is not None
-        await ent.async_will_remove_from_hass()
-        assert ent._coalesce_handle is None
-        writes.clear()
-        await asyncio.sleep(0.18)
-        assert writes == []
-    finally:
-        UniHomeLightGroupEntity.__mro__[1]._async_write_ha_state = orig_base
+
+    # First member edge writes immediately; remaining 63 members coalesce into one tick flush.
+    assert len(writes) == 1
+    assert writes[0][0] is True
+    await asyncio.sleep(0.18)
+    assert len(writes) == 2
+    assert writes[-1][0] is True
+    assert writes[-1][2] == 4000
+    # Without per-write snapshot caching, 2 writes x ~9 properties x 64 members would be > 1,100 gets.
+    assert hass.states.gets <= 280
+
+    # Cancellation guard on removal.
+    hass.states.set_raw(eids[0], "on", {"supported_color_modes": ["brightness"], "brightness": 255})
+    ent._on_member_event()
+    assert ent._coalesce_handle is not None
+    await ent.async_will_remove_from_hass()
+    assert ent._coalesce_handle is None
+    writes.clear()
+    await asyncio.sleep(0.18)
+    assert writes == []
 
 
 async def test_flush_panel_multi_full_rows_shares_home_lookup_maps(hass, harness):

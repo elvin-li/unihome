@@ -748,14 +748,98 @@ def test_camera_multi_evidence_liveness_homekit_g2h_and_direct_rtsp() -> None:
 
 
 def test_homekit_all_domains_validate_against_real_ha2026_voluptuous_schemas() -> None:
-    """Pillar III: Sanitized HomeKit commands pass real Home Assistant 2026 Voluptuous schemas across all domains."""
+    """Pillar III: Sanitized HomeKit commands pass HA 2026 service schema contracts across all domains."""
     import os
     from pathlib import Path
     import subprocess
     import sys
     import textwrap
 
+    from custom_components.unihome.bridges.omni_bridge import SmartCoreOmniManager
+
+    # 1) Pure-Python strict HA 2026 schema contract check (always runs, including stub-only CI)
+    l_on = SmartCoreOmniManager._sanitize_ha_service_calls(
+        "light",
+        "turn_on",
+        {"brightness": 180, "brightness_pct": 75, "color_temp": 250, "hs_color": [20.0, 30.0]},
+    )
+    assert l_on == [("turn_on", {"brightness_pct": 75, "color_temp_kelvin": 4000})]
+    assert SmartCoreOmniManager._sanitize_ha_service_calls("light", "turn_off", {"brightness": 50}) == [
+        ("turn_off", {})
+    ]
+
+    c_calls = SmartCoreOmniManager._sanitize_ha_service_calls(
+        "climate",
+        "set_temperature",
+        {
+            "hvac_mode": "cool",
+            "temperature": 24.5,
+            "fan_mode": "high",
+            "swing_mode": "vertical",
+            "rotation_speed": 80,
+        },
+    )
+    assert c_calls == [
+        ("set_temperature", {"hvac_mode": "cool", "temperature": 24.5}),
+        ("set_fan_mode", {"fan_mode": "high"}),
+        ("set_swing_mode", {"swing_mode": "vertical"}),
+    ]
+
+    f_calls = SmartCoreOmniManager._sanitize_ha_service_calls(
+        "fan", "turn_on", {"percentage": 66, "oscillating": True, "direction": "reverse"}
+    )
+    assert f_calls == [
+        ("turn_on", {"percentage": 66}),
+        ("oscillate", {"oscillating": True}),
+        ("set_direction", {"direction": "reverse"}),
+    ]
+
+    cv_calls = SmartCoreOmniManager._sanitize_ha_service_calls(
+        "cover", "set_cover_position", {"position": 40, "tilt_position": 75}
+    )
+    assert cv_calls == [
+        ("set_cover_position", {"position": 40}),
+        ("set_cover_tilt_position", {"tilt_position": 75}),
+    ]
+
+    h_calls = SmartCoreOmniManager._sanitize_ha_service_calls(
+        "humidifier", "turn_on", {"humidity": 55, "mode": "normal"}
+    )
+    assert h_calls == [
+        ("turn_on", {}),
+        ("set_humidity", {"humidity": 55}),
+        ("set_mode", {"mode": "normal"}),
+    ]
+
+    assert SmartCoreOmniManager._sanitize_ha_service_calls("valve", "open_valve", {"extra": 1}) == [
+        ("open_valve", {})
+    ]
+
+    wh_calls = SmartCoreOmniManager._sanitize_ha_service_calls(
+        "water_heater", "set_temperature", {"temperature": 55.0, "_turn_on_first": True}
+    )
+    assert wh_calls == [
+        ("turn_on", {}),
+        ("set_temperature", {"temperature": 55.0}),
+    ]
+
+    # 2) When full Home Assistant + Voluptuous are installed in site-packages, also run real Voluptuous schemas
     repo_root = str(Path(__file__).resolve().parents[2])
+    clean_env = {**os.environ, "PYTHONPATH": repo_root}
+    probe = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import homeassistant.components.climate.const, homeassistant.helpers.config_validation, voluptuous",
+        ],
+        cwd=repo_root,
+        env=clean_env,
+        capture_output=True,
+        check=False,
+    )
+    if probe.returncode != 0:
+        return
+
     script = textwrap.dedent(
         """
         from homeassistant.components.climate.const import (
@@ -820,49 +904,38 @@ def test_homekit_all_domains_validate_against_real_ha2026_voluptuous_schemas() -
         ):
             assert svc == "turn_on"
             light_on_schema(params)
-            assert params["color_temp_kelvin"] == 4000 and "color_temp" not in params and "hs_color" not in params
         for _svc, params in SmartCoreOmniManager._sanitize_ha_service_calls("light", "turn_off", {}):
             light_off_schema({"entity_id": "light.desk", **params})
-        c_calls = SmartCoreOmniManager._sanitize_ha_service_calls(
+        for svc, params in SmartCoreOmniManager._sanitize_ha_service_calls(
             "climate",
             "set_temperature",
             {"hvac_mode": "cool", "temperature": 24.5, "fan_mode": "high", "swing_mode": "vertical", "rotation_speed": 80},
-        )
-        assert [c[0] for c in c_calls] == ["set_temperature", "set_fan_mode", "set_swing_mode"]
-        for svc, params in c_calls:
+        ):
             climate_schemas[svc]({"entity_id": "climate.ac", **params})
-        f_calls = SmartCoreOmniManager._sanitize_ha_service_calls(
+        for svc, params in SmartCoreOmniManager._sanitize_ha_service_calls(
             "fan", "turn_on", {"percentage": 66, "oscillating": True, "direction": "reverse"}
-        )
-        assert [c[0] for c in f_calls] == ["turn_on", "oscillate", "set_direction"]
-        for svc, params in f_calls:
+        ):
             fan_schemas[svc]({"entity_id": "fan.ceiling", **params})
-        cv_calls = SmartCoreOmniManager._sanitize_ha_service_calls(
+        for svc, params in SmartCoreOmniManager._sanitize_ha_service_calls(
             "cover", "set_cover_position", {"position": 40, "tilt_position": 75}
-        )
-        assert [c[0] for c in cv_calls] == ["set_cover_position", "set_cover_tilt_position"]
-        for svc, params in cv_calls:
+        ):
             cover_schemas[svc]({"entity_id": "cover.blinds", **params})
-        h_calls = SmartCoreOmniManager._sanitize_ha_service_calls(
+        for svc, params in SmartCoreOmniManager._sanitize_ha_service_calls(
             "humidifier", "turn_on", {"humidity": 55, "mode": "normal"}
-        )
-        assert [c[0] for c in h_calls] == ["turn_on", "set_humidity", "set_mode"]
-        for svc, params in h_calls:
+        ):
             humidifier_schemas[svc]({"entity_id": "humidifier.room", **params})
         for svc, params in SmartCoreOmniManager._sanitize_ha_service_calls("valve", "open_valve", {"extra": 1}):
             valve_schemas[svc]({"entity_id": "valve.main", **params})
-        wh_calls = SmartCoreOmniManager._sanitize_ha_service_calls(
+        for svc, params in SmartCoreOmniManager._sanitize_ha_service_calls(
             "water_heater", "set_temperature", {"temperature": 55.0, "_turn_on_first": True}
-        )
-        assert [c[0] for c in wh_calls] == ["turn_on", "set_temperature"]
-        for svc, params in wh_calls:
+        ):
             wh_schemas[svc]({"entity_id": "water_heater.boiler", **params})
         """
     )
     subprocess.run(
         [sys.executable, "-c", script],
         cwd=repo_root,
-        env={**os.environ, "PYTHONPATH": repo_root},
+        env=clean_env,
         check=True,
     )
 
