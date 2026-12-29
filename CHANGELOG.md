@@ -7,6 +7,27 @@ that matches the tag as the GitHub release notes.
 
 ## [Unreleased]
 
+## [1.3.2] - 2026-12-30
+
+Production hardening release. Full details: `OPTIMIZATION_REPORT.md`.
+
+### Added
+- **xg3 upstream sync to `9d98b3a`** (closes #142): 13 new gateway models and new converters. UniHome's own entries take priority and gain upstream converters. Entities renamed upstream are migrated per model, so `entity_id` and history are kept.
+- Giot night-light and Aqara DND time-period text entities show `HH:MM-HH:MM` and validate writes.
+
+### Fixed
+- **Tuya**: a failed heartbeat now reconnects instead of stopping the supervisor.
+- **LAN platforms (Daikin, Midea, Broadlink AUX)**: writes and polls on one device are serialized, so poll replies no longer roll back a write. A write waiting behind a slow poll no longer loses its optimistic value, and no longer waits for other devices' polls.
+- **Central hub (`central_mips`)**: SSH fast-link failures fall back to LAN mTLS in the same attempt, with a shared 60→600 s backoff. SSH-only setups without a certificate keep retrying SSH instead of waiting for certificates forever. Repeated hub RPC failures over SSH fall back to mTLS when certificates exist. Demoted Wi-Fi devices come back online on the next push.
+- **Cameras**: IPv6-only mDNS adverts count as online; a camera that changes IP is found again by mDNS rescan.
+- **Cloud scenes**: uncertain failures are no longer retried, so a scene runs once. Only 401/403/426 trigger a token refresh.
+- **Cloud MQTT**: a rejected token is force-refreshed once, then backs off gradually.
+- **Haier cloud WS**: WS PING/PONG keeps quiet homes connected; auth failures retry with a long backoff instead of stopping; every reconnect resyncs device state.
+- **Aqara LAN**: hub DNS lookup is bounded, setup no longer fails on DNS or device-list errors, and silent sub-devices go offline.
+- **Midea HomLux BLE**: devices go online only on real broadcasts and never publish default values; toggle commands fail over to another node when the first one never sent; never-heard units stay controllable.
+- **Panasonic**: the fridge `(2,1)` property is no longer mapped to power; dropped ECHONET writes report an error; China cloud command echo no longer bounces back.
+- **Others**: ESPHome mesh SEQ loss/corruption recovery, ESPHome bridge sub-device commands carry `device_id`, WiZ idempotent UDP retries, HomeConnect fast reconnect, Broadlink `ac_info` re-probe, Tapo KLAP session reset, Zhonghong first-frame online and merged readback, SGCC history file safety and HA time zone, router WAN backoff, xiaomihub loopback broker address.
+
 ## [1.3.1] - 2026-12-28
 
 ### Fixed
