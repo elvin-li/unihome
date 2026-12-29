@@ -1654,7 +1654,8 @@ class CentralMipsTransport(Transport):
                 args = n.body.get("arguments", [])
                 self.bus.publish(B.EVENT, Event(did=n.did, siid=n.siid, eiid=n.iid,
                                                 args=args if isinstance(args, list) else [],
-                                                source=self.kind))
+                                                source=self.kind,
+                                                origin=self.health.instance_id))
                 self._mark_confirmed_online(n.did)
     def _schedule_refresh(self, dids: list[str]) -> None:
         self._changed.update(dids)

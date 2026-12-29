@@ -785,7 +785,8 @@ class XiaomiHubTransport(Transport):
             args = upd.event_args.get((siid, eiid), [])
             if len(self._pushed_event_dids) < 8192:
                 self._pushed_event_dids.add(node.did)
-            self.bus.publish(busmod.EVENT, Event(node.did, siid, eiid, args, now, self.kind))
+            orig = self.health.instance_id or (self._cand.label if self._cand is not None else "mqtt")
+            self.bus.publish(busmod.EVENT, Event(node.did, siid, eiid, args, now, self.kind, origin=orig))
         self.health.last_ok = now
     def _resolve_inflight(self, nid: str, siid: int, piid: int, reported: Any, now: float) -> None:
         ikey = (nid, siid, piid)

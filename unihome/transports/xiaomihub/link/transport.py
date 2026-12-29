@@ -719,7 +719,8 @@ class LinkedXiaomiHubTransport(Transport):
                 if len(self._pushed_event_dids) < 8192:
                     self._pushed_event_dids.add(did)
                 self._mark_confirmed_online(did)
-                self.bus.publish(busmod.EVENT, Event(did, body[1], body[2], args, now, self.kind))
+                orig_base = self.health.instance_id or (self._client.endpoint.label if self._client is not None else "link")
+                self.bus.publish(busmod.EVENT, Event(did, body[1], body[2], args, now, self.kind, origin=f"{orig_base}#event"))
         elif ftype == C.AVAIL and isinstance(body, list):
             for rec in body:
                 if isinstance(rec, list) and len(rec) >= 2 and isinstance(rec[1], bool):
@@ -811,9 +812,10 @@ class LinkedXiaomiHubTransport(Transport):
                             es, ee = r.spec_id
                             if len(self._pushed_event_dids) < 8192:
                                 self._pushed_event_dids.add(did)
+                            orig_base = self.health.instance_id or (self._client.endpoint.label if self._client is not None else "link")
                             self.bus.publish(
                                 busmod.EVENT,
-                                Event(did, es, ee, event_args(r.value, r.key), now, self.kind),
+                                Event(did, es, ee, event_args(r.value, r.key), now, self.kind, origin=f"{orig_base}#siid0"),
                             )
                     return
                 except Exception:

@@ -76,6 +76,24 @@ _ACTION_ALIASES: dict[str, tuple[str, ...]] = {
 }
 
 
+def _unwrap_scalar_arg(raw_val: Any) -> Any:
+    if isinstance(raw_val, (list, tuple)) and len(raw_val) == 1:
+        return raw_val[0]
+    return raw_val
+
+
+def _lookup_mapped_event_type(vmap: Mapping[Any, Any], raw_val: Any, ev_types: Sequence[str]) -> str | None:
+    val = _unwrap_scalar_arg(raw_val)
+    if isinstance(val, bool):
+        return None
+    mapped_type = vmap.get(val)
+    if mapped_type is None and isinstance(val, (int, str)):
+        mapped_type = vmap.get(str(val))
+        if mapped_type is None and isinstance(val, str) and val.isascii() and val.isdigit():
+            mapped_type = vmap.get(int(val))
+    return str(mapped_type) if (mapped_type is not None and str(mapped_type) in ev_types) else None
+
+
 def resolve_event_type(
     desc: Any,
     ev: Any,
@@ -90,7 +108,8 @@ def resolve_event_type(
         return None
     orig = getattr(ev, "origin", None)
     if isinstance(orig, str) and orig.startswith("ble_bridged:"):
-        src_siid, _, src_eiid = orig[12:].partition(".")
+        src_ref, _, _ = orig[12:].partition(":")
+        src_siid, _, src_eiid = src_ref.partition(".")
         if src_siid.isdigit() and src_eiid.isdigit() and (int(src_siid), int(src_eiid)) in eff_refs:
             return None
     opts: Mapping[str, Any] = getattr(desc, "options", None) or {}
@@ -103,11 +122,9 @@ def resolve_event_type(
         for a in args:
             if isinstance(a, dict) and a.get("piid") == type_arg and a.get("value") is not None:
                 saw_type_arg = True
-                raw_val = a["value"]
-                mapped_type = value_map.get(raw_val)
-                if mapped_type is None:
-                    mapped_type = value_map.get(str(raw_val))
-                return str(mapped_type) if (mapped_type is not None and str(mapped_type) in ev_types) else None
+                return _lookup_mapped_event_type(value_map, a["value"], ev_types)
+        if not saw_type_arg and len(args) == 1 and not isinstance(args[0], (dict, list, tuple, bool)):
+            return _lookup_mapped_event_type(value_map, args[0], ev_types)
         if saw_type_arg or opts.get("button_index") is None:
             return None
     btn_idx_opt = opts.get("button_index")
@@ -136,10 +153,20 @@ def resolve_event_type(
                 if alias in ev_types:
                     return alias
             return None
+    event_arg_maps = opts.get("event_arg_maps")
+    if isinstance(event_arg_maps, Mapping):
+        arg_spec = event_arg_maps.get(f"{ref[0]}.{ref[1]}")
+        if isinstance(arg_spec, (tuple, list)) and len(arg_spec) == 2 and isinstance(arg_spec[1], Mapping):
+            arg_piid, arg_vmap = arg_spec[0], arg_spec[1]
+            for a in args:
+                if isinstance(a, dict) and a.get("piid") == arg_piid and a.get("value") is not None:
+                    return _lookup_mapped_event_type(arg_vmap, a["value"], ev_types)
+            if len(args) == 1 and not isinstance(args[0], (dict, list, tuple, bool)):
+                return _lookup_mapped_event_type(arg_vmap, args[0], ev_types)
     if type_arg is not None:
         for a in args:
             if isinstance(a, dict) and a.get("piid") == type_arg and a.get("value") is not None:
-                t = str(a["value"])
+                t = str(_unwrap_scalar_arg(a["value"]))
                 return t if t in ev_types else None
     mapped = (opts.get("event_map") or {}).get(f"{ref[0]}.{ref[1]}")
     if mapped:
@@ -234,38 +261,52 @@ def event_attributes(ev: Any, spec: Any = None) -> dict[str, Any]:
     if name:
         attrs["source_name"] = name
     attrs["received_at"] = datetime.now(UTC).isoformat(timespec="milliseconds")
-    for a in args:
+    spec_arg_piids: tuple[int, ...] = ()
+    if spec is not None:
+        svcs = getattr(spec, "services", None)
+        svc = svcs.get(getattr(ev, "siid", None)) if isinstance(svcs, Mapping) else None
+        ev_obj = svc.events.get(getattr(ev, "eiid", None)) if svc is not None else None
+        raw_ev_args = getattr(ev_obj, "arguments", None)
+        if isinstance(raw_ev_args, (list, tuple)):
+            spec_arg_piids = tuple(int(p) for p in raw_ev_args if isinstance(p, int) and not isinstance(p, bool))
+
+    def _flatten_piid_val(piid: Any, raw_val: Any) -> None:
+        val = _unwrap_scalar_arg(raw_val)
+        _set_preserving(attrs, f"arg_{piid}", val, piid=piid)
+        if spec is not None and callable(getattr(spec, "prop", None)):
+            prop = spec.prop(ev.siid, piid)
+            if prop is not None:
+                list_desc_fn = getattr(prop, "list_description", None)
+                label = (
+                    list_desc_fn(val)
+                    if (
+                        callable(list_desc_fn)
+                        and val is not None
+                        and (not isinstance(val, bool) or getattr(prop, "format", "") == "bool")
+                    )
+                    else None
+                )
+                raw_name = str(getattr(prop, "name", "") or "").strip().lower()
+                if isinstance(label, str) and label.strip():
+                    lbl = label.strip()
+                    _set_preserving(attrs, f"arg_{piid}_label", lbl, piid=piid)
+                    if raw_name:
+                        _set_preserving(attrs, raw_name.replace("-", "_"), lbl, piid=piid)
+                    if raw_name == "operation-method" and "method" not in attrs:
+                        _set_preserving(attrs, "method", lbl, piid=piid)
+                elif raw_name == "virtual-param" and isinstance(val, str) and val.strip():
+                    v_clean = val.strip()
+                    _set_preserving(attrs, "virtual_param", v_clean, piid=piid)
+                    _set_preserving(attrs, "event_name", v_clean, piid=piid)
+
+    for idx, a in enumerate(args):
         if not isinstance(a, dict):
+            if idx < len(spec_arg_piids) and (a is None or isinstance(a, (bool, int, float, str))):
+                _flatten_piid_val(spec_arg_piids[idx], a)
             continue
         if "piid" in a:   # flatten {piid, value} pairs for automations
             piid = a["piid"]
-            val = a.get("value")
-            _set_preserving(attrs, f"arg_{piid}", val, piid=piid)
-            if spec is not None and callable(getattr(spec, "prop", None)):
-                prop = spec.prop(ev.siid, piid)
-                if prop is not None:
-                    list_desc_fn = getattr(prop, "list_description", None)
-                    label = (
-                        list_desc_fn(val)
-                        if (
-                            callable(list_desc_fn)
-                            and val is not None
-                            and (not isinstance(val, bool) or getattr(prop, "format", "") == "bool")
-                        )
-                        else None
-                    )
-                    raw_name = str(getattr(prop, "name", "") or "").strip().lower()
-                    if isinstance(label, str) and label.strip():
-                        lbl = label.strip()
-                        _set_preserving(attrs, f"arg_{piid}_label", lbl, piid=piid)
-                        if raw_name:
-                            _set_preserving(attrs, raw_name.replace("-", "_"), lbl, piid=piid)
-                        if raw_name == "operation-method" and "method" not in attrs:
-                            _set_preserving(attrs, "method", lbl, piid=piid)
-                    elif raw_name == "virtual-param" and isinstance(val, str) and val.strip():
-                        v_clean = val.strip()
-                        _set_preserving(attrs, "virtual_param", v_clean, piid=piid)
-                        _set_preserving(attrs, "event_name", v_clean, piid=piid)
+            _flatten_piid_val(piid, a.get("value"))
             for k, v in a.items():
                 if k not in ("action", "piid", "value") and isinstance(k, str):
                     _set_preserving(attrs, k, v, piid=piid)

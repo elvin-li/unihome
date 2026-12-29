@@ -630,10 +630,12 @@ def action_entity(profile: Profile, key: str = "action") -> EntityDesc | None:
     types: list[str] = []
     events: dict[str, EventRef] = {}
     event_map: dict[str, list[str]] = {}
+    event_arg_maps: dict[str, tuple[int, dict[Any, str]]] = {}
     for conv in profile.spec:
         if not is_action(conv):
             continue
-        ref = event_ref(parse_mi(effective_mi(conv)))
+        mi_ref = parse_mi(effective_mi(conv))
+        ref = event_ref(mi_ref)
         if ref is None:
             continue
         ts = event_types(conv)
@@ -648,11 +650,26 @@ def action_entity(profile: Profile, key: str = "action") -> EntityDesc | None:
                 event_map[tag].append(t)
             if t not in types:
                 types.append(t)
+        raw_map = conv.params.get("map")
+        if (
+            mi_ref is not None
+            and mi_ref.kind == "event_arg"
+            and mi_ref.arg is not None
+            and isinstance(raw_map, dict)
+            and raw_map
+        ):
+            cur_pair = event_arg_maps.get(tag)
+            merged_map = dict(cur_pair[1]) if cur_pair is not None and cur_pair[0] == mi_ref.arg else {}
+            for mk, mv in raw_map.items():
+                merged_map[mk] = str(mv)
+            event_arg_maps[tag] = (int(mi_ref.arg), merged_map)
     if not types:
         return None
     first = next(iter(events.values()))
-    return EntityDesc(Platform.EVENT, key, "Action", first.siid, events=events,
-                      options={"event_types": types, "event_map": event_map, "event_type": types[0]})
+    opts: dict[str, Any] = {"event_types": types, "event_map": event_map, "event_type": types[0]}
+    if event_arg_maps:
+        opts["event_arg_maps"] = event_arg_maps
+    return EntityDesc(Platform.EVENT, key, "Action", first.siid, events=events, options=opts)
 
 
 def build_entities(profile: Profile) -> list[EntityDesc]:

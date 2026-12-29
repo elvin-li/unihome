@@ -1181,6 +1181,12 @@ class Hub:
         )
         ts = getattr(ev, "ts", None)
         eff_ts = time.monotonic() if ts is None else float(ts)
+        prev_orig = getattr(ev, "origin", None)
+        bridged_orig = (
+            f"ble_bridged:{ev_siid}.{ev_eiid}:{prev_orig}"
+            if isinstance(prev_orig, str) and prev_orig and not prev_orig.startswith("ble_bridged:")
+            else f"ble_bridged:{ev_siid}.{ev_eiid}"
+        )
         self._bridging_events.add(ev_key)
         self._bridging_events.add(target_key)
         try:
@@ -1193,7 +1199,7 @@ class Hub:
                     args=bridged_args,
                     ts=eff_ts,
                     source=getattr(ev, "source", None),
-                    origin=f"ble_bridged:{ev_siid}.{ev_eiid}",
+                    origin=bridged_orig,
                 ),
             )
         finally:

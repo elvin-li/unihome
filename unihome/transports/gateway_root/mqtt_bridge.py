@@ -269,7 +269,8 @@ class MqttBridge:
         self._gw_did_dirty: bool = True
         self._force_pair_until: float = 0.0
         self._bg_tasks: set[asyncio.Task] = set()
-        self._recent_events: dict[tuple[str, int, int], tuple[float, str]] = {}
+        self._recent_events: dict[tuple[Any, ...], tuple[float, str]] = {}
+        self._ble_frm_dedup: dict[tuple[str, int, int, str], float] = {}
         self.heard: set[str] = set()
         self.prop_pushed: set[str] = set()
         self.prop_pushed_keys: dict[str, set[tuple[int, int]]] = {}
@@ -673,6 +674,8 @@ class MqttBridge:
         clear_fn = getattr(sess, "clear_prop_diff", None)
         if callable(clear_fn):
             clear_fn()
+        self._recent_events.clear()
+        self._ble_frm_dedup.clear()
         await self.client.disconnect()
     def set_excluded(self, excluded: Iterable[str]) -> None:
         """Skip excluded DIDs during push decoding."""
@@ -752,6 +755,8 @@ class MqttBridge:
         self.cache.clear()
         self.cache_ts.clear()
         self.cache_from_push.clear()
+        self._recent_events.clear()
+        self._ble_frm_dedup.clear()
         self._prop_diff.clear()
         if self._zigbee_gate is not None:
             self._zigbee_gate.clear()
@@ -1175,22 +1180,56 @@ class MqttBridge:
         )
         events = zigbee_conv.decode_event(decoded, res_map=self.config.res_map, model=model) if want_events else ()
         self._fanout_zigbee_decoded(raw_did, cmd, dev, model, props, events)
-    def _emit_event(self, ev: Event, *, channel: str) -> bool:
-        if ev.did in self._excluded:
-            return False
-        now = self.clock()
-        ekey = (ev.did, ev.siid, ev.eiid)
-        prev = self._recent_events.get(ekey)
-        if prev is not None and prev[1] != channel and (now - prev[0]) <= 1.0:
-            self._recent_events.pop(ekey, None)
-            return False
+    @staticmethod
+    def _event_arg_sig(ev: Event) -> tuple[Any, ...]:
+        args = ev.args
+        if not args:
+            return ()
+        vals: list[Any] = []
+        for item in args:
+            if isinstance(item, dict):
+                if "value" in item:
+                    v = item["value"]
+                    if isinstance(v, (list, tuple)) and len(v) == 1:
+                        v = v[0]
+                    if v is None or isinstance(v, (bool, int, float, str, bytes)):
+                        vals.append(v)
+                elif "button_action" in item:
+                    vals.append(item["button_action"])
+                elif "action" in item:
+                    vals.append(item["action"])
+            elif item is None or isinstance(item, (bool, int, float, str, bytes)):
+                vals.append(item)
+        return tuple(vals)
+
+    def _record_recent_event_key(self, ekey: tuple[Any, ...], now: float, channel: str) -> None:
         if len(self._recent_events) >= 512:
-            stale = [k for k, (ts, _ch) in self._recent_events.items() if (now - ts) > 2.0]
+            stale = [k for k, (ts, _ch) in self._recent_events.items() if (now - ts) > 3.0]
             for k in stale:
                 self._recent_events.pop(k, None)
             if len(self._recent_events) >= 512:
                 self._recent_events.clear()
         self._recent_events[ekey] = (now, channel)
+
+    def _emit_event(self, ev: Event, *, channel: str) -> bool:
+        if ev.did in self._excluded:
+            return False
+        now = self.clock()
+        asig = self._event_arg_sig(ev)
+        ekey = (ev.did, ev.siid, ev.eiid, asig)
+        prev = self._recent_events.get(ekey)
+        if prev is not None and prev[1] != channel and (now - prev[0]) <= 2.5:
+            return False
+        if not asig:
+            any_prev = self._recent_events.get((ev.did, ev.siid, ev.eiid, "*"))
+            if any_prev is not None and any_prev[1] != channel and (now - any_prev[0]) <= 2.5:
+                return False
+        else:
+            empty_prev = self._recent_events.get((ev.did, ev.siid, ev.eiid, ()))
+            if empty_prev is not None and empty_prev[1] != channel and (now - empty_prev[0]) <= 2.5:
+                return False
+        self._record_recent_event_key(ekey, now, channel)
+        self._record_recent_event_key((ev.did, ev.siid, ev.eiid, "*"), now, channel)
         self._touch(ev.did)
         if ev.did in self.devices or len(self.devices) < 4096:
             self.prop_pushed.add(ev.did)
@@ -1377,6 +1416,34 @@ class MqttBridge:
 
         ble_did, ble_entries = ble_conv._frame(raw_obj)
         if ble_did:
+            params_obj = raw_obj.get("params") if isinstance(raw_obj, dict) else None
+            frm_cnt = (
+                params_obj.get("frmCnt", params_obj.get("frm_cnt"))
+                if isinstance(params_obj, dict)
+                else None
+            )
+            if is_strict_int(frm_cnt) and ble_entries:
+                now_ble = self.clock()
+                if len(self._ble_frm_dedup) >= 1024:
+                    stale_fk = [k for k, ts in self._ble_frm_dedup.items() if (now_ble - ts) > 10.0]
+                    for k in stale_fk:
+                        self._ble_frm_dedup.pop(k, None)
+                    if len(self._ble_frm_dedup) >= 1024:
+                        self._ble_frm_dedup.clear()
+                kept_entries: list[dict[str, Any]] = []
+                for ent in ble_entries:
+                    raw_eid = ent.get("eid")
+                    raw_edata = ent.get("edata")
+                    if is_strict_int(raw_eid) and isinstance(raw_edata, str):
+                        fkey = (ble_did, int(frm_cnt), int(raw_eid), raw_edata.lower())
+                        prev_fts = self._ble_frm_dedup.get(fkey)
+                        if prev_fts is not None and (now_ble - prev_fts) <= 10.0:
+                            continue
+                        self._ble_frm_dedup[fkey] = now_ble
+                    kept_entries.append(ent)
+                if not kept_entries:
+                    return
+                ble_entries = kept_entries
             ble_dev = self.devices.get(ble_did)
             ble_model = (ble_dev.model or None) if ble_dev is not None else None
             props, events = ble_conv.decode_ble_event(raw_obj, model=ble_model, _parsed=(ble_did, ble_entries))
@@ -1384,8 +1451,24 @@ class MqttBridge:
                 if pv.key.did in self._excluded:
                     continue
                 self._emit_prop(pv)
+            if events:
+                now_ev = self.clock()
+                for ent in ble_entries:
+                    raw_eid = ent.get("eid")
+                    if is_strict_int(raw_eid) and 0x4800 <= raw_eid <= 0x7FFF and (raw_eid & 0x0200) != 0:
+                        m_siid = (raw_eid >> 10) & 0x0F
+                        m_eiid = 1000 + (raw_eid & 0x01FF)
+                        ed_bytes = ble_conv._hex(ent.get("edata"))
+                        arg_tup: tuple[Any, ...] = (ed_bytes[0],) if ed_bytes else (0,)
+                        self._record_recent_event_key((ble_did, m_siid, m_eiid, arg_tup), now_ev, "ble_event")
+                        self._record_recent_event_key((ble_did, m_siid, m_eiid, "*"), now_ev, "ble_event")
+                        if not ed_bytes:
+                            self._record_recent_event_key((ble_did, m_siid, m_eiid, ()), now_ev, "ble_event")
+            ble_orig = f"{self.instance_id}#ble"
             for ev in events:
-                self._emit_event(ev, channel="miio")
+                if ev.origin is None:
+                    ev.origin = ble_orig
+                self._emit_event(ev, channel="ble_event")
             return
 
         self._observe_mesh_group_payload(raw_obj)
@@ -1400,8 +1483,13 @@ class MqttBridge:
             if is_rpc_result:
                 self._prop_diff.invalidate_key(pv.key.did, pv.key.siid, pv.key.piid)
             self._emit_prop(pv, from_push=not is_rpc_result, dedup_scalar=is_prop_changed)
+        is_central_topic = topic.startswith("central/") or topic.endswith("central/report")
+        ev_ch = "central" if is_central_topic else "miio"
+        central_orig = f"{self.instance_id}#central" if is_central_topic else None
         for ev in mgl03_conv.decode_miio_events(raw_obj, default_did=gw_did, known_dids=self.devices):
-            self._emit_event(ev, channel="miio")
+            if central_orig is not None and ev.origin is None:
+                ev.origin = central_orig
+            self._emit_event(ev, channel=ev_ch)
     def _mark_offline(self, did: str) -> None:
         if did in self._excluded:
             return
