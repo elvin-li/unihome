@@ -123,5 +123,9 @@ async def test_ssh_upgrade_failures_back_off_instead_of_resetting():
     # old behaviour: one mTLS teardown every 0.05 s (~30 in 1.6 s); now 0.05, 0.1, 0.2, 0.4, 0.8 ...
     assert 3 <= len(starts) <= 7, starts
     gaps = [b - a for a, b in zip(starts, starts[1:], strict=False)]
-    for a, b in zip(gaps, gaps[1:], strict=False):
+    # The first gap spans the connect-time failure plus the first upgrade wait, so it can
+    # equal the second; from there on every gap must grow (no reset to the base interval).
+    steady = gaps[1:]
+    for a, b in zip(steady, steady[1:], strict=False):
         assert b > a * 1.4, gaps
+    assert gaps[-1] >= gaps[0] * 3, gaps
