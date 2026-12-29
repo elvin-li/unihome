@@ -14,6 +14,7 @@ notes it cites. Nothing here executes upstream code.
 from __future__ import annotations
 
 import math
+import re
 import struct
 from collections.abc import Callable
 from typing import Any
@@ -363,6 +364,30 @@ def _climate_temp_dec(conv: Conv, value: Any) -> dict[str, Any]:
     return {conv.attr: value if value < 255 else 0}
 
 
+# HH:MM-HH:MM, the pattern upstream xg3 (68c514e) puts on its time-period text entities.
+_TIME_PERIOD_RE = re.compile(r"^([01][0-9]|2[0-3]):[0-5][0-9]-([01][0-9]|2[0-3]):[0-5][0-9]$")
+
+
+def _is_uint(v: Any, hi: int) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= hi
+
+
+def _giot_time_dec(conv: Conv, value: Any) -> dict[str, Any]:
+    """``HHMMhhmm`` as a decimal int (``5300700`` is ``05:30-07:00``)."""
+    if not _is_uint(value, 99_999_999):
+        return {}
+    s = f"{value:08d}"
+    return {conv.attr: f"{s[:2]}:{s[2:4]}-{s[4:6]}:{s[6:]}"}
+
+
+def _aqara_dnd_time_dec(conv: Conv, value: Any) -> dict[str, Any]:
+    """One byte each, low to high: start hour, start minute, end hour, end minute."""
+    if not _is_uint(value, 0xFFFFFFFF):
+        return {}
+    return {conv.attr: f"{value & 0xFF:02d}:{(value >> 8) & 0xFF:02d}-"
+                       f"{(value >> 16) & 0xFF:02d}:{(value >> 24) & 0xFF:02d}"}
+
+
 _DECODERS: dict[str, Callable[[Conv, Any], dict[str, Any]]] = {
     "BoolConv": lambda c, v: {c.attr: bool(v)},
     "ConstConv": lambda c, v: {c.attr: c.params.get("value")},
@@ -412,6 +437,8 @@ _DECODERS: dict[str, Callable[[Conv, Any], dict[str, Any]]] = {
     "ZBatteryPercConv": _z_bat_perc,
     "ZBatteryVoltConv": _bat_volt,
     "NotifyConv": lambda c, v: {c.attr: v} if v is not None else {},
+    "GiotTimePatternConv": _giot_time_dec,
+    "AqaraDNDTimeConv": _aqara_dnd_time_dec,
 }
 
 
@@ -458,6 +485,12 @@ def encode(conv: Conv, value: Any) -> Any:
         if iv is not None and not isinstance(value, bool) and math.isfinite(float(iv)) and int(iv) > 0:
             return round(1_000_000 / int(iv))
         return value
+    if conv.conv in ("GiotTimePatternConv", "AqaraDNDTimeConv"):
+        if not isinstance(value, str) or _TIME_PERIOD_RE.fullmatch(value) is None:
+            return value
+        if conv.conv == "GiotTimePatternConv":
+            return int(value.replace(":", "").replace("-", ""))
+        return int(value[:2]) | int(value[3:5]) << 8 | int(value[6:8]) << 16 | int(value[9:11]) << 24
     if conv.conv == "RGBColor":
         if isinstance(value, (tuple, list)) and len(value) == 3 and not any(isinstance(x, bool) for x in value):
             try:
