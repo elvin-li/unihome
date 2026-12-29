@@ -91,10 +91,15 @@ def _model_for_devtype(devtype: int, explicit_model: str = "") -> str:
     return C.MODEL_AC if P.is_hvac_devtype(devtype) else C.MODEL_PLUG
 
 
+# Consecutive BroadlinkProtocolError replies to get_ac_info before giving up on it.
+_AC_INFO_MAX_PROTO_ERRORS = 3
+
+
 class BroadlinkLanClient:
     """Async UDP client for Broadlink / AUX HVAC and Broadlink Smart Plug devices."""
 
     __slots__ = (
+        "_ac_info_proto_errors",
         "_ac_info_supported",
         "_authenticated",
         "_count",
@@ -133,6 +138,7 @@ class BroadlinkLanClient:
         self._session_key: bytes = P.INIT_KEY
         self._authenticated: bool = False
         self._ac_info_supported: bool | None = None
+        self._ac_info_proto_errors: int = 0
         self._count: int = random.randint(0x8000, 0xFFFF)
         self._lock = asyncio.Lock()
         self._transport: asyncio.DatagramTransport | None = None
@@ -366,8 +372,16 @@ class BroadlinkLanClient:
                 try:
                     ac_info = await self.get_ac_info()
                     self._ac_info_supported = True
-                except (P.BroadlinkProtocolError, TimeoutError, OSError):
-                    self._ac_info_supported = False
+                    self._ac_info_proto_errors = 0
+                except P.BroadlinkProtocolError:
+                    # Only repeated explicit protocol/parse failures mean the unit
+                    # lacks cmd=2; a single bad frame must not disable it forever.
+                    self._ac_info_proto_errors += 1
+                    if self._ac_info_proto_errors >= _AC_INFO_MAX_PROTO_ERRORS:
+                        self._ac_info_supported = False
+                except (TimeoutError, OSError):
+                    # Transient UDP loss: leave the support flag untouched.
+                    pass
             return {"kind": "hvac", "state": state, "ac_info": ac_info}
 
         plug = await self.check_power()
