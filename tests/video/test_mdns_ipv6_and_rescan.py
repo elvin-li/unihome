@@ -8,12 +8,13 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from zeroconf import ServiceInfo
 
 from custom_components.unihome.video import g2h as g2h_mod
 from custom_components.unihome.video import manager as vm_mod
 from custom_components.unihome.video.manager import VideoManager
 from unihome.transports.cloud import MemoryTokenStore
+
+ServiceInfo = pytest.importorskip("zeroconf").ServiceInfo
 
 _MAC = "54:EF:44:C8:F3:0A"
 _SID = "aqara_rtsp_54_ef_44_c8_f3_0a"
