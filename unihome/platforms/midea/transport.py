@@ -16,6 +16,7 @@ from . import converter as C
 from . import protocol as P
 from .client import MideaConfig, MideaLanClient, _decodes
 from .homlux_ble import (
+    HOMLUX_STALE_AFTER_S,
     HOMLUX_COMPANY_ID,
     MODEL_HOMLUX_FAN_LIGHT,
     SPEC_DOC_HOMLUX_FAN_LIGHT,
@@ -28,6 +29,12 @@ from .homlux_ble import (
 )
 
 BleTxSender = Callable[[str, str], Awaitable[Any]]
+
+# A HomLux device with no passive broadcast for this long is reported offline.
+HOMLUX_OFFLINE_AFTER_S = HOMLUX_STALE_AFTER_S
+# After transport start, a never-heard HomLux device stays available this long so
+# a unit that only broadcasts on state change can still be commanded after a restart.
+HOMLUX_STARTUP_GRACE_S = 300.0
 
 
 def _tx_definitely_unsent(exc: BaseException) -> bool:
@@ -74,6 +81,7 @@ class MideaTransport(BaseLanPlatformTransport):
         self._ble_adapter = ble_adapter
         self._ble_unsub: Callable[[], None] | None = None
         self._homlux_by_mac: dict[str, ManagedLanDevice] = {}
+        self._homlux_grace_until = clock() + HOMLUX_STARTUP_GRACE_S
 
         self._register_spec(C.URN_AC, C._build_spec_doc_ac, C.MODEL_AC)
         self._register_spec(C.URN_CC, C._build_spec_doc_cc, C.MODEL_CC)
@@ -145,6 +153,14 @@ class MideaTransport(BaseLanPlatformTransport):
             if callable(add_listener):
                 self._ble_unsub = add_listener(self._on_ble_advertisement, relevant_only=True)
 
+    def _mark_homlux_started(self) -> None:
+        self._homlux_grace_until = self._clock() + HOMLUX_STARTUP_GRACE_S
+
+    async def start(self) -> None:
+        if not self._started:
+            self._mark_homlux_started()
+        await super().start()
+
     async def stop(self) -> None:
         if self._ble_unsub is not None:
             with contextlib.suppress(Exception):
@@ -192,7 +208,20 @@ class MideaTransport(BaseLanPlatformTransport):
                 if nid not in candidates:
                     candidates.append(nid)
         toggle = is_homlux_toggle_cmd(cmd_pair)
+        # On-demand managers connect inside execute_service, so a connect failure there
+        # looks like an uncertain send. Connect first so toggles can fail over safely.
+        pre_connect = getattr(mgr, "connect", None) if toggle and not getattr(mgr, "persistent", True) else None
+        is_conn = getattr(mgr, "is_connected", None)
         for nid in candidates:
+            if callable(pre_connect) and callable(is_conn) and not is_conn(nid):
+                try:
+                    await pre_connect(nid)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    continue  # Failed before any frame was sent.
+                if not is_conn(nid):
+                    continue
             try:
                 if await exec_svc(nid, "send_raw_hex", {"hex_data": cmd_pair}):
                     return
@@ -212,8 +241,11 @@ class MideaTransport(BaseLanPlatformTransport):
     async def _poll_device(self, dev: ManagedLanDevice) -> None:
         ctrl: HomluxBleFanLightController | None = dev.meta.get("homlux")
         if ctrl is not None:
-            if not ctrl.is_live():
-                self._set_online(dev, False)
+            if not ctrl.is_live(HOMLUX_OFFLINE_AFTER_S):
+                # Before the first broadcast, keep the device available during the
+                # startup grace window, without publishing controller defaults.
+                in_grace = not ctrl.ever_seen and self._clock() < self._homlux_grace_until
+                self._set_online(dev, in_grace)
                 return
             self._apply_reported(dev, ctrl.to_miot_props())
             return
@@ -277,7 +309,7 @@ class MideaTransport(BaseLanPlatformTransport):
             t0 = self._clock()
             await self._write_homlux_props(ctrl, updates)
             self._record_rtt_since(t0)
-            if ctrl.is_live():
+            if ctrl.is_live(HOMLUX_OFFLINE_AFTER_S):
                 self._apply_reported(dev, ctrl.to_miot_props())
             return {(pv.key.siid, pv.key.piid): 0 for pv in items}
 

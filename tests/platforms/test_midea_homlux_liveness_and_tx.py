@@ -10,7 +10,7 @@ from unihome.core.types import PropKey, PropValue
 from unihome.platforms.midea import DeviceType
 from unihome.platforms.midea.client import MideaConfig
 from unihome.platforms.midea.homlux_ble import HOMLUX_STALE_AFTER_S, decode_homlux_adv_frame
-from unihome.platforms.midea.transport import MideaTransport
+from unihome.platforms.midea.transport import HOMLUX_STARTUP_GRACE_S, MideaTransport
 
 MAC = "488027700000"
 DID = f"midea:{MAC}"
@@ -67,8 +67,10 @@ def _make(mgr: Any = None, clock: _Clock | None = None) -> tuple[MideaTransport,
 
 @pytest.mark.asyncio
 async def test_poll_never_seen_marks_offline_and_publishes_nothing() -> None:
-    tr, _bus, avail, props = _make()
+    clock = _Clock()
+    tr, _bus, avail, props = _make(clock=clock)
     dev = tr._devices[DID]
+    clock.t += HOMLUX_STARTUP_GRACE_S + 1.0
     await tr._poll_device(dev)
     assert dev.online is False
     assert [a[1] for a in avail] == [False]
@@ -158,3 +160,90 @@ async def test_absolute_command_fails_over_after_timeout() -> None:
     res = await tr.set_props([PropValue(PropKey(DID, 2, 2), 3)])
     assert res[0].code == 0
     assert [c[0] for c in mgr.calls] == ["a", "b"]
+
+
+class _OnDemandMgr(_Mgr):
+    """Fake on-demand manager: connect() may fail before any frame is sent."""
+
+    persistent = False
+
+    def __init__(self, behaviour: dict[str, Any], connect_errors: dict[str, BaseException]) -> None:
+        super().__init__(behaviour)
+        self.connect_errors = connect_errors
+        self.connected: set[str] = set()
+        self.connect_calls: list[str] = []
+
+    def is_connected(self, nid: str) -> bool:
+        return nid in self.connected
+
+    async def connect(self, nid: str) -> dict[str, Any]:
+        self.connect_calls.append(nid)
+        err = self.connect_errors.get(nid)
+        if err is not None:
+            raise err
+        self.connected.add(nid)
+        return {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "err", [TimeoutError("connect timeout"), OSError("unreachable"), ValueError("fake_ip_rejected:x")]
+)
+async def test_toggle_fails_over_when_connect_phase_fails(err: BaseException) -> None:
+    mgr = _OnDemandMgr({"a": True, "b": True}, {"a": err})
+    tr, *_ = _make(mgr)
+    await _seen(tr, nature=False)
+    res = await tr.set_props([PropValue(PropKey(DID, 2, 3), 1)])
+    assert res[0].code == 0
+    assert mgr.connect_calls == ["a", "b"]
+    assert mgr.calls == [("b", 0x1B)]
+
+
+@pytest.mark.asyncio
+async def test_toggle_after_successful_connect_still_not_resent_on_send_error() -> None:
+    mgr = _OnDemandMgr({"a": TimeoutError("send"), "b": True}, {})
+    tr, *_ = _make(mgr)
+    await _seen(tr, nature=False)
+    res = await tr.set_props([PropValue(PropKey(DID, 2, 3), 1)])
+    assert res[0].code != 0
+    assert mgr.calls == [("a", 0x1B)]
+
+
+@pytest.mark.asyncio
+async def test_persistent_manager_is_not_preconnected() -> None:
+    mgr = _OnDemandMgr({"a": RuntimeError("esphome_node_disconnected:a"), "b": True}, {})
+    mgr.persistent = True
+    tr, *_ = _make(mgr)
+    await _seen(tr, nature=False)
+    res = await tr.set_props([PropValue(PropKey(DID, 2, 3), 1)])
+    assert res[0].code == 0
+    assert mgr.connect_calls == []
+    assert [c[0] for c in mgr.calls] == ["a", "b"]
+
+
+@pytest.mark.asyncio
+async def test_never_seen_stays_available_during_startup_grace() -> None:
+    clock = _Clock()
+    tr, _bus, avail, props = _make(clock=clock)
+    dev = tr._devices[DID]
+    clock.t += HOMLUX_STARTUP_GRACE_S - 1.0
+    await tr._poll_device(dev)
+    assert dev.online is True
+    assert props == []  # no controller defaults published before a real broadcast
+    clock.t += 2.0
+    await tr._poll_device(dev)
+    assert dev.online is False
+    assert [a[1] for a in avail] == [True, False]
+
+
+@pytest.mark.asyncio
+async def test_startup_grace_restarts_on_start() -> None:
+    clock = _Clock()
+    tr, *_ = _make(clock=clock)
+    dev = tr._devices[DID]
+    clock.t += HOMLUX_STARTUP_GRACE_S + 10.0
+    await tr._poll_device(dev)
+    assert dev.online is False
+    tr._mark_homlux_started()
+    await tr._poll_device(dev)
+    assert dev.online is True
