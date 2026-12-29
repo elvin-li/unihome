@@ -56,9 +56,10 @@ _RC_SESSION_TAKEN_OVER = 0x8E
 _REFUSED_RETRY_S = 60.0
 _MAX_UNWATCHED_DIDS = 4096
 _CONFIRMED_ONLINE_TTL_S = 1800.0
-# Reconnect delay once a freshly refreshed token was refused too (equal jitter: 10..30 min).
-_AUTH_REJECT_BACKOFF_MIN_S = 1200.0
-_AUTH_REJECT_BACKOFF_MAX_S = 1800.0
+# Reconnect delay once a freshly refreshed token was refused too: doubles from the
+# normal backoff cap up to this cap; with +-20 % spread the cap gives 20..30 min.
+_AUTH_REJECT_BACKOFF_CAP_S = 1500.0
+_AUTH_REJECT_BACKOFF_SPREAD = 0.2
 
 
 def _is_cloud_watchable_did(did: str) -> bool:
@@ -310,13 +311,19 @@ class CloudMqttTransport(Transport):
         self._last_token = token
         if force:
             self._auth_forced_token = token
+        elif self._auth_reject_streak and token != self._auth_forced_token:
+            # The provider obtained a new token elsewhere (e.g. HTTP 401 refresh): try it
+            # with the normal backoff instead of continuing the slow streak.
+            self._end_auth_reject_streak(reset=True)
         return oauth.client_id, token
-    def _end_auth_reject_streak(self) -> None:
+    def _end_auth_reject_streak(self, *, reset: bool = False) -> None:
         self._auth_forced_token = None
         self._auth_reject_streak = 0
         saved, self._auth_saved_backoff = self._auth_saved_backoff, None
         if saved is not None:
             self.client.backoff = saved
+            if reset and callable(getattr(saved, "reset", None)):
+                saved.reset()
     def _on_auth_failed(self) -> None:
         self._record_error("broker rejected credentials")
         rejected = self._last_token
@@ -327,8 +334,10 @@ class CloudMqttTransport(Transport):
             cur = getattr(self.client, "backoff", None)
             if self._auth_saved_backoff is None and cur is not None:
                 self._auth_saved_backoff = cur
+                start_s = min(float(getattr(cur, "max_s", 60.0) or 60.0), _AUTH_REJECT_BACKOFF_CAP_S)
                 self.client.backoff = Backoff(
-                    _AUTH_REJECT_BACKOFF_MIN_S, _AUTH_REJECT_BACKOFF_MAX_S, jitter="equal",
+                    start_s, _AUTH_REJECT_BACKOFF_CAP_S, jitter="spread",
+                    spread=_AUTH_REJECT_BACKOFF_SPREAD,
                     rng=getattr(cur, "rng", None) or random.random,
                 )
             return
