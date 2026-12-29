@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import json
+import logging
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
 from unihome.core._io import atomic_write_bytes, atomic_write_json as _atomic_write_json
+
+_LOGGER = logging.getLogger(__name__)
 
 
 def atomic_write_json(
@@ -48,21 +52,39 @@ class SgccStore:
                 return self._data
             try:
                 text = self._path.read_text(encoding="utf-8")
+            except FileNotFoundError:
+                self._data = {"accounts": {}, "meta": {}}
+                return self._data
+            except (OSError, ValueError) as err:
+                # Not cached: retry on the next call, and save() refuses to overwrite.
+                _LOGGER.warning("SGCC history %s unreadable, will retry: %s", self._path, err)
+                return {"accounts": {}, "meta": {}}
+            try:
                 raw = json.loads(text)
-                if isinstance(raw, dict):
-                    raw.setdefault("accounts", {})
-                    raw.setdefault("meta", {})
-                    self._data = raw
-                    self._last_raw = text.encode("utf-8")
-                    return raw
-            except (OSError, ValueError):
-                pass
+            except ValueError:
+                raw = None
+            if isinstance(raw, dict):
+                raw.setdefault("accounts", {})
+                raw.setdefault("meta", {})
+                self._data = raw
+                self._last_raw = text.encode("utf-8")
+                return raw
+            backup = self._path.with_name(f"{self._path.name}.corrupt-{time.strftime('%Y%m%d-%H%M%S')}-{time.time_ns() % 1_000_000_000}")
+            try:
+                self._path.replace(backup)
+            except OSError as err:
+                _LOGGER.warning("SGCC history %s is corrupt and could not be preserved, will retry: %s", self._path, err)
+                return {"accounts": {}, "meta": {}}
+            _LOGGER.warning("SGCC history %s was corrupt; preserved as %s and starting empty", self._path, backup.name)
             self._data = {"accounts": {}, "meta": {}}
             return self._data
 
     def save(self) -> None:
         with self._lock:
             data = self.load()
+            if self._data is None:
+                # load() failed with a read error; never replace existing history with partial data.
+                return
             raw = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
             if raw == self._last_raw:
                 return
