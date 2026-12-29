@@ -116,29 +116,17 @@ def test_truly_half_open_socket_still_reconnects(monkeypatch) -> None:
     assert first_life <= 180.0, first_life
 
 
-def test_quick_reconnects_reuse_digital_models_until_resync_window(monkeypatch) -> None:
+def test_reconnect_refetches_digital_models(monkeypatch) -> None:
+    # Pushes sent while the socket was down are lost, so every reconnect resyncs state.
     gw = _Gateway(pong=False)
 
     async def main(_loop) -> None:
         await gw.start()
         try:
             await _run_session(gw, 600.0)
-            assert len(gw.connects) >= 3
-            assert sorted(gw.dm_calls) == sorted(_DIDS)  # fetched once, not per reconnect
         finally:
             await gw.stop()
 
     run(main, monkeypatch=monkeypatch, io_grace=0.005)
-
-    gw2 = _Gateway(pong=False)
-
-    async def main2(_loop) -> None:
-        await gw2.start()
-        try:
-            await _run_session(gw2, haier_cloud._WS_DM_RESYNC_S + 300.0)
-        finally:
-            await gw2.stop()
-
-    run(main2, monkeypatch=monkeypatch, io_grace=0.005)
-    # Past the resync window the models are fetched again, once per device.
-    assert sorted(gw2.dm_calls) == sorted(_DIDS * 2), gw2.dm_calls
+    assert len(gw.connects) >= 3, gw.connects
+    assert sorted(gw.dm_calls) == sorted(_DIDS * len(gw.connects)), gw.dm_calls

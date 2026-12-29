@@ -632,8 +632,6 @@ _WS_IDLE_HEARTBEATS = 3.0
 # and every inbound frame (PONG included) restarts the idle window above, so a gateway that
 # ignores the app-level HeartBeat but answers PING is not reconnected on a quiet home.
 _WS_PING_INTERVAL_S = 30.0
-# Reconnects reuse a device's digital model fetched within this window instead of refetching.
-_WS_DM_RESYNC_S = 1800.0
 
 
 class HaierCloudWsSession:
@@ -643,7 +641,6 @@ class HaierCloudWsSession:
         "_client_id",
         "_connected",
         "_device_ids",
-        "_dm_fetched_at",
         "_force_refresh",
         "_get_creds",
         "_hb_task",
@@ -694,7 +691,6 @@ class HaierCloudWsSession:
         self._send_lock = asyncio.Lock()
         self._last_cloud_attrs: dict[str, dict[str, Any]] = {}
         self._schema_synced: set[str] = set()
-        self._dm_fetched_at: dict[str, float] = {}
         self._last_fallback_fetch_at = -1e9
         self._force_refresh = False
 
@@ -727,7 +723,6 @@ class HaierCloudWsSession:
         self._task = None
         self._last_cloud_attrs.clear()
         self._schema_synced.clear()
-        self._dm_fetched_at.clear()
         self._last_fallback_fetch_at = -1e9
 
     async def send_command(
@@ -874,18 +869,9 @@ class HaierCloudWsSession:
             nonlocal dm_fetched
             dm_fetched = True
             for did in self._device_ids:
-                if mark_online:
-                    # Fresh model from a recent connection: the WS pushes keep it current.
-                    last = self._dm_fetched_at.get(did)
-                    if last is not None and time.monotonic() - last < _WS_DM_RESYNC_S:
-                        if self._on_online is not None:
-                            with contextlib.suppress(Exception):
-                                self._on_online(did, True)
-                        continue
                 with contextlib.suppress(Exception):
                     raw_attrs = await client.fetch_digital_model(upd, did)
                     if raw_attrs:
-                        self._dm_fetched_at[did] = time.monotonic()
                         if did not in self._schema_synced:
                             self._schema_synced.add(did)
                             if self._on_schema is not None:

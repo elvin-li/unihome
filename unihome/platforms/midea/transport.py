@@ -32,9 +32,6 @@ BleTxSender = Callable[[str, str], Awaitable[Any]]
 
 # A HomLux device with no passive broadcast for this long is reported offline.
 HOMLUX_OFFLINE_AFTER_S = HOMLUX_STALE_AFTER_S
-# After transport start, a never-heard HomLux device stays available this long so
-# a unit that only broadcasts on state change can still be commanded after a restart.
-HOMLUX_STARTUP_GRACE_S = 300.0
 
 
 def _tx_definitely_unsent(exc: BaseException) -> bool:
@@ -81,7 +78,6 @@ class MideaTransport(BaseLanPlatformTransport):
         self._ble_adapter = ble_adapter
         self._ble_unsub: Callable[[], None] | None = None
         self._homlux_by_mac: dict[str, ManagedLanDevice] = {}
-        self._homlux_grace_until = clock() + HOMLUX_STARTUP_GRACE_S
 
         self._register_spec(C.URN_AC, C._build_spec_doc_ac, C.MODEL_AC)
         self._register_spec(C.URN_CC, C._build_spec_doc_cc, C.MODEL_CC)
@@ -152,14 +148,6 @@ class MideaTransport(BaseLanPlatformTransport):
             add_listener = getattr(ble_adapter, "add_adv_listener", None)
             if callable(add_listener):
                 self._ble_unsub = add_listener(self._on_ble_advertisement, relevant_only=True)
-
-    def _mark_homlux_started(self) -> None:
-        self._homlux_grace_until = self._clock() + HOMLUX_STARTUP_GRACE_S
-
-    async def start(self) -> None:
-        if not self._started:
-            self._mark_homlux_started()
-        await super().start()
 
     async def stop(self) -> None:
         if self._ble_unsub is not None:
@@ -242,10 +230,10 @@ class MideaTransport(BaseLanPlatformTransport):
         ctrl: HomluxBleFanLightController | None = dev.meta.get("homlux")
         if ctrl is not None:
             if not ctrl.is_live(HOMLUX_OFFLINE_AFTER_S):
-                # Before the first broadcast, keep the device available during the
-                # startup grace window, without publishing controller defaults.
-                in_grace = not ctrl.ever_seen and self._clock() < self._homlux_grace_until
-                self._set_online(dev, in_grace)
+                # A never-heard unit stays available (state unknown, no controller
+                # defaults published) so it can still be commanded: a unit that only
+                # broadcasts on state change would otherwise never come online.
+                self._set_online(dev, not ctrl.ever_seen)
                 return
             self._apply_reported(dev, ctrl.to_miot_props())
             return

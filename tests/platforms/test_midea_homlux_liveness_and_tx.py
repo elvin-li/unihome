@@ -10,7 +10,7 @@ from unihome.core.types import PropKey, PropValue
 from unihome.platforms.midea import DeviceType
 from unihome.platforms.midea.client import MideaConfig
 from unihome.platforms.midea.homlux_ble import HOMLUX_STALE_AFTER_S, decode_homlux_adv_frame
-from unihome.platforms.midea.transport import HOMLUX_STARTUP_GRACE_S, MideaTransport
+from unihome.platforms.midea.transport import MideaTransport
 
 MAC = "488027700000"
 DID = f"midea:{MAC}"
@@ -66,15 +66,16 @@ def _make(mgr: Any = None, clock: _Clock | None = None) -> tuple[MideaTransport,
 
 
 @pytest.mark.asyncio
-async def test_poll_never_seen_marks_offline_and_publishes_nothing() -> None:
+async def test_poll_never_seen_stays_available_and_publishes_nothing() -> None:
     clock = _Clock()
     tr, _bus, avail, props = _make(clock=clock)
     dev = tr._devices[DID]
-    clock.t += HOMLUX_STARTUP_GRACE_S + 1.0
-    await tr._poll_device(dev)
-    assert dev.online is False
-    assert [a[1] for a in avail] == [False]
-    assert props == []
+    for _ in range(3):
+        clock.t += 3600.0
+        await tr._poll_device(dev)
+    assert dev.online is True
+    assert [a[1] for a in avail] == [True]
+    assert props == []  # no controller defaults published before a real broadcast
     assert dev.values == {}
 
 
@@ -219,31 +220,3 @@ async def test_persistent_manager_is_not_preconnected() -> None:
     assert res[0].code == 0
     assert mgr.connect_calls == []
     assert [c[0] for c in mgr.calls] == ["a", "b"]
-
-
-@pytest.mark.asyncio
-async def test_never_seen_stays_available_during_startup_grace() -> None:
-    clock = _Clock()
-    tr, _bus, avail, props = _make(clock=clock)
-    dev = tr._devices[DID]
-    clock.t += HOMLUX_STARTUP_GRACE_S - 1.0
-    await tr._poll_device(dev)
-    assert dev.online is True
-    assert props == []  # no controller defaults published before a real broadcast
-    clock.t += 2.0
-    await tr._poll_device(dev)
-    assert dev.online is False
-    assert [a[1] for a in avail] == [True, False]
-
-
-@pytest.mark.asyncio
-async def test_startup_grace_restarts_on_start() -> None:
-    clock = _Clock()
-    tr, *_ = _make(clock=clock)
-    dev = tr._devices[DID]
-    clock.t += HOMLUX_STARTUP_GRACE_S + 10.0
-    await tr._poll_device(dev)
-    assert dev.online is False
-    tr._mark_homlux_started()
-    await tr._poll_device(dev)
-    assert dev.online is True
