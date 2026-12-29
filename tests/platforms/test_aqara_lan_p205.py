@@ -98,3 +98,98 @@ async def test_silent_sub_devices_go_offline_and_recover(bus):
     hub.push({"cmd": "report", "model": "plug", "sid": "158d0000bb02", "data": '{"status":"off"}'})
     assert t.devices[PLUG].online is True and avail[-1][0] == PLUG and avail[-1][1] is True
     await t.stop()
+
+
+# -- M2: bounded DNS, sid filter while unresolved, re-resolve on the slow tick ----
+
+async def test_hanging_getaddrinfo_does_not_block_start(bus, monkeypatch):
+    monkeypatch.setattr(aqara_lan, "LIST_RETRY_MIN_S", 3600.0)
+    gate = asyncio.Event()
+
+    async def hang(*_a, **_k):
+        await gate.wait()
+        return []
+
+    loop = asyncio.get_running_loop()
+    monkeypatch.setattr(loop, "getaddrinfo", hang)
+    hub = FakeLanHub()
+    t = AqaraLanTransport(bus, AqaraLanConfig(host="aqara-hub.local", timeout=5.0),
+                          converter=AqaraPlatform().converters()["lumi_lan"], sock=hub)
+    t0 = loop.time()
+    await asyncio.wait_for(t.start(), 4.0)
+    assert loop.time() - t0 < 2.5
+    assert t._started and not t.health.connected and t.health.state == "connecting"
+    assert t._peer_ip is None and t._bg_tasks
+    await t.stop()
+    gate.set()
+
+
+def test_real_socket_has_no_hostname_peer_filter():
+    t = AqaraLanTransport(None, AqaraLanConfig(host="aqara-hub.local"))  # type: ignore[arg-type]
+    assert isinstance(t.sock, aqara_lan.UdpLanSocket) and t.sock._peer_host is None
+    t2 = AqaraLanTransport(None, AqaraLanConfig(host=HUB_IP))  # type: ignore[arg-type]
+    assert t2.sock._peer_host == HUB_IP
+
+
+async def test_unresolved_accepts_known_sids_and_drops_unknown(bus, monkeypatch):
+    calls: list = []
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", _fake_getaddrinfo(calls))
+    hub = FakeLanHub()
+    t = _lan(bus, hub, host="aqara-hub.local")
+    await t.start()
+    assert t.hub_sid == HUB_SID and PLUG in t.devices
+    t._peer_ip = None                     # DNS lost (e.g. restart with a stale resolver)
+    hub.push({"cmd": "report", "model": "plug", "sid": "158d0000bb02", "data": '{"status":"on"}'},
+             ip="10.9.9.9")
+    assert t.devices[PLUG].online is True
+    hub.push({"cmd": "heartbeat", "model": "gateway", "sid": HUB_SID, "token": "tok2"}, ip="10.9.9.9")
+    assert t.token == "tok2"
+    # Another hub's frames (unknown sids) are dropped.
+    hub.push({"cmd": "report", "model": "magnet", "sid": "beef02", "data": '{"status":"open"}'},
+             ip="10.9.9.8")
+    hub.push({"cmd": "heartbeat", "model": "gateway", "sid": "otherhub", "token": "evil"}, ip="10.9.9.8")
+    assert "lumi.beef02" not in t.devices and t.token == "tok2" and t.hub_sid == HUB_SID
+    await t.stop()
+
+
+async def test_unresolved_cold_start_drops_unknown_frames(bus, monkeypatch):
+    monkeypatch.setattr(aqara_lan, "LIST_RETRY_MIN_S", 3600.0)
+
+    async def fail(*_a, **_k):
+        raise OSError("dns down")
+
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", fail)
+    hub = FakeLanHub()
+    t = _lan(bus, hub, host="aqara-hub.local")
+    await t.start()
+    hub.push({"cmd": "heartbeat", "model": "gateway", "sid": "anyhub", "token": "x"})
+    hub.push({"cmd": "report", "model": "magnet", "sid": "cafe01", "data": '{"status":"open"}'})
+    assert t.hub_sid is None and t.token is None and "lumi.cafe01" not in t.devices
+    await t.stop()
+
+
+async def test_slow_tick_re_resolves_hub_host(bus, monkeypatch):
+    monkeypatch.setattr(aqara_lan, "SUPERVISE_TICK_S", 0.01)
+    current = [HUB_IP]
+
+    async def gai(host, port, *, family=0, type=0, proto=0, flags=0):
+        return [(family, type, 17, "", (current[0], port))]
+
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", gai)
+    hub = FakeLanHub()
+    t = _lan(bus, hub, host="aqara-hub.local")
+    await t.start()
+    assert t._peer_ip == HUB_IP
+    current[0] = "10.0.0.77"              # DHCP moved the hub
+    for _ in range(200):
+        if t._peer_ip == "10.0.0.77":
+            break
+        await asyncio.sleep(0.01)
+    assert t._peer_ip == "10.0.0.77"
+    hub.push({"cmd": "report", "model": "magnet", "sid": "cafe01", "data": '{"status":"open"}'},
+             ip="10.0.0.77")
+    assert "lumi.cafe01" in t.devices
+    hub.push({"cmd": "report", "model": "magnet", "sid": "cafe02", "data": '{"status":"open"}'},
+             ip=HUB_IP)
+    assert "lumi.cafe02" not in t.devices
+    await t.stop()

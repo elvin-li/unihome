@@ -310,7 +310,9 @@ class AqaraLanTransport(Transport):
             raise ValueError("aqara lan transport needs a host")
         self.config = config
         self.converter = converter or LAN_CONVERTER
-        self.sock: LanSocket = sock or UdpLanSocket(peer_host=config.host)
+        # Socket-level peer filter only for an IP literal; a hostname is filtered here by IP once
+        # resolved, or by known sid until then (a hostname never equals ``addr[0]``).
+        self.sock: LanSocket = sock or UdpLanSocket(peer_host=_ip_literal(config.host))
         self.devices: dict[str, DeviceInfo] = {}
         self.cache: dict[tuple[str, int, int], PropValue] = {}
         self.hub_sid: str | None = None
@@ -388,6 +390,12 @@ class AqaraLanTransport(Transport):
             delay = min(delay * 2, LIST_RETRY_MAX_S)
         while self._started:
             await asyncio.sleep(SUPERVISE_TICK_S * random.uniform(0.8, 1.2))
+            if not self._started:
+                return
+            if _ip_literal(self.config.host) is None:
+                # Follow DHCP moves of a hostname-configured hub; keep the last IP on failure.
+                with contextlib.suppress(TransportError):
+                    await self._resolve_peer()
             self._expire_stale(self._clock())
 
     async def _resolve_peer(self) -> None:
@@ -396,10 +404,17 @@ class AqaraLanTransport(Transport):
         ip = _ip_literal(host)
         if ip is None:
             loop = asyncio.get_running_loop()
+            _to = float(self.config.timeout)
+            budget = min(2.0, _to) if math.isfinite(_to) and _to > 0 else 2.0
             try:
-                infos = await loop.getaddrinfo(
-                    host, self.config.port, family=socket.AF_INET, type=socket.SOCK_DGRAM
-                )
+                # A broken resolver can retry for tens of seconds; never hold up start() on it.
+                async with asyncio.timeout(budget):
+                    infos = await loop.getaddrinfo(
+                        host, self.config.port, family=socket.AF_INET, type=socket.SOCK_DGRAM
+                    )
+            except TimeoutError:
+                self._record_error("timeout resolving hub host")
+                raise TransportError("aqara lan: timeout resolving hub host") from None
             except OSError as exc:
                 self._record_error(exc)
                 raise TransportError(f"aqara lan: cannot resolve hub host: {exc}") from exc
@@ -643,10 +658,14 @@ class AqaraLanTransport(Transport):
 
     def _on_message(self, msg: dict[str, Any], addr: Addr) -> None:
         # Only trust frames from our hub (multicast is shared by every hub on the LAN).
-        if self._peer_ip is None or addr[0] != self._peer_ip:
-            return
         cmd = msg.get("cmd")
         sid = msg.get("sid") if isinstance(msg.get("sid"), str) else None
+        if self._peer_ip is None:
+            # Hub host not resolved yet: accept only our hub's and known sub-devices' sids.
+            if sid is None or not (sid == self.hub_sid or lan_did(sid) in self.devices):
+                return
+        elif addr[0] != self._peer_ip:
+            return
         # Only the hub's own heartbeat carries a token; sub-device heartbeats do not.
         if cmd == "heartbeat" and isinstance(msg.get("token"), str):
             if self.hub_sid is None and sid:
