@@ -1220,11 +1220,15 @@ class MqttBridge:
         prev = self._recent_events.get(ekey)
         if prev is not None and prev[1] != channel and (now - prev[0]) <= 2.5:
             return False
-        if not asig:
-            any_prev = self._recent_events.get((ev.did, ev.siid, ev.eiid, "*"))
-            if any_prev is not None and any_prev[1] != channel and (now - any_prev[0]) <= 2.5:
+        any_key = (ev.did, ev.siid, ev.eiid, "*")
+        any_prev = self._recent_events.get(any_key)
+        if any_prev is not None and any_prev[1] != channel and (now - any_prev[0]) <= 2.5:
+            if not asig:
                 return False
-        else:
+            if {any_prev[1], channel} == {"zigbee", "miio"}:
+                self._recent_events.pop(any_key, None)
+                return False
+        if asig:
             empty_prev = self._recent_events.get((ev.did, ev.siid, ev.eiid, ()))
             if empty_prev is not None and empty_prev[1] != channel and (now - empty_prev[0]) <= 2.5:
                 return False
