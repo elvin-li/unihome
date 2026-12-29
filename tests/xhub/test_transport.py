@@ -277,6 +277,8 @@ async def test_auth_required_is_reported_not_fatal():
 async def test_client_only_never_claims_anything(world):
     broker, hub, rig, make = world
     t = await make()
+    # start() can return before the retained switch config creates node 5001
+    assert await until(lambda: t.can_reach("5001"))
     await t.set_props([PropValue(PropKey("5001", 2, 1), True)])
     await t.call_action(ActionCall("5001", 5, 1))
     await asyncio.sleep(0.1)
@@ -298,6 +300,8 @@ def test_source_has_no_mdns_or_http_writes():
 async def test_command_round_trip_p50_under_30ms(world):
     broker, hub, rig, make = world
     t = await make(confirm_timeout_s=1.0)
+    # start() can return before the retained switch config creates node 5001
+    assert await until(lambda: t.can_reach("5001"))
     samples = []
     for i in range(30):
         t0 = time.perf_counter()

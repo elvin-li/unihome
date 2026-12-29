@@ -346,7 +346,12 @@ def test_aqara_lan_key_cache_and_double_decode_avoidance() -> None:
     # Passing pre-parsed attrs works identically to parsing msg["data"] internally.
     p_default, _ = conv.decode(msg, device=dev)
     p_pre, _ = conv.decode(msg, device=dev, attrs={"temperature": "2450", "humidity": "5100"})
-    assert [(p.key, p.value) for p in p_default] == [(p.key, p.value) for p in p_pre]
+    # Attribute order may differ (the native JSON fallback without orjson sorts keys),
+    # so compare order-insensitively while still requiring the same multiset of props.
+    def _kv(props: Any) -> list[tuple[Any, Any]]:
+        return sorted(((p.key, p.value) for p in props), key=lambda kv: (kv[0].did, kv[0].siid, kv[0].piid))
+
+    assert p_default and _kv(p_default) == _kv(p_pre)
 
     class _FakeSock:
         def __init__(self) -> None:
