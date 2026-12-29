@@ -1186,6 +1186,8 @@ class CentralMipsTransport(Transport):
             did
             for did, d in self._devices.items()
             if did not in self._excluded
+            and did not in self._demoted_wifi_dids
+            and did not in self._demoted_wifi_unavail_spec
             and getattr(d, "model", None)
             and not is_presence_model(getattr(d, "model", None))
         ]
@@ -1248,9 +1250,18 @@ class CentralMipsTransport(Transport):
         if not did:
             return False
         now = time.monotonic()
-        self._demoted_wifi_dids.discard(did)
-        self._demoted_wifi_unavail_spec.discard(did)
         dev = self._devices.get(did)
+        was_demoted = did in self._demoted_wifi_dids or did in self._demoted_wifi_unavail_spec
+        self._demoted_wifi_dids.discard(did)
+        if did in self._demoted_wifi_unavail_spec:
+            self._demoted_wifi_unavail_spec.discard(did)
+            if dev is not None:
+                dev.extra["specV2Access"] = True
+        if was_demoted:
+            # native dedup was off for this did while demoted; drop its stale values, re-enable it
+            for siid, piid in list(self._pushed_keys.get(did, ())):
+                self._invalidate_native_prop(did, siid, piid)
+            self._sync_native_prop_diff()
         was_offline = dev is not None and dev.online is False
         was_confirmed = self.is_device_confirmed_online(did)
         if len(self._confirmed_online_dids) >= 8192 and did not in self._confirmed_online_dids:
@@ -1401,15 +1412,18 @@ class CentralMipsTransport(Transport):
         all_offline_codes: bool = False,
     ) -> None:
         seeded_unverified = self._seeded_fallback_active and not self._devlist_known
+        native_dirty = False
         for did in set(dids):
             was_confirmed = self.is_device_confirmed_online(did)
             dev = self._devices.get(did)
             is_wifi = self._is_top_level_wifi(dev)
             if unsupported:
                 if not was_confirmed and dev is not None and (seeded_unverified or unbound_write or is_wifi):
+                    had_spec = _flag_enabled(dev.extra.get("specV2Access"))
                     dev.extra["specV2Access"] = False
-                    if is_wifi and len(self._demoted_wifi_unavail_spec) < 8192:
+                    if is_wifi and had_spec and len(self._demoted_wifi_unavail_spec) < 8192:
                         self._demoted_wifi_unavail_spec.add(did)
+                        native_dirty = True
                 continue
             self._confirmed_online_dids.pop(did, None)
             if all_offline_codes or (not was_confirmed and (seeded_unverified or is_wifi)):
@@ -1417,9 +1431,13 @@ class CentralMipsTransport(Transport):
                 if dev is not None:
                     dev.online = False
                 if is_wifi and len(self._demoted_wifi_dids) < 8192:
+                    native_dirty = native_dirty or did not in self._demoted_wifi_dids
                     self._demoted_wifi_dids.add(did)
                 if was_online is not False and did not in self._excluded:
                     self.bus.publish(B.AVAILABILITY, B.AvailEvent(did, False, self.kind, origin=self))
+        if native_dirty:
+            # let repeated values reach _on_message so a live push can restore the device
+            self._sync_native_prop_diff()
     def _record_did_rtts(self, rtt_by_did: dict[str, list[float]]) -> None:
         link_ms = (
             float(self.health.rtt_ms_ewma)
@@ -1678,6 +1696,8 @@ class CentralMipsTransport(Transport):
                     model=dev.model if dev is not None else None,
                     allow_none=True,
                 ):
+                    # duplicate value: no PROP, but the device was heard
+                    self._mark_confirmed_online(n.did)
                     continue
                 self.bus.publish(B.PROP, PropValue(key=PropKey(n.did, n.siid, n.iid),
                                                    value=val, source=self.kind))
