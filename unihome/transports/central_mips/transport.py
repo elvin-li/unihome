@@ -200,6 +200,11 @@ class CentralMipsTransport(Transport):
         self._ssh_bridge: CentralSshBridge | None = None
         self._starting_bridge: CentralSshBridge | None = None
         self._ssh_warned: bool = False
+        # SSH fast-link retry backoff; kept across sessions, reset only once a session runs over SSH
+        ssh_base = cfg.ssh_upgrade_interval if cfg.ssh_upgrade_interval > 0 else 60.0
+        self._ssh_backoff = Backoff(ssh_base, max(600.0, ssh_base), jitter="spread")
+        self._ssh_retry_at: float = 0.0
+        self._ssh_bridge_up: bool = False
         self.channel: str | None = None
         self._host, self._port = cfg.host, cfg.port
         self._home_mid = bytes.fromhex(cfg.home_mid_hex) if cfg.home_mid_hex else None
@@ -449,7 +454,7 @@ class CentralMipsTransport(Transport):
         """Wait while connected. Returns truthy reason when cert changed or SSH fast-link is ready."""
         last_ssh_probe = time.monotonic()
         ssh_interval = self.config.ssh_upgrade_interval
-        max_ssh_interval = max(600.0, ssh_interval) if ssh_interval > 0 else 600.0
+        next_ssh_probe = max(last_ssh_probe + ssh_interval, self._ssh_retry_at)
         while not self._lost.is_set() and not self._stopping:
             lost = asyncio.ensure_future(self._lost.wait())
             poke = asyncio.ensure_future(self._cert_poke.wait())
@@ -464,7 +469,7 @@ class CentralMipsTransport(Transport):
                 and self.config.ssh_upgrade_interval > 0
             )
             if can_probe_ssh:
-                wait_s = min(wait_s, ssh_interval)
+                wait_s = min(wait_s, max(0.0, next_ssh_probe - time.monotonic()))
             try:
                 await asyncio.wait(waiters, timeout=wait_s, return_when=asyncio.FIRST_COMPLETED)
             finally:
@@ -477,12 +482,15 @@ class CentralMipsTransport(Transport):
                 return False
             if await self._cert_changed():
                 return True
-            if can_probe_ssh and (time.monotonic() - last_ssh_probe) >= ssh_interval:
-                last_ssh_probe = time.monotonic()
+            if can_probe_ssh and time.monotonic() >= next_ssh_probe:
                 if await self._probe_ssh_upgrade():
                     return "ssh"
-                ssh_interval = min(max(ssh_interval * 2.0, self.config.ssh_upgrade_interval), max_ssh_interval)
+                self._note_ssh_failure()
+                next_ssh_probe = self._ssh_retry_at
         return False
+    def _note_ssh_failure(self) -> None:
+        """Push the next SSH fast-link try (connect or upgrade probe) out on the shared backoff."""
+        self._ssh_retry_at = time.monotonic() + self._ssh_backoff.next()
     async def _cert_changed(self) -> bool:
         try:
             bundle = await self.cert_provider.get_certs()
@@ -576,7 +584,21 @@ class CentralMipsTransport(Transport):
         fails or cancels before handover so its ssh/socat child does not outlive the transport."""
         self._starting_bridge = None
         try:
-            await self._connect_attempt()
+            try:
+                await self._connect_attempt()
+            except TransportError as exc:
+                if not self._ssh_bridge_up:
+                    raise
+                # The SSH bridge came up but MQTT/session setup over it failed: back the SSH
+                # path off and retry this attempt over LAN mTLS instead of repeating SSH.
+                self._ssh_bridge_up = False
+                self._note_ssh_failure()
+                bridge, self._starting_bridge = self._starting_bridge, None
+                if bridge is not None and bridge is not self._ssh_bridge:
+                    with contextlib.suppress(Exception):
+                        await bridge.stop()
+                _LOG.info("central_mips SSH fast-link session failed (%s); falling back to LAN mTLS", exc)
+                await self._connect_attempt(skip_ssh=True)
         except BaseException:
             if self.state == "connecting":
                 self.state = "idle"
@@ -587,10 +609,14 @@ class CentralMipsTransport(Transport):
             raise
         self._starting_bridge = None
 
-    async def _connect_attempt(self) -> None:
+    async def _connect_attempt(self, *, skip_ssh: bool = False) -> None:
         self._cert_gen = getattr(self.cert_provider, "generation", None)
+        self._ssh_bridge_up = False
         ssh_cfg = CentralSshConfig.from_dict(self.config.ssh) if self.config.ssh else None
-        use_ssh = bool(ssh_cfg and ssh_cfg.enabled and ssh_cfg.host)
+        use_ssh = bool(
+            ssh_cfg and ssh_cfg.enabled and ssh_cfg.host
+            and not skip_ssh and time.monotonic() >= self._ssh_retry_at
+        )
         bridge: CentralSshBridge | None = None
         ssh_err: str | None = None
         host: str | None = None
@@ -613,6 +639,7 @@ class CentralMipsTransport(Transport):
                     bridge = CentralSshBridge(ssh_cfg)
                 self._starting_bridge = bridge
                 host, port = await bridge.start()
+                self._ssh_bridge_up = True
                 use_tls = bridge.use_tls
                 channel = bridge.active_mode or "ssh_tunnel"
             except (CentralSshError, TimeoutError, ValueError, OSError, RuntimeError) as exc:
@@ -622,6 +649,7 @@ class CentralMipsTransport(Transport):
                     _LOG.warning("central_mips SSH fast-link failed (%s); falling back to LAN mTLS", ssh_err)
                 else:
                     _LOG.debug("central_mips SSH fast-link failed (%s); falling back to LAN mTLS", ssh_err)
+                self._note_ssh_failure()
                 if bridge is not None:
                     await bridge.stop()
                     bridge = None
@@ -880,6 +908,10 @@ class CentralMipsTransport(Transport):
             self.state = "idle"
             raise TransportError(f"session setup failed: {exc}") from exc
         self.state = "connected"
+        self._ssh_bridge_up = False
+        if bridge is not None:
+            self._ssh_backoff.reset()
+            self._ssh_retry_at = 0.0
         self._sync_native_prop_diff()
         record_connected(self.health, state="connected")
         self._ever_connected = True
