@@ -9,6 +9,7 @@ import functools
 import hmac
 import ipaddress
 import math
+import random
 import socket
 import ssl
 import struct
@@ -1230,6 +1231,7 @@ class BaseLanPlatformTransport(Transport):
         self._poll_concurrency = max(1, int(poll_concurrency))
         self._readback_delay = max(0.05, float(post_write_readback_delay))
         self._clock = clock
+        self._poll_jitter_rng: Callable[[], float] = random.random
         self._devices: dict[str, ManagedLanDevice] = {}
         self._started = False
         self._poll_task: asyncio.Task[Any] | None = None
@@ -1465,49 +1467,62 @@ class BaseLanPlatformTransport(Transport):
         now = self._clock()
         if not force and (dev.next_poll_at > now or dev.readback_timer is not None):
             return
-        async with dev.poll_lock:
-            if not self._started:
-                return
-            now = self._clock()
-            if not force and (dev.next_poll_at > now or dev.readback_timer is not None):
-                return
-            prev_activity = dev.last_activity_at
-            was_online = dev.online
-            try:
-                if sem is None:
-                    await self._poll_device(dev)
-                else:
-                    async with sem:
-                        if not self._started:
-                            return
+        # Take the platform poll slot BEFORE the device lock: a device queued on the
+        # semaphore must not hold poll_lock, or a write to it (which waits on poll_lock,
+        # F04) stalls behind other devices' polls. The slot is still released right after
+        # the wire exchange; nothing that holds poll_lock waits on sem, so no lock cycle.
+        if sem is not None:
+            await sem.acquire()
+        sem_held = sem is not None
+        try:
+            async with dev.poll_lock:
+                if not self._started:
+                    return
+                now = self._clock()
+                if not force and (dev.next_poll_at > now or dev.readback_timer is not None):
+                    return
+                prev_activity = dev.last_activity_at
+                was_online = dev.online
+                try:
+                    try:
                         await self._poll_device(dev)
-                dev.fail_streak = 0
-                if dev.last_activity_at > prev_activity or was_online is not True or dev.pending:
-                    dev.idle_polls = 0
-                    dev.next_poll_at = 0.0
-                else:
-                    dev.idle_polls += 1
-                    is_off = dev.values.get((2, 1)) is False
-                    cap = self._max_off_idle_poll if is_off else self._max_idle_poll
-                    if cap > self._poll_interval and dev.idle_polls >= 3:
-                        step = min(dev.idle_polls - 2, 6 if is_off else 4)
-                        delay = min(cap, self._poll_interval * (2 ** step))
-                        dev.next_poll_at = self._clock() + delay
-                    else:
+                    finally:
+                        if sem_held:
+                            sem_held = False
+                            sem.release()  # type: ignore[union-attr]
+                    dev.fail_streak = 0
+                    if dev.last_activity_at > prev_activity or was_online is not True or dev.pending:
+                        dev.idle_polls = 0
                         dev.next_poll_at = 0.0
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                dev.fail_streak += 1
-                base = max(0.5, self._poll_interval)
-                cap = max(base * 6.0, self._max_idle_poll, min(120.0, base * 30.0))
-                backoff = min(base * (2 ** min(dev.fail_streak - 1, 5)), cap)
-                dev.next_poll_at = self._clock() + backoff
-                self._set_online(dev, False)
-                self._record_error(exc, disconnect=False)
-                if dev.fail_streak == 3:
-                    with contextlib.suppress(Exception):
-                        await self._on_device_offline(dev)
+                    else:
+                        dev.idle_polls += 1
+                        is_off = dev.values.get((2, 1)) is False
+                        cap = self._max_off_idle_poll if is_off else self._max_idle_poll
+                        if cap > self._poll_interval and dev.idle_polls >= 3:
+                            step = min(dev.idle_polls - 2, 6 if is_off else 4)
+                            delay = min(cap, self._poll_interval * (2 ** step))
+                            dev.next_poll_at = self._clock() + delay
+                        else:
+                            dev.next_poll_at = 0.0
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    dev.fail_streak += 1
+                    base = max(0.5, self._poll_interval)
+                    cap = max(base * 6.0, self._max_idle_poll, min(120.0, base * 30.0))
+                    # +/-20 % jitter so devices that failed together do not retry in
+                    # lockstep; the cap still bounds the result.
+                    jitter = 0.8 + 0.4 * self._poll_jitter_rng()
+                    backoff = min(base * (2 ** min(dev.fail_streak - 1, 5)) * jitter, cap)
+                    dev.next_poll_at = self._clock() + backoff
+                    self._set_online(dev, False)
+                    self._record_error(exc, disconnect=False)
+                    if dev.fail_streak == 3:
+                        with contextlib.suppress(Exception):
+                            await self._on_device_offline(dev)
+        finally:
+            if sem_held:
+                sem.release()  # type: ignore[union-attr]
     async def _run_poll_cycle(self) -> None:
         devs = list(self._devices.values())
         if len(devs) <= 1 or self._poll_concurrency <= 1:
