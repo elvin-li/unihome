@@ -83,7 +83,7 @@ def _entry() -> Any:
     return SimpleNamespace(
         entry_id="uh_p212",
         domain=DOMAIN,
-        options={"router_wan": {"host": "192.168.31.1"}},
+        options={"router_wan": {"host": "192.0.2.1"}},
         data={},
         state="loaded",
     )
@@ -111,7 +111,7 @@ def _install(monkeypatch: pytest.MonkeyPatch, hass: Any, core: Any) -> _Clock:
 
 _DESC = {
     "wan_conn_service_type": "urn:schemas-upnp-org:service:WANIPConnection:1",
-    "wan_conn_control_url": "http://192.168.31.1:5351/ctl/IPConn",
+    "wan_conn_control_url": "http://192.0.2.1:5351/ctl/IPConn",
 }
 
 
@@ -123,7 +123,7 @@ async def test_miwifi_probe_failure_is_retried_only_after_long_interval(
     class _Core:
         @staticmethod
         def upnp_igd_discover(*_a: Any) -> list[str]:
-            return ["http://192.168.31.1:5351/rootDesc.xml"]
+            return ["http://192.0.2.1:5351/rootDesc.xml"]
 
         @staticmethod
         def upnp_igd_fetch_description(*_a: Any) -> dict[str, Any]:
@@ -161,7 +161,7 @@ async def test_router_offline_ssdp_rediscovery_backs_off(
         @staticmethod
         def upnp_igd_discover(*_a: Any) -> list[str]:
             calls["discover"] += 1
-            return ["http://192.168.31.1:5351/rootDesc.xml"] if state["online"] else []
+            return ["http://192.0.2.1:5351/rootDesc.xml"] if state["online"] else []
 
         @staticmethod
         def upnp_igd_fetch_description(*_a: Any) -> dict[str, Any]:
