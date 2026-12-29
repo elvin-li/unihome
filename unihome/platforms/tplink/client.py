@@ -80,6 +80,21 @@ def _check_err_code(section: Mapping[str, Any], context: str) -> None:
                 raise P.TpLinkProtocolError(f"TP-Link {context} failed: {msg}")
 
 
+# Tapo error codes meaning the KLAP session or its credentials are no longer valid:
+# 9999 session timeout, -40401 session expired, -1012 invalid nonce, -1501 login error.
+_KLAP_SESSION_ERROR_CODES = frozenset({9999, -40401, -1012, -1501})
+
+
+def _is_klap_session_error(section: Mapping[str, Any]) -> bool:
+    raw_ec = section.get("error_code")
+    if isinstance(raw_ec, bool) or not isinstance(raw_ec, (int, float, str)):
+        return False
+    try:
+        return int(raw_ec) in _KLAP_SESSION_ERROR_CODES
+    except (ValueError, OverflowError):
+        return False
+
+
 class TpLinkLanClient(LanHttpSessionMixin):
     """Async local LAN client for TP-Link Kasa (XOR TCP 9999) and Tapo (KLAP v2 HTTP)."""
 
@@ -236,6 +251,10 @@ class TpLinkLanClient(LanHttpSessionMixin):
             except P.TpLinkProtocolError:
                 self._klap_session = None
                 raise
+            if _is_klap_session_error(decoded):
+                # Stale session: rehandshake on the next call; never resend here
+                # (the command may be non-idempotent, e.g. a toggle).
+                self._klap_session = None
             _check_err_code(decoded, "klap")
             return decoded
 
