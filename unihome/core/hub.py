@@ -414,6 +414,25 @@ def _offline_vote_is_authoritative(orig: Any, did: str) -> bool:
 
 
 _MAX_TRACKED_PROP_KEYS = 16384
+# Shared ``(siid, piid)`` key tuples for the per-device value maps: every device of a model
+# stores the same pairs, so one tuple per pair is kept instead of one per device. Bounded;
+# only exact ``int`` pairs are shared so a stored key never changes element type.
+_SP_KEYS: dict[tuple[int, int], tuple[int, int]] = {}
+_SP_KEYS_MAX = 4096
+
+
+def _shared_sp_key(sp_key: tuple[int, int]) -> tuple[int, int]:
+    siid, piid = sp_key
+    if type(siid) is not int or type(piid) is not int:
+        return sp_key
+    got = _SP_KEYS.get(sp_key)
+    if got is not None:
+        return got
+    if len(_SP_KEYS) < _SP_KEYS_MAX:
+        _SP_KEYS[sp_key] = sp_key
+    return sp_key
+
+
 _UNCONFIRMED_DEFAULT_MAX_AGE_S = 300.0
 _UNCONFIRMED_SWEEP_INTERVAL_S = 30.0
 _DURATION_PROP_NAMES = ("no-one-duration", "has-someone-duration")
@@ -1337,6 +1356,8 @@ class Hub:
         nps = getattr(self, "_native_prop_store", None)
         if nps is not None:
             nps.ingest(did, siid, key.piid, pv.value, float(ts))
+        if cur is None:
+            sp_key = _shared_sp_key(sp_key)
         if dmap is None:
             did_values[did] = {sp_key: pv}
         else:
@@ -1594,6 +1615,8 @@ class Hub:
         nps = getattr(self, "_native_prop_store", None)
         if nps is not None:
             nps.ingest(did, key.siid, key.piid, pv.value, float(ts))
+        if cur is None:
+            sp_key = _shared_sp_key(sp_key)
         if dmap is None:
             did_values[did] = {sp_key: pv}
         else:
