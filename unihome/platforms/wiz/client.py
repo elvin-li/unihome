@@ -53,6 +53,13 @@ class _WizUdpProtocol(asyncio.DatagramProtocol):
         self._enqueue(exc or ConnectionError("WiZ UDP socket closed"))
 
 
+# Methods whose request is safe to resend unchanged: reads, and setPilot whose
+# params are absolute values. Anything else is sent exactly once.
+_IDEMPOTENT_METHODS = frozenset({"getPilot", "getSystemConfig", "setPilot"})
+# Gaps between UDP resends of the same request, all within the one deadline.
+_RESEND_GAPS: tuple[float, ...] = (0.5, 1.0)
+
+
 class WizLanClient:
     """Async UDP 38899 JSON client for one WiZ smart bulb or fixture."""
 
@@ -150,12 +157,28 @@ class WizLanClient:
                 self._reset_endpoint()
                 raise
 
-            deadline = time.monotonic() + timeout
+            now = time.monotonic()
+            deadline = now + timeout
+            gaps = list(_RESEND_GAPS) if method in _IDEMPOTENT_METHODS else []
+            next_send = now + gaps.pop(0) if gaps else None
             while True:
-                remaining = deadline - time.monotonic()
+                now = time.monotonic()
+                remaining = deadline - now
                 if remaining <= 0:
                     raise TimeoutError(f"WiZ {method} timed out after {timeout:.2f}s")
-                item = await asyncio.wait_for(proto.inbox.get(), timeout=remaining)
+                if next_send is not None and now >= next_send:
+                    try:
+                        transport.sendto(payload)
+                    except Exception:
+                        self._reset_endpoint()
+                        raise
+                    next_send = now + gaps.pop(0) if gaps else None
+                    continue
+                wait = remaining if next_send is None else min(remaining, next_send - now)
+                try:
+                    item = await asyncio.wait_for(proto.inbox.get(), timeout=wait)
+                except TimeoutError:
+                    continue
                 if isinstance(item, Exception):
                     self._reset_endpoint()
                     raise item
