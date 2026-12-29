@@ -1407,8 +1407,11 @@ class BaseLanPlatformTransport(Transport):
             return
         with contextlib.suppress(RuntimeError):
             loop = asyncio.get_running_loop()
-            soonest = min(until for _, until in dev.pending.values())
-            delay = max(0.0, soonest - self._clock())
+            # A write still waiting for poll_lock holds an open-ended (inf) deadline.
+            deadlines = [until for _, until in dev.pending.values() if until != math.inf]
+            if not deadlines:
+                return
+            delay = max(0.0, min(deadlines) - self._clock())
             dev.timer = loop.call_at(loop.time() + delay, self._expire_pending, dev)
     def _apply_reported(self, dev: ManagedLanDevice, props: Mapping[tuple[int, int], Any]) -> None:
         now = self._clock()
@@ -1650,7 +1653,9 @@ class BaseLanPlatformTransport(Transport):
                 known = p in dev.values or p in dev.pending
                 was_known[p] = known
                 before[p] = dev.shown(p)
-                tok = (pv.value, now + self._confirm_window)
+                # The confirm window starts once the write holds poll_lock (below);
+                # until then the optimistic value must not expire.
+                tok = (pv.value, math.inf)
                 tokens[(did, p[0], p[1])] = tok
                 dev.pending[p] = tok
                 if known and before[p] != pv.value:
@@ -1660,6 +1665,13 @@ class BaseLanPlatformTransport(Transport):
                 # not refresh the full-state snapshot while a write is encoding from it.
                 async with dev.poll_lock:
                     t_wire = self._clock()
+                    for pv in group:
+                        key = (did, pv.key.siid, pv.key.piid)
+                        p = (pv.key.siid, pv.key.piid)
+                        if dev.pending.get(p) is tokens[key]:
+                            tok = (pv.value, t_wire + self._confirm_window)
+                            tokens[key] = tok
+                            dev.pending[p] = tok
                     per_prop = await self._write_props(dev, group)
             except asyncio.CancelledError:
                 for pv in group:
