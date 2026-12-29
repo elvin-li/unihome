@@ -12,6 +12,7 @@ import asyncio
 import contextlib
 import inspect
 import logging
+import random
 import secrets
 import ssl as _ssl
 import time
@@ -22,6 +23,7 @@ from unihome.core import bus as topics
 from unihome.core.bus import EventBus
 from unihome.core.native import get_native_core
 from unihome.core.types import ActionCall, DeviceInfo, Event, PropKey, PropValue, TransportKind
+from unihome.net.backoff import Backoff
 from unihome.net.engine import cancel_tasks, finish_cleanup, record_connected
 from unihome.net.jsonwire import loads
 from unihome.net.mqtt import MqttClient as _BaseMqttClient, can_use_native_mqtt
@@ -54,6 +56,9 @@ _RC_SESSION_TAKEN_OVER = 0x8E
 _REFUSED_RETRY_S = 60.0
 _MAX_UNWATCHED_DIDS = 4096
 _CONFIRMED_ONLINE_TTL_S = 1800.0
+# Reconnect delay once a freshly refreshed token was refused too (equal jitter: 10..30 min).
+_AUTH_REJECT_BACKOFF_MIN_S = 1200.0
+_AUTH_REJECT_BACKOFF_MAX_S = 1800.0
 
 
 def _is_cloud_watchable_did(did: str) -> bool:
@@ -128,6 +133,9 @@ class CloudMqttTransport(Transport):
         self._auth_paused = False
         self._auth_retried_once = False
         self._last_token: str | None = None
+        self._auth_forced_token: str | None = None
+        self._auth_reject_streak = 0
+        self._auth_saved_backoff: Any = None
         self._watched: set[str] = set()
         self._confirmed_topics: set[str] = set()
         self._pushed_dids: set[str] = set()
@@ -248,6 +256,7 @@ class CloudMqttTransport(Transport):
             self._force_refresh = False
             self._auth_paused = False
             self._auth_retried_once = False
+            self._end_auth_reject_streak()
             if not self._stopped:
                 await self.stop()
             return
@@ -259,6 +268,7 @@ class CloudMqttTransport(Transport):
         self._force_refresh = False
         self._auth_paused = False
         self._auth_retried_once = False
+        self._end_auth_reject_streak()
         if hasattr(self.client, "reconnect"):
             self.client.reconnect = self._want_reconnect
         if was_running:
@@ -298,9 +308,30 @@ class CloudMqttTransport(Transport):
             self._record_error(e, count=False)
             raise ConnectionError("cloud token unavailable") from e
         self._last_token = token
+        if force:
+            self._auth_forced_token = token
         return oauth.client_id, token
+    def _end_auth_reject_streak(self) -> None:
+        self._auth_forced_token = None
+        self._auth_reject_streak = 0
+        saved, self._auth_saved_backoff = self._auth_saved_backoff, None
+        if saved is not None:
+            self.client.backoff = saved
     def _on_auth_failed(self) -> None:
         self._record_error("broker rejected credentials")
+        rejected = self._last_token
+        if self._auth_reject_streak or (rejected is not None and rejected == self._auth_forced_token):
+            # The token refreshed for the last refusal was refused too: refreshing again
+            # will not help, so stop hitting the token endpoint and retry slowly.
+            self._auth_reject_streak += 1
+            cur = getattr(self.client, "backoff", None)
+            if self._auth_saved_backoff is None and cur is not None:
+                self._auth_saved_backoff = cur
+                self.client.backoff = Backoff(
+                    _AUTH_REJECT_BACKOFF_MIN_S, _AUTH_REJECT_BACKOFF_MAX_S, jitter="equal",
+                    rng=getattr(cur, "rng", None) or random.random,
+                )
+            return
         self._force_refresh = True
         if not self._auth_retried_once:
             self._auth_retried_once = True
@@ -400,6 +431,7 @@ class CloudMqttTransport(Transport):
     def _on_connect(self) -> None:
         self._auth_paused = False
         self._auth_retried_once = False
+        self._end_auth_reject_streak()
         ref_map = getattr(self, "_refused_topics", None)
         if ref_map is not None:
             ref_map.clear()
