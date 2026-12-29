@@ -13,7 +13,7 @@ from unihome.transports.base import NotSupported
 
 from . import converter as C
 from . import protocol as P
-from .client import MideaConfig, MideaLanClient
+from .client import MideaConfig, MideaLanClient, _decodes
 from .homlux_ble import (
     HOMLUX_COMPANY_ID,
     MODEL_HOMLUX_FAN_LIGHT,
@@ -279,11 +279,13 @@ class MideaTransport(BaseLanPlatformTransport):
         if client.device_type == P.DeviceType.COMMERCIAL_AC:
             is_fe = bool(client.is_fe_format)
             frame = C.encode_cc_set(updates, current=base, is_fe=is_fe)
+            expect = _decodes(P.decode_cc_state)
         else:
             frame = C.encode_ac_set(updates, current=base)
+            expect = _decodes(P.decode_ac_state)
 
         t0 = self._clock()
-        responses = await client.send_frame(frame)
+        responses = await client.send_frame(frame, expect=expect)
         self._record_rtt_since(t0)
 
         for raw in reversed(responses):

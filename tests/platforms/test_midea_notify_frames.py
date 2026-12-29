@@ -137,3 +137,46 @@ async def test_send_frame_without_expect_drops_stale_pushes_before_write() -> No
         assert frames == [_c0_frame(24)]
     finally:
         await _close(server, writers, client)
+
+
+@pytest.mark.asyncio
+async def test_write_path_skips_push_and_updates_last_state_from_response() -> None:
+    from unihome.core.bus import EventBus
+    from unihome.core.types import PropKey, PropValue
+    from unihome.platforms.midea import MideaConfig, MideaTransport
+    from unihome.platforms.midea.converter import TARGET_TEMP
+    from unihome.platforms.midea.protocol import decode_ac_state
+
+    response_sent = asyncio.Event()
+
+    async def handler(reader, writer):
+        # 1st request is the baseline query; the 2nd (the write) gets a push
+        # first and, once the client has read it, the real 0xC0 response.
+        requests = 0
+        while await reader.read(4096):
+            requests += 1
+            if requests == 1:
+                writer.write(_wire(_c0_frame(25)))
+                await writer.drain()
+                continue
+            writer.write(_wire(_notify_frame(0xA0)))
+            await writer.drain()
+            await asyncio.sleep(0.05)
+            writer.write(_wire(_c0_frame(19)))
+            await writer.drain()
+            response_sent.set()
+
+    server, port, writers = await _serve(handler)
+    cfg = MideaConfig(host="127.0.0.1", port=port, device_id=DEVICE_ID, device_type=0xAC, version=2, timeout=1.0)
+    tr = MideaTransport(EventBus(), cfg, poll_interval=60.0, readback_delay=60.0)
+    dev = next(iter(tr._devices.values()))
+    client = dev.meta["client"]
+    try:
+        res = await tr._write_props(dev, [PropValue(PropKey(dev.info.did, *TARGET_TEMP), 19.0)])
+        assert set(res.values()) == {0}
+        assert response_sent.is_set()
+        assert dev.meta["last_state"] == decode_ac_state(_c0_frame(19))
+        assert dev.meta["last_state"].target_temperature == 19
+    finally:
+        await tr.stop()
+        await _close(server, writers, client)
