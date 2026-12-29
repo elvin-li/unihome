@@ -112,6 +112,7 @@ class DaikinLanClient:
         "_open_connection",
         "_reg_lock",
         "_registered",
+        "_req_lock",
         "_sensor_supported",
         "_session",
         "_ssl_context",
@@ -138,6 +139,10 @@ class DaikinLanClient:
         self._session = session
         self._variant: str | None = cfg.variant
         self._reg_lock = asyncio.Lock()
+        # BRP069/BRP072 HTTP stacks drop or blank concurrent requests; hold this
+        # around exactly one HTTP exchange (innermost lock, never held across
+        # other awaits) so poll, write and register traffic is strictly serial.
+        self._req_lock = asyncio.Lock()
         self._registered = False
         self._sensor_supported: bool | None = None
         self._base_url = format_http_base_url(cfg.host, cfg.port, tls=self.use_ssl)
@@ -175,6 +180,10 @@ class DaikinLanClient:
                 await sess.close()
 
     async def _http_get(self, path: str) -> tuple[int, dict[str, str], bytes]:
+        async with self._req_lock:
+            return await self._http_get_locked(path)
+
+    async def _http_get_locked(self, path: str) -> tuple[int, dict[str, str], bytes]:
         if self._open_connection is not None:
             return await self._raw_get(path)
         import aiohttp
@@ -324,7 +333,8 @@ class DaikinLanClient:
             ctrl = await self.get_control_info()
             sensor: dict[str, str] = {}
         else:
-            ctrl, sensor = await asyncio.gather(self.get_control_info(), self.get_sensor_info())
+            ctrl = await self.get_control_info()
+            sensor = await self.get_sensor_info()
         return {**self.basic_info, **sensor, **ctrl, "_variant": self.variant}
 
     async def set_control_info(self, updates: Mapping[str, Any]) -> dict[str, str]:
