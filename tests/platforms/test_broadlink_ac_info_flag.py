@@ -90,3 +90,49 @@ async def test_protocol_error_streak_reset_by_success_not_by_timeout() -> None:
     assert client.ac_info_calls == 7
     await client.refresh()
     assert client.ac_info_calls == 7
+
+
+@pytest.fixture
+def fake_clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    from unihome.platforms.broadlink import client as client_mod
+
+    now = [1000.0]
+    monkeypatch.setattr(client_mod, "_monotonic", lambda: now[0])
+    return now
+
+
+async def test_timeout_disabled_ac_info_reprobes_after_long_interval(fake_clock: list[float]) -> None:
+    # A cmd=2 unit that lost its first three replies must come back after the long re-probe.
+    from unihome.platforms.broadlink import client as client_mod
+
+    client = _ScriptedClient([TimeoutError(), TimeoutError(), TimeoutError(), None])
+    for _ in range(3):
+        await client.refresh()
+    assert client.ac_info_calls == 3
+    fake_clock[0] += client_mod._AC_INFO_REPROBE_S - 1
+    result = await client.refresh()
+    assert client.ac_info_calls == 3 and result["ac_info"] is None
+    fake_clock[0] += 1
+    result = await client.refresh()
+    assert client.ac_info_calls == 4
+    assert result["ac_info"].ambient_temp == 26.0
+    await client.refresh()
+    assert client.ac_info_calls == 5
+
+
+async def test_failed_reprobe_waits_another_long_interval(fake_clock: list[float]) -> None:
+    from unihome.platforms.broadlink import client as client_mod
+
+    client = _ScriptedClient([TimeoutError()] * 4 + [None])
+    for _ in range(3):
+        await client.refresh()
+    fake_clock[0] += client_mod._AC_INFO_REPROBE_S
+    await client.refresh()
+    assert client.ac_info_calls == 4
+    fake_clock[0] += client_mod._AC_INFO_REPROBE_S - 1
+    await client.refresh()
+    assert client.ac_info_calls == 4
+    fake_clock[0] += 1
+    result = await client.refresh()
+    assert client.ac_info_calls == 5
+    assert result["ac_info"].ambient_temp == 26.0
