@@ -209,6 +209,55 @@ async def test_uhx03_and_uhx02_refresh_http_ignores_tls_downgrade() -> None:
     old_client.close.assert_not_awaited()
 
 
+def _hub_self_view_transport(bridge: dict, first_bridge: dict | None = None):
+    tr = XiaomiHubTransport(EventBus(), XhubConfig(host="hub.lan", http_ports=(18088,), mqtt_ports=(1883,)))
+    tr._hub_http_base = "http://hub.lan:18088"
+    tr._http = MagicMock()
+    tr._hub_bridge = first_bridge
+    tr._cand = Candidate("hub.lan", 1883, False, "xiaomihub", "homeassistant")
+    tr._last_good = tr._cand
+    old_client = MagicMock()
+    old_client.is_open = True
+    old_client.close = AsyncMock()
+    tr._client = old_client
+    fake_hub = MagicMock()
+    fake_hub.topo_dids = AsyncMock(return_value=[])
+    fake_hub.ha_bridge = AsyncMock(return_value=bridge)
+    return tr, old_client, fake_hub
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("self_host", ["127.0.0.1", "127.0.1.1", "localhost", "::1", "[::1]", "0.0.0.0", "::"])
+async def test_f05_refresh_http_keeps_session_when_hub_reports_own_loopback(self_host: str) -> None:
+    bridge = {"enabled": True, "host": self_host, "port": 1883, "tls": False,
+              "topic_prefix": "xiaomihub", "discovery_prefix": "homeassistant"}
+    tr, old_client, fake_hub = _hub_self_view_transport(bridge)
+    with patch.object(xhub_transport_mod, "HubHttp", return_value=fake_hub):
+        for _ in range(3):
+            await tr.refresh_http()
+
+    assert tr._route_changed is False
+    assert tr._last_good == tr._cand
+    old_client.close.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "change",
+    [{"port": 18884}, {"tls": True}, {"topic_prefix": "xh_new"}, {"host": "other.lan"}],
+)
+async def test_f05_refresh_http_still_reconnects_on_real_change_with_loopback_report(change: dict) -> None:
+    base = {"enabled": True, "host": "127.0.0.1", "port": 1883, "tls": False,
+            "topic_prefix": "xiaomihub", "discovery_prefix": "homeassistant"}
+    tr, old_client, fake_hub = _hub_self_view_transport({**base, **change}, first_bridge=base)
+    with patch.object(xhub_transport_mod, "HubHttp", return_value=fake_hub):
+        await tr.refresh_http()
+
+    assert tr._route_changed is True
+    assert tr._last_good is None
+    old_client.close.assert_awaited_once()
+
+
 # ---- UHX-04 ---------------------------------------------------------------
 
 @pytest.mark.parametrize(
