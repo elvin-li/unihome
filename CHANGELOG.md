@@ -7,6 +7,17 @@ that matches the tag as the GitHub release notes.
 
 ## [Unreleased]
 
+## [1.3.1] - 2026-12-28
+
+### Fixed
+- **Mijia BLE wireless switch (`xiaomi.remote.mcn002`) double-trigger fix across multi-path & dual-channel setups**:
+  - Deduplicated repeated `_async.ble_event` MiBeacon advertising frames sharing the same `(did, frmCnt, eid, edata)` on `gateway_root` (`<= 1024`, `10s` TTL) before decoding while letting rapid intentional repeat presses (`frmCnt + 1`) fire immediately with zero cooldown (`unihome/transports/gateway_root/mqtt_bridge.py`).
+  - Separated `gateway_root` event channels (`ble_event` / `miio` / `central`) and pre-registered MIoT-Spec v2 BLE event EIDs (`0x4800..0x7FFF` with bit `0x0200`, e.g. `0x4A0C -> 2.1012`) to stop intra-gateway dual reports and 3rd-channel leaks.
+  - Raised `EventGate` cross-path dedup window (`CROSS_PATH_WINDOW_S`) from `1.0s` to `2.5s` to cover ~1.5–2.0s MiBeacon bursts plus Central Hub / Cloud relay skew, tagged instance-level `origin` across `gateway_root`, `central_mips`, `xiaomihub` (Link `siid=0` + `C.EVENT` & MQTT), and `ble_bridged:` relays, canonicalized asymmetric event `args` (`[{"piid": 2, "value": 0}]`, `[{"piid": 2, "value": [0]}]`, `[0]`, and stripped `[]`), and kept Left/Right/Both button clicks distinct (`custom_components/unihome/core/supervisor.py`, `unihome/core/hub.py`, `unihome/transports/{central_mips,xiaomihub}/`).
+  - Preserved `event_arg_maps` and compact positional argument expansion so the aggregate `action` event entity resolves `button_1_single` / `button_2_single` / `button_both_single` / `button_1_double` / `button_2_double` / `button_1_hold` / `button_2_hold` cleanly (`unihome/transports/gateway_root/converters/semantics.py`, `unihome/ble/catalog.py`, `custom_components/unihome/event.py`).
+- **Central Wi-Fi anti-flapping, singleflight LAN wake, memory trims & leak guards**:
+  - Hardened `central_mips` Wi-Fi anti-flapping, singleflight `miio_lan` wake probes, bounded cache trims, and cleanup guards across runtime, panel status, `go2rtc`, `sgcc_hub`, BLE adapter, and `xiaomihub` transport (`b84778f6`).
+
 ## [1.3.0] - 2026-12-27
 
 ### Added
