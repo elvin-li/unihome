@@ -252,12 +252,6 @@ def event_filter(did: str, *, local_bus: bool = False) -> str:
     return f"{prefix}{NOTIFY}/{did}/event/#"
 
 
-@lru_cache(maxsize=64)
-def _reply_topic_tlv(client_id: str) -> bytes:
-    raw = reply_topic(client_id).encode("utf-8")
-    return _HDR_STR.pack(len(raw) + 1, F_RET_TOPIC) + raw + b"\x00"
-
-
 def encode_request(req_id: int, client_id: str, payload: dict[str, Any] | str) -> bytes:
     if not 0 <= req_id <= U32_MAX:
         raise ValueError("frame id out of range")

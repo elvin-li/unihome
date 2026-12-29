@@ -1871,8 +1871,6 @@ class VideoManager:
         return None
     async def async_get_xiaomi_still(self, did: str, model: str) -> bytes | None:
         return await self.xiaomi.async_get_cloud_event_still(did, model)
-    def _drop_direct_still(self, source_id: str) -> None:
-        self._direct_still.drop(source_id)
     def _clear_direct_still_cache(self) -> None:
         self._direct_still.clear_entries()
     def _invalidate_direct_still(self, source_id: str, *, cancel_inflight: bool = True) -> None:

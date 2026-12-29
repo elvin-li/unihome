@@ -705,14 +705,6 @@ def _safe_duration_s(raw: Any) -> float:
     return val if math.isfinite(val) and val >= 0.0 else 0.0
 
 
-def _clip_present_on_disk_sync(
-    root: Path, sdid: str, create_ms: int, fid: str
-) -> bool:
-    """Return True if a completed ``.mp4`` and ``.json`` pair already exists on disk."""
-    st = _read_disk_clip_state_sync(root, sdid, create_ms, fid)
-    return bool(st is not None and st[1])
-
-
 def prune_archive_sync(
     root: Path,
     *,

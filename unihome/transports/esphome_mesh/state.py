@@ -170,11 +170,6 @@ def _read_json_capped_ex(
     return ("ok", doc, "")
 
 
-def _read_json_capped(path: Path) -> dict[str, Any] | None:
-    status, doc, _ = _read_json_capped_ex(path)
-    return doc if status == "ok" else None
-
-
 def _require_int(val: Any, field: str) -> int:
     if isinstance(val, bool) or not isinstance(val, int):
         raise ValueError(f"{field}: expected int, got {type(val).__name__}")

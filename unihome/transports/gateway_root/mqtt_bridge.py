@@ -1006,9 +1006,6 @@ class MqttBridge:
             self._mark_offline(raw_did)
             return True
         return False
-    def _process_zigbee_pairing_meta(self, raw: dict[str, Any]) -> None:
-        """Record Zigbee pairing metadata cleanly, tolerating empty ``template_id``."""
-        self._scan_zigbee_meta_and_status(raw, None, raw.get("cmd"))
     def _apply_parsed_zigbee_meta(self, did: str, model_val: Any, tpl: Any) -> None:
         if not did or did in self._excluded:
             return

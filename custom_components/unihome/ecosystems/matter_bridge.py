@@ -354,9 +354,6 @@ class MatterBridgeManager(EcosystemAdapter):
         data[self.entry_id] = norm
         await self._store.async_save(data)
         return norm
-    async def _async_save(self, cfg: dict[str, Any]) -> dict[str, Any]:
-        async with self._get_lock():
-            return await self._save_unlocked(cfg)
     def _public_config(self, cfg: Mapping[str, Any]) -> dict[str, Any]:
         return _public_config(cfg)
     def _build_summary_from_cfg(self, cfg: Mapping[str, Any], *, include_pairing_svg: bool = True) -> dict[str, Any]:

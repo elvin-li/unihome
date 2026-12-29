@@ -268,13 +268,6 @@ def _finite_num(v: Any) -> float:
     return f
 
 
-def _opt_finite_num(v: Any) -> float | None:
-    """Voluptuous validator allowing None or a finite int/float (rejecting bool/NaN/Inf)."""
-    if v is None:
-        return None
-    return _finite_num(v)
-
-
 def _is_valid_port(port: Any, *, allow_zero: bool = False) -> bool:
     """Return True if *port* is an integer TCP/UDP port within range."""
     lo = 0 if allow_zero else 1

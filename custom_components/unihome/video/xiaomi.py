@@ -729,10 +729,6 @@ class XiaomiVideoAuth:
         self._auth = None
         self._loaded = False
         self._no_dedicated_token = False
-    def _prune_still_cache(self, now: float) -> None:
-        self._still.prune(now)
-    def _cache_still(self, did: str, data: bytes | None, now: float) -> None:
-        self._still.put(did, data, now)
     def _cache_still_if_current(
         self,
         did: str,
