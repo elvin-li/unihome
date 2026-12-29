@@ -309,6 +309,7 @@ class MeshStateStore:
         "_meta_save_task",
         "_meta_unavailable_reason",
         "_meta_unfsynced",
+        "_missing_seq_rotate_pending",
         "_persisted_iv",
         "_persisted_meta_gen",
         "_pending_bg_fsync",
@@ -325,6 +326,7 @@ class MeshStateStore:
         "_seq_dirty",
         "_seq_gen",
         "_seq_paused",
+        "_skip_next_startup_stride",
         "_seq_unavailable_reason",
         "_seq_unfsynced",
         "_seq_write_error",
@@ -382,6 +384,8 @@ class MeshStateStore:
         self._seq_unavailable_reason = ""
         self._seq_write_error = ""
         self._legacy_migrated = False
+        self._missing_seq_rotate_pending = False
+        self._skip_next_startup_stride = False
         self._persisted_seq = self.seq
         self._reserved_seq = self.seq if self.path is None else 0
         self._target_reserved_seq = self.seq
@@ -511,6 +515,13 @@ class MeshStateStore:
                 return self.unicast_address
             used = self._used_unicast_locked(extra_used)
             cur = self.unicast_address
+            missing_rotate = self._missing_seq_rotate_pending and any(
+                1 <= d.pri_address <= 0x7FFF for d in self.devices.values()
+            )
+            if missing_rotate:
+                # SEQ file vanished on a known network: nodes' RPL may hold a high SEQ for ``cur``.
+                self._missing_seq_rotate_pending = False
+                force_rotate = True
             if not force_rotate and cur != 1 and cur not in used and 1 <= cur <= 0x7FFF:
                 return cur
             avoid = used | {cur, 1}
@@ -536,7 +547,16 @@ class MeshStateStore:
             self._target_reserved_seq = 1
             self._seq_gen += 1
             self._seq_dirty = True
+            if missing_rotate:
+                self._skip_next_startup_stride = True
             need_save = bool(persist)
+        if missing_rotate:
+            _LOG.warning(
+                "Mesh SEQ state file %s missing with known devices; rotated controller unicast 0x%04X -> 0x%04X",
+                self.path,
+                cur,
+                chosen,
+            )
         if need_save:
             self.save_seq(fsync=True)
         return chosen
@@ -547,6 +567,11 @@ class MeshStateStore:
                 return self.seq
             if not self.keys_ready:
                 return self.seq
+            if self._skip_next_startup_stride:
+                # Fresh source address has no RPL history; start SEQ at 1.
+                self._skip_next_startup_stride = False
+                if self.seq <= 1:
+                    return self.seq
             step = max(1, int(stride))
             bumped = min(0xFFFFFF, self.seq + step)
             self.seq = bumped
@@ -1253,6 +1278,8 @@ class MeshStateStore:
             self._seq_paused = False
             self._seq_unavailable_reason = ""
             self._seq_write_error = ""
+            self._missing_seq_rotate_pending = seq_status == "missing"
+            self._skip_next_startup_stride = False
             if meta_status in ("corrupt", "oversize"):
                 self._meta_corrupted = True
                 self._meta_unavailable_reason = f"unreadable mesh metadata ({self.meta_path}): {meta_err}"
