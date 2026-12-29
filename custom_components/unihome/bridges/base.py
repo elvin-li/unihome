@@ -36,13 +36,3 @@ class ManagedBridge(ABC):
         if self._omni_module_key:
             self.omni.update_module_options(self._omni_module_key, {"enabled": False})  # type: ignore[attr-defined]
         await self.async_stop()  # type: ignore[attr-defined]
-
-    async def async_bridge_shutdown(self) -> None:
-        """Uniform async shutdown hook delegating to bridge-specific stop/close methods."""
-        for attr in ("async_stop", "async_close", "close", "stop"):
-            fn = getattr(self, attr, None)
-            if callable(fn):
-                res = fn()
-                if hasattr(res, "__await__"):
-                    await res
-                return

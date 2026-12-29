@@ -335,12 +335,6 @@ def cc_fan_level_to_legacy(level: int) -> int:
     return 0x80
 
 
-def cc_legacy_to_fan_level(raw: int) -> int:
-    """Convert legacy 0xC3 bitmask fan speed to unified 1-8 (8=auto) level."""
-    low = raw & 0x7F
-    return (low & -low).bit_length() if low else 8
-
-
 @dataclass(slots=True)
 class CCState:
     """Decoded 0xCC state response (both legacy 0xC3 and 0xFE 171PNL01 formats)."""

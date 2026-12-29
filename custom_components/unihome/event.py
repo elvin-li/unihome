@@ -361,24 +361,6 @@ class UniHomeEvent(UniHomeEntity, EventEntity):
         self._trigger_event(etype, event_attributes(ev, self.rt.hub.spec_for(self.did)))
         return True
 
-    def _handle_prop(self, pv: Any) -> bool:
-        etype = resolve_prop_event_type(
-            self.desc,
-            pv,
-            types=getattr(self, "_attr_event_types", None),
-        )
-        if etype is None:
-            return False
-        attrs: dict[str, Any] = {
-            "source_prop": [getattr(pv, "siid", None), getattr(pv, "piid", None)],
-            "value": getattr(pv, "value", None),
-            "received_at": datetime.now(UTC).isoformat(timespec="milliseconds"),
-        }
-        src = getattr(pv, "source", None)
-        if src is not None:
-            attrs["source"] = getattr(src, "value", None) or str(src)
-        self._trigger_event(etype, attrs)
-        return True
 
 
 async_setup_entry = make_platform_setup("event", UniHomeEvent)

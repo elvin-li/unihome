@@ -48,8 +48,6 @@ ST_SOME = 0x0F
 ST_ALL = 0xFF
 ONLINE_OK = 0x01
 ONLINE_OFF = 0x02
-_STATUS_RECORD = {ST_ONE: 10, ST_FAULT: 10, ST_SOME: 10, ST_ALL: 10, ST_BUS: 3}
-_ADDR_RECORD = 2
 
 #: mode byte -> name, as the gateway reports it (V2.37 spec + B17 firmware)
 MODES: dict[int, str] = {
@@ -286,31 +284,9 @@ class Frame:
         return get_native_core().zhonghong_decode_addresses(self.function, self.count, self.payload)
 
 
-def payload_len(function: int, control: int, count: int) -> int | None:
-    """Payload size the gateway sends for this header, None when the header is unknown."""
-    if function == FN_STATUS:
-        rec = _STATUS_RECORD.get(control)
-        return None if rec is None else rec * count
-    if function in CONTROL_FUNCTIONS:
-        return _ADDR_RECORD * count
-    return None
-
-
 def is_empty_status_frame(data: bytes | bytearray, gateway: int | None = None) -> int | None:
     """Return gateway byte if *data* contains a valid 5-byte empty status reply (count == 0) via Rust."""
     return get_native_core().zhonghong_is_empty_status_frame(data, gateway)
-
-
-def _scan_frames(
-    view: memoryview,
-    gateway: int | None,
-    frames: list[Frame],
-    raw_bytes: bytes | None = None,
-) -> tuple[int, int, int]:
-    """Scan *view* with Rust ``zhonghong_scan_frames``, returning ``(consumed, dropped, heartbeats)``."""
-    rows, pos, dropped, heartbeats = get_native_core().zhonghong_scan_frames(view, gateway)
-    frames.extend(Frame(gw, fn, ctl, n, pl, raw) for gw, fn, ctl, n, pl, raw in rows)
-    return pos, dropped, heartbeats
 
 
 class FrameReader:

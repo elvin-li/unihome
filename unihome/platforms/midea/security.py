@@ -87,14 +87,6 @@ def encrypt_aes_cbc(key: bytes, data: bytes) -> bytes:
         raise MideaProtocolError(str(exc)) from exc
 
 
-def decrypt_aes_cbc(key: bytes, data: bytes) -> bytes:
-    """Decrypt block-aligned *data* with Rust AES-128-CBC and an all-zero 16-byte IV."""
-    try:
-        return get_native_core().midea_aes_cbc_decrypt(bytes(key), bytes(data))
-    except ValueError as exc:
-        raise MideaProtocolError(str(exc)) from exc
-
-
 def sign_v2(data: bytes | bytearray | memoryview) -> bytes:
     """Compute the 16-byte MD5 trailer for a V2 0x5A5A packet via Rust."""
     return get_native_core().midea_sign_v2(bytes(data))

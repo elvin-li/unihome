@@ -63,6 +63,8 @@ from unihome.transports.central_mips import protocol as mips_proto
 from unihome.transports.central_mips.transport import CentralMipsConfig, CentralMipsTransport
 from unihome.transports.cloud.mqtt_transport import CloudMqttTransport
 from unihome.transports.cloud.oauth import CloudEndpoints, OAuthClient
+
+from tests.helpers import poll_until
 def _reset_caches() -> None:
     mqtt_mod._SYSTEM_TLS_FALLBACK.clear()
     mqtt_mod._PINNED_MTLS_FALLBACK.clear()
@@ -540,6 +542,10 @@ async def test_mqtt_rust_prop_diff_qos1_qos2_presence_debug_and_invalidate(
         tr._device_models["d.pres"] = "linp.sensor_occupy.hb01"
         await tr.start()
         await asyncio.wait_for(ready_to_push.wait(), timeout=2.0)
+        # Wait for _on_connect (which ends with its own _sync_native_prop_diff and then
+        # record_connected) so its set_config cannot race the publishes below; a config
+        # generation bump mid-frame makes Rust fail open and under-count dedup drops.
+        assert await poll_until(lambda: tr.health.connected, 2.0)
         assert tr.client.session is not None and tr.client.session._native_cid is not None
         tr._sync_native_prop_diff()
 

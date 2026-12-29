@@ -203,12 +203,6 @@ class SgccHub(EcosystemAdapter):
     @staticmethod
     def _provider(cfg: dict[str, Any]) -> str:
         return "csg" if str(cfg.get("provider") or "").strip().lower() == "csg" else "sgcc"
-    def _has_credentials(self, cfg: dict[str, Any], *, require_password: bool = False) -> bool:
-        if self._provider(cfg) == "csg":
-            return bool(cfg.get("auth_token") or self._csg_session_present)
-        if self._sgcc_app_session_present or self._sgcc_session_present:
-            return True
-        return bool(cfg.get("account") and (not require_password or cfg.get("password")))
     async def _async_has_credentials(self, cfg: dict[str, Any], *, require_password: bool = False) -> bool:
         if self._provider(cfg) == "csg":
             if cfg.get("auth_token"):

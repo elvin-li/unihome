@@ -103,13 +103,6 @@ def discover_local_link_config(config_path: str | os.PathLike[str] | None = None
     return out
 
 
-async def async_discover_local_link_config(
-    config_path: str | os.PathLike[str] | None = None,
-) -> dict[str, Any]:
-    """Run :func:`discover_local_link_config` off the event loop."""
-    return await asyncio.to_thread(discover_local_link_config, config_path)
-
-
 @dataclass(slots=True)
 class LinkConfig:
     enabled: bool = True

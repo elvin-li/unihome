@@ -216,20 +216,6 @@ def _unpack_payload_bytes(raw: bytes | bytearray | memoryview) -> tuple[int, byt
         mv.release()
 
 
-def _unpack_payload(raw: bytes | bytearray | memoryview) -> tuple[int, str | None] | None:
-    """Fast-path MIPS decoder returning ``(mid, payload)`` without allocating a Frame or decoding unused TLVs."""
-    unpacked = _unpack_payload_bytes(raw)
-    if unpacked is None:
-        return None
-    mid, payload_b = unpacked
-    if payload_b is None:
-        return (mid, None)
-    try:
-        return (mid, _utf8_decode(payload_b, "strict", True)[0])
-    except UnicodeDecodeError:
-        return None
-
-
 @lru_cache(maxsize=64)
 def request_topic(method: str, *, local_bus: bool = False) -> str:
     if local_bus:
@@ -264,12 +250,6 @@ def prop_filter(did: str, *, local_bus: bool = False) -> str:
 def event_filter(did: str, *, local_bus: bool = False) -> str:
     prefix = LOCAL_PREFIX if local_bus else REQUEST_PREFIX
     return f"{prefix}{NOTIFY}/{did}/event/#"
-
-
-@lru_cache(maxsize=64)
-def _reply_topic_tlv(client_id: str) -> bytes:
-    raw = reply_topic(client_id).encode("utf-8")
-    return _HDR_STR.pack(len(raw) + 1, F_RET_TOPIC) + raw + b"\x00"
 
 
 def encode_request(req_id: int, client_id: str, payload: dict[str, Any] | str) -> bytes:

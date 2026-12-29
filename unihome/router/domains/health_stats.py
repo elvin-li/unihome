@@ -351,33 +351,6 @@ class RouterHealthStatsMixin:
         p50_us, p95_us, p99_us, count, fail_rate = res
         return (p50_us / 1000.0, p95_us / 1000.0, p99_us / 1000.0, count, fail_rate)
 
-    def route_score_4level(
-        self, path: str, did: str = "", model: str = "", op: str = "read"
-    ) -> tuple[float, float, float, int, float] | None:
-        """Return 4-level fallback ``(p50_ms, p95_ms, p99_ms, count, fail_rate)`` from Rust."""
-        res = self._latency_table.score_4level(path, did, model, _OP_CODES.get(op, 0))
-        if res is None:
-            return None
-        p50_us, p95_us, p99_us, count, fail_rate = res
-        return (p50_us / 1000.0, p95_us / 1000.0, p99_us / 1000.0, count, fail_rate)
-
-    def reset_path_latency(self, path: str) -> None:
-        """Reset all latency series for *path* in both Rust and Python metrics."""
-        self._latency_table.reset_path(path)
-        self._ps_latency_table.reset_path(path)
-        for k in [k for k in self._path_stats if k[0] == path]:
-            self._path_stats[k].clear()
-        for k in [k for k in self._op_stats if k[0] == path]:
-            self._op_stats[k].clear()
-        for k in [k for k in self._nop_stats if k[0] == path]:
-            self._nop_stats[k].clear()
-        ps_name = self._name_stats.get(path)
-        if ps_name is not None:
-            ps_name.clear()
-        self._stats_create_gen += 1
-        self._all_stats_c.clear()
-        self._all_stats_by_did.clear()
-
     def _clear_demotion(self, t: Transport, did: str) -> None:
         """Drop pre-outage failure outcomes once an open/half-open circuit recovers."""
         prefix = self.name_of(t)

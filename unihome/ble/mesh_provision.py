@@ -707,9 +707,6 @@ class EspHomeGattSession:
         elif handle == self._h_auth and self._on_auth is not None:
             self._on_auth(bytes(data))
 
-    def _dispatch_notify(self, _proxy_name: str, dev_addr: int, handle: int, data: bytes) -> None:
-        if dev_addr == self._addr_int:
-            self._handle_notify(handle, data)
 
     async def connect(self, *, timeout: float = 15.0) -> int:
         client = self._resolve_client()

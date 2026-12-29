@@ -554,12 +554,6 @@ def pkcs7_unpad(data: bytes, block_size: int = 16) -> bytes:
     if not hmac.compare_digest(data[-pad:], expected):
         raise ValueError("invalid PKCS#7 padding bytes")
     return data[:-pad]
-def pack_rgb24(rgb: tuple[int, int, int]) -> int:
-    r, g, b = rgb
-    return ((int(r) & 0xFF) << 16) | ((int(g) & 0xFF) << 8) | (int(b) & 0xFF)
-def unpack_rgb24(val: int) -> tuple[int, int, int]:
-    iv = int(val)
-    return ((iv >> 16) & 0xFF, (iv >> 8) & 0xFF, iv & 0xFF)
 def spec_prop(
     iid: int,
     name: str,

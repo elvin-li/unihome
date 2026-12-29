@@ -136,7 +136,7 @@ class DeviceIdentity:
 
         if new.extra:
             if "room" in new.extra:
-                v_room = str(new.extra.get("room") or "").strip()
+                v_room = sys.intern(str(new.extra.get("room") or "").strip())
                 cur_room = self.room or str(info.extra.get("room") or "").strip()
                 if v_room and self._can_write("room", rank, not cur_room):
                     if info.extra.get("room") != v_room:
@@ -145,7 +145,7 @@ class DeviceIdentity:
                     self.room = v_room
                     self.field_rank["room"] = rank
             if "home_id" in new.extra:
-                v_home = str(new.extra.get("home_id") or "").strip()
+                v_home = sys.intern(str(new.extra.get("home_id") or "").strip())
                 cur_home = self.home_id or str(info.extra.get("home_id") or "").strip()
                 if v_home and self._can_write("home_id", rank, not cur_home):
                     if info.extra.get("home_id") != v_home:
@@ -170,7 +170,7 @@ class DeviceCapabilities:
 
     def merge(self, info: DeviceInfo, new: DeviceInfo, source: TransportKind | None) -> bool:
         changed = False
-        v_proto = (new.protocol or "").strip().lower()
+        v_proto = sys.intern((new.protocol or "").strip().lower())
         if v_proto:
             self.protocols.add(v_proto)
             cur_proto = (self.protocol or info.protocol or "").strip().lower()
@@ -198,7 +198,7 @@ class DeviceCapabilities:
             if v_proto:
                 snap["protocol"] = v_proto
             if new.model:
-                snap["model"] = new.model
+                snap["model"] = sys.intern(new.model) if type(new.model) is str else new.model
             if new.urn:
                 snap["urn"] = new.urn
             if pdid:
@@ -231,23 +231,6 @@ class DeviceAvailability:
         self.last_seen = now
         if source is not None:
             self.source_last_seen[source] = now
-
-    def update_dimensions(
-        self,
-        *,
-        alive: bool | None = None,
-        reachable: bool | None = None,
-        controllable: bool | None = None,
-        fresh: bool | None = None,
-    ) -> None:
-        if alive is not None:
-            self.alive = bool(alive)
-        if reachable is not None:
-            self.reachable = bool(reachable)
-        if controllable is not None:
-            self.controllable = bool(controllable)
-        if fresh is not None:
-            self.fresh = bool(fresh)
 
     def set_merged_online(self, merged: bool, now: float) -> None:
         self.online = merged
@@ -338,18 +321,6 @@ class DeviceControlAuthority:
                 if source not in self.writable_sources:
                     self.readonly_sources.add(source)
         self.recompute_roles(availability)
-
-    def _source_online(self, src: TransportKind, availability: Mapping[Any, bool] | None) -> bool | None:
-        if not availability:
-            return None
-        matched = False
-        for k, val in availability.items():
-            k_src = k[0] if isinstance(k, tuple) else k
-            if k_src is src:
-                if val is True:
-                    return True
-                matched = True
-        return False if matched else None
 
     def recompute_roles(self, availability: Mapping[Any, bool] | None = None) -> None:
         ordered_w = sorted(self.writable_sources, key=transport_rank)

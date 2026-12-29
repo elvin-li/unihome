@@ -524,18 +524,6 @@ class BleMeshOpsMixin:
     async def async_self_heal_ble_mesh(self, *, target_mac: str = "", force: bool = True) -> dict[str, Any]:
         """Run on-demand LAN gateway scan and self-healing for factory-reset BLE Mesh devices."""
         return await self.mesh_self_healer.async_check_and_heal(target_mac=target_mac, force=force)
-    def _is_known_mac(self, norm_mac: str) -> bool:
-        if not norm_mac:
-            return False
-        for info in self.hub.devices.values():
-            if _util.norm_mac_colon(getattr(info, "mac", "") or "") == norm_mac:
-                return True
-        acct = getattr(self, "account", None)
-        if acct is not None and callable(getattr(acct, "devices", None)):
-            for info in acct.devices() or ():
-                if _util.norm_mac_colon(getattr(info, "mac", "") or "") == norm_mac:
-                    return True
-        return False
     def _on_provisioned_ble_device(self, mac: str) -> None:
         if getattr(self, "_stopped", False):
             return

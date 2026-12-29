@@ -414,6 +414,25 @@ def _offline_vote_is_authoritative(orig: Any, did: str) -> bool:
 
 
 _MAX_TRACKED_PROP_KEYS = 16384
+# Shared ``(siid, piid)`` key tuples for the per-device value maps: every device of a model
+# stores the same pairs, so one tuple per pair is kept instead of one per device. Bounded;
+# only exact ``int`` pairs are shared so a stored key never changes element type.
+_SP_KEYS: dict[tuple[int, int], tuple[int, int]] = {}
+_SP_KEYS_MAX = 4096
+
+
+def _shared_sp_key(sp_key: tuple[int, int]) -> tuple[int, int]:
+    siid, piid = sp_key
+    if type(siid) is not int or type(piid) is not int:
+        return sp_key
+    got = _SP_KEYS.get(sp_key)
+    if got is not None:
+        return got
+    if len(_SP_KEYS) < _SP_KEYS_MAX:
+        _SP_KEYS[sp_key] = sp_key
+    return sp_key
+
+
 _UNCONFIRMED_DEFAULT_MAX_AGE_S = 300.0
 _UNCONFIRMED_SWEEP_INTERVAL_S = 30.0
 _DURATION_PROP_NAMES = ("no-one-duration", "has-someone-duration")
@@ -608,9 +627,6 @@ class Hub:
         return r.info if r else None
     def device_record(self, did: str) -> DeviceRecord | None:
         return self._devices.get(did)
-    def device_capabilities(self, did: str) -> DeviceCapabilities | None:
-        r = self._devices.get(did)
-        return r.capabilities if r else None
     def control_authority(self, did: str) -> DeviceControlAuthority | None:
         r = self._devices.get(did)
         return r.control if r else None
@@ -1337,6 +1353,8 @@ class Hub:
         nps = getattr(self, "_native_prop_store", None)
         if nps is not None:
             nps.ingest(did, siid, key.piid, pv.value, float(ts))
+        if cur is None:
+            sp_key = _shared_sp_key(sp_key)
         if dmap is None:
             did_values[did] = {sp_key: pv}
         else:
@@ -1594,6 +1612,8 @@ class Hub:
         nps = getattr(self, "_native_prop_store", None)
         if nps is not None:
             nps.ingest(did, key.siid, key.piid, pv.value, float(ts))
+        if cur is None:
+            sp_key = _shared_sp_key(sp_key)
         if dmap is None:
             did_values[did] = {sp_key: pv}
         else:
@@ -1946,34 +1966,6 @@ class Hub:
         return res
     # ------------------------------------------------- push catch-up state
 
-    def has_fresh_confirmed_online(
-        self,
-        did: str,
-        *,
-        exclude_source: TransportKind | None = None,
-        max_age_s: float = 60.0,
-        now: float | None = None,
-    ) -> bool:
-        """Return True when an independent transport reports *did* freshly confirmed online."""
-        rec = self._devices.get(did)
-        if rec is None:
-            return False
-        cur_now = time.monotonic() if now is None else float(now)
-        for key, online in rec.availability.items():
-            if online is not True:
-                continue
-            k_src = key[0] if isinstance(key, tuple) else key
-            if exclude_source is not None and k_src is exclude_source:
-                continue
-            if not isinstance(k_src, TransportKind):
-                continue
-            orig = self._avail_origins.get(key[1]) if isinstance(key, tuple) else None
-            if orig is not None and not orig.is_device_confirmed_online(did):
-                continue
-            seen_ts = rec.availability_state.source_last_seen.get(k_src)
-            if seen_ts is not None and (cur_now - seen_ts) <= max_age_s:
-                return True
-        return False
     def _has_live_local_online(self, did: str, *, max_age_s: float = 90.0) -> bool:
         """Return True when a connected local transport actively confirms *did* is alive."""
         rec = self._devices.get(did)
@@ -2020,10 +2012,6 @@ class Hub:
         if self._device_listeners:
             self._emit_device(rec.info, False)
         self.bus.publish(topics.AVAILABILITY, topics.AvailEvent(did, False, None))
-    def mark_recovery_needed(self, did: str) -> None:
-        """Mark *did* for a targeted catch-up read after disconnect/offline recovery."""
-        if did:
-            self._recovery_dirty[did] = time.monotonic()
     def needs_recovery_read(self, did: str) -> bool:
         return did in self._recovery_dirty
     def clear_recovery_needed(self, did: str) -> None:
