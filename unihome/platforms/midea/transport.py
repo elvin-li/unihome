@@ -1,6 +1,7 @@
 """UniHome local transport for Midea 0xAC/0xCC air conditioners and 0xFB HomLux BLE fan-lights."""
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import time
 from collections.abc import Awaitable, Callable, Sequence
@@ -9,7 +10,7 @@ from typing import Any
 from unihome.core.bus import EventBus
 from unihome.core.types import ActionCall, PropValue, TransportKind
 from unihome.platforms._lan_common import BaseLanPlatformTransport, ManagedLanDevice, coerce_bool
-from unihome.transports.base import NotSupported
+from unihome.transports.base import NotSupported, TransportError
 
 from . import converter as C
 from . import protocol as P
@@ -21,11 +22,19 @@ from .homlux_ble import (
     URN_HOMLUX_FAN_LIGHT,
     HomluxBleFanLightController,
     homlux_state_to_props,
+    is_homlux_toggle_cmd,
     midea_build_cmd,
     normalize_mac,
 )
 
 BleTxSender = Callable[[str, str], Awaitable[Any]]
+
+
+def _tx_definitely_unsent(exc: BaseException) -> bool:
+    """True when an ESPHome execute_service error proves the frame never left the node."""
+    if isinstance(exc, (KeyError, ConnectionRefusedError)):
+        return True
+    return isinstance(exc, RuntimeError) and str(exc).startswith("esphome_node_disconnected")
 
 
 class MideaTransport(BaseLanPlatformTransport):
@@ -173,7 +182,7 @@ class MideaTransport(BaseLanPlatformTransport):
         mgr = self._esphome_manager
         exec_svc = getattr(mgr, "execute_service", None) if mgr is not None else None
         if not callable(exec_svc):
-            return
+            raise TransportError("homlux_ble: no ESPHome BLE TX path")
         candidates: list[str] = []
         if gateway_hint:
             candidates.append(gateway_hint)
@@ -182,10 +191,18 @@ class MideaTransport(BaseLanPlatformTransport):
             for nid in nodes_attr:
                 if nid not in candidates:
                     candidates.append(nid)
+        toggle = is_homlux_toggle_cmd(cmd_pair)
         for nid in candidates:
-            with contextlib.suppress(Exception):
+            try:
                 if await exec_svc(nid, "send_raw_hex", {"hex_data": cmd_pair}):
                     return
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                if toggle and not _tx_definitely_unsent(exc):
+                    # The node may already have broadcast it; a second node would flip it back.
+                    raise TransportError(f"homlux_ble: toggle TX via {nid} uncertain: {exc!r}") from exc
+        raise TransportError("homlux_ble: no ESPHome node accepted the BLE TX")
 
     def _should_schedule_readback(self, dev: ManagedLanDevice) -> bool:
         if dev.meta.get("homlux") is not None:
@@ -195,6 +212,9 @@ class MideaTransport(BaseLanPlatformTransport):
     async def _poll_device(self, dev: ManagedLanDevice) -> None:
         ctrl: HomluxBleFanLightController | None = dev.meta.get("homlux")
         if ctrl is not None:
+            if not ctrl.is_live():
+                self._set_online(dev, False)
+                return
             self._apply_reported(dev, ctrl.to_miot_props())
             return
 
@@ -257,7 +277,8 @@ class MideaTransport(BaseLanPlatformTransport):
             t0 = self._clock()
             await self._write_homlux_props(ctrl, updates)
             self._record_rtt_since(t0)
-            self._apply_reported(dev, ctrl.to_miot_props())
+            if ctrl.is_live():
+                self._apply_reported(dev, ctrl.to_miot_props())
             return {(pv.key.siid, pv.key.piid): 0 for pv in items}
 
         client: MideaLanClient = dev.meta["client"]
