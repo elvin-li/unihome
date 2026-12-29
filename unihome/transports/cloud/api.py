@@ -87,6 +87,11 @@ def _result(body: Any, what: str) -> Any:
     return body.get("result")
 
 
+def _scene_variant_rejected(err: CloudError) -> bool:
+    """True when the cloud answered with a business error code, i.e. the call surely did not run."""
+    return err.code is not None and err.status is None
+
+
 # what int() raises on a JSON value: missing key, null/list/dict, "abc"/NaN, +-Infinity
 _BAD_ROW = (KeyError, TypeError, ValueError, OverflowError)
 
@@ -964,6 +969,10 @@ class CloudApi(abc.ABC):
         except CloudError as first_err:
             if isinstance(first_err, AuthError) or first_err.status in (401, 403, 404):
                 raise
+            # Only a business code from _result proves the cloud rejected this variant without
+            # running it; timeout / connection / 5xx may have triggered the scene, so never replay.
+            if not _scene_variant_rejected(first_err):
+                raise
             fallbacks: list[tuple[str, dict[str, Any]]] = []
             is_num = sid.isascii() and sid.isdigit()
             if is_num:
@@ -977,7 +986,7 @@ class CloudApi(abc.ABC):
                     res = _result(await self._call(fb_path, fb_body), "run_scene")
                     return res if isinstance(res, dict) else {"result": res}
                 except CloudError as fb_err:
-                    if isinstance(fb_err, AuthError):
+                    if isinstance(fb_err, AuthError) or not _scene_variant_rejected(fb_err):
                         raise
             raise first_err
     async def ble_bindkey(self, did: str, *, pdid: int = 1) -> str | None:
