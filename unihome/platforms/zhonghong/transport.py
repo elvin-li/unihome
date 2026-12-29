@@ -81,7 +81,12 @@ class ZhongHongTransport(Transport):
         self._pending_discovery: dict[tuple[int, int], bytes] = {}
         self._rejected_bus_addrs: set[tuple[int, int]] = set()
         self._bg_tasks: set[asyncio.Task[Any]] = set()
-        self._readback_tasks: dict[tuple[int, int], asyncio.Task[None]] = {}
+        # One debounced readback for all recently written units (addr -> write seq).
+        self._readback_addrs: dict[tuple[int, int], int] = {}
+        self._readback_seq = 0
+        self._readback_task: asyncio.Task[None] | None = None
+        self._readback_querying = False
+        self._readback_t0 = 0.0
         self._fault_query_cooldown: float = 0.0
         self._last_op_rtt_ms: dict[str, float] = {}
         if cfg.transport == "udp":
@@ -130,8 +135,9 @@ class ZhongHongTransport(Transport):
         self._started = False
         tasks = list(self._bg_tasks)
         self._bg_tasks.clear()
-        rb_tasks = list(self._readback_tasks.values())
-        self._readback_tasks.clear()
+        rb_tasks = [self._readback_task] if self._readback_task is not None else []
+        self._readback_task = None
+        self._readback_addrs.clear()
         for task in (*tasks, *rb_tasks):
             task.cancel()
         if tasks or rb_tasks:
@@ -253,56 +259,80 @@ class ZhongHongTransport(Transport):
     # -------------------------------------------------------------- frames
 
     def _cancel_readback(self, addr: tuple[int, int]) -> None:
-        task = self._readback_tasks.pop(addr, None)
-        if task is not None and not task.done():
-            task.cancel()
+        self._readback_addrs.pop(addr, None)
+        task = self._readback_task
+        if not self._readback_addrs and task is not None:
+            self._readback_task = None
+            if not task.done():
+                task.cancel()
 
     def _schedule_readback(self, addr: tuple[int, int]) -> None:
+        """Debounce post-write readback: writes close together share one ``query_all``."""
         if not self._started or not self._readback_delays:
             return
-        self._cancel_readback(addr)
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             return
-        task = loop.create_task(self._run_readback(addr))
+        self._readback_seq += 1
+        self._readback_addrs[addr] = self._readback_seq
+        task = self._readback_task
+        if task is not None and not task.done():
+            if self._readback_querying or loop.time() - self._readback_t0 >= self._readback_delays[-1]:
+                return                    # the running readback picks this unit up
+            task.cancel()                 # still waiting: restart the quiet window
+        else:
+            self._readback_t0 = loop.time()
+        self._readback_querying = False
+        task = loop.create_task(self._run_readback())
         task.add_done_callback(lambda tk: None if tk.cancelled() else tk.exception())
-        self._readback_tasks[addr] = task
+        self._readback_task = task
 
-    async def _run_readback(self, addr: tuple[int, int]) -> None:
+    def _readback_live(self) -> list[tuple[int, int]]:
+        for addr in list(self._readback_addrs):
+            unit = self._units.get(addr)
+            if unit is None or not unit.pending:
+                self._readback_addrs.pop(addr, None)
+        return list(self._readback_addrs)
+
+    def _readback_ok(self) -> bool:
+        return self._started and self.client.connected and bool(self._readback_live())
+
+    async def _run_readback(self) -> None:
         current = asyncio.current_task()
         try:
-            elapsed = 0.0
-            for delay in self._readback_delays:
-                wait = max(0.0, delay - elapsed)
-                if wait > 0:
-                    await asyncio.sleep(wait)
-                    elapsed = delay
-                unit = self._units.get(addr)
-                if (
-                    not self._started
-                    or not self.client.connected
-                    or unit is None
-                    or not unit.pending
-                ):
+            while True:
+                seq0 = self._readback_seq
+                elapsed = 0.0
+                for delay in self._readback_delays:
+                    wait = max(0.0, delay - elapsed)
+                    if wait > 0:
+                        await asyncio.sleep(wait)
+                        elapsed = delay
+                    self._readback_querying = True
+                    if not self._readback_ok():
+                        return
+                    addrs = self._readback_live()
+                    if len(addrs) == 1:
+                        with contextlib.suppress(TimeoutError, ConnectionError, OSError):
+                            await self.client.query_unit(*addrs[0])
+                        gap = min(0.18, max(0.02, delay * 0.25))
+                        await asyncio.sleep(gap)
+                        if not self._readback_ok():
+                            return
+                    with contextlib.suppress(TimeoutError, ConnectionError, OSError):
+                        await self.client.query_all()
+                # units written after this pass began get a full pass of their own
+                for addr, seq in list(self._readback_addrs.items()):
+                    if seq <= seq0:
+                        self._readback_addrs.pop(addr, None)
+                if not self._readback_ok():
                     return
-                with contextlib.suppress(TimeoutError, ConnectionError, OSError):
-                    await self.client.query_unit(*addr)
-                gap = min(0.18, max(0.02, delay * 0.25))
-                await asyncio.sleep(gap)
-                unit = self._units.get(addr)
-                if (
-                    not self._started
-                    or not self.client.connected
-                    or unit is None
-                    or not unit.pending
-                ):
-                    return
-                with contextlib.suppress(TimeoutError, ConnectionError, OSError):
-                    await self.client.query_all()
         finally:
-            if self._readback_tasks.get(addr) is current:
-                self._readback_tasks.pop(addr, None)
+            if self._readback_task is current:
+                self._readback_task = None
+                self._readback_querying = False
+                self._readback_addrs.clear()
 
     def _schedule_query(
         self,
