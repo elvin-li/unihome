@@ -388,6 +388,25 @@ def _aqara_dnd_time_dec(conv: Conv, value: Any) -> dict[str, Any]:
                        f"{(value >> 16) & 0xFF:02d}:{(value >> 24) & 0xFF:02d}"}
 
 
+TIME_PERIOD_CONVS = frozenset({"GiotTimePatternConv", "AqaraDNDTimeConv"})
+TIME_PERIOD_PATTERN = _TIME_PERIOD_RE.pattern
+
+
+def time_period_text(conv_name: str, raw: Any) -> str | None:
+    """Raw device value of a time-period converter as ``HH:MM-HH:MM``; ``None`` if not a valid period."""
+    if conv_name not in TIME_PERIOD_CONVS:
+        return None
+    text = decode(Conv(conv_name, "v"), raw).get("v")
+    return text if isinstance(text, str) and _TIME_PERIOD_RE.fullmatch(text) else None
+
+
+def time_period_raw(conv_name: str, text: Any) -> int | None:
+    """``HH:MM-HH:MM`` as the device int of a time-period converter; ``None`` if ``text`` is invalid."""
+    if conv_name not in TIME_PERIOD_CONVS or not isinstance(text, str) or not _TIME_PERIOD_RE.fullmatch(text):
+        return None
+    return encode(Conv(conv_name, "v"), text)
+
+
 _DECODERS: dict[str, Callable[[Conv, Any], dict[str, Any]]] = {
     "BoolConv": lambda c, v: {c.attr: bool(v)},
     "ConstConv": lambda c, v: {c.attr: c.params.get("value")},
@@ -765,6 +784,10 @@ def build_entities(profile: Profile) -> list[EntityDesc]:
                     opts["values"] = {v: str(v) for v in conv.params["map"].values()}
                 else:
                     opts["values"] = {k: str(v) for k, v in conv.params["map"].items()}
+            if plat is Platform.TEXT and conv.conv in TIME_PERIOD_CONVS and not is_lumi(conv):
+                # MIoT values stay raw on the bus; the text entity converts both ways
+                opts["time_period"] = conv.conv
+                opts["pattern"] = TIME_PERIOD_PATTERN
             ent = EntityDesc(plat, conv.attr, _title(conv.attr), ref.siid, props={"value": ref},
                              device_class=dc, unit=unit, options=opts,
                              primary=plat is Platform.SWITCH and conv.attr in ("plug", "outlet", "switch",
