@@ -55,6 +55,10 @@ from .taiseia import (
     model_for_type_id,
 )
 
+# China cloud status lags commands by several seconds; a polled value that
+# disagrees with a just-sent command is treated as stale for this long.
+COMMAND_CONFIRM_WINDOW_S = 20.0
+
 
 @dataclass(frozen=True, slots=True)
 class PanasonicDiscoveryInfo:
@@ -435,6 +439,7 @@ class _ManagedCloudDev:
     values: dict[tuple[int, int], Any] = field(default_factory=dict)
     raw_state: dict[str, Any] = field(default_factory=dict)
     command_cache: dict[str, Any] = field(default_factory=dict)
+    command_ts: dict[str, float] = field(default_factory=dict)
     online: bool | None = None
 
 
@@ -461,6 +466,7 @@ class PanasonicChinaCloudTransport(Transport):
         self._started = False
         self._poll_task: asyncio.Task[Any] | None = None
         self._devs: dict[str, _ManagedCloudDev] = {}
+        self._clock: Callable[[], float] = time.monotonic
 
         for cfg in devices:
             cat = extract_device_category(cfg.device_id)
@@ -568,8 +574,8 @@ class PanasonicChinaCloudTransport(Transport):
                 self._record_rtt((time.monotonic() - t0) * 1000.0)
                 any_ok = True
                 md.token = tok
+                raw = self._reconcile_command_cache(md, raw)
                 md.raw_state = raw
-                md.command_cache.clear()
                 if md.subtype == DEVICE_SUBTYPE_AUTO:
                     md.subtype = detect_device_subtype(
                         md.cfg.device_id,
@@ -594,6 +600,28 @@ class PanasonicChinaCloudTransport(Transport):
         if any_ok:
             self.health.connected = True
             self.health.state = "connected"
+
+    def _reconcile_command_cache(self, md: _ManagedCloudDev, raw: Mapping[str, Any]) -> dict[str, Any]:
+        """Drop confirmed/expired command_cache entries; overlay pending ones on ``raw``.
+
+        A pending entry (younger than COMMAND_CONFIRM_WINDOW_S and not yet echoed
+        by the cloud) wins over the polled value, so a lagging or in-flight stale
+        fetch can neither revert md.values nor feed the next full-snapshot command.
+        """
+        merged = dict(raw)
+        now = self._clock()
+        for k in list(md.command_cache):
+            v = md.command_cache[k]
+            ts = md.command_ts.get(k)
+            if ts is None or now - ts > COMMAND_CONFIRM_WINDOW_S or (k in raw and raw[k] == v):
+                md.command_cache.pop(k, None)
+                md.command_ts.pop(k, None)
+            else:
+                merged[k] = v
+        for k in list(md.command_ts):
+            if k not in md.command_cache:
+                md.command_ts.pop(k, None)
+        return merged
 
     def _set_dev_online(self, md: _ManagedCloudDev, online: bool) -> None:
         if md.online is online:
@@ -656,6 +684,9 @@ class PanasonicChinaCloudTransport(Transport):
                     device_name=md.info.name,
                 )
                 md.command_cache.update(applied)
+                sent_at = self._clock()
+                for ck in applied:
+                    md.command_ts[ck] = sent_at
                 md.raw_state.update(applied)
                 for pv in group:
                     k = (pv.key.siid, pv.key.piid)

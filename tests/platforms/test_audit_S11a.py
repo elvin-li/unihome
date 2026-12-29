@@ -267,7 +267,11 @@ async def test_panasonic_audit_fixes() -> None:
     # Write power ON -> populates command_cache
     await ctr.set_props([PropValue(PropKey(did1, 2, 1), True)])
     assert ctr._devs[did1].command_cache["runStatus"] == 48
-    # External remote turns AC OFF, poll_once refreshes raw_state and clears command_cache
+    # External remote turns AC OFF after the confirm window: poll wins and clears command_cache
+    from unihome.platforms.panasonic.transport import COMMAND_CONFIRM_WINDOW_S
+
+    _real_clock = ctr._clock
+    ctr._clock = lambda: _real_clock() + COMMAND_CONFIRM_WINDOW_S + 1.0
     fake_sess.poll_states["AA_0900_01"]["runStatus"] = 49
     await ctr.poll_once()
     assert ctr._devs[did1].command_cache == {}
