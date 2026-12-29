@@ -421,9 +421,16 @@ async def test_haier_cloud_ws_auth_stop_and_uss_wait_ready_and_rollback() -> Non
     assert len(persisted) == 1 and persisted[0].access_token == "new_tok"
     assert online_events == []
 
-    # _run exits cleanly on HaierCloudError("haier_auth") without infinite sleep/retry.
-    await asyncio.wait_for(ws._run(), timeout=1.0)
-    assert attempts == 2
+    # P203: HaierCloudError("haier_auth") no longer ends the loop; it waits on the long auth backoff.
+    run_task = asyncio.create_task(ws._run())
+    for _ in range(100):
+        if attempts >= 2:
+            break
+        await asyncio.sleep(0.01)
+    assert attempts == 2 and not run_task.done()
+    ws._task = run_task
+    await asyncio.wait_for(ws.stop(), timeout=1.0)
+    assert run_task.done()
 
     # R1[165]: HaierUssSession.stop() wakes wait_ready() immediately.
     sess = HaierUssSession("127.0.0.1", 56800, "0123456789abcdef")
