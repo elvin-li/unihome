@@ -12,6 +12,7 @@ import os
 import secrets
 import stat
 import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -1239,6 +1240,17 @@ class MeshStateStore:
             else:
                 normalize_single_light_sig_rules(spec)
                 self.devices[spec.did] = spec
+    def _quarantine_corrupt_seq_file(self) -> Path | None:
+        """Rename a corrupted SEQ file to ``<name>.corrupt-<ns>``; return the new path, or None on failure."""
+        if self.path is None:
+            return None
+        target = self.path.with_name(f"{self.path.name}.corrupt-{time.time_ns()}")
+        try:
+            os.replace(self.path, target)
+        except OSError as exc:
+            _LOG.error("Could not move corrupted mesh SEQ state file %s aside: %s", self.path, exc)
+            return None
+        return target
     def load(self) -> None:
         if self.path is None:
             return
@@ -1253,6 +1265,18 @@ class MeshStateStore:
             if not valid:
                 seq_status = "corrupt"
                 seq_err = v_err
+                doc = None
+
+        if seq_status in ("corrupt", "oversize"):
+            quarantined = self._quarantine_corrupt_seq_file()
+            if quarantined is not None:
+                _LOG.warning(
+                    "Mesh SEQ state file %s is corrupted (%s); moved it to %s and recovering as a missing SEQ file",
+                    self.path,
+                    seq_err,
+                    quarantined,
+                )
+                seq_status = "missing"
                 doc = None
 
         if seq_status in ("corrupt", "oversize"):

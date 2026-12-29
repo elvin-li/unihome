@@ -103,7 +103,9 @@ async def test_u1_sustained_write_failure_pauses_allocation_and_prevents_restart
 
 
 @pytest.mark.asyncio
-async def test_u1_corrupted_seq_file_with_intact_meta_fails_closed_and_migration(tmp_path: Path) -> None:
+async def test_u1_corrupted_seq_file_with_intact_meta_fails_closed_and_migration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Reproduces uni_corrupt.py: intact .meta.json must never mask a corrupted critical SEQ file."""
     p = tmp_path / "demo.json"
     kw = {"net_key": NET_KEY, "app_key": APP_KEY, "unicast_address": 420, "iv_index": 2}
@@ -113,8 +115,10 @@ async def test_u1_corrupted_seq_file_with_intact_meta_fails_closed_and_migration
     old.save_meta(fsync=True)
     assert old.meta_path is not None and old.meta_path.exists()
 
-    # Corrupt ONLY the critical SEQ file while keeping .meta.json valid.
+    # Corrupt ONLY the critical SEQ file while keeping .meta.json valid. Moving the file aside
+    # fails here, so the store must stay fail-closed (P201 recovery is covered separately).
     p.write_bytes(b"{")
+    monkeypatch.setattr(MeshStateStore, "_quarantine_corrupt_seq_file", lambda self: None)
     recovered = MeshStateStore(p, **kw)
     recovered.ensure_rpl_isolation(persist=False)
     recovered.apply_startup_stride(persist=False)
