@@ -839,3 +839,111 @@ async def test_homeconnect_cloud_pkce_profiles_and_error_paths() -> None:
         hc_cloud.REGIONS.clear()
         hc_cloud.REGIONS.update(orig_regions)
         await runner.cleanup()
+
+
+def _hc_reconnect_transport(ws_connect: Any) -> tuple[HomeConnectTransport, Any, list[float]]:
+    psk64 = base64.urlsafe_b64encode(b"K" * 32).decode("ascii").rstrip("=")
+    now = [1000.0]
+    cfg = HomeConnectConfig(host="192.0.2.244", port=443, psk=psk64, tls=True, ha_id="294050535841001629")
+    tr = HomeConnectTransport(EventBus(), cfg, ws_connect=ws_connect, clock=lambda: now[0])
+    dev = tr._devices["homeconnect:294050535841001629"]
+    tr._started = True
+    tr._wake_poll = asyncio.Event()
+    return tr, dev, now
+
+
+def _hc_ws() -> _FakeWebSocket:
+    ws = _FakeWebSocket()
+    ws.push_server_msg(
+        HCMessage(sid=77, msg_id=1, resource="/ei/initialValues", version=2, action="POST", data=[{"edMsgID": 100}])
+    )
+    return ws
+
+
+@pytest.mark.asyncio
+async def test_homeconnect_ws_disconnect_schedules_fast_reconnect() -> None:
+    sockets: list[_FakeWebSocket] = []
+
+    async def ws_connect(_url: str, **_kw: Any) -> _FakeWebSocket:
+        ws = _hc_ws()
+        sockets.append(ws)
+        return ws
+
+    tr, dev, now = _hc_reconnect_transport(ws_connect)
+    cli = dev.meta["client"]
+    try:
+        await tr._poll_one(dev)
+        assert cli.connected and len(sockets) == 1
+        # Idle back-off parked the next poll minutes away.
+        dev.next_poll_at = now[0] + 240.0
+        tr._wake_poll.clear()
+        await sockets[0].close()  # appliance drops the WebSocket
+        for _ in range(50):
+            if dev.online is False:
+                break
+            await asyncio.sleep(0)
+        assert dev.online is False
+        assert tr._wake_poll.is_set()
+        delay = dev.next_poll_at - now[0]
+        assert 0.5 <= delay <= 5.0
+        now[0] += 5.0
+        await tr._poll_one(dev)
+        assert len(sockets) == 2 and cli.connected and dev.online is True
+    finally:
+        tr._started = False
+        await cli.close()
+
+
+@pytest.mark.asyncio
+async def test_homeconnect_repeated_disconnects_back_off_with_jitter() -> None:
+    sockets: list[_FakeWebSocket] = []
+
+    async def ws_connect(_url: str, **_kw: Any) -> _FakeWebSocket:
+        ws = _hc_ws()
+        sockets.append(ws)
+        return ws
+
+    tr, dev, now = _hc_reconnect_transport(ws_connect)
+    cli = dev.meta["client"]
+    delays = []
+    try:
+        for _ in range(4):
+            await tr._poll_one(dev, force=True)
+            await sockets[-1].close()
+            for _ in range(50):
+                if dev.online is False:
+                    break
+                await asyncio.sleep(0)
+            delays.append(dev.next_poll_at - now[0])
+            now[0] += 1.0  # flapping: each session is short-lived
+        assert all(d > 0 for d in delays)
+        assert delays[-1] > delays[0]
+        assert all(d <= tr._poll_interval for d in delays)
+    finally:
+        tr._started = False
+        await cli.close()
+
+
+@pytest.mark.asyncio
+async def test_homeconnect_connect_failure_backoff_is_jittered_and_capped() -> None:
+    async def ws_connect(_url: str, **_kw: Any) -> Any:
+        raise ConnectionRefusedError("appliance asleep")
+
+    def run(rng_value: float) -> list[float]:
+        async def _go() -> list[float]:
+            tr, dev, now = _hc_reconnect_transport(ws_connect)
+            tr._reconnect_rng = lambda: rng_value
+            out = []
+            for _ in range(7):
+                await tr._poll_one(dev, force=True)
+                out.append(dev.next_poll_at - now[0])
+            tr._started = False
+            return out
+        return _go()
+
+    low = await run(0.0)
+    high = await run(1.0)
+    assert low != high
+    assert all(d <= 720.0 for d in low + high)
+    assert low[0] < 120.0 < high[0]
+    assert max(high) == 720.0
