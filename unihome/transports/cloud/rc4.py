@@ -52,14 +52,6 @@ class RC4:
         return self._cipher.crypt(raw)
 
 
-def _crypt_raw(key: bytes, data: bytes) -> bytes:
-    return _RC4_DROP_FN(
-        key if isinstance(key, (bytes, bytearray)) else bytes(key),
-        _DROP,
-        data if isinstance(data, (bytes, bytearray)) else bytes(data),
-    )
-
-
 def make_nonce(now: float | None = None, rand: Callable[[int], bytes] = os.urandom) -> str:
     if isinstance(now, bool):
         raise ValueError("now cannot be bool")

@@ -149,11 +149,6 @@ class PathStats:
     def _is_native(self) -> bool:
         return self._native_table is not None and self._native_key is not None and self.window >= 64
 
-    def _native_quantiles(self) -> tuple[int, int, int, int, float] | None:
-        if not self._is_native():
-            return None
-        return self._native_table.quantiles(*self._native_key)
-
     def __post_init__(self) -> None:
         self.window = max(0, int(self.window))
         self.fast_window = max(0, int(self.fast_window))

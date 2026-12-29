@@ -301,18 +301,6 @@ def is_empty_status_frame(data: bytes | bytearray, gateway: int | None = None) -
     return get_native_core().zhonghong_is_empty_status_frame(data, gateway)
 
 
-def _scan_frames(
-    view: memoryview,
-    gateway: int | None,
-    frames: list[Frame],
-    raw_bytes: bytes | None = None,
-) -> tuple[int, int, int]:
-    """Scan *view* with Rust ``zhonghong_scan_frames``, returning ``(consumed, dropped, heartbeats)``."""
-    rows, pos, dropped, heartbeats = get_native_core().zhonghong_scan_frames(view, gateway)
-    frames.extend(Frame(gw, fn, ctl, n, pl, raw) for gw, fn, ctl, n, pl, raw in rows)
-    return pos, dropped, heartbeats
-
-
 class FrameReader:
     """Native Rust-backed stream decoder. Feed raw socket bytes, get whole checked frames back.
 

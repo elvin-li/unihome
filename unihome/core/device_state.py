@@ -339,18 +339,6 @@ class DeviceControlAuthority:
                     self.readonly_sources.add(source)
         self.recompute_roles(availability)
 
-    def _source_online(self, src: TransportKind, availability: Mapping[Any, bool] | None) -> bool | None:
-        if not availability:
-            return None
-        matched = False
-        for k, val in availability.items():
-            k_src = k[0] if isinstance(k, tuple) else k
-            if k_src is src:
-                if val is True:
-                    return True
-                matched = True
-        return False if matched else None
-
     def recompute_roles(self, availability: Mapping[Any, bool] | None = None) -> None:
         ordered_w = sorted(self.writable_sources, key=transport_rank)
         src_online: dict[Any, bool] = {}

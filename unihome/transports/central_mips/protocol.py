@@ -216,20 +216,6 @@ def _unpack_payload_bytes(raw: bytes | bytearray | memoryview) -> tuple[int, byt
         mv.release()
 
 
-def _unpack_payload(raw: bytes | bytearray | memoryview) -> tuple[int, str | None] | None:
-    """Fast-path MIPS decoder returning ``(mid, payload)`` without allocating a Frame or decoding unused TLVs."""
-    unpacked = _unpack_payload_bytes(raw)
-    if unpacked is None:
-        return None
-    mid, payload_b = unpacked
-    if payload_b is None:
-        return (mid, None)
-    try:
-        return (mid, _utf8_decode(payload_b, "strict", True)[0])
-    except UnicodeDecodeError:
-        return None
-
-
 @lru_cache(maxsize=64)
 def request_topic(method: str, *, local_bus: bool = False) -> str:
     if local_bus:

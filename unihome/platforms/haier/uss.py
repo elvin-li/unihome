@@ -150,10 +150,6 @@ class UssMessage:
     sn: int
     session: int
     payload: bytes
-def _ascii_field(buf: bytes, start: int, end: int) -> str:
-    if len(buf) < end:
-        return ""
-    return buf[start:end].split(b"\x00", 1)[0].decode("ascii", "replace").strip()
 def build_udiscovery_query() -> bytes:
     """Build the 77-byte UDISCOVERY_UWT UDP :7083 search datagram via Rust."""
     return get_native_core().haier_build_udiscovery_query()
@@ -248,14 +244,6 @@ async def async_udiscovery_query(host: str, *, timeout: float = 2.0) -> UDiscove
         return None
     finally:
         transport.close()
-def _normalize_device_id(device_id: str) -> bytes:
-    clean = norm_mac_compact(device_id)
-    if not clean:
-        raise HaierProtocolError("haier uSS requires device_id/mac")
-    raw = clean.encode("ascii")
-    if len(raw) > 32:
-        raise HaierProtocolError("device_id exceeds 32 bytes")
-    return raw.ljust(32, b"\x00")
 def encode_uss(
     info_type: int,
     sn: int,
@@ -509,18 +497,12 @@ def decode_ac_status(
         "horizontal_swing": horiz,
         "swing": unify_ac_swing(vert, horiz),
     }
-def _clamp_target_temp(value: Any, lo: int, hi: int) -> int:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise HaierProtocolError(f"invalid target_temp value: {value!r}")
-    return max(lo, min(hi, round(float(value))))
 _LHPA200_MODE_EPP: dict[str, int] = {
     "eco": 0,
     "smart": 1,
     "fast_heat": 2,
     "vacation": 3,
 }
-def _epp_ctrl_u16(cmd: bytes, val: int) -> bytes:
-    return build_epp_frame(EPP_FRAME_TYPE_CTRL, cmd, _U16_BE.pack(val))
 def encode_lhpa200_command(attr: str, value: Any) -> bytes:
     """Build an outbound EPP ``5Dxx`` control frame for writable ``LHPA200-1.0HU1`` attributes via Rust."""
     try:
