@@ -35,7 +35,7 @@ OUT = ROOT / "unihome" / "transports" / "gateway_root" / "converters" / "data" /
 
 UPSTREAM_REPO = "AlexxIT/XiaomiGateway3"
 UPSTREAM_PATH = "custom_components/xiaomi_gateway3/core/devices.py"
-UPSTREAM_COMMIT = "65f7249901803b40ef0c58e717754f5220c9f273"
+UPSTREAM_COMMIT = "9d98b3a4058fcc7fd6f8c53a0ff6be185361e035"
 
 # section label <- first words of the comment that precedes each ``DEVICES (+)= [...]``
 SECTIONS: tuple[tuple[str, str], ...] = (
@@ -126,6 +126,21 @@ def _conv(node: ast.AST, names: dict[str, Any]) -> dict[str, Any] | None:
     return out
 
 
+def _spec_elts(node: ast.AST, specs: dict[str, list[ast.AST]]) -> list[ast.AST]:
+    """Converter nodes of a ``spec`` value: a list, ``(name := [...])`` or ``name + [...]``."""
+    if isinstance(node, ast.NamedExpr) and isinstance(node.target, ast.Name):
+        elts = _spec_elts(node.value, specs)
+        specs[node.target.id] = elts
+        return elts
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        return _spec_elts(node.left, specs) + _spec_elts(node.right, specs)
+    if isinstance(node, ast.Name):
+        if node.id not in specs:
+            raise _Unresolved(f"spec name {node.id}")
+        return list(specs[node.id])
+    return list(getattr(node, "elts", []))
+
+
 def _section(comments: list[tuple[int, str]], lineno: int) -> str:
     text = ""
     for ln, c in comments:
@@ -156,6 +171,7 @@ def extract(devices_py: Path = DEVICES_PY, const_py: Path = CONST_PY) -> dict[st
     comments = [(i + 1, line[2:].strip()) for i, line in enumerate(src.splitlines()) if line.startswith("# ")]
     tree = ast.parse(src)
     devices: list[dict[str, Any]] = []
+    specs: dict[str, list[ast.AST]] = {}
     for stmt in tree.body:
         target = None
         if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
@@ -172,7 +188,7 @@ def extract(devices_py: Path = DEVICES_PY, const_py: Path = CONST_PY) -> dict[st
             for k, v in zip(item.keys, item.values):
                 key = _value(k, names) if k is not None else None
                 if key == "spec":
-                    for c in getattr(v, "elts", []):
+                    for c in _spec_elts(v, specs):
                         conv = _conv(c, names)
                         if conv is not None:
                             entry["spec"].append(conv)
