@@ -44,6 +44,7 @@ fn supplemental_xg3_entries() -> Vec<Value> {
     serde_json::json!([
         {
             "section": "ble",
+            "upstream": [8179],
             "models": [
                 {
                     "model": 8179,
@@ -64,6 +65,7 @@ fn supplemental_xg3_entries() -> Vec<Value> {
         },
         {
             "section": "ble",
+            "upstream": [23985],
             "models": [
                 {
                     "model": 23985,
@@ -85,6 +87,7 @@ fn supplemental_xg3_entries() -> Vec<Value> {
         },
         {
             "section": "ble",
+            "upstream": [15599],
             "models": [
                 {
                     "model": "yeeloc.etool.m09",
@@ -105,6 +108,7 @@ fn supplemental_xg3_entries() -> Vec<Value> {
         },
         {
             "section": "mesh",
+            "upstream": [28245],
             "models": [
                 {
                     "model": "xiaomi.switch.w2b",
@@ -132,6 +136,7 @@ fn supplemental_xg3_entries() -> Vec<Value> {
         },
         {
             "section": "mesh",
+            "upstream": [21608],
             "models": [
                 {
                     "model": "xiaomi.switch.w3",
@@ -180,6 +185,7 @@ fn supplemental_xg3_entries() -> Vec<Value> {
         },
         {
             "section": "mesh",
+            "upstream": [30198],
             "models": [
                 {
                     "model": 30198,
@@ -194,12 +200,11 @@ fn supplemental_xg3_entries() -> Vec<Value> {
                 {"conv": "MapConv", "attr": "curtain", "domain": "cover", "mi": "2.p.1",
                  "params": {"map": {"$map": [[1, "open"], [2, "close"], [3, "stop"]]}},
                  "entity": {"class": "shade"}},
-                {"conv": "MapConv", "attr": "run_state", "domain": null, "mi": "2.p.2",
-                 "params": {"map": {"$map": [[0, "closing"], [1, "opening"], [2, "stop"]]}}},
             ],
         },
         {
             "section": "zigbee_3rd",
+            "upstream": ["TRADFRI SHORTCUT Button"],
             "models": [
                 {
                     "model": "TRADFRI SHORTCUT Button",
@@ -246,6 +251,90 @@ fn supplemental_xg3_entries() -> Vec<Value> {
     .clone()
 }
 
+/// UniHome entries win over the base catalog for the model keys in their `upstream` list.
+/// Mirrors `_absorb_upstream` in `unihome/transports/gateway_root/converters/catalog.py`.
+fn absorb_upstream(devices: Vec<Value>, convs: &[Value], extra: &mut [Value]) -> Vec<Value> {
+    let mut claims: BTreeMap<String, usize> = BTreeMap::new();
+    for (i, e) in extra.iter().enumerate() {
+        for k in e.get("upstream").and_then(|v| v.as_array()).into_iter().flatten() {
+            claims.insert(k.to_string(), i);
+        }
+    }
+    let mut out = Vec::with_capacity(devices.len());
+    for raw in devices {
+        let Some(arr) = raw.as_array() else {
+            out.push(raw);
+            continue;
+        };
+        let mrows: Vec<Value> = arr.get(1).and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        let moved: Vec<usize> = (0..mrows.len())
+            .filter(|&j| mrows[j].get(0).is_some_and(|k| claims.contains_key(&k.to_string())))
+            .collect();
+        if moved.is_empty() {
+            out.push(raw);
+            continue;
+        }
+        let crows: Vec<Value> = arr
+            .get(2)
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|cid| cid.as_u64().and_then(|c| convs.get(c as usize)).cloned())
+            .collect();
+        for &j in &moved {
+            let m = &mrows[j];
+            let at = |i: usize| m.get(i).cloned().unwrap_or(Value::Null);
+            let sup = extra[claims[&at(0).to_string()]].as_object_mut().unwrap();
+            let models = sup.get_mut("models").and_then(|v| v.as_array_mut()).unwrap();
+            let up_alias: Vec<Value> = at(5).as_array().cloned().unwrap_or_default();
+            if let Some(mine) = models.iter_mut().find(|x| x.get("model") == Some(&at(0))) {
+                let al = mine.get_mut("alias").and_then(|v| v.as_array_mut()).unwrap();
+                let have: BTreeSet<String> =
+                    al.iter().filter_map(|a| a.as_str()).map(|a| a.to_lowercase()).collect();
+                for a in up_alias {
+                    if a.as_str().is_some_and(|s| !have.contains(&s.to_lowercase())) {
+                        al.push(a);
+                    }
+                }
+            } else {
+                let kind = if at(1).is_null() { Value::String(String::new()) } else { at(1) };
+                models.push(serde_json::json!({"model": at(0), "kind": kind, "brand": at(2),
+                    "name": at(3), "market": at(4), "alias": up_alias}));
+            }
+            let spec = sup.get_mut("spec").and_then(|v| v.as_array_mut()).unwrap();
+            let mut mis: BTreeSet<String> = spec
+                .iter()
+                .filter_map(|c| c.get("mi").filter(|v| !v.is_null()).map(|v| v.to_string()))
+                .collect();
+            let mut attrs: BTreeSet<String> =
+                spec.iter().map(|c| c.get("attr").and_then(|v| v.as_str()).unwrap_or("").to_string()).collect();
+            for row in &crows {
+                let cell = |i: usize| row.get(i).cloned().unwrap_or(Value::Null);
+                let (mi, attr) = (cell(3), cell(1).as_str().unwrap_or("").to_string());
+                if (mi.is_null() && attrs.contains(&attr)) || (!mi.is_null() && mis.contains(&mi.to_string())) {
+                    continue;
+                }
+                let or_empty = |v: Value| if v.is_null() { Value::Object(Map::new()) } else { v };
+                spec.push(serde_json::json!({"conv": cell(0), "attr": attr, "domain": cell(2), "mi": mi,
+                    "params": or_empty(cell(4)), "entity": or_empty(cell(5))}));
+                attrs.insert(attr);
+                if !mi.is_null() {
+                    mis.insert(mi.to_string());
+                }
+            }
+        }
+        let keep: Vec<Value> =
+            mrows.iter().enumerate().filter(|(j, _)| !moved.contains(j)).map(|(_, m)| m.clone()).collect();
+        if keep.is_empty() {
+            continue;
+        }
+        let mut entry = arr.clone();
+        entry[1] = Value::Array(keep);
+        out.push(Value::Array(entry));
+    }
+    out
+}
+
 fn index_xg3_catalog(builder: &mut CatalogBuilder, xg3_path: &Path) -> (usize, usize) {
     let doc = read_json_auto(xg3_path);
     if let Some(meta) = doc.get("meta") {
@@ -255,8 +344,10 @@ fn index_xg3_catalog(builder: &mut CatalogBuilder, xg3_path: &Path) -> (usize, u
     let empty_convs = Vec::new();
     let conv_pool = doc.get("convs").and_then(|v| v.as_array()).unwrap_or(&empty_convs);
 
-    let mut entries: Vec<Value> = doc.get("devices").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-    entries.extend(supplemental_xg3_entries());
+    let mut extra = supplemental_xg3_entries();
+    let base = doc.get("devices").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let mut entries: Vec<Value> = absorb_upstream(base, conv_pool, &mut extra);
+    entries.extend(extra);
 
     let mut by_int: BTreeMap<String, (usize, usize)> = BTreeMap::new();
     let mut by_exact_str: BTreeMap<String, (usize, usize)> = BTreeMap::new();
@@ -420,9 +511,7 @@ fn index_xg3_catalog(builder: &mut CatalogBuilder, xg3_path: &Path) -> (usize, u
                     by_low.entry(mkt.to_ascii_lowercase()).or_insert(pair);
                 }
             }
-            if model_v.as_i64() == Some(17768) {
-                by_low.entry("xiaomi.switch.2wpro2".to_string()).or_insert(pair);
-            } else if model_v.as_str() == Some("lumi.magnet.ac01") {
+            if model_v.as_str() == Some("lumi.magnet.ac01") {
                 for extra_a in ["MCCGQ13LM", "lumi.magnet.agl02", "lumi.magnet.ac02"] {
                     by_low.entry(extra_a.to_ascii_lowercase()).or_insert(pair);
                 }

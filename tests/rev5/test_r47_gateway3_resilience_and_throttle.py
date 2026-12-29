@@ -558,8 +558,9 @@ def test_new_device_converters_and_catalog_lookups() -> None:
     # xiaomi.switch.w2b, xiaomi.switch.2wpro2, xiaomi.switch.w3
     w2b = {e.key: e for e in ble_cat.entities_for("xiaomi.switch.w2b")}
     assert {"channel_1", "channel_2", "led", "action"} <= set(w2b)
+    # upstream 21504 owns xiaomi.switch.2wpro2 since the 9d98b3a sync (keys migrated in legacy.py)
     w2p2 = {e.key: e for e in ble_cat.entities_for("xiaomi.switch.2wpro2")}
-    assert {"channel_1", "channel_2", "power", "led", "action"} <= set(w2p2)
+    assert {"switch_1", "switch_2", "power", "indicator_light", "action"} <= set(w2p2)
     w3 = {e.key: e for e in ble_cat.entities_for("xiaomi.switch.w3")}
     assert {"channel_1", "channel_2", "channel_3", "led", "action"} <= set(w3)
 

@@ -13,6 +13,9 @@ The remaining `upstream/core/converters/*.py` files (`base.py`, `lumi.py`, `mesh
 UniHome's interpreters of that catalog
 (`unihome/transports/gateway_root/converters/{catalog,semantics,zigbee}.py`, `unihome/ble/catalog.py`)
 are original UniHome code written from the documented converter behaviour.
+`_supplemental_entries()` (Python) and `supplemental_xg3_entries()` (`rust/unihome_core/build.rs`) are UniHome
+data; for the upstream models they list under `upstream`, they replace the upstream entry and merge in the
+upstream converters for properties they do not already cover.
 
 | UniHome file | Upstream path | Commit | Date |
 | --- | --- | --- | --- |
