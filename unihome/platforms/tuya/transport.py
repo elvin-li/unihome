@@ -126,7 +126,10 @@ class TuyaTransport(BaseLanPlatformTransport):
         if not client.connected:
             raise ConnectionError(f"tuya: {dev.info.did} not connected")
         dps = await client.dp_query()
-        self._apply_dps(dev, dps)
+        # A non-empty reply was already applied via on_dps in the client's read
+        # loop; re-applying it here could overwrite a newer push with stale data.
+        if not dps:
+            self._apply_dps(dev, dps)
 
     async def _write_props(
         self,
@@ -147,9 +150,8 @@ class TuyaTransport(BaseLanPlatformTransport):
             raise TransportError(f"tuya: {exc}") from None
         if not dps:
             return {}
-        acked = await client.set_dps(dps)
-        if acked:
-            self._apply_dps(dev, acked)
+        # The ack's dps (if any) were already applied via on_dps in the read loop.
+        await client.set_dps(dps)
         return {}
 
     def _apply_dps(self, dev: ManagedLanDevice, dps: Mapping[str, Any]) -> None:
