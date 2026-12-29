@@ -93,6 +93,9 @@ def _model_for_devtype(devtype: int, explicit_model: str = "") -> str:
 
 # Consecutive BroadlinkProtocolError replies to get_ac_info before giving up on it.
 _AC_INFO_MAX_PROTO_ERRORS = 3
+# Consecutive timeouts to get_ac_info, before it has ever answered, before giving up.
+# Some AUX models silently drop cmd=2; without this every poll pays a UDP timeout.
+_AC_INFO_MAX_UNANSWERED_TIMEOUTS = 3
 
 
 class BroadlinkLanClient:
@@ -101,6 +104,7 @@ class BroadlinkLanClient:
     __slots__ = (
         "_ac_info_proto_errors",
         "_ac_info_supported",
+        "_ac_info_timeouts",
         "_authenticated",
         "_count",
         "_create_endpoint",
@@ -139,6 +143,7 @@ class BroadlinkLanClient:
         self._authenticated: bool = False
         self._ac_info_supported: bool | None = None
         self._ac_info_proto_errors: int = 0
+        self._ac_info_timeouts: int = 0
         self._count: int = random.randint(0x8000, 0xFFFF)
         self._lock = asyncio.Lock()
         self._transport: asyncio.DatagramTransport | None = None
@@ -373,6 +378,7 @@ class BroadlinkLanClient:
                     ac_info = await self.get_ac_info()
                     self._ac_info_supported = True
                     self._ac_info_proto_errors = 0
+                    self._ac_info_timeouts = 0
                 except P.BroadlinkProtocolError:
                     # Only repeated explicit protocol/parse failures mean the unit
                     # lacks cmd=2; a single bad frame must not disable it forever.
@@ -380,8 +386,12 @@ class BroadlinkLanClient:
                     if self._ac_info_proto_errors >= _AC_INFO_MAX_PROTO_ERRORS:
                         self._ac_info_supported = False
                 except (TimeoutError, OSError):
-                    # Transient UDP loss: leave the support flag untouched.
-                    pass
+                    # A unit that answered cmd=2 before treats this as transient UDP
+                    # loss. One that never answered gives up after a timeout streak.
+                    if self._ac_info_supported is None:
+                        self._ac_info_timeouts += 1
+                        if self._ac_info_timeouts >= _AC_INFO_MAX_UNANSWERED_TIMEOUTS:
+                            self._ac_info_supported = False
             return {"kind": "hvac", "state": state, "ac_info": ac_info}
 
         plug = await self.check_power()

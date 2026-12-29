@@ -37,14 +37,38 @@ class _ScriptedClient(BroadlinkLanClient):
 
 @pytest.mark.parametrize("exc", [TimeoutError(), OSError("net down")])
 async def test_transient_error_keeps_ac_info_polling(exc: BaseException) -> None:
-    client = _ScriptedClient([exc, exc, exc, exc])
+    # A unit that has answered cmd=2 once keeps being polled through any timeout run.
+    client = _ScriptedClient([None, exc, exc, exc, exc])
+    result = await client.refresh()
+    assert result["ac_info"].ambient_temp == 26.0
     for _ in range(4):
         result = await client.refresh()
         assert result["ac_info"] is None
-    assert client.ac_info_calls == 4
-    result = await client.refresh()
     assert client.ac_info_calls == 5
+    result = await client.refresh()
+    assert client.ac_info_calls == 6
     assert result["ac_info"].ambient_temp == 26.0
+
+
+@pytest.mark.parametrize("exc", [TimeoutError(), OSError("net down")])
+async def test_never_answered_unit_stops_ac_info_after_timeout_streak(exc: BaseException) -> None:
+    # A model that silently drops cmd=2 must not cost a UDP timeout on every poll.
+    client = _ScriptedClient([exc, exc, exc])
+    for _ in range(3):
+        await client.refresh()
+    assert client.ac_info_calls == 3
+    result = await client.refresh()
+    assert client.ac_info_calls == 3
+    assert result["ac_info"] is None
+
+
+async def test_never_answered_timeout_streak_reset_by_success() -> None:
+    client = _ScriptedClient([TimeoutError(), TimeoutError(), None, *[TimeoutError()] * 5])
+    for _ in range(8):
+        await client.refresh()
+    assert client.ac_info_calls == 8
+    await client.refresh()
+    assert client.ac_info_calls == 9
 
 
 async def test_consecutive_protocol_errors_disable_ac_info() -> None:
