@@ -9,6 +9,7 @@ from collections.abc import Callable, Mapping
 import contextlib
 import logging
 import math
+import random
 import re
 import time
 from typing import Any
@@ -86,6 +87,7 @@ _PANEL_PORT_CACHE_TTL_S = 10.0
 _HOST_PROBE_CONCURRENCY = 16
 _ORIG_ASYNC_PROBE_HOST_PORTS = async_probe_host_ports
 _G2H_BACKOFF_STEPS = (15.0, 60.0, 300.0)
+_MDNS_RESCAN_COOLDOWN_S = 300.0
 _EFFECTIVE_DEFAULT_IDLE_TTL_S = 300.0
 
 
@@ -347,6 +349,8 @@ class VideoManager:
         self._port_recheck_failures: dict[str, int] = {}
         self._port_recheck_inflight: set[str] = set()
         self._port_recheck_tasks: dict[str, asyncio.Task[None]] = {}
+        self._mdns_rescan_next_ts: dict[str, float] = {}
+        self._mdns_rescan_task: asyncio.Task[Any] | None = None
         self._host_probe_ts: dict[tuple[str, tuple[int, ...]], float] = {}
         self._host_probe_inflight: dict[tuple[str, tuple[int, ...]], asyncio.Task[set[int]]] = {}
         self._host_probe_sem: asyncio.Semaphore | None = None
@@ -493,7 +497,7 @@ class VideoManager:
             self._initial_scan_handle.cancel()
             self._initial_scan_handle = None
         tasks_to_await: list[asyncio.Task[Any]] = []
-        for task_attr in ("_initial_scan_task", "_preload_task"):
+        for task_attr in ("_initial_scan_task", "_preload_task", "_mdns_rescan_task"):
             task = getattr(self, task_attr)
             setattr(self, task_attr, None)
             if task is not None:
@@ -545,6 +549,7 @@ class VideoManager:
         self._port_recheck_ts.clear()
         self._port_recheck_next_ts.clear()
         self._port_recheck_failures.clear()
+        self._mdns_rescan_next_ts.clear()
         self._host_probe_ts.clear()
         self._host_probe_sem = None
         self._g2h_auto_heal_cooldown.clear()
@@ -799,8 +804,42 @@ class VideoManager:
                     self._port_recheck_failures[norm_h] = fails
                     backoff = _G2H_BACKOFF_STEPS[min(fails - 1, len(_G2H_BACKOFF_STEPS) - 1)]
                     self._port_recheck_next_ts[norm_h] = time.monotonic() + backoff
+                    self._maybe_schedule_mdns_rescan(norm_h)
         finally:
             self._port_recheck_inflight.discard(norm_h)
+    def _maybe_schedule_mdns_rescan(self, norm_h: str) -> None:
+        """After a failed port recheck, re-run mDNS once per host per cooldown so DHCP IP changes self-heal."""
+        if self.hass is None or self._is_stopped() or not norm_h:
+            return
+        if not any(
+            _norm_host(str(r.get("host") or "")) == norm_h
+            and (str(r.get("kind") or "") == "g2h_ram" or _norm_mac_colon(str(r.get("mac") or "")))
+            for r in self.enabled_direct_sources().values()
+        ):
+            return
+        now = time.monotonic()
+        if now < self._mdns_rescan_next_ts.get(norm_h, 0.0):
+            return
+        self._mdns_rescan_next_ts[norm_h] = now + _MDNS_RESCAN_COOLDOWN_S * random.uniform(1.0, 1.2)
+        if self._mdns_rescan_task is not None and not self._mdns_rescan_task.done():
+            return
+        spawn = getattr(self.hass, "async_create_task", None)
+        if not callable(spawn):
+            spawn = asyncio.create_task
+        try:
+            task = spawn(self.async_scan(timeout=1.6))
+        except Exception:
+            return
+        if isinstance(task, asyncio.Task):
+            self._mdns_rescan_task = task
+
+            def _done(done_task: asyncio.Task[Any]) -> None:
+                if self._mdns_rescan_task is done_task:
+                    self._mdns_rescan_task = None
+                if not done_task.cancelled():
+                    done_task.exception()
+
+            task.add_done_callback(_done)
 
     def is_camera_lan_online(self, *, did: str = "", mac: str = "", host: str = "") -> bool:
         """Return True when LAN mDNS, TCP liveness, or HomeKit/RTSP port proves a camera is online locally."""
@@ -828,6 +867,13 @@ class VideoManager:
                 return True
             if self._host_alive.get(norm_h, False):
                 return True
+        if norm_h and not norm_mac and any(c.get("ipv6_only") for c in self._mdns_cache):
+            # An IPv6-only advert of the same camera carries a different host; match it by saved MAC.
+            for src in self.enabled_direct_sources().values():
+                if _norm_host(str(src.get("host") or "")) == norm_h:
+                    norm_mac = _norm_mac_colon(str(src.get("mac") or ""))
+                    if norm_mac:
+                        break
         for cand in self._mdns_cache:
             ch = _norm_host(str(cand.get("host") or ""))
             cm = _norm_mac_colon(str(cand.get("mac") or ""))
@@ -845,7 +891,7 @@ class VideoManager:
             self.hass,
             self.runtime.options,
             self.runtime,
-            extra_candidates=self._mdns_cache,
+            extra_candidates=[c for c in self._mdns_cache if not c.get("ipv6_only")],
         )
     async def async_scan(self, *, timeout: float = 1.6) -> list[dict[str, Any]]:
         """Run active mDNS + TCP :23/:554/:8554 scan and reconcile saved camera metadata."""
@@ -1145,6 +1191,11 @@ class VideoManager:
                 area_map = self._area_name_map(areg)
 
         mdns_by_host = {_norm_host(str(c.get("host") or "")): c for c in self._mdns_cache if c.get("host")}
+        mdns_v6_macs = {
+            _norm_mac_colon(str(c.get("mac") or ""))
+            for c in self._mdns_cache
+            if c.get("ipv6_only") and c.get("mac")
+        }
         spawn = getattr(self.hass, "async_create_task", None) if self.hass is not None else None
         now = time.monotonic()
         rows: list[dict[str, Any]] = []
@@ -1185,6 +1236,7 @@ class VideoManager:
             peer_ha_online = False
             row_mac = _norm_mac_colon(str(row.get("mac") or ""))
             row_entry_id = str(row.get("ha_entry_id") or "")
+            mdns_v6_hit = bool(row_mac and row_mac in mdns_v6_macs)
             if (row_mac or row_entry_id) and dreg is not None and ereg is not None and states is not None:
                 with contextlib.suppress(Exception):
                     for d_entry in iter_device_entries(dreg):
@@ -1225,6 +1277,7 @@ class VideoManager:
                     rtsp_open
                     or self._host_alive.get(norm_h, False)
                     or bool(mdns_hit)
+                    or mdns_v6_hit
                     or peer_ha_online
                 )
             else:
@@ -1234,6 +1287,7 @@ class VideoManager:
                     or hap_open
                     or self._host_alive.get(norm_h, False)
                     or bool(mdns_hit)
+                    or mdns_v6_hit
                     or peer_ha_online
                 )
             if kind == "g2h_ram":
@@ -1381,6 +1435,7 @@ class VideoManager:
             self._port_recheck_ts,
             self._port_recheck_next_ts,
             self._port_recheck_failures,
+            self._mdns_rescan_next_ts,
             self._g2h_auto_heal_cooldown,
             self._g2h_auto_heal_failures,
         ):
