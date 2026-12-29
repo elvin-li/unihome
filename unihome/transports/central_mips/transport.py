@@ -81,6 +81,8 @@ CODE_TIMEOUT = -704001   # request timed out (local code, not from the hub)
 CODE_NO_RESULT = -704002  # hub reply did not mention this property
 
 _SUB_CHUNK = 32
+# consecutive hub-session RPC failures over one working SSH channel before falling back to mTLS
+_SSH_HUB_RPC_FAILS_FALLBACK = 2
 _CONFIRMED_ONLINE_TTL_S = 1800.0
 _REFRESH_RETRY_MIN = 0.5   # s, first retry of a failed devListChange re-read
 _REFRESH_RETRY_MAX = 30.0
@@ -209,6 +211,10 @@ class CentralMipsTransport(Transport):
         self._ssh_wait_retry: bool = False
         self._ssh_bridge_up: bool = False
         self._ssh_hub_session_fail: bool = False
+        # consecutive hub RPC failures over the SSH channel keyed by _ssh_hub_rpc_key
+        self._ssh_hub_rpc_fails: int = 0
+        self._ssh_hub_rpc_key: tuple[str, str] | None = None
+        self._ssh_attempt_key: tuple[str, str] | None = None
         self.channel: str | None = None
         self._host, self._port = cfg.host, cfg.port
         self._home_mid = bytes.fromhex(cfg.home_mid_hex) if cfg.home_mid_hex else None
@@ -495,9 +501,31 @@ class CentralMipsTransport(Transport):
                 self._note_ssh_failure()
                 next_ssh_probe = self._ssh_retry_at
         return False
+    async def _ssh_hub_rpc_gives_up(self) -> bool:
+        """Count a hub RPC failure on this SSH channel; True once the streak should fall back
+        to LAN mTLS, which needs certs the provider can actually hand out."""
+        key = self._ssh_attempt_key
+        if key != self._ssh_hub_rpc_key:
+            self._ssh_hub_rpc_key, self._ssh_hub_rpc_fails = key, 0
+        self._ssh_hub_rpc_fails += 1
+        if self._ssh_hub_rpc_fails < _SSH_HUB_RPC_FAILS_FALLBACK:
+            return False
+        try:
+            await self.cert_provider.get_certs()
+        except Exception:
+            return False
+        self._ssh_hub_rpc_fails = 0
+        return True
+
     def _note_ssh_failure(self) -> None:
         """Push the next SSH fast-link try (connect or upgrade probe) out on the shared backoff."""
         self._ssh_retry_at = time.monotonic() + self._ssh_backoff.next()
+    def _no_cert_wait_error(self) -> str:
+        if self._ssh_wait_retry:
+            wait = max(0.0, self._ssh_retry_at - time.monotonic())
+            return f"SSH fast-link retry in {wait:.0f} s (no central hub cert)"
+        return "waiting for cloud login (central hub cert)"
+
     async def _cert_changed(self) -> bool:
         try:
             bundle = await self.cert_provider.get_certs()
@@ -594,13 +622,11 @@ class CentralMipsTransport(Transport):
             try:
                 await self._connect_attempt()
             except TransportError as exc:
-                if (
-                    not self._ssh_bridge_up
-                    or self._ssh_hub_session_fail
-                    or isinstance(exc.__cause__, CertsUnavailable)
-                ):
-                    # hub session RPC failed over a working tunnel, or a TLS bridge has no
-                    # certs: neither is an SSH fault
+                if not self._ssh_bridge_up or isinstance(exc.__cause__, CertsUnavailable):
+                    # a TLS bridge with no certs is not an SSH fault
+                    raise
+                if self._ssh_hub_session_fail and not await self._ssh_hub_rpc_gives_up():
+                    # hub session RPC failed over a working tunnel: not an SSH fault (yet)
                     raise
                 # The SSH bridge came up but MQTT/session setup over it failed: back the SSH
                 # path off and retry this attempt over LAN mTLS instead of repeating SSH.
@@ -627,6 +653,7 @@ class CentralMipsTransport(Transport):
         self._ssh_bridge_up = False
         self._ssh_hub_session_fail = False
         self._ssh_wait_retry = False
+        self._ssh_attempt_key = None
         ssh_cfg = CentralSshConfig.from_dict(self.config.ssh) if self.config.ssh else None
         ssh_on = bool(ssh_cfg and ssh_cfg.enabled and ssh_cfg.host)
         use_ssh = ssh_on and not skip_ssh and time.monotonic() >= self._ssh_retry_at
@@ -655,6 +682,7 @@ class CentralMipsTransport(Transport):
                 self._ssh_bridge_up = True
                 use_tls = bridge.use_tls
                 channel = bridge.active_mode or "ssh_tunnel"
+                self._ssh_attempt_key = (ssh_cfg.host, channel)
             except (CentralSshError, TimeoutError, ValueError, OSError, RuntimeError) as exc:
                 ssh_err = str(exc) or type(exc).__name__
                 if not self._ssh_warned:
@@ -679,7 +707,7 @@ class CentralMipsTransport(Transport):
                 self.health.last_error = (
                     f"SSH failed ({ssh_err}); waiting for central hub cert"
                     if ssh_err
-                    else "waiting for cloud login (central hub cert)"
+                    else self._no_cert_wait_error()
                 )
                 raise TransportError(str(exc)) from exc
             except Exception as exc:
@@ -717,7 +745,7 @@ class CentralMipsTransport(Transport):
                     self.health.last_error = (
                         f"SSH failed ({ssh_err}); waiting for central hub cert"
                         if ssh_err
-                        else "waiting for cloud login (central hub cert)"
+                        else self._no_cert_wait_error()
                     )
                     raise TransportError(f"{format_host_port(host, port)}: {exc}") from exc
                 except Exception as exc:
@@ -930,6 +958,7 @@ class CentralMipsTransport(Transport):
         if bridge is not None:
             self._ssh_backoff.reset()
             self._ssh_retry_at = 0.0
+            self._ssh_hub_rpc_fails = 0
         self._sync_native_prop_diff()
         record_connected(self.health, state="connected")
         self._ever_connected = True
