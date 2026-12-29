@@ -95,3 +95,30 @@ def test_native_dedup_skips_demoted_wifi_device_until_heard() -> None:
     _push(tr, 1)
     assert tr._devices[DID].online is True
     assert DID in sess.prop_diff_calls[-1]["eligible_dids"]
+
+
+async def test_bulk_recovery_in_one_tick_syncs_native_prop_diff_once() -> None:
+    import asyncio
+
+    tr, _, _, sess = _transport()
+    dids = [f"30{i:02d}" for i in range(50)]
+    for did in dids:
+        tr._devices[did] = DeviceInfo(did=did, model="m.wifi.plug", name=did, online=True, protocol="wifi",
+                                      extra={"specV2Access": True, "pushAvailable": True})
+    tr._demote_unreachable_dids(dids)
+    calls: list[int] = []
+    orig = tr._sync_native_prop_diff
+
+    def _counting() -> None:
+        calls.append(1)
+        orig()
+
+    tr._sync_native_prop_diff = _counting  # type: ignore[method-assign]
+    for did in dids:
+        tr._mark_confirmed_online(did)
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    assert len(calls) == 1
+    eligible = sess.prop_diff_calls[-1]["eligible_dids"]
+    assert all(did in eligible for did in dids)
+    assert all(tr._devices[did].online is True for did in dids)

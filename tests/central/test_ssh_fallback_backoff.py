@@ -129,3 +129,45 @@ async def test_ssh_upgrade_failures_back_off_instead_of_resetting():
     for a, b in zip(steady, steady[1:], strict=False):
         assert b > a * 1.4, gaps
     assert gaps[-1] >= gaps[0] * 3, gaps
+
+
+async def test_hub_session_rpc_timeout_over_ssh_does_not_back_off_ssh():
+    pki = Pki()
+    hub = FakeHub(pki.server_context())
+    hub.mute.add("proxy/getDevList")
+    await hub.start()
+    calls = {"start": 0, "stop": 0}
+
+    class _TlsBridge:
+        def __init__(self, cfg):
+            self.use_tls = True
+            self.active_mode = "ssh_tunnel"
+
+        async def start(self):
+            calls["start"] += 1
+            return ("127.0.0.1", hub.port)
+
+        async def stop(self):
+            calls["stop"] += 1
+
+    browser = FakeBrowser([response("hub", "xq.local", "127.0.0.1", hub.port, {"profile": profile(0x14, 777)})])
+    tr = CentralMipsTransport(
+        EventBus(),
+        {**FAST, "ssh": {"enabled": True, "host": "10.0.0.2", "mode": "ssh_tunnel"}},
+        cert_provider=StaticCertProvider(pki.client_bundle()),
+        browser=browser,
+        ssh_bridge_factory=_TlsBridge,
+    )
+    try:
+        try:
+            await tr._connect_once()
+        except Exception as exc:
+            assert "getDevList" in str(exc) or "timed out" in str(exc), exc
+        else:
+            raise AssertionError("session setup should have failed")
+        assert calls["start"] == 1 and calls["stop"] >= 1
+        assert tr._ssh_retry_at == 0.0  # the hub's own RPC timeout is not an SSH failure
+        assert not tr.connected
+    finally:
+        await tr.stop()
+        await hub.stop()

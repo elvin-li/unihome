@@ -205,6 +205,7 @@ class CentralMipsTransport(Transport):
         self._ssh_backoff = Backoff(ssh_base, max(600.0, ssh_base), jitter="spread")
         self._ssh_retry_at: float = 0.0
         self._ssh_bridge_up: bool = False
+        self._ssh_hub_session_fail: bool = False
         self.channel: str | None = None
         self._host, self._port = cfg.host, cfg.port
         self._home_mid = bytes.fromhex(cfg.home_mid_hex) if cfg.home_mid_hex else None
@@ -249,6 +250,7 @@ class CentralMipsTransport(Transport):
         self._confirmed_online_dids: dict[str, float] = {}
         self._demoted_wifi_dids: set[str] = set()
         self._demoted_wifi_unavail_spec: set[str] = set()
+        self._native_prop_sync_pending: bool = False
         self._subscribed: set[str] = set()
         self._pushed_keys: dict[str, dict[tuple[int, int], float]] = {}
         self._prop_diff = _PROP_DIFF_CACHE_CLS(32768)
@@ -587,7 +589,8 @@ class CentralMipsTransport(Transport):
             try:
                 await self._connect_attempt()
             except TransportError as exc:
-                if not self._ssh_bridge_up:
+                if not self._ssh_bridge_up or self._ssh_hub_session_fail:
+                    # the hub's own session RPC failed over a working tunnel: not an SSH fault
                     raise
                 # The SSH bridge came up but MQTT/session setup over it failed: back the SSH
                 # path off and retry this attempt over LAN mTLS instead of repeating SSH.
@@ -612,6 +615,7 @@ class CentralMipsTransport(Transport):
     async def _connect_attempt(self, *, skip_ssh: bool = False) -> None:
         self._cert_gen = getattr(self.cert_provider, "generation", None)
         self._ssh_bridge_up = False
+        self._ssh_hub_session_fail = False
         ssh_cfg = CentralSshConfig.from_dict(self.config.ssh) if self.config.ssh else None
         use_ssh = bool(
             ssh_cfg and ssh_cfg.enabled and ssh_cfg.host
@@ -904,6 +908,9 @@ class CentralMipsTransport(Transport):
             raise
         except (MqttError, TransportError, TimeoutError, OSError) as exc:
             self._deferred_devices = None
+            self._ssh_hub_session_fail = bool(
+                bridge is not None and client.connected and _is_hub_rpc_failure(exc)
+            )
             await self._drop(str(exc), publish=False)
             self.state = "idle"
             raise TransportError(f"session setup failed: {exc}") from exc
@@ -1177,7 +1184,22 @@ class CentralMipsTransport(Transport):
         self._apply_devices(merged, publish=False)
         await self._sync_subscriptions()
         self._publish_devices(old, merged)
+    def _schedule_native_prop_sync(self) -> None:
+        """Coalesce prop-diff syncs requested within one loop tick into a single native push."""
+        if self._native_prop_sync_pending:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            self._sync_native_prop_diff()
+            return
+        self._native_prop_sync_pending = True
+        loop.call_soon(self._flush_native_prop_sync)
+    def _flush_native_prop_sync(self) -> None:
+        if self._native_prop_sync_pending:
+            self._sync_native_prop_diff()
     def _sync_native_prop_diff(self) -> None:
+        self._native_prop_sync_pending = False
         sess = getattr(self._mqtt, "_s", None)
         setter = getattr(sess, "set_prop_diff", None)
         if not callable(setter):
@@ -1261,7 +1283,7 @@ class CentralMipsTransport(Transport):
             # native dedup was off for this did while demoted; drop its stale values, re-enable it
             for siid, piid in list(self._pushed_keys.get(did, ())):
                 self._invalidate_native_prop(did, siid, piid)
-            self._sync_native_prop_diff()
+            self._schedule_native_prop_sync()
         was_offline = dev is not None and dev.online is False
         was_confirmed = self.is_device_confirmed_online(did)
         if len(self._confirmed_online_dids) >= 8192 and did not in self._confirmed_online_dids:
@@ -1753,6 +1775,18 @@ class CentralMipsTransport(Transport):
 
 
 _FALLBACK_ID: str | None = None
+
+
+def _is_hub_rpc_failure(exc: BaseException) -> bool:
+    """True for a hub-side session RPC failure (reply timeout, bad reply), not an MQTT/socket fault."""
+    if not isinstance(exc, TransportError) or isinstance(exc, MqttError):
+        return False
+    cur: BaseException | None = exc.__cause__
+    while cur is not None:
+        if isinstance(cur, MqttError) or (isinstance(cur, OSError) and not isinstance(cur, TimeoutError)):
+            return False
+        cur = cur.__cause__
+    return True
 
 
 def _fallback_client_id() -> str:
