@@ -17,10 +17,13 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import functools
+import ipaddress
 import logging
 import math
+import random
 import socket
 import struct
+import time
 import weakref
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
@@ -44,6 +47,17 @@ _IV = bytes.fromhex("17996d093d28ddb3ba695a2e6f58562e")
 MAX_DEVICES = 512
 MAX_LAN_ATTRS = 64
 MAX_CACHE_ENTRIES = 8192
+#: Sub-device liveness. Lumi mains-powered sub-devices heartbeat about every
+#: 10 min, battery sensors about every 60 min; a device silent for 3 periods
+#: is marked offline. The check rides on the hub heartbeat (~10 s), at most
+#: once per ``STALE_CHECK_S``, plus the slow supervisor tick below.
+MAINS_STALE_S = 1800.0
+BATTERY_STALE_S = 10800.0
+STALE_CHECK_S = 60.0
+#: Background ``_list_sids`` retry backoff (seconds) and supervisor tick.
+LIST_RETRY_MIN_S = 2.0
+LIST_RETRY_MAX_S = 300.0
+SUPERVISE_TICK_S = 300.0
 
 Addr = tuple[str, int]
 LanHandler = Callable[[dict[str, Any], Addr], None]
@@ -296,7 +310,9 @@ class AqaraLanTransport(Transport):
             raise ValueError("aqara lan transport needs a host")
         self.config = config
         self.converter = converter or LAN_CONVERTER
-        self.sock: LanSocket = sock or UdpLanSocket(peer_host=config.host)
+        # Socket-level peer filter only for an IP literal; a hostname is filtered here by IP once
+        # resolved, or by known sid until then (a hostname never equals ``addr[0]``).
+        self.sock: LanSocket = sock or UdpLanSocket(peer_host=_ip_literal(config.host))
         self.devices: dict[str, DeviceInfo] = {}
         self.cache: dict[tuple[str, int, int], PropValue] = {}
         self.hub_sid: str | None = None
@@ -305,6 +321,11 @@ class AqaraLanTransport(Transport):
         self._bg_tasks: set[asyncio.Task[Any]] = set()
         self._started = False
         self._ready = False
+        self._listed = False
+        self._peer_ip: str | None = _ip_literal(config.host)
+        self._last_seen: dict[str, float] = {}
+        self._next_stale_check = 0.0
+        self._clock: Callable[[], float] = time.monotonic
 
     # -- lifecycle ---------------------------------------------------------
     async def start(self) -> None:
@@ -314,31 +335,9 @@ class AqaraLanTransport(Transport):
         self.health.state = "connecting"
         await self.sock.open()
         self._started = True
+        self._listed = False
         try:
-            sids = await self._list_sids()
-            if self.config.read_on_start and sids:
-                sem = asyncio.Semaphore(8)
-
-                async def _read_initial(sid: str) -> None:
-                    async with sem:
-                        if not self._started:
-                            return
-                        try:
-                            await self._read(sid)
-                        except TransportError:
-                            _LOG.debug("aqara lan: no read reply for %s", sid)
-
-                from unihome.net.engine import spawn_bg_task
-
-                tasks = [
-                    t
-                    for sid in sids
-                    if (t := spawn_bg_task(self._bg_tasks, _read_initial(sid))) is not None
-                ]
-                if tasks:
-                    _to = float(self.config.timeout)
-                    budget = min(0.8, max(0.05, _to)) if math.isfinite(_to) else 0.8
-                    await asyncio.wait(tasks, timeout=budget)
+            listed = await self._bootstrap()
         except BaseException as exc:
             self._started = False
             bg = list(self._bg_tasks)
@@ -353,14 +352,117 @@ class AqaraLanTransport(Transport):
                 if not isinstance(exc, asyncio.CancelledError):
                     self.health.state = "error"
             raise
+        from unihome.net.engine import spawn_bg_task
+
+        if listed:
+            self._mark_listed()
+        else:
+            # Hub not answering yet (cold boot, Wi-Fi not up, DNS not ready):
+            # keep the socket open so heartbeats/reports still register devices,
+            # and keep retrying the device list in the background.
+            self.health.connected = False
+            self.health.state = "connecting"
+            self.bus.publish(DEVICES, DevicesEvent(self.kind, list(self.devices.values()), origin=self))
+            self._ready = True
+        spawn_bg_task(self._bg_tasks, self._supervise(), name="aqara-lan-supervise")
+
+    def _mark_listed(self) -> None:
+        self._listed = True
         self.health.connected = True
         self.health.state = "connected"
         self.bus.publish(DEVICES, DevicesEvent(self.kind, list(self.devices.values()), origin=self))
         self._ready = True
 
+    async def _supervise(self) -> None:
+        """Retry the device list with jittered backoff, then run the slow liveness tick."""
+        delay = LIST_RETRY_MIN_S
+        while self._started and not self._listed:
+            await asyncio.sleep(delay * random.uniform(0.8, 1.2))
+            if not self._started:
+                return
+            try:
+                ok = await self._bootstrap()
+            except TransportError:
+                ok = False
+            if ok and self._started:
+                self._mark_listed()
+                break
+            delay = min(delay * 2, LIST_RETRY_MAX_S)
+        while self._started:
+            await asyncio.sleep(SUPERVISE_TICK_S * random.uniform(0.8, 1.2))
+            if not self._started:
+                return
+            if _ip_literal(self.config.host) is None:
+                # Follow DHCP moves of a hostname-configured hub; keep the last IP on failure.
+                with contextlib.suppress(TransportError):
+                    await self._resolve_peer()
+            self._expire_stale(self._clock())
+
+    async def _resolve_peer(self) -> None:
+        """Resolve ``config.host`` to an IPv4 address off the event loop."""
+        host = self.config.host
+        ip = _ip_literal(host)
+        if ip is None:
+            loop = asyncio.get_running_loop()
+            _to = float(self.config.timeout)
+            budget = min(2.0, _to) if math.isfinite(_to) and _to > 0 else 2.0
+            try:
+                # A broken resolver can retry for tens of seconds; never hold up start() on it.
+                async with asyncio.timeout(budget):
+                    infos = await loop.getaddrinfo(
+                        host, self.config.port, family=socket.AF_INET, type=socket.SOCK_DGRAM
+                    )
+            except TimeoutError:
+                self._record_error("timeout resolving hub host")
+                raise TransportError("aqara lan: timeout resolving hub host") from None
+            except OSError as exc:
+                self._record_error(exc)
+                raise TransportError(f"aqara lan: cannot resolve hub host: {exc}") from exc
+            if not infos:
+                self._record_error("no address for hub host")
+                raise TransportError("aqara lan: no address for hub host")
+            ip = str(infos[0][4][0])
+        self._peer_ip = ip
+        if isinstance(self.sock, UdpLanSocket):
+            self.sock._peer_host = ip
+
+    async def _bootstrap(self) -> bool:
+        """Resolve the hub, list sub-devices and read them. ``False`` on a hub/DNS failure."""
+        try:
+            await self._resolve_peer()
+            sids = await self._list_sids()
+        except TransportError as exc:
+            _LOG.debug("aqara lan: device list not available yet: %s", exc)
+            return False
+        if self.config.read_on_start and sids:
+            sem = asyncio.Semaphore(8)
+
+            async def _read_initial(sid: str) -> None:
+                async with sem:
+                    if not self._started:
+                        return
+                    try:
+                        await self._read(sid)
+                    except TransportError:
+                        _LOG.debug("aqara lan: no read reply for %s", sid)
+
+            from unihome.net.engine import spawn_bg_task
+
+            tasks = [
+                t
+                for sid in sids
+                if (t := spawn_bg_task(self._bg_tasks, _read_initial(sid))) is not None
+            ]
+            if tasks:
+                _to = float(self.config.timeout)
+                budget = min(0.8, max(0.05, _to)) if math.isfinite(_to) else 0.8
+                await asyncio.wait(tasks, timeout=budget)
+        return True
+
     async def stop(self) -> None:
         self._started = False
         self._ready = False
+        self._listed = False
         bg = list(self._bg_tasks)
         self._bg_tasks.clear()
         for t in bg:
@@ -476,7 +578,9 @@ class AqaraLanTransport(Transport):
 
     @property
     def _addr(self) -> Addr:
-        return (self.config.host, self.config.port)
+        if self._peer_ip is None:
+            raise TransportError("aqara lan: hub host not resolved yet")
+        return (self._peer_ip, self.config.port)
 
     async def _list_sids(self) -> list[str]:
         if self.config.proto == "2":
@@ -515,8 +619,9 @@ class AqaraLanTransport(Transport):
         loop = asyncio.get_running_loop()
         t0 = loop.time()
         try:
+            addr = self._addr
             try:
-                await self.sock.send(msg, self._addr)
+                await self.sock.send(msg, addr)
             except OSError as exc:
                 self._record_error(exc)
                 raise TransportError(f"aqara lan: send failed: {exc}") from exc
@@ -553,16 +658,24 @@ class AqaraLanTransport(Transport):
 
     def _on_message(self, msg: dict[str, Any], addr: Addr) -> None:
         # Only trust frames from our hub (multicast is shared by every hub on the LAN).
-        if addr[0] != self.config.host:
-            return
         cmd = msg.get("cmd")
         sid = msg.get("sid") if isinstance(msg.get("sid"), str) else None
+        if self._peer_ip is None:
+            # Hub host not resolved yet: accept only our hub's and known sub-devices' sids.
+            if sid is None or not (sid == self.hub_sid or lan_did(sid) in self.devices):
+                return
+        elif addr[0] != self._peer_ip:
+            return
         # Only the hub's own heartbeat carries a token; sub-device heartbeats do not.
         if cmd == "heartbeat" and isinstance(msg.get("token"), str):
             if self.hub_sid is None and sid:
                 self.hub_sid = sid
             if sid is None or sid == self.hub_sid:
                 self.token = msg["token"]
+                now = self._clock()
+                if now >= self._next_stale_check:
+                    self._next_stale_check = now + STALE_CHECK_S
+                    self._expire_stale(now)
         cmd_s = str(cmd)
         waiter_keys = ((cmd_s, sid), (cmd_s, "*")) if sid else ((cmd_s, "*"),)
         for key in waiter_keys:
@@ -588,6 +701,7 @@ class AqaraLanTransport(Transport):
                 if k in stored or len(stored) < MAX_LAN_ATTRS:
                     stored[k] = v
         props, events = self.converter.decode(msg, device=dev, attrs=attrs)
+        self._last_seen[dev.did] = self._clock()
         if dev.online is not True:
             dev.online = True
             self.bus.publish(AVAILABILITY, AvailEvent(dev.did, True, self.kind, origin=self))
@@ -601,3 +715,33 @@ class AqaraLanTransport(Transport):
                 self.bus.publish(PROP, pv)
         for ev in events:
             self.bus.publish(EVENT, ev)
+
+    def _expire_stale(self, now: float) -> None:
+        """Mark sub-devices offline that have been silent for several heartbeat periods."""
+        for did, seen in tuple(self._last_seen.items()):
+            dev = self.devices.get(did)
+            if dev is None:
+                self._last_seen.pop(did, None)
+                continue
+            if dev.online is not True:
+                continue
+            limit = BATTERY_STALE_S if _is_battery(dev) else MAINS_STALE_S
+            if now - seen > limit:
+                dev.online = False
+                self.bus.publish(AVAILABILITY, AvailEvent(did, False, self.kind, origin=self))
+
+
+def _ip_literal(host: str) -> str | None:
+    try:
+        return str(ipaddress.IPv4Address(host))
+    except ValueError:
+        return None
+
+
+def _is_battery(dev: DeviceInfo) -> bool:
+    # Battery sub-devices report ``voltage``; mains ones (plugs, wall switches) do not.
+    attrs = dev.extra.get("lan_attrs")
+    if isinstance(attrs, Mapping) and "voltage" in attrs:
+        return True
+    model = dev.model or ""
+    return model.startswith(("lumi.sensor_", "lumi.weather"))

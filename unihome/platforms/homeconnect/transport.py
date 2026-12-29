@@ -3,17 +3,25 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Sequence
 import contextlib
+import random
 import time
 from typing import Any
 
 from unihome.core.bus import EventBus
 from unihome.core.types import ActionCall, PropValue, TransportKind
+from unihome.net.backoff import Backoff
 from unihome.net.engine import record_connected
 from unihome.platforms._lan_common import BaseLanPlatformTransport, ManagedLanDevice
 from unihome.transports.base import NotSupported, TransportError
 
 from . import converter as C
 from .client import HomeConnectConfig, HomeConnectLanClient
+
+# First reconnect after a WebSocket drop (doubles per consecutive short-lived session, capped at
+# the poll interval); a session that lasted this long counts as stable and resets the streak.
+_DISC_RETRY_MIN_S = 3.0
+_DISC_STABLE_S = 60.0
+_JITTER_SPREAD = 0.4
 
 
 class HomeConnectTransport(BaseLanPlatformTransport):
@@ -40,6 +48,7 @@ class HomeConnectTransport(BaseLanPlatformTransport):
             default_poll=120.0,
             clock=clock,
         )
+        self._reconnect_rng: Callable[[], float] = random.random
         self._register_spec(C.URN, C.SPEC_DOC, C.MODEL)
         for cfg in cfg_list:
             did = C.make_did(cfg.ha_id or cfg.mac or cfg.host)
@@ -81,6 +90,7 @@ class HomeConnectTransport(BaseLanPlatformTransport):
                 mdev = _ref.get("dev")
                 if mdev is not None and self._started:
                     self._set_online(mdev, False)
+                    self._schedule_reconnect(mdev)
 
             client = HomeConnectLanClient(
                 cfg,
@@ -101,6 +111,40 @@ class HomeConnectTransport(BaseLanPlatformTransport):
             )
             dev_ref["dev"] = mdev
 
+    def _schedule_reconnect(self, dev: ManagedLanDevice) -> None:
+        """Pull the next poll in to a short, jittered delay and wake the poller after a WS drop."""
+        now = self._clock()
+        up_at = dev.meta.get("hc_up_at")
+        streak = int(dev.meta.get("hc_disc_streak", 0))
+        if up_at is not None and now - float(up_at) >= _DISC_STABLE_S:
+            streak = 0
+        cap = max(_DISC_RETRY_MIN_S, self._poll_interval)
+        bo = Backoff(_DISC_RETRY_MIN_S, cap, jitter="spread", spread=_JITTER_SPREAD, rng=self._reconnect_rng)
+        retry_at = now + min(cap, bo.delay(streak))
+        dev.meta["hc_disc_streak"] = streak + 1
+        dev.meta["hc_retry_at"] = retry_at
+        if dev.next_poll_at > retry_at or dev.next_poll_at <= now:
+            dev.next_poll_at = retry_at
+        self._wake_poller()
+
+    async def _poll_one(
+        self, dev: ManagedLanDevice, sem: Any = None, *, force: bool = False
+    ) -> None:
+        streak = dev.fail_streak
+        await super()._poll_one(dev, sem, force=force)
+        if dev.fail_streak > streak:
+            # Same doubling and cap as the base class, with jitter so appliances that dropped
+            # together do not retry in lockstep.
+            base = max(0.5, self._poll_interval)
+            cap = max(base * 6.0, self._max_idle_poll, min(120.0, base * 30.0))
+            bo = Backoff(base, cap, jitter="spread", spread=_JITTER_SPREAD / 2, rng=self._reconnect_rng)
+            dev.next_poll_at = self._clock() + min(cap, bo.delay(dev.fail_streak - 1))
+            return
+        retry_at = dev.meta.get("hc_retry_at")
+        if retry_at is not None and not dev.meta["client"].connected and dev.next_poll_at > retry_at:
+            # The link dropped while this poll ran; keep the fast reconnect it asked for.
+            dev.next_poll_at = retry_at
+
     async def _ensure_connected(self, dev: ManagedLanDevice) -> list[dict[str, Any]]:
         client: HomeConnectLanClient = dev.meta["client"]
         conv: C.HomeConnectConverter = dev.meta["converter"]
@@ -118,6 +162,8 @@ class HomeConnectTransport(BaseLanPlatformTransport):
             self._apply_reported(dev, reported)
         self._set_online(dev, True)
         record_connected(self.health, clock=self._clock)
+        dev.meta["hc_up_at"] = self._clock()
+        dev.meta.pop("hc_retry_at", None)
         return vals
 
     async def _poll_device(self, dev: ManagedLanDevice) -> None:

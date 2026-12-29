@@ -267,7 +267,11 @@ async def test_panasonic_audit_fixes() -> None:
     # Write power ON -> populates command_cache
     await ctr.set_props([PropValue(PropKey(did1, 2, 1), True)])
     assert ctr._devs[did1].command_cache["runStatus"] == 48
-    # External remote turns AC OFF, poll_once refreshes raw_state and clears command_cache
+    # External remote turns AC OFF after the confirm window: poll wins and clears command_cache
+    from unihome.platforms.panasonic.transport import COMMAND_CONFIRM_WINDOW_S
+
+    _real_clock = ctr._clock
+    ctr._clock = lambda: _real_clock() + COMMAND_CONFIRM_WINDOW_S + 1.0
     fake_sess.poll_states["AA_0900_01"]["runStatus"] = 49
     await ctr.poll_once()
     assert ctr._devs[did1].command_cache == {}
@@ -417,9 +421,16 @@ async def test_haier_cloud_ws_auth_stop_and_uss_wait_ready_and_rollback() -> Non
     assert len(persisted) == 1 and persisted[0].access_token == "new_tok"
     assert online_events == []
 
-    # _run exits cleanly on HaierCloudError("haier_auth") without infinite sleep/retry.
-    await asyncio.wait_for(ws._run(), timeout=1.0)
-    assert attempts == 2
+    # P203: HaierCloudError("haier_auth") no longer ends the loop; it waits on the long auth backoff.
+    run_task = asyncio.create_task(ws._run())
+    for _ in range(100):
+        if attempts >= 2:
+            break
+        await asyncio.sleep(0.01)
+    assert attempts == 2 and not run_task.done()
+    ws._task = run_task
+    await asyncio.wait_for(ws.stop(), timeout=1.0)
+    assert run_task.done()
 
     # R1[165]: HaierUssSession.stop() wakes wait_ready() immediately.
     sess = HaierUssSession("127.0.0.1", 56800, "0123456789abcdef")

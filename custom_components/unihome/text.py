@@ -4,8 +4,10 @@ from __future__ import annotations
 from typing import Any
 
 from homeassistant.components.text import TextEntity
+from homeassistant.exceptions import ServiceValidationError
 
 from unihome.core.values import safe_int
+from unihome.transports.gateway_root.converters import semantics as _sem
 
 from ._platform_helpers import make_platform_setup
 from .entity import UniHomeEntity
@@ -23,6 +25,10 @@ class UniHomeText(UniHomeEntity, TextEntity):
         v = self.pv()
         if v is None:
             return None
+        if conv := self.desc_opts.get("time_period"):
+            if isinstance(v, str) and _sem.time_period_raw(conv, v) is not None:
+                return v
+            return _sem.time_period_text(conv, v)
         s = str(v)
         return s[:MAX_LEN] if len(s) > MAX_LEN else s
 
@@ -32,6 +38,8 @@ class UniHomeText(UniHomeEntity, TextEntity):
         self._attr_native_min = 0
         max_len = safe_int(self.desc_opts.get("max_length"), MAX_LEN) or MAX_LEN
         self._attr_native_max = max(1, min(MAX_LEN, max_len))
+        if self.desc_opts.get("time_period"):
+            self._attr_pattern = _sem.TIME_PERIOD_PATTERN
 
     def _speaker_action_mode(self) -> str | None:
         ref = (getattr(self.desc, "actions", None) or {}).get("text")
@@ -69,6 +77,12 @@ class UniHomeText(UniHomeEntity, TextEntity):
         return params
 
     async def async_set_value(self, value: str) -> None:
+        if conv := self.desc_opts.get("time_period"):
+            raw = _sem.time_period_raw(conv, value)
+            if raw is None:
+                raise ServiceValidationError(f"{value!r} is not a HH:MM-HH:MM time period")
+            await self.async_set_roles({"value": raw})
+            return
         clipped = str(value)[: self._attr_native_max]
         if "text" in (getattr(self.desc, "actions", None) or {}):
             clean = clipped.strip()

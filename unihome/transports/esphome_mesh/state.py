@@ -12,6 +12,7 @@ import os
 import secrets
 import stat
 import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -309,6 +310,7 @@ class MeshStateStore:
         "_meta_save_task",
         "_meta_unavailable_reason",
         "_meta_unfsynced",
+        "_missing_seq_rotate_pending",
         "_persisted_iv",
         "_persisted_meta_gen",
         "_pending_bg_fsync",
@@ -325,6 +327,7 @@ class MeshStateStore:
         "_seq_dirty",
         "_seq_gen",
         "_seq_paused",
+        "_skip_next_startup_stride",
         "_seq_unavailable_reason",
         "_seq_unfsynced",
         "_seq_write_error",
@@ -382,6 +385,8 @@ class MeshStateStore:
         self._seq_unavailable_reason = ""
         self._seq_write_error = ""
         self._legacy_migrated = False
+        self._missing_seq_rotate_pending = False
+        self._skip_next_startup_stride = False
         self._persisted_seq = self.seq
         self._reserved_seq = self.seq if self.path is None else 0
         self._target_reserved_seq = self.seq
@@ -511,6 +516,13 @@ class MeshStateStore:
                 return self.unicast_address
             used = self._used_unicast_locked(extra_used)
             cur = self.unicast_address
+            missing_rotate = self._missing_seq_rotate_pending and any(
+                1 <= d.pri_address <= 0x7FFF for d in self.devices.values()
+            )
+            if missing_rotate:
+                # SEQ file vanished on a known network: nodes' RPL may hold a high SEQ for ``cur``.
+                self._missing_seq_rotate_pending = False
+                force_rotate = True
             if not force_rotate and cur != 1 and cur not in used and 1 <= cur <= 0x7FFF:
                 return cur
             avoid = used | {cur, 1}
@@ -536,7 +548,16 @@ class MeshStateStore:
             self._target_reserved_seq = 1
             self._seq_gen += 1
             self._seq_dirty = True
+            if missing_rotate:
+                self._skip_next_startup_stride = True
             need_save = bool(persist)
+        if missing_rotate:
+            _LOG.warning(
+                "Mesh SEQ state file %s missing with known devices; rotated controller unicast 0x%04X -> 0x%04X",
+                self.path,
+                cur,
+                chosen,
+            )
         if need_save:
             self.save_seq(fsync=True)
         return chosen
@@ -547,6 +568,11 @@ class MeshStateStore:
                 return self.seq
             if not self.keys_ready:
                 return self.seq
+            if self._skip_next_startup_stride:
+                # Fresh source address has no RPL history; start SEQ at 1.
+                self._skip_next_startup_stride = False
+                if self.seq <= 1:
+                    return self.seq
             step = max(1, int(stride))
             bumped = min(0xFFFFFF, self.seq + step)
             self.seq = bumped
@@ -1214,6 +1240,17 @@ class MeshStateStore:
             else:
                 normalize_single_light_sig_rules(spec)
                 self.devices[spec.did] = spec
+    def _quarantine_corrupt_seq_file(self) -> Path | None:
+        """Rename a corrupted SEQ file to ``<name>.corrupt-<ns>``; return the new path, or None on failure."""
+        if self.path is None:
+            return None
+        target = self.path.with_name(f"{self.path.name}.corrupt-{time.time_ns()}")
+        try:
+            os.replace(self.path, target)
+        except OSError as exc:
+            _LOG.error("Could not move corrupted mesh SEQ state file %s aside: %s", self.path, exc)
+            return None
+        return target
     def load(self) -> None:
         if self.path is None:
             return
@@ -1228,6 +1265,18 @@ class MeshStateStore:
             if not valid:
                 seq_status = "corrupt"
                 seq_err = v_err
+                doc = None
+
+        if seq_status in ("corrupt", "oversize"):
+            quarantined = self._quarantine_corrupt_seq_file()
+            if quarantined is not None:
+                _LOG.warning(
+                    "Mesh SEQ state file %s is corrupted (%s); moved it to %s and recovering as a missing SEQ file",
+                    self.path,
+                    seq_err,
+                    quarantined,
+                )
+                seq_status = "missing"
                 doc = None
 
         if seq_status in ("corrupt", "oversize"):
@@ -1253,6 +1302,8 @@ class MeshStateStore:
             self._seq_paused = False
             self._seq_unavailable_reason = ""
             self._seq_write_error = ""
+            self._missing_seq_rotate_pending = seq_status == "missing"
+            self._skip_next_startup_stride = False
             if meta_status in ("corrupt", "oversize"):
                 self._meta_corrupted = True
                 self._meta_unavailable_reason = f"unreadable mesh metadata ({self.meta_path}): {meta_err}"

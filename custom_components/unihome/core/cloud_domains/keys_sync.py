@@ -967,7 +967,13 @@ class CloudKeysSyncMixin:
     async def async_run_scene(
         self, scene_id: str, *, home_id: str = "", rt: Any = None
     ) -> dict[str, Any]:
-        """Trigger a manual Mi Home scene via local Central Hub first, then cloud / sibling RC4 API."""
+        """Trigger a manual Mi Home scene via local Central Hub first, then cloud / sibling RC4 API.
+
+        A tier is only skipped when its failure proves the scene did not run; a timeout or other
+        unknown outcome stops here so one click never triggers the scene twice."""
+        from unihome.transports.base import AmbiguousTransportError, TransportError
+        from unihome.transports.cloud.api import CloudError, _scene_variant_rejected
+
         if rt is not None:
             for tr in getattr(getattr(rt, "stack", None), "transports", None) or ():
                 if str(getattr(getattr(tr, "kind", None), "value", getattr(tr, "kind", ""))) != "central_mips":
@@ -976,10 +982,19 @@ class CloudKeysSyncMixin:
                     continue
                 tr_run = getattr(tr, "run_scene", None)
                 if callable(tr_run):
-                    with contextlib.suppress(Exception):
+                    try:
                         loc_res = await tr_run(scene_id)
-                        if isinstance(loc_res, Mapping) and loc_res.get("code") == 0:
-                            return dict(loc_res)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as loc_exc:
+                        # Non-ambiguous TransportError = not connected / never published / not on hub.
+                        if isinstance(loc_exc, TransportError) and not isinstance(loc_exc, AmbiguousTransportError):
+                            continue
+                        raise LoginError(
+                            f"scene run failed: local hub {type(loc_exc).__name__} (outcome unknown, not retried)"
+                        ) from loc_exc
+                    if isinstance(loc_res, Mapping) and loc_res.get("code") == 0:
+                        return dict(loc_res)
 
         if self.api is None:
             raise LoginError("not logged in to the Xiaomi cloud")
@@ -993,7 +1008,12 @@ class CloudKeysSyncMixin:
             if is_auth_error(exc):
                 self.report_auth_error(exc)
                 raise LoginError(f"scene run failed: {type(exc).__name__}") from exc
-            leg_api = await self._open_sibling_legacy_api()
+            # Sibling RC4 API only when the cloud surely did not run it: a business code, or the
+            # OAuth gateway refusing scenes (403/404). Timeout / connection / 5xx may have run it.
+            definite = isinstance(exc, CloudError) and (
+                _scene_variant_rejected(exc) or getattr(exc, "status", None) in (403, 404)
+            )
+            leg_api = await self._open_sibling_legacy_api() if definite else None
             if leg_api is not None:
                 try:
                     leg_res = await leg_api.run_scene(scene_id, home_id=home_id)

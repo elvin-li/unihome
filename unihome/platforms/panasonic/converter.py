@@ -538,7 +538,8 @@ class PanasonicConverter:
 
     def _decode_lan_map(self, model: str, payload: Mapping[str, Any]) -> dict[tuple[int, int], Any]:
         out: dict[tuple[int, int], Any] = {}
-        pb = _safe_bool_flag(payload.get("power"))
+        # Fridge spec has no power property: (2,1) is the fridge target temperature.
+        pb = None if model == MODEL_FRIDGE_LAN else _safe_bool_flag(payload.get("power"))
         if pb is not None:
             out[(2, 1)] = pb
         if model == MODEL_AC_LAN:
@@ -626,7 +627,7 @@ class PanasonicConverter:
         for pv in values:
             key = (pv.key.siid, pv.key.piid)
             val = pv.value
-            if key == (2, 1):
+            if key == (2, 1) and model != MODEL_FRIDGE_LAN:
                 changes["power"] = coerce_bool(val, strict=True)
             elif model == MODEL_AC_LAN:
                 if key == (2, 2):

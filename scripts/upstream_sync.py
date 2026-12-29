@@ -71,7 +71,8 @@ def report(cfg: dict) -> tuple[str, bool]:
             out.append("> Clean-room: read for protocol facts only; write original code. Do not copy.")
         out.append("")
         out += [f"- {s} `{p}`" for s, p in ch["files"]]
-        out += ["", "Commits:"] + [f"- `{s}` {t}" for s, t in ch["commits"][:30]] + [""]
+        commits = ch["commits"]
+        out += ["", f"Commits ({len(commits)} total):"] + [f"- `{s}` {t}" for s, t in commits] + [""]
     return "\n".join(out), any_change
 
 

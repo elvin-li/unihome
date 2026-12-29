@@ -5,6 +5,7 @@ import asyncio
 from collections import deque
 import contextlib
 import random
+import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Any
@@ -91,11 +92,24 @@ def _model_for_devtype(devtype: int, explicit_model: str = "") -> str:
     return C.MODEL_AC if P.is_hvac_devtype(devtype) else C.MODEL_PLUG
 
 
+# Consecutive BroadlinkProtocolError replies to get_ac_info before giving up on it.
+_AC_INFO_MAX_PROTO_ERRORS = 3
+# Consecutive timeouts to get_ac_info, before it has ever answered, before giving up.
+# Some AUX models silently drop cmd=2; without this every poll pays a UDP timeout.
+_AC_INFO_MAX_UNANSWERED_TIMEOUTS = 3
+# After that timeout streak, probe cmd=2 once per this many seconds in case it was UDP loss.
+_AC_INFO_REPROBE_S = 3600.0
+_monotonic = time.monotonic
+
+
 class BroadlinkLanClient:
     """Async UDP client for Broadlink / AUX HVAC and Broadlink Smart Plug devices."""
 
     __slots__ = (
+        "_ac_info_proto_errors",
+        "_ac_info_reprobe_at",
         "_ac_info_supported",
+        "_ac_info_timeouts",
         "_authenticated",
         "_count",
         "_create_endpoint",
@@ -133,6 +147,10 @@ class BroadlinkLanClient:
         self._session_key: bytes = P.INIT_KEY
         self._authenticated: bool = False
         self._ac_info_supported: bool | None = None
+        self._ac_info_proto_errors: int = 0
+        self._ac_info_timeouts: int = 0
+        # set only when ac_info was disabled by the unanswered-timeout streak
+        self._ac_info_reprobe_at: float | None = None
         self._count: int = random.randint(0x8000, 0xFFFF)
         self._lock = asyncio.Lock()
         self._transport: asyncio.DatagramTransport | None = None
@@ -362,12 +380,37 @@ class BroadlinkLanClient:
         if self.resolved_model == C.MODEL_AC:
             state = await self.get_ac_state()
             ac_info: P.AuxAcInfo | None = None
-            if self._ac_info_supported is not False:
+            reprobe_at = self._ac_info_reprobe_at
+            reprobe = (
+                self._ac_info_supported is False
+                and reprobe_at is not None
+                and _monotonic() >= reprobe_at
+            )
+            if self._ac_info_supported is not False or reprobe:
                 try:
                     ac_info = await self.get_ac_info()
                     self._ac_info_supported = True
-                except (P.BroadlinkProtocolError, TimeoutError, OSError):
-                    self._ac_info_supported = False
+                    self._ac_info_proto_errors = 0
+                    self._ac_info_timeouts = 0
+                    self._ac_info_reprobe_at = None
+                except P.BroadlinkProtocolError:
+                    # Only repeated explicit protocol/parse failures mean the unit
+                    # lacks cmd=2; a single bad frame must not disable it forever.
+                    self._ac_info_proto_errors += 1
+                    if self._ac_info_proto_errors >= _AC_INFO_MAX_PROTO_ERRORS:
+                        self._ac_info_supported = False
+                    if reprobe:
+                        self._ac_info_reprobe_at = _monotonic() + _AC_INFO_REPROBE_S
+                except (TimeoutError, OSError):
+                    # A unit that answered cmd=2 before treats this as transient UDP
+                    # loss. One that never answered gives up after a timeout streak.
+                    if self._ac_info_supported is None:
+                        self._ac_info_timeouts += 1
+                        if self._ac_info_timeouts >= _AC_INFO_MAX_UNANSWERED_TIMEOUTS:
+                            self._ac_info_supported = False
+                            self._ac_info_reprobe_at = _monotonic() + _AC_INFO_REPROBE_S
+                    elif reprobe:
+                        self._ac_info_reprobe_at = _monotonic() + _AC_INFO_REPROBE_S
             return {"kind": "hvac", "state": state, "ac_info": ac_info}
 
         plug = await self.check_power()

@@ -1048,21 +1048,41 @@ def _decode_mdns_props(info: Any) -> dict[str, str]:
         for k, v in raw_props.items()
         if v is not None
     }
+def _mdns_v6_addrs(info: Any) -> list[str]:
+    """Return IPv6 addresses of a zeroconf ServiceInfo, global/ULA before link-local."""
+    out: list[str] = []
+    with contextlib.suppress(Exception):
+        from zeroconf import IPVersion
+
+        out = [str(a) for a in info.parsed_scoped_addresses(IPVersion.V6Only) if a]
+    if not out:
+        out = [
+            socket.inet_ntop(socket.AF_INET6, a)
+            for a in (getattr(info, "addresses", ()) or ())
+            if isinstance(a, (bytes, bytearray)) and len(a) == 16
+        ]
+    return sorted(out, key=lambda a: a.lower().startswith("fe80"))
 def _info_to_mdns_row(stype: str, name: str, info: Any) -> dict[str, Any] | None:
     if info is None:
         return None
     addrs = [socket.inet_ntoa(a) for a in (getattr(info, "addresses", ()) or ()) if len(a) == 4]
-    if not addrs:
+    # IPv6-only adverts still prove the device is alive; keep them flagged so callers
+    # use them for online evidence only and never write the IPv6 address into saved config.
+    v6_addrs = _mdns_v6_addrs(info) if not addrs else []
+    if not addrs and not v6_addrs:
         return None
     props = _decode_mdns_props(info)
-    return {
+    row: dict[str, Any] = {
         "service_type": stype,
         "name": name.removesuffix(f".{stype}").rstrip("."),
         "server": str(getattr(info, "server", "") or "").rstrip("."),
         "port": int(getattr(info, "port", 0) or 0),
-        "host": addrs[0],
+        "host": addrs[0] if addrs else v6_addrs[0],
         "props": props,
     }
+    if not addrs:
+        row["ipv6_only"] = True
+    return row
 def _collect_mdns_sync(zc: Any, service_types: tuple[str, ...], wait_s: float) -> list[dict[str, Any]]:
     import zeroconf as _zc_mod
 
@@ -1213,6 +1233,8 @@ async def async_scan_lan_video_candidates(
             continue
 
         cur = by_host.setdefault(host, {"host": host, "homekit_paired": False})
+        if rec.get("ipv6_only"):
+            cur["ipv6_only"] = True
         mac = _mac_from_aqara_id(props.get("id", "")) or _norm_mac_colon(str(props.get("mac") or ""))
         if mac and not cur.get("mac"):
             cur["mac"] = mac
@@ -1295,10 +1317,17 @@ async def async_scan_lan_video_candidates(
         row["rtsp_open"] = r_port in ports_set
         row["hap_open"] = bool(hap_p > 0 and hap_p in ports_set)
 
+    v4_macs = {
+        _norm_mac_colon(str(r.get("mac") or ""))
+        for r in by_host.values()
+        if r.get("mac") and not r.get("ipv6_only")
+    }
     out: list[dict[str, Any]] = []
     for host, row in by_host.items():
         kind = row["kind"]
         mac = str(row.get("mac") or "")
+        if row.get("ipv6_only") and mac and _norm_mac_colon(mac) in v4_macs:
+            continue
         model = str(row.get("model") or "")
         raw_name = str(row.get("raw_name") or "")
         prefix = "g2h" if kind == "g2h_ram" else ("aqara_rtsp" if kind == "aqara_rtsp" else ("ezviz" if row.get("brand") == "EZVIZ" else "rtsp"))
@@ -1322,6 +1351,8 @@ async def async_scan_lan_video_candidates(
             "homekit_paired": bool(row.get("homekit_paired")),
             "discovery": "mdns",
         }
+        if row.get("ipv6_only"):
+            item["ipv6_only"] = True
         if int(row.get("hap_port") or 0) > 0:
             item["hap_port"] = int(row["hap_port"])
             item["hap_open"] = bool(row.get("hap_open"))

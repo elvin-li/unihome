@@ -227,16 +227,19 @@ def _is_model_token(val: Any) -> bool:
 
 
 _EXTRA_ALIASES: dict[str | int, tuple[str, ...]] = {
-    17768: ("xiaomi.switch.2wpro2",),
     "lumi.magnet.ac01": ("MCCGQ13LM", "lumi.magnet.agl02", "lumi.magnet.ac02"),
 }
 
 
 def _supplemental_entries() -> list[dict[str, Any]]:
-    """Extra converter profiles and aliases missing from the base catalog JSON."""
+    """Extra converter profiles and aliases missing from the base catalog JSON.
+
+    ``upstream`` lists base-catalog model keys this entry takes over, see :func:`_absorb_upstream`.
+    """
     return [
         {
             "section": "ble",
+            "upstream": [8179],
             "models": [
                 {
                     "model": 8179,
@@ -257,6 +260,7 @@ def _supplemental_entries() -> list[dict[str, Any]]:
         },
         {
             "section": "ble",
+            "upstream": [23985],
             "models": [
                 {
                     "model": 23985,
@@ -278,6 +282,7 @@ def _supplemental_entries() -> list[dict[str, Any]]:
         },
         {
             "section": "ble",
+            "upstream": [15599],
             "models": [
                 {
                     "model": "yeeloc.etool.m09",
@@ -298,6 +303,7 @@ def _supplemental_entries() -> list[dict[str, Any]]:
         },
         {
             "section": "mesh",
+            "upstream": [28245],
             "models": [
                 {
                     "model": "xiaomi.switch.w2b",
@@ -325,6 +331,7 @@ def _supplemental_entries() -> list[dict[str, Any]]:
         },
         {
             "section": "mesh",
+            "upstream": [21608],
             "models": [
                 {
                     "model": "xiaomi.switch.w3",
@@ -373,6 +380,7 @@ def _supplemental_entries() -> list[dict[str, Any]]:
         },
         {
             "section": "zigbee_3rd",
+            "upstream": ["TRADFRI SHORTCUT Button"],
             "models": [
                 {
                     "model": "TRADFRI SHORTCUT Button",
@@ -390,6 +398,7 @@ def _supplemental_entries() -> list[dict[str, Any]]:
         },
         {
             "section": "mesh",
+            "upstream": [30198],
             "models": [
                 {
                     "model": 30198,
@@ -404,8 +413,7 @@ def _supplemental_entries() -> list[dict[str, Any]]:
                 {"conv": "MapConv", "attr": "curtain", "domain": "cover", "mi": "2.p.1",
                  "params": {"map": {"$map": [[1, "open"], [2, "close"], [3, "stop"]]}},
                  "entity": {"class": "shade"}},
-                {"conv": "MapConv", "attr": "run_state", "domain": None, "mi": "2.p.2",
-                 "params": {"map": {"$map": [[0, "closing"], [1, "opening"], [2, "stop"]]}}},
+                # run_state (2.p.2) comes from upstream: miot-spec dooya.motor.1545mc says 1/2/3
             ],
         },
         {
@@ -435,6 +443,66 @@ def _supplemental_entries() -> list[dict[str, Any]]:
         },
     ]
 
+
+
+def _absorb_upstream(devices: list[Any], convs: list[Any], extra: list[dict[str, Any]]) -> list[Any]:
+    """Let UniHome entries win over the base catalog for the model keys in their ``upstream``.
+
+    Each claimed model row moves into the UniHome entry (its aliases are merged when the
+    entry already has that key), and the base entry's converters are appended when their
+    ``mi`` is new to the entry (``mi=None`` ones when their attr is new). Returns ``devices``
+    without the moved model rows; a base entry left without models is dropped.
+    Mirrored by ``absorb_upstream`` in ``rust/unihome_core/build.rs``.
+    """
+    claims = {k: e for e in extra for k in e.get("upstream") or ()}
+    if not claims:
+        return devices
+    out: list[Any] = []
+    for raw in devices:
+        if isinstance(raw, list):
+            mrows = [list(m) + [None] * (6 - len(m)) for m in (raw[1] if len(raw) > 1 else ())]
+            crows = [list(convs[i]) for i in (raw[2] if len(raw) > 2 else ())]
+        elif isinstance(raw, dict):
+            mrows = [[m.get("model"), m.get("kind"), m.get("brand"), m.get("name"), m.get("market"),
+                      m.get("alias")] for m in raw.get("models") or ()]
+            crows = [[c.get("conv"), c.get("attr"), c.get("domain"), c.get("mi"), c.get("params"),
+                      c.get("entity")] for c in raw.get("spec") or ()]
+        else:
+            out.append(raw)
+            continue
+        moved = [i for i, m in enumerate(mrows) if m[0] in claims]
+        if not moved:
+            out.append(raw)
+            continue
+        for i in moved:
+            m, sup = mrows[i], claims[mrows[i][0]]
+            mine = next((x for x in sup["models"] if x["model"] == m[0]), None)
+            if mine is None:
+                sup["models"].append({"model": m[0], "kind": m[1] or "", "brand": m[2], "name": m[3],
+                                      "market": m[4], "alias": list(m[5] or ())})
+            else:
+                have = {a.lower() for a in mine["alias"]}
+                mine["alias"] = [*mine["alias"], *(a for a in m[5] or () if a.lower() not in have)]
+            mis = {repr(c.get("mi")) for c in sup["spec"] if c.get("mi") is not None}
+            attrs = {c.get("attr") or "" for c in sup["spec"]}
+            for row in crows:
+                row = row + [None] * (6 - len(row))
+                mi, attr = row[3], row[1] or ""
+                if (mi is None and attr in attrs) or (mi is not None and repr(mi) in mis):
+                    continue
+                sup["spec"].append({"conv": row[0], "attr": attr, "domain": row[2], "mi": mi,
+                                    "params": row[4] or {}, "entity": row[5] or {}})
+                attrs.add(attr)
+                if mi is not None:
+                    mis.add(repr(mi))
+        keep = [j for j in range(len(mrows)) if j not in moved]
+        if not keep:
+            continue
+        if isinstance(raw, list):
+            out.append([raw[0], [raw[1][j] for j in keep], *raw[2:]])
+        else:
+            out.append({**raw, "models": [raw["models"][j] for j in keep]})
+    return out
 
 
 class Catalog:
@@ -507,7 +575,9 @@ class Catalog:
                 )
                 for row in doc.get("convs") or ()
             )
-        entries: list[Any] = [*(doc.get("devices") or []), *_supplemental_entries()]
+        extra = _supplemental_entries()
+        base = _absorb_upstream(list(doc.get("devices") or ()), list(doc.get("convs") or ()), extra)
+        entries: list[Any] = [*base, *extra]
         for raw in entries:
             if isinstance(raw, list):
                 section = intern(raw[0] if len(raw) > 0 and raw[0] is not None else "")

@@ -36,6 +36,8 @@ _LOG = logging.getLogger(__name__)
 CODE_NO_RESULT = -1
 _PERMANENT_PROP_ERRORS = frozenset({-4004, -4005})
 _PROP_GET_CHUNK_CONCURRENCY = 4
+# HTTP statuses the clients' ``post`` hands back for a rejected token / session (legacy uses 426 too).
+_AUTH_REJECT_STATUSES = frozenset({401, 403, 426})
 # MIoT spec profile suffix for BLE Mesh devices (e.g. :0000C801, :0000C802).
 _MESH_URN_RE = re.compile(r":0000[cC]8[0-9a-fA-F]{2}$")
 _WIFI_OVERRIDE_MODELS = WIFI_OVERRIDE_MODELS
@@ -85,6 +87,11 @@ def _result(body: Any, what: str) -> Any:
             raise CloudDeviceOffline(f"{what}: device offline (cloud code {code})", code=code)
         raise CloudError(f"{what}: cloud code {code} {body.get('message', '')}".strip(), code=code)
     return body.get("result")
+
+
+def _scene_variant_rejected(err: CloudError) -> bool:
+    """True when the cloud answered with a business error code, i.e. the call surely did not run."""
+    return err.code is not None and err.status is None
 
 
 # what int() raises on a JSON value: missing key, null/list/dict, "abc"/NaN, +-Infinity
@@ -457,10 +464,16 @@ class CloudApi(abc.ABC):
             t0 = time.monotonic()
             status, body = await post(tok)
             if status != 200:
+                # Only an auth rejection proves the request was refused unrun; resending a 5xx
+                # could execute it twice, and a 5xx is not a credential problem.
+                if status not in _AUTH_REJECT_STATUSES:
+                    raise CloudError(f"{path}: HTTP {status}", status=status)
                 next_tok = await refresh_token(tok)
                 t0 = time.monotonic()
                 status, body = await post(next_tok)
                 if status != 200:
+                    if status not in _AUTH_REJECT_STATUSES:
+                        raise CloudError(f"{path}: HTTP {status}", status=status)
                     raise AuthError(f"{path}: {rejected_msg}", status=status)
             self._http_rtt_observed = int(getattr(self, "_http_rtt_observed", 0)) + 1
             cb = getattr(self, "on_http_rtt", None)
@@ -964,6 +977,10 @@ class CloudApi(abc.ABC):
         except CloudError as first_err:
             if isinstance(first_err, AuthError) or first_err.status in (401, 403, 404):
                 raise
+            # Only a business code from _result proves the cloud rejected this variant without
+            # running it; timeout / connection / 5xx may have triggered the scene, so never replay.
+            if not _scene_variant_rejected(first_err):
+                raise
             fallbacks: list[tuple[str, dict[str, Any]]] = []
             is_num = sid.isascii() and sid.isdigit()
             if is_num:
@@ -977,7 +994,7 @@ class CloudApi(abc.ABC):
                     res = _result(await self._call(fb_path, fb_body), "run_scene")
                     return res if isinstance(res, dict) else {"result": res}
                 except CloudError as fb_err:
-                    if isinstance(fb_err, AuthError):
+                    if isinstance(fb_err, AuthError) or not _scene_variant_rejected(fb_err):
                         raise
             raise first_err
     async def ble_bindkey(self, did: str, *, pdid: int = 1) -> str | None:

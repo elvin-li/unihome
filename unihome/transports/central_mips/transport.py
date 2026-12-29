@@ -81,6 +81,8 @@ CODE_TIMEOUT = -704001   # request timed out (local code, not from the hub)
 CODE_NO_RESULT = -704002  # hub reply did not mention this property
 
 _SUB_CHUNK = 32
+# consecutive hub-session RPC failures over one working SSH channel before falling back to mTLS
+_SSH_HUB_RPC_FAILS_FALLBACK = 2
 _CONFIRMED_ONLINE_TTL_S = 1800.0
 _REFRESH_RETRY_MIN = 0.5   # s, first retry of a failed devListChange re-read
 _REFRESH_RETRY_MAX = 30.0
@@ -200,6 +202,19 @@ class CentralMipsTransport(Transport):
         self._ssh_bridge: CentralSshBridge | None = None
         self._starting_bridge: CentralSshBridge | None = None
         self._ssh_warned: bool = False
+        # SSH fast-link retry backoff; kept across sessions, reset only once a session runs over SSH
+        ssh_base = cfg.ssh_upgrade_interval if cfg.ssh_upgrade_interval > 0 else 60.0
+        self._ssh_backoff = Backoff(ssh_base, max(600.0, ssh_base), jitter="spread")
+        self._ssh_retry_at: float = 0.0
+        # set when the last attempt had no mTLS certs while SSH was in backoff: SSH is the only
+        # viable path, so the supervisor waits out the SSH backoff and retries SSH
+        self._ssh_wait_retry: bool = False
+        self._ssh_bridge_up: bool = False
+        self._ssh_hub_session_fail: bool = False
+        # consecutive hub RPC failures over the SSH channel keyed by _ssh_hub_rpc_key
+        self._ssh_hub_rpc_fails: int = 0
+        self._ssh_hub_rpc_key: tuple[str, str] | None = None
+        self._ssh_attempt_key: tuple[str, str] | None = None
         self.channel: str | None = None
         self._host, self._port = cfg.host, cfg.port
         self._home_mid = bytes.fromhex(cfg.home_mid_hex) if cfg.home_mid_hex else None
@@ -244,6 +259,7 @@ class CentralMipsTransport(Transport):
         self._confirmed_online_dids: dict[str, float] = {}
         self._demoted_wifi_dids: set[str] = set()
         self._demoted_wifi_unavail_spec: set[str] = set()
+        self._native_prop_sync_pending: bool = False
         self._subscribed: set[str] = set()
         self._pushed_keys: dict[str, dict[tuple[int, int], float]] = {}
         self._prop_diff = _PROP_DIFF_CACHE_CLS(32768)
@@ -378,7 +394,9 @@ class CentralMipsTransport(Transport):
                     backoff.failed()
                 continue
             wait_cert = True
-            if self.state == "no_hub":
+            if self.state == "idle" and self._ssh_wait_retry:
+                wait = max(self._rmin, self._ssh_retry_at - time.monotonic())
+            elif self.state == "no_hub":
                 wait = self._no_hub_backoff.next()
             elif self.state in ("waiting_certs", "cert_rejected"):
                 wait = {"cert_rejected": self._rmax}.get(self.state)
@@ -449,7 +467,7 @@ class CentralMipsTransport(Transport):
         """Wait while connected. Returns truthy reason when cert changed or SSH fast-link is ready."""
         last_ssh_probe = time.monotonic()
         ssh_interval = self.config.ssh_upgrade_interval
-        max_ssh_interval = max(600.0, ssh_interval) if ssh_interval > 0 else 600.0
+        next_ssh_probe = max(last_ssh_probe + ssh_interval, self._ssh_retry_at)
         while not self._lost.is_set() and not self._stopping:
             lost = asyncio.ensure_future(self._lost.wait())
             poke = asyncio.ensure_future(self._cert_poke.wait())
@@ -464,7 +482,7 @@ class CentralMipsTransport(Transport):
                 and self.config.ssh_upgrade_interval > 0
             )
             if can_probe_ssh:
-                wait_s = min(wait_s, ssh_interval)
+                wait_s = min(wait_s, max(0.0, next_ssh_probe - time.monotonic()))
             try:
                 await asyncio.wait(waiters, timeout=wait_s, return_when=asyncio.FIRST_COMPLETED)
             finally:
@@ -477,12 +495,37 @@ class CentralMipsTransport(Transport):
                 return False
             if await self._cert_changed():
                 return True
-            if can_probe_ssh and (time.monotonic() - last_ssh_probe) >= ssh_interval:
-                last_ssh_probe = time.monotonic()
+            if can_probe_ssh and time.monotonic() >= next_ssh_probe:
                 if await self._probe_ssh_upgrade():
                     return "ssh"
-                ssh_interval = min(max(ssh_interval * 2.0, self.config.ssh_upgrade_interval), max_ssh_interval)
+                self._note_ssh_failure()
+                next_ssh_probe = self._ssh_retry_at
         return False
+    async def _ssh_hub_rpc_gives_up(self) -> bool:
+        """Count a hub RPC failure on this SSH channel; True once the streak should fall back
+        to LAN mTLS, which needs certs the provider can actually hand out."""
+        key = self._ssh_attempt_key
+        if key != self._ssh_hub_rpc_key:
+            self._ssh_hub_rpc_key, self._ssh_hub_rpc_fails = key, 0
+        self._ssh_hub_rpc_fails += 1
+        if self._ssh_hub_rpc_fails < _SSH_HUB_RPC_FAILS_FALLBACK:
+            return False
+        try:
+            await self.cert_provider.get_certs()
+        except Exception:
+            return False
+        self._ssh_hub_rpc_fails = 0
+        return True
+
+    def _note_ssh_failure(self) -> None:
+        """Push the next SSH fast-link try (connect or upgrade probe) out on the shared backoff."""
+        self._ssh_retry_at = time.monotonic() + self._ssh_backoff.next()
+    def _no_cert_wait_error(self) -> str:
+        if self._ssh_wait_retry:
+            wait = max(0.0, self._ssh_retry_at - time.monotonic())
+            return f"SSH fast-link retry in {wait:.0f} s (no central hub cert)"
+        return "waiting for cloud login (central hub cert)"
+
     async def _cert_changed(self) -> bool:
         try:
             bundle = await self.cert_provider.get_certs()
@@ -576,7 +619,25 @@ class CentralMipsTransport(Transport):
         fails or cancels before handover so its ssh/socat child does not outlive the transport."""
         self._starting_bridge = None
         try:
-            await self._connect_attempt()
+            try:
+                await self._connect_attempt()
+            except TransportError as exc:
+                if not self._ssh_bridge_up or isinstance(exc.__cause__, CertsUnavailable):
+                    # a TLS bridge with no certs is not an SSH fault
+                    raise
+                if self._ssh_hub_session_fail and not await self._ssh_hub_rpc_gives_up():
+                    # hub session RPC failed over a working tunnel: not an SSH fault (yet)
+                    raise
+                # The SSH bridge came up but MQTT/session setup over it failed: back the SSH
+                # path off and retry this attempt over LAN mTLS instead of repeating SSH.
+                self._ssh_bridge_up = False
+                self._note_ssh_failure()
+                bridge, self._starting_bridge = self._starting_bridge, None
+                if bridge is not None and bridge is not self._ssh_bridge:
+                    with contextlib.suppress(Exception):
+                        await bridge.stop()
+                _LOG.info("central_mips SSH fast-link session failed (%s); falling back to LAN mTLS", exc)
+                await self._connect_attempt(skip_ssh=True)
         except BaseException:
             if self.state == "connecting":
                 self.state = "idle"
@@ -587,10 +648,15 @@ class CentralMipsTransport(Transport):
             raise
         self._starting_bridge = None
 
-    async def _connect_attempt(self) -> None:
+    async def _connect_attempt(self, *, skip_ssh: bool = False) -> None:
         self._cert_gen = getattr(self.cert_provider, "generation", None)
+        self._ssh_bridge_up = False
+        self._ssh_hub_session_fail = False
+        self._ssh_wait_retry = False
+        self._ssh_attempt_key = None
         ssh_cfg = CentralSshConfig.from_dict(self.config.ssh) if self.config.ssh else None
-        use_ssh = bool(ssh_cfg and ssh_cfg.enabled and ssh_cfg.host)
+        ssh_on = bool(ssh_cfg and ssh_cfg.enabled and ssh_cfg.host)
+        use_ssh = ssh_on and not skip_ssh and time.monotonic() >= self._ssh_retry_at
         bridge: CentralSshBridge | None = None
         ssh_err: str | None = None
         host: str | None = None
@@ -613,8 +679,10 @@ class CentralMipsTransport(Transport):
                     bridge = CentralSshBridge(ssh_cfg)
                 self._starting_bridge = bridge
                 host, port = await bridge.start()
+                self._ssh_bridge_up = True
                 use_tls = bridge.use_tls
                 channel = bridge.active_mode or "ssh_tunnel"
+                self._ssh_attempt_key = (ssh_cfg.host, channel)
             except (CentralSshError, TimeoutError, ValueError, OSError, RuntimeError) as exc:
                 ssh_err = str(exc) or type(exc).__name__
                 if not self._ssh_warned:
@@ -622,6 +690,7 @@ class CentralMipsTransport(Transport):
                     _LOG.warning("central_mips SSH fast-link failed (%s); falling back to LAN mTLS", ssh_err)
                 else:
                     _LOG.debug("central_mips SSH fast-link failed (%s); falling back to LAN mTLS", ssh_err)
+                self._note_ssh_failure()
                 if bridge is not None:
                     await bridge.stop()
                     bridge = None
@@ -633,11 +702,12 @@ class CentralMipsTransport(Transport):
             except CertsUnavailable as exc:
                 if bridge is not None:
                     await bridge.stop()
-                self.state = "idle" if ssh_err else "waiting_certs"
+                self._ssh_wait_retry = ssh_on and time.monotonic() < self._ssh_retry_at
+                self.state = "idle" if (ssh_err or self._ssh_wait_retry) else "waiting_certs"
                 self.health.last_error = (
                     f"SSH failed ({ssh_err}); waiting for central hub cert"
                     if ssh_err
-                    else "waiting for cloud login (central hub cert)"
+                    else self._no_cert_wait_error()
                 )
                 raise TransportError(str(exc)) from exc
             except Exception as exc:
@@ -670,11 +740,12 @@ class CentralMipsTransport(Transport):
                 except CertsUnavailable as exc:
                     if bridge is not None:
                         await bridge.stop()
-                    self.state = "idle" if ssh_err else "waiting_certs"
+                    self._ssh_wait_retry = ssh_on and time.monotonic() < self._ssh_retry_at
+                    self.state = "idle" if (ssh_err or self._ssh_wait_retry) else "waiting_certs"
                     self.health.last_error = (
                         f"SSH failed ({ssh_err}); waiting for central hub cert"
                         if ssh_err
-                        else "waiting for cloud login (central hub cert)"
+                        else self._no_cert_wait_error()
                     )
                     raise TransportError(f"{format_host_port(host, port)}: {exc}") from exc
                 except Exception as exc:
@@ -876,10 +947,18 @@ class CentralMipsTransport(Transport):
             raise
         except (MqttError, TransportError, TimeoutError, OSError) as exc:
             self._deferred_devices = None
+            self._ssh_hub_session_fail = bool(
+                bridge is not None and client.connected and _is_hub_rpc_failure(exc)
+            )
             await self._drop(str(exc), publish=False)
             self.state = "idle"
             raise TransportError(f"session setup failed: {exc}") from exc
         self.state = "connected"
+        self._ssh_bridge_up = False
+        if bridge is not None:
+            self._ssh_backoff.reset()
+            self._ssh_retry_at = 0.0
+            self._ssh_hub_rpc_fails = 0
         self._sync_native_prop_diff()
         record_connected(self.health, state="connected")
         self._ever_connected = True
@@ -1145,7 +1224,22 @@ class CentralMipsTransport(Transport):
         self._apply_devices(merged, publish=False)
         await self._sync_subscriptions()
         self._publish_devices(old, merged)
+    def _schedule_native_prop_sync(self) -> None:
+        """Coalesce prop-diff syncs requested within one loop tick into a single native push."""
+        if self._native_prop_sync_pending:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            self._sync_native_prop_diff()
+            return
+        self._native_prop_sync_pending = True
+        loop.call_soon(self._flush_native_prop_sync)
+    def _flush_native_prop_sync(self) -> None:
+        if self._native_prop_sync_pending:
+            self._sync_native_prop_diff()
     def _sync_native_prop_diff(self) -> None:
+        self._native_prop_sync_pending = False
         sess = getattr(self._mqtt, "_s", None)
         setter = getattr(sess, "set_prop_diff", None)
         if not callable(setter):
@@ -1154,6 +1248,8 @@ class CentralMipsTransport(Transport):
             did
             for did, d in self._devices.items()
             if did not in self._excluded
+            and did not in self._demoted_wifi_dids
+            and did not in self._demoted_wifi_unavail_spec
             and getattr(d, "model", None)
             and not is_presence_model(getattr(d, "model", None))
         ]
@@ -1216,9 +1312,18 @@ class CentralMipsTransport(Transport):
         if not did:
             return False
         now = time.monotonic()
-        self._demoted_wifi_dids.discard(did)
-        self._demoted_wifi_unavail_spec.discard(did)
         dev = self._devices.get(did)
+        was_demoted = did in self._demoted_wifi_dids or did in self._demoted_wifi_unavail_spec
+        self._demoted_wifi_dids.discard(did)
+        if did in self._demoted_wifi_unavail_spec:
+            self._demoted_wifi_unavail_spec.discard(did)
+            if dev is not None:
+                dev.extra["specV2Access"] = True
+        if was_demoted:
+            # native dedup was off for this did while demoted; drop its stale values, re-enable it
+            for siid, piid in list(self._pushed_keys.get(did, ())):
+                self._invalidate_native_prop(did, siid, piid)
+            self._schedule_native_prop_sync()
         was_offline = dev is not None and dev.online is False
         was_confirmed = self.is_device_confirmed_online(did)
         if len(self._confirmed_online_dids) >= 8192 and did not in self._confirmed_online_dids:
@@ -1369,15 +1474,18 @@ class CentralMipsTransport(Transport):
         all_offline_codes: bool = False,
     ) -> None:
         seeded_unverified = self._seeded_fallback_active and not self._devlist_known
+        native_dirty = False
         for did in set(dids):
             was_confirmed = self.is_device_confirmed_online(did)
             dev = self._devices.get(did)
             is_wifi = self._is_top_level_wifi(dev)
             if unsupported:
                 if not was_confirmed and dev is not None and (seeded_unverified or unbound_write or is_wifi):
+                    had_spec = _flag_enabled(dev.extra.get("specV2Access"))
                     dev.extra["specV2Access"] = False
-                    if is_wifi and len(self._demoted_wifi_unavail_spec) < 8192:
+                    if is_wifi and had_spec and len(self._demoted_wifi_unavail_spec) < 8192:
                         self._demoted_wifi_unavail_spec.add(did)
+                        native_dirty = True
                 continue
             self._confirmed_online_dids.pop(did, None)
             if all_offline_codes or (not was_confirmed and (seeded_unverified or is_wifi)):
@@ -1385,9 +1493,13 @@ class CentralMipsTransport(Transport):
                 if dev is not None:
                     dev.online = False
                 if is_wifi and len(self._demoted_wifi_dids) < 8192:
+                    native_dirty = native_dirty or did not in self._demoted_wifi_dids
                     self._demoted_wifi_dids.add(did)
                 if was_online is not False and did not in self._excluded:
                     self.bus.publish(B.AVAILABILITY, B.AvailEvent(did, False, self.kind, origin=self))
+        if native_dirty:
+            # let repeated values reach _on_message so a live push can restore the device
+            self._sync_native_prop_diff()
     def _record_did_rtts(self, rtt_by_did: dict[str, list[float]]) -> None:
         link_ms = (
             float(self.health.rtt_ms_ewma)
@@ -1646,6 +1758,8 @@ class CentralMipsTransport(Transport):
                     model=dev.model if dev is not None else None,
                     allow_none=True,
                 ):
+                    # duplicate value: no PROP, but the device was heard
+                    self._mark_confirmed_online(n.did)
                     continue
                 self.bus.publish(B.PROP, PropValue(key=PropKey(n.did, n.siid, n.iid),
                                                    value=val, source=self.kind))
@@ -1701,6 +1815,18 @@ class CentralMipsTransport(Transport):
 
 
 _FALLBACK_ID: str | None = None
+
+
+def _is_hub_rpc_failure(exc: BaseException) -> bool:
+    """True for a hub-side session RPC failure (reply timeout, bad reply), not an MQTT/socket fault."""
+    if not isinstance(exc, TransportError) or isinstance(exc, MqttError):
+        return False
+    cur: BaseException | None = exc.__cause__
+    while cur is not None:
+        if isinstance(cur, MqttError) or (isinstance(cur, OSError) and not isinstance(cur, TimeoutError)):
+            return False
+        cur = cur.__cause__
+    return True
 
 
 def _fallback_client_id() -> str:

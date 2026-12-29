@@ -99,6 +99,8 @@ CODE_MESH_OFFLINE = -30013
 _POLL_CACHE_TTL_S = 1.0
 _MIIO_RPC_DEAD_COOLDOWN_S = 120.0
 _MESH_READ_BACKOFF_S = 60.0
+_PARENT_SCAN_PACE_EVERY = 4      # parent_scan: pause after this many reads
+_PARENT_SCAN_PACE_S = 0.05       # so the gateway's Zigbee send queue is not flooded
 _MAINS_MESH_SENSOR_MODELS = MAINS_OCCUPANCY_MODELS
 _GROUP_FALLBACK_CODES = frozenset({
     CODE_MESH_OFFLINE,
@@ -263,6 +265,7 @@ class MqttBridge:
         self._recovery_lock = asyncio.Lock()
         self._stopping = False
         self._reconnect_task: asyncio.Task | None = None
+        self._restore_pending: list[str] | None = None   # dids the last loss took offline
         self._disconnect_grace: asyncio.TimerHandle | None = None
         self._connected_at: float = 0.0
         self._gw_did_cache: str | None = None
@@ -418,7 +421,8 @@ class MqttBridge:
                         self._recovery_last_mono = 0.0
                         if self.devices:
                             self._emit_devices()
-                        self._restore_devices_online()
+                        pending, self._restore_pending = self._restore_pending, None
+                        self._restore_devices_online(pending)
             elif self.recovery_status in ("permission_denied", "unsupported_model"):
                 self.recovery_attempts = max(
                     self.recovery_attempts,
@@ -735,6 +739,7 @@ class MqttBridge:
             )
         }
         was_online = [d for d in self.devices.values() if d.did in owned_dids and d.online is not False]
+        self._restore_pending = [d.did for d in was_online]
         self.heard.clear()
         self.prop_pushed.clear()
         self.prop_pushed_keys.clear()
@@ -858,6 +863,7 @@ class MqttBridge:
                     self._emit_devices()
                 self._restore_devices_online()
                 return
+            self._restore_pending = None
             self._restore_devices_online(restore)
             if fails >= 3:
                 _LOG.info("gateway_root broker reconnected after %d failed attempts", fails)
@@ -1869,6 +1875,15 @@ class GatewayRootTransport(Transport):
         p = _ctl.plan(action, self.config.host, did=did, seconds=seconds,
                       zigbee_send_topic=self.config.zigbee_send_topic, children=children)
         publish = self.bridge.publish if self.bridge.connected else None
+        if publish is not None and action == "parent_scan":
+            raw_publish, sent = publish, 0
+
+            async def publish(topic: str, payload: bytes) -> None:
+                nonlocal sent
+                if sent and sent % _PARENT_SCAN_PACE_EVERY == 0:
+                    await asyncio.sleep(_PARENT_SCAN_PACE_S)
+                sent += 1
+                await raw_publish(topic, payload)
         res = await _ctl.execute(p, dry_run=dry_run, confirm=confirm, root_word=root_word,
                                  publish=publish, shell=shell)
         if res.get("ran"):

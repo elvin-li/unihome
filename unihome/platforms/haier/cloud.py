@@ -7,7 +7,7 @@ from __future__ import annotations
 
 
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import inspect
 import json
 import re
@@ -23,6 +23,7 @@ import contextlib
 import zlib
 
 from unihome.net import jsonwire
+from unihome.net.backoff import Backoff
 from unihome.net.engine import read_bounded_response
 from unihome.platforms._lan_common import norm_mac_compact
 from unihome.platforms.haier.protocol import HaierProtocolError
@@ -622,6 +623,17 @@ class HaierCloudClient:
         if scheme not in ("ws", "wss"):
             raise HaierCloudError("haier_bad_reply", "unexpected Haier WSS gateway address")
         return addr.rstrip("/")
+# Retry window after an auth failure or missing login: 5-30 min with +/-20 % jitter.
+_WS_AUTH_RETRY_MIN_S = 300.0
+_WS_AUTH_RETRY_MAX_S = 1800.0
+# Close the socket when nothing arrives for this many heartbeat intervals (half-open TCP).
+_WS_IDLE_HEARTBEATS = 3.0
+# WS-level PING interval. aiohttp closes the socket when no PONG comes back within half of it,
+# and every inbound frame (PONG included) restarts the idle window above, so a gateway that
+# ignores the app-level HeartBeat but answers PING is not reconnected on a quiet home.
+_WS_PING_INTERVAL_S = 30.0
+
+
 class HaierCloudWsSession:
     """Persistent Haier cloud WebSocket companion for digital-model attributes and commands."""
 
@@ -629,6 +641,7 @@ class HaierCloudWsSession:
         "_client_id",
         "_connected",
         "_device_ids",
+        "_force_refresh",
         "_get_creds",
         "_hb_task",
         "_heartbeat_s",
@@ -679,6 +692,7 @@ class HaierCloudWsSession:
         self._last_cloud_attrs: dict[str, dict[str, Any]] = {}
         self._schema_synced: set[str] = set()
         self._last_fallback_fetch_at = -1e9
+        self._force_refresh = False
 
     @property
     def connected(self) -> bool:
@@ -837,7 +851,11 @@ class HaierCloudWsSession:
         client, creds = ctx
         if not creds.has_auth:
             return False
+        if self._force_refresh and creds.access_token:
+            # The server rejected the current token: treat it as expired so it is refreshed.
+            creds = replace(creds, expires_at=1.0)
         token, upd, chg = await client.ensure_access_token(creds)
+        self._force_refresh = False
         if chg and self._on_creds_updated is not None:
             with contextlib.suppress(Exception):
                 res = self._on_creds_updated(upd)
@@ -874,6 +892,7 @@ class HaierCloudWsSession:
                 f"{gw}/userag",
                 params={"token": token, "agClientId": cid},
                 timeout=ws_timeout,
+                heartbeat=min(_WS_PING_INTERVAL_S, self._heartbeat_s * _WS_IDLE_HEARTBEATS / 3.0),
             ) as ws:
                 self._ws = ws
                 self._connected = True
@@ -888,10 +907,21 @@ class HaierCloudWsSession:
                 )
                 self._hb_task = asyncio.create_task(self._heartbeat_loop(ws, cid))
                 await _sync_digital_models()
-                async for msg in ws:
+                idle_s = self._heartbeat_s * _WS_IDLE_HEARTBEATS
+                while True:
+                    try:
+                        msg = await ws.receive(timeout=idle_s)
+                    except TimeoutError:
+                        _LOG.debug("Haier cloud WS idle for %.0f s; reconnecting", idle_s)
+                        break
                     if msg.type == aiohttp.WSMsgType.TEXT:
                         self._handle_text(msg.data)
-                    elif msg.type in (aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.CLOSING, aiohttp.WSMsgType.ERROR):
+                    elif msg.type in (
+                        aiohttp.WSMsgType.CLOSE,
+                        aiohttp.WSMsgType.CLOSED,
+                        aiohttp.WSMsgType.CLOSING,
+                        aiohttp.WSMsgType.ERROR,
+                    ):
                         break
         except asyncio.CancelledError:
             raise
@@ -906,21 +936,33 @@ class HaierCloudWsSession:
 
     async def _run(self) -> None:
         backoff = 5.0
+        auth_backoff = Backoff(_WS_AUTH_RETRY_MIN_S, _WS_AUTH_RETRY_MAX_S, jitter="spread")
+        auth_reported = False
         try:
             while not self._stopped:
                 had_auth = True
+                auth_failed = False
                 t0 = time.monotonic()
                 try:
                     had_auth = await self._connect_once()
+                    if had_auth:
+                        auth_backoff.reset()
+                        auth_reported = False
                     if had_auth and (time.monotonic() - t0) >= 30.0:
                         backoff = 5.0
                 except asyncio.CancelledError:
                     raise
                 except HaierCloudError as err:
                     if err.code == "haier_auth":
-                        _LOG.warning("Haier cloud WS auth failed; stopping reconnect loop: %s", err)
-                        break
-                    _LOG.debug("Haier cloud WS error (%s); retrying", err.code)
+                        auth_failed = True
+                        self._force_refresh = True
+                        if not auth_reported:
+                            auth_reported = True
+                            _LOG.warning("Haier cloud WS auth failed; retrying later: %s", err)
+                        else:
+                            _LOG.debug("Haier cloud WS auth still failing; retrying later")
+                    else:
+                        _LOG.debug("Haier cloud WS error (%s); retrying", err.code)
                 except Exception as err:
                     _LOG.debug("Haier cloud WS connect error (%s); retrying", type(err).__name__)
                 finally:
@@ -931,8 +973,11 @@ class HaierCloudWsSession:
                         with contextlib.suppress(asyncio.CancelledError, Exception):
                             await self._hb_task
                     self._hb_task = None
-                if self._stopped or not had_auth:
+                if self._stopped:
                     break
+                if auth_failed or not had_auth:
+                    await asyncio.sleep(auth_backoff.next())
+                    continue
                 await asyncio.sleep(backoff)
                 backoff = min(60.0, backoff * 2.0)
         except asyncio.CancelledError:

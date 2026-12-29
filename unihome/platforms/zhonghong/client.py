@@ -326,6 +326,7 @@ class _ZhongHongBaseClient:
     async def _run(self) -> None:
         while not self._stopped:
             t0 = self._clock()
+            frames0 = self.frames
             err = ""
             try:
                 await self._session()
@@ -337,7 +338,9 @@ class _ZhongHongBaseClient:
             await self._close_with(err)
             if self._stopped:
                 break
-            lasted = self._clock() - t0
+            # A session counts as stable only if the gateway answered; an accept-only
+            # (silent) gateway must keep backing off however long each session lasts.
+            lasted = self._clock() - t0 if self.frames != frames0 else 0.0
             delay = after_session(self._backoff, lasted,
                                   stable_s=stable_after(self.cfg.backoff_max),
                                   settle_s=self.cfg.backoff_min)
@@ -422,8 +425,8 @@ class _ZhongHongBaseClient:
 class ZhongHongClient(_ZhongHongBaseClient):
     """Async TCP gateway session. Callbacks run on the event loop and must not block.
 
-    ``on_frame(frame)`` gets every checked frame; ``on_state(connected, error)`` fires on
-    every connect and disconnect; ``on_rtt(ms)`` after each answered health probe.
+    ``on_frame(frame)`` gets every checked frame; ``on_state(connected, error)`` fires when
+    the first frame of a session arrives and on every disconnect; ``on_rtt(ms)`` after each answered health probe.
     """
 
     def __init__(self, cfg: ZhongHongConfig, *,
@@ -526,8 +529,6 @@ class ZhongHongClient(_ZhongHongBaseClient):
         self.sessions += 1
         self.probe_failures = 0
         self.last_rx = now
-        self.connected = True
-        self._on_state(True, "")
         reader_task = asyncio.ensure_future(self._read_loop(reader))
         probe_task: asyncio.Task[None] | None = None
         try:
@@ -603,6 +604,10 @@ class ZhongHongClient(_ZhongHongBaseClient):
 
     def _deliver(self, frames: list[P.Frame]) -> None:
         if frames:
+            if not self.connected and self._writer is not None:
+                # Online only once the gateway answers: TCP accept alone proves nothing.
+                self.connected = True
+                self._on_state(True, "")
             gw = frames[0].gateway
             self.active_gateway = gw
             if self.decoder.gateway is None:

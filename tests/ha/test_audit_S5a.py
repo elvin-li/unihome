@@ -405,6 +405,11 @@ async def test_s5a_13_50_router_wan_stability_timers_and_adoption(
     assert coord._miwifi_checked is False
     assert coord._location_url == "http://[fe80::1]:5351/rootDesc.xml"
 
+    # P212: inside the retry window the probe is skipped; once it elapses the retry runs.
+    await coord._maybe_fetch_miwifi_meta(_FlakyCore)
+    assert miwifi_attempts["n"] == 1 and coord._miwifi_checked is False
+    coord._miwifi_retry_at = 1e-9
+
     # Second attempt succeeds in miwifi meta fetch and sets _miwifi_checked = True.
     await coord._maybe_fetch_miwifi_meta(_FlakyCore)
     assert coord._miwifi_checked is True and coord.mac == "aa:bb:cc:dd:ee:ff"

@@ -337,13 +337,21 @@ class CloudHttpTransport(Transport):
                 d.online = True
         prev_devices = self._devices
         new_devices = {d.did: d for d in devs}
+        kept: list[DeviceInfo] = []
+        if getattr(self.api, "last_device_list_complete", True) is False:
+            # Some shared-home pages failed: a device missing from this list may still
+            # exist, so keep the previous entry and do not report it offline.
+            kept = [d for did, d in prev_devices.items() if did not in new_devices]
+            if kept:
+                new_devices.update((d.did, d) for d in kept)
+                devs = [*devs, *kept]
         self._devices = new_devices
         reg = getattr(self.api, "register_device_models", None)
         if callable(reg):
             reg(devs)
             self._models_registered = True
         self.bus.publish(topics.DEVICES, topics.DevicesEvent(self.kind, devs, origin=self))
-        for d in devs:
+        for d in devs[: len(devs) - len(kept)]:
             if d.online is False:
                 self._confirmed_online_dids.pop(d.did, None)
             if d.online is not None:

@@ -474,6 +474,8 @@ class Hub:
         self._unconfirmed_indexed_len: int = 0
         self._last_unconfirmed_sweep_ts: float = -999.0
         self._write_fail_count: dict[str, int] = {}
+        # did -> (monotonic mark time, votes that were True before _mark_write_offline overrode them)
+        self._write_offline_votes: dict[str, tuple[float, dict[Any, bool]]] = {}
         self._recovery_dirty: dict[str, float] = {}
         self._unsupported_read_keys: set[PropKey] = set()
         self._spec_tasks: dict[str, asyncio.Future] = {}
@@ -544,6 +546,7 @@ class Hub:
             if nps is not None:
                 nps.forget_device(did)
             self._write_fail_count.pop(did, None)
+            self._write_offline_votes.pop(did, None)
             self._recovery_dirty.pop(did, None)
             self.spec_errors.pop(did, None)
             self._dev_specs.pop(did, None)
@@ -1000,6 +1003,10 @@ class Hub:
                 cleared = True
             if stale and len(self._known_origin_tokens) > len(self._all_origins):
                 self._prune_origin_tokens()
+        if self._write_offline_votes:
+            wov = self._write_offline_votes.get(rec.info.did)
+            if wov is not None:
+                wov[1].pop(key, None)
         if not cleared and avail.get(key) is online and rec.info.online is online:
             return False
         avail[key] = online
@@ -1063,6 +1070,8 @@ class Hub:
         rec.availability_state.touch(source, now)
         if merged is True:
             self._write_fail_count.pop(rec.info.did, None)
+            if self._write_offline_votes:
+                self._write_offline_votes.pop(rec.info.did, None)
         if rec.info.online != merged:
             prev_online = rec.info.online
             rec.info.online = merged
@@ -1226,6 +1235,8 @@ class Hub:
         did = getattr(ev, "did", None)
         if not did:
             return
+        if self._write_offline_votes and did in self._write_offline_votes:
+            self._recover_write_offline(did, getattr(ev, "source", None), getattr(ev, "ts", None))
         ev_siid = getattr(ev, "siid", None)
         ev_eiid = getattr(ev, "eiid", None)
         if ev_siid == _BLE_BUTTON_VIRTUAL_SIID and ev_eiid in _BLE_BUTTON_VIRTUAL_EIIDS:
@@ -1262,6 +1273,8 @@ class Hub:
         if pv.code != 0:
             return
         key = pv.key
+        if self._write_offline_votes and key.did in self._write_offline_votes:
+            self._recover_write_offline(key.did, pv.source, pv.ts)
         if self._unsupported_read_keys:
             self._unsupported_read_keys.discard(key)
         if self._bridging and key in self._bridging:
@@ -1912,6 +1925,10 @@ class Hub:
             raise
         if any(r.code in (0, 1) for r in res):
             self._write_fail_count.pop(did, None)
+            if self._write_offline_votes and did in self._write_offline_votes:
+                ok = next((r for r in res if r.code == 0 and r.origin != SUPERSEDED_WRITE_ORIGIN), None)
+                if ok is not None:
+                    self._recover_write_offline(did, ok.source, None)
         elif res and all(r.code in DEVICE_OFFLINE_CODES for r in res) and not self._has_live_local_online(did):
             self._write_fail_count.pop(did, None)
             self._mark_write_offline(did)
@@ -2003,15 +2020,56 @@ class Hub:
         rec = self._devices.get(did)
         if rec is None or rec.info.online is False:
             return
+        now = time.monotonic()
+        prior = {k: True for k, v in rec.availability.items() if v is True}
+        if prior:
+            self._write_offline_votes[did] = (now, prior)
         for k in list(rec.availability):
             rec.availability[k] = False
-        now = time.monotonic()
         rec.info.online = False
         rec.availability_state.set_merged_online(False, now)
         rec.control.recompute_roles(rec.availability)
         if self._device_listeners:
             self._emit_device(rec.info, False)
         self.bus.publish(topics.AVAILABILITY, topics.AvailEvent(did, False, None))
+    def _recover_write_offline(self, did: str, source: Any, ts: float | None) -> None:
+        """Undo a write-timeout offline override once *did* is heard from again.
+
+        Only the votes that ``_mark_write_offline`` overrode (and that no transport has
+        re-voted since) are restored; the merged state is recomputed through ``_set_avail``.
+        """
+        entry = self._write_offline_votes.get(did)
+        if entry is None:
+            return
+        marked_at, votes = entry
+        if ts is not None and 0.0 < ts < 100_000_000.0 and ts < marked_at:
+            return  # replayed/cached value from before the offline decision
+        self._write_offline_votes.pop(did, None)
+        rec = self._devices.get(did)
+        if rec is None or rec.info.online is not False:
+            return
+        avail = rec.availability
+        keys = [k for k in votes if avail.get(k) is False]
+        if not keys:
+            return
+        keys.sort(key=lambda k: (k if not isinstance(k, tuple) else k[0]) is not source)
+        anchor: tuple[Any, Any, Any] | None = None
+        for k in keys:
+            if isinstance(k, tuple):
+                orig = self._all_origins.get(k[1])
+                if orig is not None:
+                    anchor = (k, k[0], orig)
+                    break
+            elif k is not None:
+                anchor = (k, k, None)
+                break
+        for k in keys:
+            if anchor is None or k != anchor[0]:
+                avail[k] = votes[k]
+        if anchor is None:
+            return
+        if self._set_avail(rec, anchor[1], votes[anchor[0]], origin=anchor[2]) and self._device_listeners:
+            self._emit_device(rec.info, False)
     def needs_recovery_read(self, did: str) -> bool:
         return did in self._recovery_dirty
     def clear_recovery_needed(self, did: str) -> None:

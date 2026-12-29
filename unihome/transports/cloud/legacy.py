@@ -462,6 +462,9 @@ class LegacyApi(CloudApi):
     path_home_devices = "/v2/home/home_device_list"
     path_device_list_page = "/v2/home/device_list_page"
     _known_homes: tuple[tuple[int, int], ...] | list[tuple[int, int]] = ()
+    # False when the last device_list() could not fetch every shared-home page, so a
+    # device missing from it may still exist (callers must not treat it as gone).
+    last_device_list_complete = True
 
     def __init__(self, auth: LegacyAuth, *, clock: Callable[[], float] | None = None) -> None:
         self.auth = auth
@@ -614,8 +617,10 @@ class LegacyApi(CloudApi):
             rejected_msg="session rejected after re-login",
         )
 
-    async def _fetch_home_tuples(self, home_pairs: list[tuple[int, int]]) -> list[DeviceInfo]:
+    async def _fetch_home_tuples(self, home_pairs: list[tuple[int, int]]) -> tuple[list[DeviceInfo], bool]:
+        """Devices of the given homes and whether every page was fetched (AuthError propagates)."""
         out: list[DeviceInfo] = []
+        complete = True
         for uid_int, hid_int in home_pairs[:16]:
             start_did = ""
             for _ in range(20):
@@ -640,7 +645,10 @@ class LegacyApi(CloudApi):
                         start_did = nxt_s
                         continue
                     res = _result(await self._call(self.path_home_devices, payload), "home_device_list")
+                except AuthError:
+                    raise
                 except CloudError:
+                    complete = False
                     break
                 if not isinstance(res, dict):
                     break
@@ -657,7 +665,7 @@ class LegacyApi(CloudApi):
                 if not res.get("has_more") or not nxt or nxt == start_did:
                     break
                 start_did = nxt
-        return out
+        return out, complete
 
     async def home_devices(self, homes: Any) -> list[DeviceInfo]:
         pairs: list[tuple[int, int]] = []
@@ -676,7 +684,7 @@ class LegacyApi(CloudApi):
                 pairs.append(pair)
         if pairs:
             self._known_homes = pairs
-        devs = fold_split_devices(await self._fetch_home_tuples(pairs)) if pairs else []
+        devs = fold_split_devices((await self._fetch_home_tuples(pairs))[0]) if pairs else []
         if devs:
             self.register_device_models(devs)
         return devs
@@ -738,12 +746,15 @@ class LegacyApi(CloudApi):
             res = _result(await self._call(self.path_devices, payload), "device_list")
             raw_devs = [d for d in (parse_device(x) for x in device_rows(res, "device_list")) if d]
         known_homes = getattr(self, "_known_homes", ())
+        complete = True
         if known_homes:
             by_did = {d.did: d for d in raw_devs}
-            for hd in await self._fetch_home_tuples(list(known_homes)):
+            home_devs, complete = await self._fetch_home_tuples(list(known_homes))
+            for hd in home_devs:
                 if hd.did not in by_did:
                     by_did[hd.did] = hd
                     raw_devs.append(hd)
         devs = fold_split_devices(raw_devs)
         self.register_device_models(devs)
+        self.last_device_list_complete = complete
         return devs

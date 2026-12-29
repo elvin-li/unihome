@@ -16,6 +16,7 @@ from __future__ import annotations
 
 
 import asyncio
+import ipaddress
 import logging
 import math
 import secrets
@@ -25,6 +26,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 from unihome.core import bus as busmod
 from unihome.core.bus import EventBus
@@ -57,6 +59,28 @@ WRITE_ACCEPTED = 1
 _MAX_INFLIGHT_PER_KEY = 8
 _MAX_PROPS_PER_NODE = 256
 _MAX_PROPS_GLOBAL = 16384
+_HUB_SELF = "\x00hub"
+
+
+def _is_self_host(host: str) -> bool:
+    """True for loopback/unspecified hosts a hub uses to name itself."""
+    if host == "localhost":
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return ip.is_loopback or ip.is_unspecified
+
+
+def _route_key(route: tuple[bool, str, int | None, bool, str, str] | None, hub_host: str):
+    """Route with the host folded to one marker when it names the hub itself."""
+    if route is None:
+        return None
+    host = route[1].strip("[]").lower()
+    if _is_self_host(host) or (hub_host and host == hub_host):
+        host = _HUB_SELF
+    return (route[0], host, *route[2:])
 
 
 @dataclass(slots=True)
@@ -621,9 +645,18 @@ class XiaomiHubTransport(Transport):
                 _LOG.warning("xhub ignoring HTTP bridge TLS downgrade to %s:%s", new_route[1], new_route[2])
             else:
                 self._hub_bridge = bridge
+                # The hub reports its broker from its own view (often 127.0.0.1 or
+                # 0.0.0.0); treat that as the hub host we reached over HTTP.
+                try:
+                    hub_host = (urlsplit(self._hub_http_base).hostname or "").lower()
+                except ValueError:
+                    hub_host = ""
+                old_key = _route_key(old_route, hub_host)
+                new_key = _route_key(new_route, hub_host)
+                active_key = _route_key(active_route, hub_host)
                 route_changed = (
-                    (old_route is not None and new_route != old_route)
-                    or (active_route is not None and new_route is not None and new_route[0] and new_route != active_route)
+                    (old_key is not None and new_key != old_key)
+                    or (active_key is not None and new_key is not None and new_key[0] and new_key != active_key)
                 )
                 if route_changed:
                     self._last_good = None

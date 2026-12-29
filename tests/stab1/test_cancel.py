@@ -1,7 +1,11 @@
 """Cancellation at any await point of each transport's start and stop leaves nothing behind."""
 from __future__ import annotations
 
+import asyncio
+import concurrent.futures as cf
 import os
+import threading
+import time
 
 import pytest
 
@@ -15,15 +19,71 @@ from unihome.transports.xiaomihub.link import LinkConfig, LinkedXiaomiHubTranspo
 
 from ..link.test_transport import LFAST, XFAST, ref_server
 from ..xhub.fakes import FakeBroker, FakeHub
+from . import rig
 from .rig import FlakyBroker, cancel_sweep, free_port
 from .vclock import run
 
 PHASES = ("start", "stop", "strict-start", "strict-stop")
+JOB_GRACE = 20.0     # real seconds a cancelled start's thread job may take to finish
+
+
+class _JobExecutor(cf.ThreadPoolExecutor):
+    """The loop's default executor, remembering its jobs: a ``to_thread`` whose awaiting task
+    was cancelled keeps running (central_mips writes and loads its PEM files there) and holds
+    those files until it ends, however loaded the machine is."""
+
+    def __init__(self) -> None:
+        super().__init__(thread_name_prefix="asyncio")
+        self._lock = threading.Lock()
+        self._jobs: set[cf.Future] = set()
+
+    def submit(self, fn, /, *args, **kwargs):
+        fut = super().submit(fn, *args, **kwargs)
+        with self._lock:
+            self._jobs.add(fut)
+        fut.add_done_callback(self._done)
+        return fut
+
+    def _done(self, fut: cf.Future) -> None:
+        with self._lock:
+            self._jobs.discard(fut)
+
+    def pending(self) -> list[cf.Future]:
+        with self._lock:
+            return list(self._jobs)
+
+
+def _steady(loop, monkeypatch) -> None:
+    """Take real time out of the sweep's verdict, nothing else: before the fd recount, wait
+    (bounded) for thread jobs still running from a cancelled start; and keep the virtual clock
+    still while a loopback connect is in flight (under load macOS may answer it a few ms late,
+    and the clock would jump straight to the connect timeout). Tasks, timers and fds are still
+    compared exactly."""
+    ex = _JobExecutor()
+    loop.set_default_executor(ex)
+    real_pause = rig.real_pause
+
+    async def pause(seconds: float) -> None:
+        cf.wait(ex.pending(), timeout=JOB_GRACE)
+        await real_pause(seconds)
+
+    monkeypatch.setattr(rig, "real_pause", pause)
+    real_connect = loop.sock_connect
+
+    async def sock_connect(sock, address):
+        loop.exec_pending += 1
+        try:
+            return await real_connect(sock, address)
+        finally:
+            loop.exec_pending -= 1
+
+    loop.sock_connect = sock_connect
 
 
 @pytest.mark.parametrize("phase", PHASES)
 def test_shared_mqtt_client(phase, monkeypatch):
     async def main(loop):
+        _steady(loop, monkeypatch)
         br = await FlakyBroker().up()
 
         def make():
@@ -44,6 +104,7 @@ def test_shared_mqtt_client(phase, monkeypatch):
 @pytest.mark.parametrize("phase", PHASES)
 def test_gateway_root(phase, monkeypatch):
     async def main(loop):
+        _steady(loop, monkeypatch)
         br = await FlakyBroker().up()
         cfg = GatewayRootConfig(port=br.port, devices=[DeviceInfo(did="lumi.1", model="lumi.plug")])
         out = await cancel_sweep(loop, lambda: GatewayRootTransport(EventBus(), cfg), phase=phase.removeprefix("strict-"), strict=phase.startswith("strict"))
@@ -59,6 +120,7 @@ def test_gateway_root(phase, monkeypatch):
 @pytest.mark.parametrize("phase", PHASES)
 def test_xiaomihub_mqtt(phase, monkeypatch):
     async def main(loop):
+        _steady(loop, monkeypatch)
         broker = await FakeBroker().start()
         hub = FakeHub(broker)
         hub.availability(True)
@@ -78,6 +140,7 @@ def test_xiaomihub_mqtt(phase, monkeypatch):
 @pytest.mark.parametrize("link_up", [True, False])
 def test_xiaomihub_link(phase, link_up, sockdir, monkeypatch):
     async def main(loop):
+        _steady(loop, monkeypatch)
         broker = await FakeBroker().start()
         hub = FakeHub(broker)
         hub.availability(True)
@@ -110,6 +173,7 @@ def test_central_mips(phase, monkeypatch):
     pki = Pki()
 
     async def main(loop):
+        _steady(loop, monkeypatch)
         hub = CentralHub(pki.server_context())
         await hub.start()
         out = await cancel_sweep(loop, lambda: CentralMipsTransport(
@@ -136,6 +200,7 @@ def test_miio_lan(phase, monkeypatch):
     monkeypatch.setattr(MiioLanTransport, "rediscover_stale", no_broadcast)
 
     async def main(loop):
+        _steady(loop, monkeypatch)
         dev = DeviceInfo(did="901", model="fake.plug.v1", ip="127.0.0.1", token=FAKE_TOKEN)
         return await cancel_sweep(loop, lambda: MiioLanTransport(EventBus(), devices=[dev], bind_host="127.0.0.1", subscribe=True), phase=phase.removeprefix("strict-"), strict=phase.startswith("strict"))
 
@@ -261,3 +326,34 @@ def test_cancelled_ble_scanner_source_stop_still_stops_the_scanner(monkeypatch):
         return Scanner.stopped
 
     assert run(main, monkeypatch=monkeypatch) == 1
+
+
+class _SlowFileStart:
+    """``start`` loads a file in a thread job that outlives a cancel by a second of real time."""
+
+    def __init__(self, path) -> None:
+        self.path = path
+
+    @staticmethod
+    def _load(path) -> None:
+        with open(path, "rb"):
+            time.sleep(1.0)
+
+    async def start(self) -> None:
+        await asyncio.to_thread(self._load, self.path)
+
+    async def stop(self) -> None:
+        pass
+
+
+def test_sweep_waits_for_a_cancelled_start_thread_job(tmp_path, monkeypatch):
+    """The fd recount used to give such a job 0.3 s: a slow disk or a loaded machine made a
+    file that is closed a moment later look leaked (central_mips[start]: 2 extra fds)."""
+    path = tmp_path / "c.pem"
+    path.write_bytes(b"x")
+
+    async def main(loop):
+        _steady(loop, monkeypatch)
+        return await cancel_sweep(loop, lambda: _SlowFileStart(path), phase="start", max_k=3)
+
+    assert run(main, monkeypatch=monkeypatch) == []

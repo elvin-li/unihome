@@ -465,7 +465,8 @@ def test_ble_catalog_attr_keys_cover_missing_sensor_aliases() -> None:
 
     p_14746 = lookup(14746, "ble")
     assert p_14746 is not None
-    assert any(c.attr == "battery_level" for c in p_14746.spec)
+    # upstream 49be9ec renamed 14746 battery_level -> battery (unique ids moved by MODEL_KEY_RENAMES)
+    assert any(c.attr == "battery" for c in p_14746.spec)
 @pytest.mark.asyncio
 async def test_hub_bridges_expanded_ble_virtual_sensor_props() -> None:
     from unihome.ble.adapter import BLE_VIRTUAL_ORIGIN

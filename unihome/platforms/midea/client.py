@@ -45,6 +45,19 @@ def _hex_or_bytes(value: str | bytes | None) -> bytes:
     return bytes.fromhex(text)
 
 
+def _decodes(decoder: Callable[[bytes], Any]) -> Callable[[bytes], bool]:
+    """Response matcher: True when *decoder* accepts the frame (skips status pushes)."""
+
+    def _match(frame: bytes) -> bool:
+        try:
+            decoder(frame)
+        except S.MideaProtocolError:
+            return False
+        return True
+
+    return _match
+
+
 def _compat_endpoint_factory(fn: Callable[..., Any]) -> Callable[..., Any]:
     async def _factory(
         proto_factory: Any,
@@ -269,8 +282,37 @@ class MideaLanClient:
             v2_pkt = raw_pkt
         return S.decode_v2_packet(v2_pkt)
 
-    async def send_frame(self, uart_frame: bytes) -> list[bytes]:
-        """Send one 0xAA UART frame and return decoded 0xAA response frames."""
+    async def _discard_pending(self) -> None:
+        """Drop complete packets already received (unsolicited pushes) without blocking."""
+        assert self._reader is not None
+        while len(self._rx_buf) <= 65536:
+            try:
+                # Deadline "now": returns only if data is already buffered, never waits.
+                async with asyncio.timeout(0):
+                    chunk = await self._reader.read(4096)
+            except TimeoutError:
+                break
+            if not chunk:
+                break
+            self._rx_buf.extend(chunk)
+        if len(self._rx_buf) > 65536:
+            self._rx_buf.clear()
+        extractor = S.extract_v3_packet if self.version == 3 else S.extract_v2_packet
+        while extractor(self._rx_buf) is not None:
+            pass
+        self._maybe_shrink_rx()
+
+    async def send_frame(
+        self,
+        uart_frame: bytes,
+        *,
+        expect: Callable[[bytes], bool] | None = None,
+    ) -> list[bytes]:
+        """Send one 0xAA UART frame and return decoded 0xAA response frames.
+
+        With *expect*, frames it rejects (e.g. 0xA0/0xA1 status pushes) are skipped
+        and reading continues until a matching frame arrives within ``timeout``.
+        """
         async with self._io_lock:
             if not self.connected or not self.authenticated:
                 await self.connect()
@@ -278,14 +320,21 @@ class MideaLanClient:
 
             wire_pkt = self._encode_wire_packet(uart_frame)
             try:
+                await self._discard_pending()
                 self._writer.write(wire_pkt)
                 await asyncio.wait_for(self._writer.drain(), timeout=self.timeout)
-                first = await self._read_packet_bytes()
-                responses = [self._decode_wire_packet(first)]
+                first = self._decode_wire_packet(await self._read_packet_bytes())
+                if expect is not None and not expect(first):
+                    async with asyncio.timeout(self.timeout):
+                        while not expect(first):
+                            first = self._decode_wire_packet(await self._read_packet_bytes())
+                responses = [first]
 
                 extractor = S.extract_v3_packet if self.version == 3 else S.extract_v2_packet
                 while (extra := extractor(self._rx_buf)) is not None:
-                    responses.append(self._decode_wire_packet(extra))
+                    frame = self._decode_wire_packet(extra)
+                    if expect is None or expect(frame):
+                        responses.append(frame)
                 self._maybe_shrink_rx()
                 return responses
             except BaseException:
@@ -295,11 +344,11 @@ class MideaLanClient:
     async def query_state(self) -> P.ACState | P.CCState:
         """Query current device state and return decoded :class:`ACState` or :class:`CCState`."""
         if self.device_type == P.DeviceType.COMMERCIAL_AC:
-            frames = await self.send_frame(P.build_cc_query())
+            frames = await self.send_frame(P.build_cc_query(), expect=_decodes(P.decode_cc_state))
             state = P.decode_cc_state(frames[-1])
             self.is_fe_format = state.is_fe_format
             return state
-        frames = await self.send_frame(P.build_ac_query())
+        frames = await self.send_frame(P.build_ac_query(), expect=_decodes(P.decode_ac_state))
         return P.decode_ac_state(frames[-1])
 
     async def set_ac_state(self, **kwargs: Any) -> P.ACState | None:

@@ -155,12 +155,17 @@ async def test_lan_push_heartbeat_and_foreign_hub_ignored(bus, aqara):
     assert ("lumi.cafe01", True, TransportKind.MIIO_LAN) in avail
 
 
-async def test_lan_timeout_raises_transport_error(bus, aqara):
+async def test_lan_timeout_keeps_transport_connecting(bus, aqara):
+    # A silent hub no longer fails start(): the list is retried in the background.
     hub = FakeLanHub(silent=True)
     t = _lan(bus, aqara, hub)
-    with pytest.raises(TransportError):
-        await t.start()
-    assert t.health.state == "error" and t.health.errors == 1 and hub.closed
+    await t.start()
+    assert t.health.state == "connecting" and not t.health.connected
+    assert t.health.errors == 1 and not hub.closed
+    [miss] = await t.get_props([PropKey(HT, 2, 1)])
+    assert miss.code == -1
+    await t.stop()
+    assert hub.closed
     with pytest.raises(TransportError):
         await t.get_props([PropKey(HT, 2, 1)])
 

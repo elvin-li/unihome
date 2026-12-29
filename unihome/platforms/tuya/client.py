@@ -185,6 +185,7 @@ class TuyaLanClient:
         "_ready_event",
         "_rx_buf",
         "_seqno",
+        "_session_err",
         "_stopped",
         "_supervisor_task",
         "_waiters",
@@ -234,6 +235,7 @@ class TuyaLanClient:
         self._ready_event = asyncio.Event()
         self._rx_buf = bytearray()
         self._last_rx_at: float = 0.0
+        self._session_err = ""
 
         self.connected = False
         self.session_key: bytes | None = None
@@ -299,7 +301,13 @@ class TuyaLanClient:
                     await self._open_session()
                 read_task = self._read_task
                 if read_task is not None:
-                    await read_task
+                    # Wait without propagating the reader's own cancellation (e.g. by
+                    # the heartbeat-failure path): only cancelling _run itself stops.
+                    await asyncio.wait((read_task,))
+                    if read_task.cancelled():
+                        err = self._session_err
+                    elif (rx_exc := read_task.exception()) is not None:
+                        raise rx_exc
             except asyncio.CancelledError:
                 await self._teardown_session("")
                 raise
@@ -318,6 +326,7 @@ class TuyaLanClient:
             await asyncio.sleep(delay)
 
     async def _open_session(self) -> None:
+        self._session_err = ""
         self.session_key = None
         self._ready_event.clear()
         self._rx_buf = bytearray()
@@ -610,6 +619,7 @@ class TuyaLanClient:
                 raise
             except Exception as exc:
                 err = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
+                self._session_err = f"heartbeat failed: {err}"
                 self.connected = False
                 self._ready_event.clear()
                 if self._hb_task is asyncio.current_task():

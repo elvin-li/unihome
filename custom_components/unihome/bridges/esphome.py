@@ -424,6 +424,7 @@ class _UniHomeEspEntity(_EspBaseEntity):
     __slots__ = (
         "_key",
         "_last_snap",
+        "_sub_dev_id",
     )
 
     def __init__(
@@ -437,6 +438,7 @@ class _UniHomeEspEntity(_EspBaseEntity):
         super().__init__(bridge, node_id, mac)
         self._key = int(info.key)
         self._last_snap: Any = None
+        self._sub_dev_id: int = int(getattr(info, "device_id", 0) or 0)
         object_id = str(getattr(info, "object_id", "") or "").strip()
         self._attr_name = str(getattr(info, "name", "") or f"{esp_kind}_{self._key}")
         if object_id:
@@ -448,6 +450,26 @@ class _UniHomeEspEntity(_EspBaseEntity):
         self._attr_entity_category = _coerce_entity_category(getattr(info, "entity_category", None))
         self._attr_entity_registry_enabled_default = not bool(
             getattr(info, "disabled_by_default", False)
+        )
+
+    def _dev_kw(self) -> dict[str, int]:
+        """Return the `device_id` kwarg for sub-device entities; empty for the main device."""
+        return {"device_id": self._sub_dev_id} if self._sub_dev_id else {}
+
+    async def _send_fixed(self, send_name: str, client_name: str, *args: Any, **kwargs: Any) -> None:
+        """Send a fixed-signature command, routing it to the sub-device when the entity has one.
+
+        The manager's `send_switch`/`send_number`/... take no `device_id`, so sub-device
+        entities call the aioesphomeapi `*_command` directly through the manager's client
+        runner. Main-device entities keep the exact manager call they always made.
+        """
+        mgr = self._bridge.manager
+        if not self._sub_dev_id:
+            await getattr(mgr, send_name)(self._node_id, self._key, *args, **kwargs)
+            return
+        key, dev = self._key, self._sub_dev_id
+        await mgr._run_client_cmd(
+            self._node_id, lambda c: getattr(c, client_name)(key, *args, device_id=dev, **kwargs)
         )
 
     def _raw_state(self) -> Any:
@@ -683,10 +705,10 @@ class UniHomeEspSwitch(_UniHomeEspEntity, SwitchEntity):
         self._attr_assumed_state = bool(getattr(info, "assumed_state", False))
 
     async def async_turn_on(self, **kwargs: Any) -> None:
-        await self._bridge.manager.send_switch(self._node_id, self._key, True)
+        await self._send_fixed("send_switch", "switch_command", True)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
-        await self._bridge.manager.send_switch(self._node_id, self._key, False)
+        await self._send_fixed("send_switch", "switch_command", False)
 class UniHomeEspNumber(_UniHomeEspEntity, NumberEntity):
     """Bridged ESPHome number entity."""
 
@@ -717,7 +739,7 @@ class UniHomeEspNumber(_UniHomeEspEntity, NumberEntity):
         return None if not math.isfinite(fval) else fval
 
     async def async_set_native_value(self, value: float) -> None:
-        await self._bridge.manager.send_number(self._node_id, self._key, float(value))
+        await self._send_fixed("send_number", "number_command", float(value))
 class UniHomeEspButton(_UniHomeEspEntity, ButtonEntity):
     """Bridged ESPHome button entity."""
 
@@ -732,7 +754,7 @@ class UniHomeEspButton(_UniHomeEspEntity, ButtonEntity):
         return self._bridge.is_node_connected(self._node_id)
 
     async def async_press(self) -> None:
-        await self._bridge.manager.send_button(self._node_id, self._key)
+        await self._send_fixed("send_button", "button_command")
 class UniHomeEspSelect(_UniHomeEspEntity, SelectEntity):
     """Bridged ESPHome select entity."""
 
@@ -748,11 +770,11 @@ class UniHomeEspSelect(_UniHomeEspEntity, SelectEntity):
         return None if val is None else str(val)
 
     async def async_select_option(self, option: str) -> None:
-        await self._bridge.manager.send_select(self._node_id, self._key, option)
+        await self._send_fixed("send_select", "select_command", option)
 class UniHomeEspLight(_UniHomeEspEntity, LightEntity):
     """Bridged ESPHome light entity."""
 
-    __slots__ = ("_max_mireds", "_min_mireds", "_native_modes", "_sub_dev_id")
+    __slots__ = ("_max_mireds", "_min_mireds", "_native_modes")
 
     def __init__(self, bridge: EspHomeHaBridge, node_id: str, mac: str, info: Any, esp_kind: str) -> None:
         super().__init__(bridge, node_id, mac, info, esp_kind)
@@ -763,7 +785,6 @@ class UniHomeEspLight(_UniHomeEspEntity, LightEntity):
         self._native_modes: tuple[int, ...] = tuple(
             iv for m in raw_modes if (iv := _esp_int(m)) is not None and iv > 0
         )
-        self._sub_dev_id: int = int(getattr(info, "device_id", 0) or 0)
         modes = self._map_color_modes(raw_modes)
         self._attr_supported_color_modes = modes
         effects = [str(e) for e in (getattr(info, "effects", None) or []) if str(e)]
@@ -1094,7 +1115,7 @@ class UniHomeEspClimate(_UniHomeEspEntity, ClimateEntity):
 
     async def async_set_hvac_mode(self, hvac_mode: HVACMode) -> None:
         await self._bridge.manager.send_climate(
-            self._node_id, self._key, mode=self._encode_hvac_mode(hvac_mode)
+            self._node_id, self._key, mode=self._encode_hvac_mode(hvac_mode), **self._dev_kw()
         )
 
     async def async_set_temperature(self, **kwargs: Any) -> None:
@@ -1108,34 +1129,34 @@ class UniHomeEspClimate(_UniHomeEspEntity, ClimateEntity):
         if kwargs.get("target_temp_high") is not None:
             cmd["target_temperature_high"] = float(kwargs["target_temp_high"])
         if cmd:
-            await self._bridge.manager.send_climate(self._node_id, self._key, **cmd)
+            await self._bridge.manager.send_climate(self._node_id, self._key, **cmd, **self._dev_kw())
 
     async def async_set_fan_mode(self, fan_mode: str) -> None:
         low = str(fan_mode).strip().lower()
         if low in self._builtin_fan_modes and low in _FAN_MODE_STR_TO_INT:
             await self._bridge.manager.send_climate(
-                self._node_id, self._key, fan_mode=_esp_model_enum("ClimateFanMode", _FAN_MODE_STR_TO_INT[low])
+                self._node_id, self._key, fan_mode=_esp_model_enum("ClimateFanMode", _FAN_MODE_STR_TO_INT[low]), **self._dev_kw()
             )
         else:
-            await self._bridge.manager.send_climate(self._node_id, self._key, custom_fan_mode=str(fan_mode))
+            await self._bridge.manager.send_climate(self._node_id, self._key, custom_fan_mode=str(fan_mode), **self._dev_kw())
 
     async def async_set_swing_mode(self, swing_mode: str) -> None:
         code = _SWING_MODE_STR_TO_INT.get(str(swing_mode).strip().lower(), 0)
         await self._bridge.manager.send_climate(
-            self._node_id, self._key, swing_mode=_esp_model_enum("ClimateSwingMode", code)
+            self._node_id, self._key, swing_mode=_esp_model_enum("ClimateSwingMode", code), **self._dev_kw()
         )
 
     async def async_set_preset_mode(self, preset_mode: str) -> None:
         low = str(preset_mode).strip().lower()
         if low in self._builtin_presets and low in _PRESET_STR_TO_INT:
             await self._bridge.manager.send_climate(
-                self._node_id, self._key, preset=_esp_model_enum("ClimatePreset", _PRESET_STR_TO_INT[low])
+                self._node_id, self._key, preset=_esp_model_enum("ClimatePreset", _PRESET_STR_TO_INT[low]), **self._dev_kw()
             )
         else:
-            await self._bridge.manager.send_climate(self._node_id, self._key, custom_preset=str(preset_mode))
+            await self._bridge.manager.send_climate(self._node_id, self._key, custom_preset=str(preset_mode), **self._dev_kw())
 
     async def async_set_humidity(self, humidity: int) -> None:
-        await self._bridge.manager.send_climate(self._node_id, self._key, target_humidity=float(humidity))
+        await self._bridge.manager.send_climate(self._node_id, self._key, target_humidity=float(humidity), **self._dev_kw())
 
     async def async_turn_on(self) -> None:
         for cand in (HVACMode.AUTO, HVACMode.HEAT_COOL, HVACMode.HEAT, HVACMode.COOL):
@@ -1180,26 +1201,26 @@ class UniHomeEspCover(_UniHomeEspEntity, CoverEntity):
         return None if pos is None else pos == 0
 
     async def async_open_cover(self, **kwargs: Any) -> None:
-        await self._bridge.manager.send_cover(self._node_id, self._key, position=1.0)
+        await self._bridge.manager.send_cover(self._node_id, self._key, position=1.0, **self._dev_kw())
 
     async def async_close_cover(self, **kwargs: Any) -> None:
-        await self._bridge.manager.send_cover(self._node_id, self._key, position=0.0)
+        await self._bridge.manager.send_cover(self._node_id, self._key, position=0.0, **self._dev_kw())
 
     async def async_stop_cover(self, **kwargs: Any) -> None:
-        await self._bridge.manager.send_cover(self._node_id, self._key, stop=True)
+        await self._bridge.manager.send_cover(self._node_id, self._key, stop=True, **self._dev_kw())
 
     async def async_set_cover_position(self, **kwargs: Any) -> None:
         pos = _finite_float(kwargs.get(ATTR_POSITION))
         if pos is not None:
             await self._bridge.manager.send_cover(
-                self._node_id, self._key, position=max(0.0, min(1.0, pos / 100.0))
+                self._node_id, self._key, position=max(0.0, min(1.0, pos / 100.0)), **self._dev_kw()
             )
 
     async def async_set_cover_tilt_position(self, **kwargs: Any) -> None:
         tilt = _finite_float(kwargs.get(ATTR_TILT_POSITION))
         if tilt is not None:
             await self._bridge.manager.send_cover(
-                self._node_id, self._key, tilt=max(0.0, min(1.0, tilt / 100.0))
+                self._node_id, self._key, tilt=max(0.0, min(1.0, tilt / 100.0)), **self._dev_kw()
             )
 class UniHomeEspFan(_UniHomeEspEntity, FanEntity):
     """Bridged ESPHome fan entity."""
@@ -1266,25 +1287,25 @@ class UniHomeEspFan(_UniHomeEspEntity, FanEntity):
             cmd["speed_level"] = max(1, min(self._attr_speed_count, round(percentage * self._attr_speed_count / 100.0)))
         if preset_mode is not None:
             cmd["preset_mode"] = str(preset_mode)
-        await self._bridge.manager.send_fan(self._node_id, self._key, **cmd)
+        await self._bridge.manager.send_fan(self._node_id, self._key, **cmd, **self._dev_kw())
 
     async def async_turn_off(self, **kwargs: Any) -> None:
-        await self._bridge.manager.send_fan(self._node_id, self._key, state=False)
+        await self._bridge.manager.send_fan(self._node_id, self._key, state=False, **self._dev_kw())
 
     async def async_set_percentage(self, percentage: int) -> None:
         await self.async_turn_on(percentage=percentage)
 
     async def async_oscillate(self, oscillating: bool) -> None:
-        await self._bridge.manager.send_fan(self._node_id, self._key, oscillating=bool(oscillating))
+        await self._bridge.manager.send_fan(self._node_id, self._key, oscillating=bool(oscillating), **self._dev_kw())
 
     async def async_set_direction(self, direction: str) -> None:
         code = 1 if str(direction).lower() == "reverse" else 0
         await self._bridge.manager.send_fan(
-            self._node_id, self._key, direction=_esp_model_enum("FanDirection", code)
+            self._node_id, self._key, direction=_esp_model_enum("FanDirection", code), **self._dev_kw()
         )
 
     async def async_set_preset_mode(self, preset_mode: str) -> None:
-        await self._bridge.manager.send_fan(self._node_id, self._key, preset_mode=str(preset_mode))
+        await self._bridge.manager.send_fan(self._node_id, self._key, preset_mode=str(preset_mode), **self._dev_kw())
 class UniHomeEspLock(_UniHomeEspEntity, LockEntity):
     """Bridged ESPHome lock entity."""
 
@@ -1310,18 +1331,18 @@ class UniHomeEspLock(_UniHomeEspEntity, LockEntity):
         return True if code == 1 else (False if code == 2 else None)
 
     async def async_lock(self, **kwargs: Any) -> None:
-        await self._bridge.manager.send_lock(
-            self._node_id, self._key, _esp_model_enum("LockCommand", 1), code=kwargs.get("code")
+        await self._send_fixed(
+            "send_lock", "lock_command", _esp_model_enum("LockCommand", 1), code=kwargs.get("code")
         )
 
     async def async_unlock(self, **kwargs: Any) -> None:
-        await self._bridge.manager.send_lock(
-            self._node_id, self._key, _esp_model_enum("LockCommand", 0), code=kwargs.get("code")
+        await self._send_fixed(
+            "send_lock", "lock_command", _esp_model_enum("LockCommand", 0), code=kwargs.get("code")
         )
 
     async def async_open(self, **kwargs: Any) -> None:
-        await self._bridge.manager.send_lock(
-            self._node_id, self._key, _esp_model_enum("LockCommand", 2), code=kwargs.get("code")
+        await self._send_fixed(
+            "send_lock", "lock_command", _esp_model_enum("LockCommand", 2), code=kwargs.get("code")
         )
 class UniHomeEspText(_UniHomeEspEntity, TextEntity):
     """Bridged ESPHome text entity."""
@@ -1345,9 +1366,7 @@ class UniHomeEspText(_UniHomeEspEntity, TextEntity):
         return None if val is None else str(val)
 
     async def async_set_value(self, value: str) -> None:
-        await self._bridge.manager.send_text(
-            self._node_id, self._key, str(value)[: self._attr_native_max]
-        )
+        await self._send_fixed("send_text", "text_command", str(value)[: self._attr_native_max])
 class UniHomeEspWaterHeater(_UniHomeEspEntity, WaterHeaterEntity):
     """Bridged ESPHome water_heater entity."""
 
@@ -1388,17 +1407,17 @@ class UniHomeEspWaterHeater(_UniHomeEspEntity, WaterHeaterEntity):
         if kwargs.get("operation_mode") is not None:
             cmd["mode"] = _WH_MODE_STR_TO_INT.get(str(kwargs["operation_mode"]).lower(), 0)
         if cmd:
-            await self._bridge.manager.send_water_heater(self._node_id, self._key, **cmd)
+            await self._bridge.manager.send_water_heater(self._node_id, self._key, **cmd, **self._dev_kw())
 
     async def async_set_operation_mode(self, operation_mode: str) -> None:
         code = _WH_MODE_STR_TO_INT.get(str(operation_mode).lower(), 0)
-        await self._bridge.manager.send_water_heater(self._node_id, self._key, mode=code)
+        await self._bridge.manager.send_water_heater(self._node_id, self._key, mode=code, **self._dev_kw())
 
     async def async_turn_on(self, **kwargs: Any) -> None:
-        await self._bridge.manager.send_water_heater(self._node_id, self._key, on=True)
+        await self._bridge.manager.send_water_heater(self._node_id, self._key, on=True, **self._dev_kw())
 
     async def async_turn_off(self, **kwargs: Any) -> None:
-        await self._bridge.manager.send_water_heater(self._node_id, self._key, on=False)
+        await self._bridge.manager.send_water_heater(self._node_id, self._key, on=False, **self._dev_kw())
 
 
 alias_legacy_temperature_props(UniHomeEspWaterHeater, WaterHeaterEntity)

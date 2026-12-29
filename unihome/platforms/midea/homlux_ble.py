@@ -478,6 +478,17 @@ TxCallback = Callable[[str], Awaitable[None]]
 SCENE_TO_CODE: dict[str, int] = {"自定义": 0, "明亮": 1, "柔和": 2}
 CODE_TO_SCENE: dict[int, str] = {0: "自定义", 1: "明亮", 2: "柔和"}
 _PENDING_KELVIN_WINDOW_S = 15.0
+# A device with no passive ``81 53 01`` broadcast for this long is treated as offline.
+HOMLUX_STALE_AFTER_S = 300.0
+# Opcodes whose effect flips device state (light ``0x06``, nature ``0x1B``, reverse ``0x1C``):
+# sending them twice cancels out, so an uncertain TX must not be retried on another node.
+HOMLUX_TOGGLE_OPCODES = frozenset((0x06, 0x1B, 0x1C))
+
+
+def is_homlux_toggle_cmd(cmd_pair: str) -> bool:
+    """Return True when the CTRL frame of ``cmd_pair`` carries a toggle opcode."""
+    dec = decode_homlux_adv_frame(cmd_pair.split("|", 1)[0])
+    return dec is not None and dec.payload[0] in HOMLUX_TOGGLE_OPCODES
 
 
 @dataclass(slots=True)
@@ -515,6 +526,10 @@ class HomluxBleFanLightController:
     @property
     def normalized_mac(self) -> str:
         return self._norm_mac
+
+    def is_live(self, max_age: float = HOMLUX_STALE_AFTER_S) -> bool:
+        """True when a passive broadcast was received within ``max_age`` seconds."""
+        return self.ever_seen and (self.clock() - self.last_seen_mono) <= max_age
 
     def effective_color_temp(self) -> int:
         if self.pending_kelvin > 0 and (self.clock() - self.pending_kelvin_mono) < _PENDING_KELVIN_WINDOW_S:

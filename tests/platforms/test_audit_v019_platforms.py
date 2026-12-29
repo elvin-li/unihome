@@ -24,7 +24,6 @@ from unihome.platforms.sgcc import ApiError, SGCCApi, SgccStore, Tariff, smcrypt
 from unihome.platforms.sgcc.client import urllib_transport_factory
 from unihome.platforms.sgcc.store import atomic_write_json
 from unihome.platforms.sgcc.tariff import complete_months, month_status
-from unihome.transports.base import TransportError
 
 
 # ---------------------------------------------------------------------------
@@ -253,7 +252,8 @@ async def test_aqara_udp_socket_closes_on_bind_error_and_transport_cleans_up_on_
         await udp.open()
     assert closed_socks == 1
 
-    # Non-TransportError during AqaraLanTransport.start() must still close socket
+    # A send failure during AqaraLanTransport.start() is retried in the background;
+    # stop() must still close the socket.
     class _BrokenSock:
         closed = False
 
@@ -271,10 +271,11 @@ async def test_aqara_udp_socket_closes_on_bind_error_and_transport_cleans_up_on_
 
     sock = _BrokenSock()
     tr = AqaraLanTransport(EventBus(), AqaraLanConfig(host="10.0.0.5"), sock=sock)
-    with pytest.raises(TransportError, match="send failed"):
-        await tr.start()
+    await tr.start()
+    assert tr.health.state == "connecting" and not tr.health.connected
+    assert tr.health.last_error_type == "OSError"
+    await tr.stop()
     assert sock.closed is True
-    assert tr.health.state == "error"
 
 
 # ---------------------------------------------------------------------------
