@@ -27,7 +27,7 @@ from unihome.core.device_classify import APPLIANCE_DID_PREFIXES, MAINS_OCCUPANCY
 
 from . import _util
 from .core import badge as bdg  # noqa: F401
-from .core import display as disp  # noqa: F401
+from .core import display as disp
 from .core import filters as flt
 from .core import stack_adapter as sa
 from .const import (  # noqa: F401

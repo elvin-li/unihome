@@ -187,22 +187,22 @@ def _preload_entry_imports(
     """Import entry modules on an executor thread to avoid event-loop I/O."""
     if need_cid:
         with contextlib.suppress(ImportError):
-            from unihome.transports.cloud.account import new_client_id as _  # noqa: F401
+            from unihome.transports.cloud.account import new_client_id as _
     if need_lan_brands:
         with contextlib.suppress(ImportError):
-            from .ecosystems import lan_brands as _  # noqa: F401
+            from .ecosystems import lan_brands as _
     if need_haier:
         with contextlib.suppress(ImportError):
-            from .ecosystems import haier_cloud as _  # noqa: F401
+            from .ecosystems import haier_cloud as _
     if need_ai:
         with contextlib.suppress(ImportError):
-            from .ai import control as _  # noqa: F401
+            from .ai import control as _
     if need_ha_ble:
         with contextlib.suppress(ImportError):
-            from unihome.ble import HaBluetoothSource as _  # noqa: F401
+            from unihome.ble import HaBluetoothSource as _
     if need_macos_ble:
         with contextlib.suppress(ImportError):
-            from unihome.ble import sources as _  # noqa: F401
+            from unihome.ble import sources as _
     if need_ha_ble or need_macos_ble:
         with contextlib.suppress(ImportError):
             from unihome.stack import StackParts as _  # noqa: F401

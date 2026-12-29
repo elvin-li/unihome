@@ -13,7 +13,7 @@ from unihome.core.customizes.names import has_glob, pattern_specificity
 from unihome.net.jsonwire import clone_json as _clone, loads as _json_loads
 
 
-from unihome.core.customizes._normalize import _norm_opts  # noqa: F401
+from unihome.core.customizes._normalize import _norm_opts
 
 DATA_FILE = Path(__file__).with_name("data") / "miot_customizes.json"
 _DEFAULT_DATA_FILE = DATA_FILE
