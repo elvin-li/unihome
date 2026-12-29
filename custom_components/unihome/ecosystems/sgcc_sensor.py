@@ -14,6 +14,7 @@ from homeassistant.core import callback
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity import Entity
 
+from .._util import now_local
 from ..const import DOMAIN
 from ..entity import coerce_device_class
 
@@ -190,7 +191,9 @@ class UniHomeSgccSensor(SensorEntity):
             try:
                 year = int(month_str[:4])
                 mon = int(month_str[5:7])
-                tz = dt.datetime.now().astimezone().tzinfo or dt.UTC
+                # HA's configured zone (dt_util.DEFAULT_TIME_ZONE), not the process/system zone.
+                now = now_local()
+                tz = (now if now.tzinfo is not None else now.astimezone()).tzinfo or dt.UTC
                 return dt.datetime(year, mon, 1, 0, 0, 0, tzinfo=tz)
             except ValueError:
                 return None

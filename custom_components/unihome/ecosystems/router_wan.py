@@ -6,6 +6,8 @@ import contextlib
 from datetime import timedelta
 import json
 import logging
+import random
+import time
 from typing import Any
 
 from homeassistant.components.binary_sensor import (
@@ -41,6 +43,8 @@ _DISCOVER_TIMEOUT_MS = 1500
 _DESC_TIMEOUT_MS = 3000
 _POLL_TIMEOUT_MS = 3000
 _MIWIFI_TIMEOUT_MS = 2000
+_MIWIFI_RETRY_S = 3600.0
+_REDISCOVER_MAX_S = 1800.0
 
 WAN_STATUS_DESCRIPTION = BinarySensorEntityDescription(
     key="wan_status",
@@ -155,7 +159,11 @@ class RouterWanCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._description: dict[str, Any] | None = None
         self._mac = norm_mac_colon(str(rw.get("mac") or ""))
         self._miwifi_checked = False
+        self._miwifi_retry_at = 0.0
         self._miwifi_meta: dict[str, str] = {}
+        self._ssdp_attempts = 0
+        self._rediscover_at = 0.0
+        self._ssdp_ran = False
 
     @staticmethod
     def _resolve_interval(rw: Mapping[str, Any]) -> timedelta:
@@ -180,7 +188,10 @@ class RouterWanCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self._location_url = new_loc
             self._description = None
             self._miwifi_checked = False
+            self._miwifi_retry_at = 0.0
             self._miwifi_meta = {}
+            self._ssdp_attempts = 0
+            self._rediscover_at = 0.0
         new_mac = norm_mac_colon(str(rw.get("mac") or ""))
         if new_mac != self._mac:
             self._mac = new_mac
@@ -245,15 +256,18 @@ class RouterWanCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         candidates: list[str] = []
         if not prefer_discovery and self._location_url:
             candidates.append(self._location_url)
-        try:
-            discovered = await self.hass.async_add_executor_job(
-                core.upnp_igd_discover,
-                _DISCOVER_TIMEOUT_MS,
-                self.host or None,
-            )
-        except Exception as err:
-            _LOG.debug("UPnP IGD SSDP discovery failed for %s: %s", self.host or "*", err)
-            discovered = []
+        discovered: list[str] = []
+        if self._ssdp_allowed():
+            self._ssdp_ran = True
+            try:
+                discovered = await self.hass.async_add_executor_job(
+                    core.upnp_igd_discover,
+                    _DISCOVER_TIMEOUT_MS,
+                    self.host or None,
+                )
+            except Exception as err:
+                _LOG.debug("UPnP IGD SSDP discovery failed for %s: %s", self.host or "*", err)
+                discovered = []
 
         for loc in discovered or ():
             if loc and loc not in candidates:
@@ -281,8 +295,22 @@ class RouterWanCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             f"Unable to fetch UPnP IGD description for {self.host or 'router'}: {last_err or 'no IGD found'}"
         )
 
+    def _ssdp_allowed(self) -> bool:
+        """SSDP multicast runs on the first failure, then only every 2^n x interval (capped)."""
+        return self._ssdp_attempts == 0 or time.monotonic() >= self._rediscover_at
+
+    def _note_poll_failure(self) -> None:
+        if not self._ssdp_ran:
+            return
+        self._ssdp_attempts += 1
+        iv = (self.update_interval or DEFAULT_SCAN_INTERVAL).total_seconds()
+        delay = min(_REDISCOVER_MAX_S, iv * (2 ** min(self._ssdp_attempts, 16)))
+        self._rediscover_at = time.monotonic() + delay * random.uniform(0.9, 1.1)
+
     async def _maybe_fetch_miwifi_meta(self, core: Any) -> None:
         if self._miwifi_checked or not self.host:
+            return
+        if self._miwifi_retry_at and time.monotonic() < self._miwifi_retry_at:
             return
         try:
             raw = await self.hass.async_add_executor_job(
@@ -291,6 +319,8 @@ class RouterWanCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 _MIWIFI_TIMEOUT_MS,
             )
         except Exception:
+            # Non-Xiaomi routers refuse/time out: retry rarely instead of every poll.
+            self._miwifi_retry_at = time.monotonic() + _MIWIFI_RETRY_S
             return
         self._miwifi_checked = True
         meta = _parse_miwifi_meta(str(raw or ""))
@@ -339,7 +369,17 @@ class RouterWanCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     async def _async_update_data(self) -> dict[str, Any]:
         core = get_native_core()
         await self._maybe_fetch_miwifi_meta(core)
+        self._ssdp_ran = False
+        try:
+            data = await self._async_poll_router(core)
+        except Exception:
+            self._note_poll_failure()
+            raise
+        self._ssdp_attempts = 0
+        self._rediscover_at = 0.0
+        return data
 
+    async def _async_poll_router(self, core: Any) -> dict[str, Any]:
         desc = self._description
         if desc is None:
             desc = await self._discover_and_fetch_description(core)

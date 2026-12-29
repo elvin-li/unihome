@@ -46,7 +46,11 @@ def _storage_dir(hass: Any) -> Path:
 
 
 def _local_tz_suffix() -> str:
-    tz = dt.datetime.now().astimezone().utcoffset() or dt.timedelta(hours=8)
+    # HA's configured zone (dt_util.now()), not the process/system zone. UTC's zero offset is valid.
+    now = _util.now_local()
+    tz = (now if now.tzinfo is not None else now.astimezone()).utcoffset()
+    if tz is None:
+        tz = dt.timedelta(hours=8)
     mins = int(tz.total_seconds() // 60)
     sign = "+" if mins >= 0 else "-"
     mins = abs(mins)
