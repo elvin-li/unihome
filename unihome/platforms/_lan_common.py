@@ -1640,9 +1640,12 @@ class BaseLanPlatformTransport(Transport):
                 dev.pending[p] = tok
                 if known and before[p] != pv.value:
                     self._publish_prop(did, p, pv.value)
-            t_wire = self._clock()
             try:
-                per_prop = await self._write_props(dev, group)
+                # Same per-device lock as _poll_one/get_props/ping: a poll reply must
+                # not refresh the full-state snapshot while a write is encoding from it.
+                async with dev.poll_lock:
+                    t_wire = self._clock()
+                    per_prop = await self._write_props(dev, group)
             except asyncio.CancelledError:
                 for pv in group:
                     _rollback_prop(dev, did, (pv.key.siid, pv.key.piid), pv.value)
@@ -1713,7 +1716,9 @@ class BaseLanPlatformTransport(Transport):
         if did is not None and did not in self._devices:
             raise NotSupported(f"{self.platform_name}: unknown device {did}")
         if did is not None:
-            await self._poll_device(self._devices[did])
+            dev = self._devices[did]
+            async with dev.poll_lock:
+                await self._poll_device(dev)
         elif not self.health.connected:
             raise TransportError(f"{self.platform_name} not connected")
         return float(self.health.rtt_ms_ewma or 0.0)

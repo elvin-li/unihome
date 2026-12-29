@@ -857,9 +857,10 @@ def test_wave4_concurrent_pending_rollback_miio_batch_events_and_hue_nan() -> No
         await asyncio.sleep(0.01)
         assert dev.shown((2, 1)) is True
 
-        # Newer write B succeeds while A is still in flight
-        res_b = await tp.set_props([PropValue(PropKey("test:dev1", 2, 1), "latest")])
-        assert res_b[0].code == 0
+        # Newer write B is issued while A is still in flight (its wire I/O waits on the
+        # per-device lock, but its optimistic pending token is already in place)
+        task_b = asyncio.create_task(tp.set_props([PropValue(PropKey("test:dev1", 2, 1), "latest")]))
+        await asyncio.sleep(0.01)
         assert dev.shown((2, 1)) == "latest"
 
         # Now stale write A fails: it must NOT pop B's pending token or publish stale False
@@ -867,6 +868,9 @@ def test_wave4_concurrent_pending_rollback_miio_batch_events_and_hue_nan() -> No
         gate_a.set()
         res_a = await task_a
         assert res_a[0].code != 0
+        assert dev.shown((2, 1)) == "latest"
+        res_b = await task_b
+        assert res_b[0].code == 0
         assert dev.shown((2, 1)) == "latest"
         assert published == []
 
