@@ -58,6 +58,11 @@ from .taiseia import (
 # China cloud status lags commands by several seconds; a polled value that
 # disagrees with a just-sent command is treated as stale for this long.
 COMMAND_CONFIRM_WINDOW_S = 20.0
+# Cloud devices are marked offline once the account session has been
+# unresolvable (signed out / token invalid) for this long.
+SESSION_OFFLINE_GRACE_S = 120.0
+# Per-prop code for a value the ECHONET encoder cannot represent (not sent).
+CODE_UNENCODABLE = -4005
 
 
 @dataclass(frozen=True, slots=True)
@@ -418,10 +423,21 @@ class PanasonicLanTransport(BaseLanPlatformTransport):
         t0 = self._clock()
         if isinstance(client, EchonetClient):
             pairs = encode_eoj_command(client.eoj, changes)
+            dropped = {k for k in changes if not encode_eoj_command(client.eoj, {k: changes[k]})}
             if pairs:
                 ok = await client.set_properties(pairs)
                 if not ok:
                     raise TransportError(f"ECHONET write rejected by {dev.info.did}")
+            if dropped:
+                # Report items whose values the encoder silently skipped as
+                # failed so the optimistic value is rolled back.
+                self._record_rtt_since(t0)
+                out: dict[tuple[int, int], int | None] = {}
+                for pv in items:
+                    item_keys = set(conv.encode_set(dev.info.did, [pv], device=dev.info))
+                    unsent = not pairs or bool(item_keys and item_keys <= dropped)
+                    out[(pv.key.siid, pv.key.piid)] = CODE_UNENCODABLE if unsent else 0
+                return out
         elif isinstance(client, TaiseiaClient):
             tid = client.type_id or 1
             for sid, val in encode_taiseia_commands(tid, changes):
@@ -467,6 +483,7 @@ class PanasonicChinaCloudTransport(Transport):
         self._poll_task: asyncio.Task[Any] | None = None
         self._devs: dict[str, _ManagedCloudDev] = {}
         self._clock: Callable[[], float] = time.monotonic
+        self._session_fail_since: float | None = None
 
         for cfg in devices:
             cat = extract_device_category(cfg.device_id)
@@ -546,7 +563,15 @@ class PanasonicChinaCloudTransport(Transport):
             sess, tokens = await self._resolve_session()
         except Exception as exc:
             self._record_error(exc, disconnect=True)
+            now = self._clock()
+            if self._session_fail_since is None:
+                self._session_fail_since = now
+            elif now - self._session_fail_since >= SESSION_OFFLINE_GRACE_S:
+                for md in self._devs.values():
+                    if md.online:
+                        self._set_dev_online(md, False)
             return
+        self._session_fail_since = None
 
         any_ok = False
         for md in self._devs.values():
