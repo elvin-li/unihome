@@ -204,6 +204,9 @@ class CentralMipsTransport(Transport):
         ssh_base = cfg.ssh_upgrade_interval if cfg.ssh_upgrade_interval > 0 else 60.0
         self._ssh_backoff = Backoff(ssh_base, max(600.0, ssh_base), jitter="spread")
         self._ssh_retry_at: float = 0.0
+        # set when the last attempt had no mTLS certs while SSH was in backoff: SSH is the only
+        # viable path, so the supervisor waits out the SSH backoff and retries SSH
+        self._ssh_wait_retry: bool = False
         self._ssh_bridge_up: bool = False
         self._ssh_hub_session_fail: bool = False
         self.channel: str | None = None
@@ -385,7 +388,9 @@ class CentralMipsTransport(Transport):
                     backoff.failed()
                 continue
             wait_cert = True
-            if self.state == "no_hub":
+            if self.state == "idle" and self._ssh_wait_retry:
+                wait = max(self._rmin, self._ssh_retry_at - time.monotonic())
+            elif self.state == "no_hub":
                 wait = self._no_hub_backoff.next()
             elif self.state in ("waiting_certs", "cert_rejected"):
                 wait = {"cert_rejected": self._rmax}.get(self.state)
@@ -589,8 +594,13 @@ class CentralMipsTransport(Transport):
             try:
                 await self._connect_attempt()
             except TransportError as exc:
-                if not self._ssh_bridge_up or self._ssh_hub_session_fail:
-                    # the hub's own session RPC failed over a working tunnel: not an SSH fault
+                if (
+                    not self._ssh_bridge_up
+                    or self._ssh_hub_session_fail
+                    or isinstance(exc.__cause__, CertsUnavailable)
+                ):
+                    # hub session RPC failed over a working tunnel, or a TLS bridge has no
+                    # certs: neither is an SSH fault
                     raise
                 # The SSH bridge came up but MQTT/session setup over it failed: back the SSH
                 # path off and retry this attempt over LAN mTLS instead of repeating SSH.
@@ -616,11 +626,10 @@ class CentralMipsTransport(Transport):
         self._cert_gen = getattr(self.cert_provider, "generation", None)
         self._ssh_bridge_up = False
         self._ssh_hub_session_fail = False
+        self._ssh_wait_retry = False
         ssh_cfg = CentralSshConfig.from_dict(self.config.ssh) if self.config.ssh else None
-        use_ssh = bool(
-            ssh_cfg and ssh_cfg.enabled and ssh_cfg.host
-            and not skip_ssh and time.monotonic() >= self._ssh_retry_at
-        )
+        ssh_on = bool(ssh_cfg and ssh_cfg.enabled and ssh_cfg.host)
+        use_ssh = ssh_on and not skip_ssh and time.monotonic() >= self._ssh_retry_at
         bridge: CentralSshBridge | None = None
         ssh_err: str | None = None
         host: str | None = None
@@ -665,7 +674,8 @@ class CentralMipsTransport(Transport):
             except CertsUnavailable as exc:
                 if bridge is not None:
                     await bridge.stop()
-                self.state = "idle" if ssh_err else "waiting_certs"
+                self._ssh_wait_retry = ssh_on and time.monotonic() < self._ssh_retry_at
+                self.state = "idle" if (ssh_err or self._ssh_wait_retry) else "waiting_certs"
                 self.health.last_error = (
                     f"SSH failed ({ssh_err}); waiting for central hub cert"
                     if ssh_err
@@ -702,7 +712,8 @@ class CentralMipsTransport(Transport):
                 except CertsUnavailable as exc:
                     if bridge is not None:
                         await bridge.stop()
-                    self.state = "idle" if ssh_err else "waiting_certs"
+                    self._ssh_wait_retry = ssh_on and time.monotonic() < self._ssh_retry_at
+                    self.state = "idle" if (ssh_err or self._ssh_wait_retry) else "waiting_certs"
                     self.health.last_error = (
                         f"SSH failed ({ssh_err}); waiting for central hub cert"
                         if ssh_err
