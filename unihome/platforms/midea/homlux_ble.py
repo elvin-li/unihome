@@ -577,18 +577,12 @@ class HomluxBleFanLightController:
         self.fan_nature = target
         return await self._send(midea_fan_nature(self._norm_mac))
 
-    async def toggle_fan_nature(self) -> str:
-        return await self.set_fan_nature(not self.fan_nature, force=True)
-
     async def set_fan_reverse(self, reverse: bool, *, force: bool = False) -> str:
         target = bool(reverse)
         if not force and self.ever_seen and self.fan_reverse == target:
             return ""
         self.fan_reverse = target
         return await self._send(midea_fan_reverse(self._norm_mac))
-
-    async def toggle_fan_reverse(self) -> str:
-        return await self.set_fan_reverse(not self.fan_reverse, force=True)
 
     async def set_fan_delay_hours(self, hours: int) -> str:
         h = max(0, min(6, int(hours)))

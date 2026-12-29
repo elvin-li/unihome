@@ -125,16 +125,6 @@ def crc32_u32(data: bytes | bytearray | memoryview) -> int:
     return int(get_native_core().tuya_crc32(bytes(data)))
 
 
-def xor_bytes(a: bytes, b: bytes) -> bytes:
-    """XOR two equal-length byte sequences."""
-    n = len(a)
-    if n != len(b):
-        raise TuyaCryptoError(f"XOR length mismatch: {n} != {len(b)}")
-    if n == 0:
-        return b""
-    return (int.from_bytes(a, "big") ^ int.from_bytes(b, "big")).to_bytes(n, "big")
-
-
 def derive_session_key(
     local_key: bytes,
     client_nonce: bytes,

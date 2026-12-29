@@ -574,9 +574,6 @@ class BleAdapter:
         self._cached_tracked_macs_u64 = tracked
         if self._set_tracked_macs_fn is not None:
             self._set_tracked_macs_fn(tracked)
-    def tracked_macs_u64(self) -> frozenset[int]:
-        """Return cached tracked BLE + Mesh MAC integers."""
-        return self._cached_tracked_macs_u64
     def mesh_macs(self) -> frozenset[str]:
         """Return normalized uppercase MAC addresses for all registered Mesh nodes."""
         if (

@@ -490,8 +490,6 @@ class MeshHealthTracker:
         bucket = self._supply_bindings.setdefault(key, [])
         bucket[:] = [b for b in bucket if b.light_dids != binding.light_dids or b.mode != binding.mode]
         bucket.append(binding)
-    def clear_supply_bindings(self) -> None:
-        self._supply_bindings.clear()
     def on_switch_state_change(
         self,
         switch_did: str,
@@ -685,9 +683,6 @@ class MeshHealthTracker:
                 rec.suspect_reason = reason
             return True
         return False
-    def mark_suspect_immediately(self, did: str, *, now: float | None = None) -> bool:
-        """Backward-compatible alias for :meth:`submit_suspect_evidence`."""
-        return self.submit_suspect_evidence(did, reason="control_timeout", now=now)
     def mark_offline_external(self, did: str, *, reason: str = "external", now: float | None = None) -> None:
         """Align tracker state when an authoritative external source marks a device offline."""
         rec = self._records.get(did)

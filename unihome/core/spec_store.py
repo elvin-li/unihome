@@ -178,16 +178,6 @@ class SpecStore:
         doc = _fast_loads(raw)
         return doc if isinstance(doc, list) else []
 
-    def xg3_meta(self) -> dict[str, Any]:
-        raw = self._eng.get_xg3_meta_bytes()
-        if raw is None:
-            return {}
-        doc = _fast_loads(raw)
-        return doc if isinstance(doc, dict) else {}
-
-    def xg3_count(self) -> int:
-        return int(self._eng.get_xg3_count())
-
     def manifest(self) -> dict[str, Any]:
         raw = self._eng.get_manifest_bytes()
         return _fast_loads(raw) if raw is not None else {}

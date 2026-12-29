@@ -199,15 +199,6 @@ class KlapSession:
             self.session_id = session_id
         return hs2
 
-    def handshake2_payload(self) -> bytes:
-        """Return the 32-byte client proof body for ``POST /app/handshake2`` via Rust."""
-        try:
-            return get_native_core().tplink_klap_handshake2_payload(
-                self.local_seed, self.remote_seed, self.auth_hash
-            )
-        except ValueError as exc:
-            raise TpLinkProtocolError(str(exc)) from exc
-
     def _require_ready(self) -> None:
         if len(self.key) != 16 or len(self.iv_prefix) != 12 or len(self.sig_key) != 28:
             raise TpLinkProtocolError("KLAP session keys are not initialized")

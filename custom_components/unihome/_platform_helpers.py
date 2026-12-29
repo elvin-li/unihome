@@ -33,19 +33,6 @@ def make_platform_setup(
     return async_setup_entry
 
 
-def make_esphome_platform_setup(
-    platform: str,
-) -> Callable[[Any, Any, Any], Coroutine[Any, Any, None]]:
-    """Build ``async_setup_entry`` for ESPHome-only platforms such as ``update``."""
-
-    async def async_setup_entry(hass: Any, entry: Any, async_add_entities: Any) -> None:
-        from .bridges.esphome import async_setup_esphome_entities
-
-        await async_setup_esphome_entities(hass, entry, async_add_entities, platform)
-
-    return async_setup_entry
-
-
 def set_temperature_unit(entity: Any, base_cls: type[Any], unit: Any) -> None:
     """Assign temperature unit matching *base_cls* (``native_temperature_unit`` landed in HA 2026.11)."""
     if hasattr(base_cls, "_attr_native_temperature_unit") or hasattr(base_cls, "native_temperature_unit"):

@@ -627,9 +627,6 @@ class Hub:
         return r.info if r else None
     def device_record(self, did: str) -> DeviceRecord | None:
         return self._devices.get(did)
-    def device_capabilities(self, did: str) -> DeviceCapabilities | None:
-        r = self._devices.get(did)
-        return r.capabilities if r else None
     def control_authority(self, did: str) -> DeviceControlAuthority | None:
         r = self._devices.get(did)
         return r.control if r else None
@@ -1969,34 +1966,6 @@ class Hub:
         return res
     # ------------------------------------------------- push catch-up state
 
-    def has_fresh_confirmed_online(
-        self,
-        did: str,
-        *,
-        exclude_source: TransportKind | None = None,
-        max_age_s: float = 60.0,
-        now: float | None = None,
-    ) -> bool:
-        """Return True when an independent transport reports *did* freshly confirmed online."""
-        rec = self._devices.get(did)
-        if rec is None:
-            return False
-        cur_now = time.monotonic() if now is None else float(now)
-        for key, online in rec.availability.items():
-            if online is not True:
-                continue
-            k_src = key[0] if isinstance(key, tuple) else key
-            if exclude_source is not None and k_src is exclude_source:
-                continue
-            if not isinstance(k_src, TransportKind):
-                continue
-            orig = self._avail_origins.get(key[1]) if isinstance(key, tuple) else None
-            if orig is not None and not orig.is_device_confirmed_online(did):
-                continue
-            seen_ts = rec.availability_state.source_last_seen.get(k_src)
-            if seen_ts is not None and (cur_now - seen_ts) <= max_age_s:
-                return True
-        return False
     def _has_live_local_online(self, did: str, *, max_age_s: float = 90.0) -> bool:
         """Return True when a connected local transport actively confirms *did* is alive."""
         rec = self._devices.get(did)
@@ -2043,10 +2012,6 @@ class Hub:
         if self._device_listeners:
             self._emit_device(rec.info, False)
         self.bus.publish(topics.AVAILABILITY, topics.AvailEvent(did, False, None))
-    def mark_recovery_needed(self, did: str) -> None:
-        """Mark *did* for a targeted catch-up read after disconnect/offline recovery."""
-        if did:
-            self._recovery_dirty[did] = time.monotonic()
     def needs_recovery_read(self, did: str) -> bool:
         return did in self._recovery_dirty
     def clear_recovery_needed(self, did: str) -> None:
