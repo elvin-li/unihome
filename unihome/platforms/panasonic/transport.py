@@ -428,14 +428,15 @@ class PanasonicLanTransport(BaseLanPlatformTransport):
                 ok = await client.set_properties(pairs)
                 if not ok:
                     raise TransportError(f"ECHONET write rejected by {dev.info.did}")
-            if dropped:
-                # Report items whose values the encoder silently skipped as
-                # failed so the optimistic value is rolled back.
+            item_keys_by_pv = [set(conv.encode_set(dev.info.did, [pv], device=dev.info)) for pv in items]
+            if dropped or any(not keys for keys in item_keys_by_pv):
+                # Report items the encoder skipped (no mapping for this model, or a
+                # value it cannot represent) as failed so the optimistic value is
+                # rolled back instead of sticking with nothing sent.
                 self._record_rtt_since(t0)
                 out: dict[tuple[int, int], int | None] = {}
-                for pv in items:
-                    item_keys = set(conv.encode_set(dev.info.did, [pv], device=dev.info))
-                    unsent = not pairs or bool(item_keys and item_keys <= dropped)
+                for pv, item_keys in zip(items, item_keys_by_pv, strict=True):
+                    unsent = not pairs or not item_keys or item_keys <= dropped
                     out[(pv.key.siid, pv.key.piid)] = CODE_UNENCODABLE if unsent else 0
                 return out
         elif isinstance(client, TaiseiaClient):
