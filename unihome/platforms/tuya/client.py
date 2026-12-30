@@ -372,6 +372,11 @@ class TuyaLanClient:
         rd, self._read_task = self._read_task, None
         writer, self._writer = self._writer, None
         self._reader = None
+        if writer is not None:
+            # Close now: a cancel at one of the awaits below would otherwise drop the
+            # only reference and leave the socket open until garbage collection.
+            with contextlib.suppress(Exception):
+                writer.close()
 
         await cancel_task(hb)
         cur = asyncio.current_task()

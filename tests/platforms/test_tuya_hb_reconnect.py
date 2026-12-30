@@ -121,3 +121,36 @@ async def test_external_cancel_of_supervisor_exits() -> None:
     finally:
         await client.stop()
         await srv.close()
+
+
+async def test_teardown_cancelled_midway_still_closes_socket() -> None:
+    srv = _SilentServer()
+    await srv.start()
+    client = TuyaLanClient(_cfg(srv.port))
+    try:
+        await client.connect()
+        writer = client._writer
+        assert writer is not None
+
+        async def _slow_hb() -> None:
+            try:
+                await asyncio.sleep(3600)
+            finally:
+                await asyncio.sleep(0.2)  # slow cleanup keeps teardown parked on cancel_task(hb)
+
+        old_hb = client._hb_task
+        client._hb_task = asyncio.get_running_loop().create_task(_slow_hb())
+        if old_hb is not None:
+            old_hb.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await old_hb
+        await asyncio.sleep(0)
+        td = asyncio.get_running_loop().create_task(client._teardown_session(""))
+        await asyncio.sleep(0.05)
+        td.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await td
+        assert writer.transport.is_closing()
+    finally:
+        await client.stop()
+        await srv.close()
