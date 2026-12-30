@@ -62,6 +62,21 @@ async def test_mixed_write_flags_only_dropped_item() -> None:
     assert codes[(2, 2)] not in (0, None)
 
 
+async def test_unmapped_prop_alone_returns_error_code() -> None:
+    tr, dev, sent = _lan((0x01, 0x35, 0x01), PC.MODEL_PURIFIER_LAN)
+    codes = await tr._write_props(dev, [_pv(dev, 9, 9, 1)])
+    assert sent == []
+    assert codes[(9, 9)] not in (0, None)
+
+
+async def test_unmapped_prop_next_to_sent_prop_returns_error_code() -> None:
+    tr, dev, sent = _lan((0x01, 0x35, 0x01), PC.MODEL_PURIFIER_LAN)
+    codes = await tr._write_props(dev, [_pv(dev, 2, 1, True), _pv(dev, 9, 9, 1)])
+    assert sent == [[(0x80, b"\x30")]]
+    assert codes[(2, 1)] == 0
+    assert codes[(9, 9)] not in (0, None)
+
+
 async def test_supported_write_still_succeeds() -> None:
     tr, dev, sent = _lan((0x01, 0x35, 0x01), PC.MODEL_PURIFIER_LAN)
     codes = await tr._write_props(dev, [_pv(dev, 2, 1, False), _pv(dev, 2, 2, "3")])
