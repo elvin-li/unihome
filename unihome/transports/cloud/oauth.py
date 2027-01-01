@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import hashlib
 import math
 import secrets
@@ -134,12 +135,32 @@ class _SessionOwner:
         if not self._own:
             return
         sess = self._session
-        task = getattr(self, "_close_task", None)
+        prev_task = getattr(self, "_close_task", None)
+        task = prev_task
         if sess is not None:
             self._session = None
-            if task is None or task.done():
-                task = asyncio.ensure_future(sess.close())
-                self._close_task = task
+
+            async def _close_both(
+                closing_sess: aiohttp.ClientSession,
+                pending: asyncio.Task[None] | None,
+            ) -> None:
+                try:
+                    await closing_sess.close()
+                finally:
+                    if pending is not None and not pending.done():
+                        await asyncio.shield(pending)
+
+            task = asyncio.ensure_future(_close_both(sess, prev_task))
+            self._close_task = task
+
+            def _on_close_done(done: asyncio.Task[None]) -> None:
+                if getattr(self, "_close_task", None) is done:
+                    self._close_task = None
+                if not done.cancelled():
+                    with contextlib.suppress(BaseException):
+                        done.exception()
+
+            task.add_done_callback(_on_close_done)
         if task is not None:
             try:
                 await asyncio.shield(task)
