@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from dataclasses import replace
 import logging
 import time
 from collections.abc import Mapping, Sequence
@@ -275,22 +276,23 @@ class HaierAccountManager(EcosystemAdapter):
                 return
             data["_local_keys"] = lks
             await self._store.async_save(data)
-    async def _ensure_valid_creds(self) -> HaierCredentials:
+    async def _ensure_valid_creds(self, *, force_refresh: bool = False) -> HaierCredentials:
         """Singleflight OAuth access_token check/refresh serialized per account."""
         creds = await self.async_load()
         if not creds.has_auth:
             return creds
         now = time.time()
-        if creds.access_token and creds.expires_at > now + 60.0:
+        if not force_refresh and creds.access_token and creds.expires_at > now + 60.0:
             return creds
         async with self._get_token_lock():
             creds = await self.async_load()
             if not creds.has_auth:
                 return creds
-            if creds.access_token and creds.expires_at > time.time() + 60.0:
+            if not force_refresh and creds.access_token and creds.expires_at > time.time() + 60.0:
                 return creds
             client = self._client()
-            _tok, upd, changed = await client.ensure_access_token(creds)
+            req_creds = replace(creds, expires_at=1.0) if force_refresh else creds
+            _tok, upd, changed = await client.ensure_access_token(req_creds)
             if changed:
                 await self._save_creds(upd)
                 return upd
@@ -635,9 +637,25 @@ class HaierAccountManager(EcosystemAdapter):
             try:
                 creds = await self._ensure_valid_creds()
                 key, vers = await client.fetch_local_key(creds, clean_did)
-            except Exception as err:
-                _LOG.debug("Haier localKey refresh skipped/failed: %s", type(err).__name__)
-                return None
+            except Exception as first_err:
+                can_refresh = bool(creds.refresh_token or (creds.username and creds.password))
+                if not can_refresh:
+                    _LOG.warning(
+                        "Haier localKey refresh failed for *%s (%s); re-login required",
+                        clean_did[-4:],
+                        getattr(first_err, "code", type(first_err).__name__),
+                    )
+                    return None
+                try:
+                    creds = await self._ensure_valid_creds(force_refresh=True)
+                    key, vers = await client.fetch_local_key(creds, clean_did)
+                except Exception as retry_err:
+                    _LOG.warning(
+                        "Haier localKey refresh failed after token refresh for *%s: %s",
+                        clean_did[-4:],
+                        getattr(retry_err, "code", type(retry_err).__name__),
+                    )
+                    return None
             await self._async_persist_device_key(clean_did, key, vers)
             return key, vers
     async def async_discover_lan(self, *, timeout: float = 2.0) -> list[dict[str, Any]]:
