@@ -76,6 +76,13 @@ def _connect_exc(reason: str) -> OSError:
     return OSError(reason)
 
 
+def _discard_conn_fut(fut: asyncio.Future[Any]) -> None:
+    if not fut.done():
+        fut.cancel()
+    elif not fut.cancelled():
+        fut.exception()
+
+
 def _mac_to_int(val: str | int) -> int | None:
     """Convert an integer or colon/dash-separated 48-bit MAC string into a positive int."""
     if isinstance(val, int) and not isinstance(val, bool):
@@ -527,6 +534,7 @@ class AsyncIoHub:
             native_open(cid, str(host), port_i, psk, timeout_ms)
             return await asyncio.wait_for(conn_fut, timeout=ct_s + 1.0)
         except BaseException:
+            _discard_conn_fut(conn_fut)
             self.close_esphome(cid)
             raise
     def send_esphome(self, conn_id: int, msg_type: int, payload: bytes) -> None:
@@ -735,6 +743,7 @@ class AsyncIoHub:
             _LOG.info("SmartCoreIoHub opened native mqtt conn#%d (%s:%d, tls=%s)", cid, host, port_i, tls_mode)
             return cid, peer_der
         except BaseException:
+            _discard_conn_fut(conn_fut)
             self.close_mqtt(cid)
             raise
     def send_mqtt(self, conn_id: int, data: bytes) -> None:
@@ -805,6 +814,7 @@ class AsyncIoHub:
             _LOG.info("SmartCoreIoHub opened native tcp conn#%d (%s:%d)", cid, host, port_i)
             return res_cid
         except BaseException:
+            _discard_conn_fut(conn_fut)
             self.close_tcp(cid)
             raise
     def send_tcp(self, conn_id: int, data: bytes) -> None:
@@ -918,6 +928,7 @@ class AsyncIoHub:
             )
             return res_cid
         except BaseException:
+            _discard_conn_fut(conn_fut)
             self.close_ws(cid)
             raise
     def send_ws(self, conn_id: int, kind: str, data: bytes | None = None) -> None:
@@ -981,6 +992,7 @@ class AsyncIoHub:
             )
             return res
         except BaseException:
+            _discard_conn_fut(conn_fut)
             self.close_link(cid, graceful_bye=False)
             raise
     def send_link(self, conn_id: int, inner: bytes) -> None:

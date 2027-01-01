@@ -979,8 +979,11 @@ class MqttSession:
         if self._ack_space is not None:
             self._ack_space.set()
         cfut, self._native_conn_fut = self._native_conn_fut, None
-        if cfut is not None and not cfut.done():
-            cfut.cancel()
+        if cfut is not None:
+            if not cfut.done():
+                cfut.cancel()
+            elif not cfut.cancelled():
+                cfut.exception()
         self._native_pre_open_queue.clear()
         self._drain_and_close_native_rx_q()
         self._native_open_done = False

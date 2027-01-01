@@ -1033,7 +1033,7 @@ class RouterDispatchMixin:
         loop = asyncio.get_running_loop()
         if force and self._confirmed:
             for v in vals:
-                self._confirmed.pop(v.key, None)
+                self._forget_confirmed(v.key)
         b = self._open_batch.get(did)
         if b is None:
             last = self._last_batch.get(did)
@@ -1125,7 +1125,7 @@ class RouterDispatchMixin:
                     routed_by_key, landed_batches = await self._route_write(b.did, to_send, cuts=cuts)
                 except BaseException as e:  # incl. CancelledError
                     for v in to_send:
-                        self._confirmed.pop(v.key, None)
+                        self._forget_confirmed(v.key)
                     waiters = items if not b.extra_waiters else (*items, *b.extra_waiters)
                     for _, f in waiters:
                         if not f.done():
@@ -1146,10 +1146,10 @@ class RouterDispatchMixin:
                         if not cuts and pv is not None and pv.code == 0:
                             self._note_confirmed(v.key, v.value, pv.source)
                         else:
-                            self._confirmed.pop(v.key, None)
+                            self._forget_confirmed(v.key)
                 elif cuts:
                     for v in to_send:
-                        self._confirmed.pop(v.key, None)
+                        self._forget_confirmed(v.key)
 
             waiters = items if not b.extra_waiters else (*items, *b.extra_waiters)
             for vals, f in waiters:
