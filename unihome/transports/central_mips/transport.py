@@ -582,14 +582,16 @@ class CentralMipsTransport(Transport):
         )
         if ranked:
             ranked_eps: list[tuple[str, int]] = []
+            ranked_seen: set[tuple[str, int]] = set()
             for svc in ranked:
                 ep = (
                     svc.address,
                     self._port or svc.port if self._host and not self._hubs_seeded else svc.port,
                 )
-                if ep not in ranked_eps:
+                if ep not in ranked_seen:
+                    ranked_seen.add(ep)
                     ranked_eps.append(ep)
-            self._hub_pool = ranked_eps + [ep for ep in self._hub_pool if ep not in ranked_eps]
+            self._hub_pool = ranked_eps + [ep for ep in self._hub_pool if ep not in ranked_seen]
             for ep in ranked_eps:
                 if ep != self._last_failed_endpoint:
                     return ep

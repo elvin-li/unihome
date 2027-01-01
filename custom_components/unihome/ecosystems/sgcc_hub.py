@@ -844,7 +844,21 @@ class SgccHub(EcosystemAdapter):
 
         snap = self._store.account_snapshot(uid)
         tariff = self._get_calibrated_tariff(uid, snap, override)
-        ms = month_status(tariff, snap["daily"], months=snap["months"], meta=snap["meta"])
+        latest_day = snap["daily"][-1] if snap["daily"] else {}
+        latest_date = latest_day.get("date")
+        status_date: dt.date | None = None
+        if isinstance(latest_date, dt.date):
+            status_date = latest_date
+        elif isinstance(latest_date, str):
+            with contextlib.suppress(ValueError):
+                status_date = dt.date.fromisoformat(latest_date[:10])
+        ms = month_status(
+            tariff,
+            snap["daily"],
+            today=status_date,
+            months=snap["months"],
+            meta=snap["meta"],
+        )
         monthly_history = []
         for m in snap["months"][-24:]:
             mon = m.get("month")
@@ -861,8 +875,6 @@ class SgccHub(EcosystemAdapter):
                 "avg_price": round(c_f / u_f, 4) if u_f is not None and c_f is not None and u_f > 0 else None,
             })
         bal = dict(snap["balance"] or {})
-        latest_day = snap["daily"][-1] if snap["daily"] else {}
-        latest_date = latest_day.get("date")
         last_day_cost: float | None = None
         last_day_cost_estimated: bool | None = None
         if latest_date:

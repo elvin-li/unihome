@@ -133,7 +133,8 @@ READ_CONCURRENCY = 8
 _MAX_TRACKED_DIDS = 4096
 EVENT_KEEP = 1024               # remembered event identities
 EVENT_TTL_S = 3600.0
-CROSS_PATH_WINDOW_S = 2.5       # same event over a second path within this window = duplicate
+CROSS_PATH_WINDOW_S = 2.5       # identified event over a second path = duplicate
+UNIDENTIFIED_CROSS_PATH_WINDOW_S = 0.35  # semantic-only fallback: radio twins, not real rapid presses
 SOURCE_TS_KEYS = ("timestamp", "ts", "time", "source_ts")
 _SOURCE_TS_KEY_SET = frozenset(SOURCE_TS_KEYS)
 CENTRAL_DOWN_GRACE_S = 60.0     # central hub must be gone this long before an issue shows
@@ -751,6 +752,15 @@ def source_timestamp(ev: Any) -> Any:
                 if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
                     return v
     return None
+def _normalize_event_action(value: Any) -> Any:
+    if not isinstance(value, str):
+        return value
+    return {
+        "click": "single",
+        "double_click": "double",
+        "long_press": "long",
+    }.get(value, value)
+
 def _unwrap_arg_val(v: Any) -> Any:
     if isinstance(v, (list, tuple)) and len(v) == 1:
         return v[0]
@@ -778,12 +788,18 @@ def _args_sig(ev: Any) -> Any:
         keyed_vals: list[tuple[int, int, Any]] = []
         for idx, item in enumerate(args):
             if isinstance(item, dict):
-                if "value" not in item:
-                    can_extract_vals = False
-                    break
-                piid = item.get("piid")
-                order = piid if isinstance(piid, int) and not isinstance(piid, bool) else (1_000_000 + idx)
-                keyed_vals.append((order, idx, _freeze_val(_unwrap_arg_val(item["value"]))))
+                if "value" in item:
+                    piid = item.get("piid")
+                    order = piid if isinstance(piid, int) and not isinstance(piid, bool) else (1_000_000 + idx)
+                    keyed_vals.append((order, idx, _freeze_val(_unwrap_arg_val(item["value"]))))
+                else:
+                    action = item.get("button_action", item.get("action"))
+                    if not isinstance(action, str):
+                        can_extract_vals = False
+                        break
+                    keyed_vals.append(
+                        (1_000_000 + idx, idx, _normalize_event_action(action))
+                    )
             elif item is None or isinstance(item, (bool, int, float, str, bytes)):
                 keyed_vals.append((1_000_000 + idx, idx, item))
             else:
@@ -841,7 +857,14 @@ class EventGate:
         self.watch = watch
         self.clock = clock
         self.dropped = collections.Counter()
-        self._base_recent: collections.OrderedDict[tuple[Any, Any, Any], tuple[str, float, bool]] = (
+        self._base_recent: collections.OrderedDict[
+            tuple[Any, Any, Any], tuple[str, float, bool, Any]
+        ] = collections.OrderedDict()
+        # Source timestamps/counters remain meaningful across reconnects, unlike
+        # Event.ts which is the fresh local receive time. Keep a bounded high-water
+        # mark so a retained event cannot become new after the short identity cache
+        # expires.
+        self._source_watermarks: collections.OrderedDict[tuple[Any, Any, Any], float] = (
             collections.OrderedDict()
         )
         gate_cls = _get_native_event_gate_cls()
@@ -854,6 +877,7 @@ class EventGate:
             def _clear_all() -> None:
                 self._native_gate.clear()
                 self._base_recent.clear()
+                self._source_watermarks.clear()
 
             self._seen: Any = _NativeGateCapView(self._native_gate.seen_len, _clear_all)
             self._recent: Any = _NativeGateCapView(self._native_gate.recent_len, _clear_all)
@@ -861,14 +885,27 @@ class EventGate:
             self._seen = collections.OrderedDict()
             self._recent = collections.OrderedDict()
 
-    def _record_base_recent(self, base_key: tuple[Any, Any, Any], src_tag: str, now: float, is_empty: bool) -> None:
-        self._base_recent[base_key] = (src_tag, now, is_empty)
+    def _record_base_recent(
+        self,
+        base_key: tuple[Any, Any, Any],
+        src_tag: str,
+        now: float,
+        is_empty: bool,
+        arg_sig: Any,
+    ) -> None:
+        self._base_recent[base_key] = (src_tag, now, is_empty, arg_sig)
         self._base_recent.move_to_end(base_key)
         cut = now - CROSS_PATH_WINDOW_S
         while self._base_recent and (
             len(self._base_recent) > EVENT_KEEP or next(iter(self._base_recent.values()))[1] < cut
         ):
             self._base_recent.popitem(last=False)
+
+    def _record_source_watermark(self, base_key: tuple[Any, Any, Any], source_stamp: float) -> None:
+        self._source_watermarks[base_key] = source_stamp
+        self._source_watermarks.move_to_end(base_key)
+        while len(self._source_watermarks) > EVENT_KEEP:
+            self._source_watermarks.popitem(last=False)
 
     def admit(self, ev: Any) -> bool:
         now = float(self.clock())
@@ -882,9 +919,29 @@ class EventGate:
         )
         bound = self.watch.replay_bound(src) if src else None
         sts = source_timestamp(ev)
-        asig = _args_sig(ev)
         base_key = (ev.did, ev.siid, ev.eiid)
+        source_stamp = (
+            float(sts)
+            if isinstance(sts, (int, float)) and not isinstance(sts, bool) and math.isfinite(sts)
+            else None
+        )
+        previous_source_stamp = self._source_watermarks.get(base_key)
+        if (
+            source_stamp is not None
+            and previous_source_stamp is not None
+            and source_stamp <= previous_source_stamp
+        ):
+            self.dropped["replay"] += 1
+            return False
+        asig = _args_sig(ev)
         bprev = self._base_recent.get(base_key)
+        semantic_window = (
+            UNIDENTIFIED_CROSS_PATH_WINDOW_S
+            if source_stamp is None
+            and asig
+            and all(isinstance(value, str) for value in asig)
+            else CROSS_PATH_WINDOW_S
+        )
         ng = self._native_gate
         if ng is not None:
             if bound is not None and ts_num is not None and ts_num < bound:
@@ -893,17 +950,23 @@ class EventGate:
             if (
                 bprev is not None
                 and bprev[0] != src_tag
-                and (now - bprev[1]) < CROSS_PATH_WINDOW_S
-                and (not asig or bprev[2])
+                and (now - bprev[1]) < semantic_window
+                and (not asig or bprev[2] or bprev[3] == asig)
             ):
                 self.dropped["other_path"] += 1
                 return False
             ident_tail = repr(sts) if sts is not None else f"{src_tag}:{raw_ts!r}"
             ident_key = f"{ev.did}|{ev.siid}|{ev.eiid}|{ident_tail}"
-            sig_key = f"{ev.did}|{ev.siid}|{ev.eiid}|{asig!r}"
+            sig_key = (
+                f"{ev.did}|{ev.siid}|{ev.eiid}|{asig!r}"
+                if source_stamp is not None
+                else f"{ev.did}|{ev.siid}|{ev.eiid}|unidentified:{src_tag}:{now!r}"
+            )
             verdict = ng.admit(now, src_tag, ident_key, sig_key, ts_num, float(bound) if bound is not None else None)
             if verdict == 0:
-                self._record_base_recent(base_key, src_tag, now, not bool(asig))
+                self._record_base_recent(base_key, src_tag, now, not bool(asig), asig)
+                if source_stamp is not None:
+                    self._record_source_watermark(base_key, source_stamp)
                 return True
             if verdict == 1:
                 self.dropped["replay"] += 1
@@ -923,32 +986,29 @@ class EventGate:
         if (
             bprev is not None
             and bprev[0] != src_tag
-            and (now - bprev[1]) < CROSS_PATH_WINDOW_S
-            and (not asig or bprev[2])
+            and (now - bprev[1]) < semantic_window
+            and (not asig or bprev[2] or bprev[3] == asig)
         ):
             self.dropped["other_path"] += 1
             return False
         sig = (ev.did, ev.siid, ev.eiid, asig)
         prev = self._recent.get(sig)
-        if prev is not None and prev[0] != src_tag and now - prev[1] < CROSS_PATH_WINDOW_S:
+        if prev is not None and prev[0] != src_tag and now - prev[1] < semantic_window:
             self.dropped["other_path"] += 1
             return False
         self._recent[sig] = (src_tag, now)
         self._recent.move_to_end(sig)
         self._seen[ident] = now
-        self._record_base_recent(base_key, src_tag, now, not bool(asig))
+        self._record_base_recent(base_key, src_tag, now, not bool(asig), asig)
+        if source_stamp is not None:
+            self._record_source_watermark(base_key, source_stamp)
         self._trim(now)
         return True
 
     def _trim(self, now: float) -> None:
-        cut = now - CROSS_PATH_WINDOW_S
-        while self._base_recent and (
-            len(self._base_recent) > EVENT_KEEP
-            or next(iter(self._base_recent.values()))[1] < cut
-        ):
-            self._base_recent.popitem(last=False)
         if self._native_gate is not None:
             return
+        cut = now - CROSS_PATH_WINDOW_S
         while self._seen and (len(self._seen) > EVENT_KEEP
                               or now - next(iter(self._seen.values())) > EVENT_TTL_S):
             self._seen.popitem(last=False)

@@ -252,14 +252,10 @@ class PanelStatusMixin:
         return out
     def counts(self) -> dict[str, int]:
         excluded = self.excluded
-        if "available" in self.__dict__:
-            devs = [d for d in self.hub.devices.values() if d.did not in excluded]
-            online = sum(1 for d in devs if self.available(d.did))
-            return {"devices": len(devs), "online": online, "offline": len(devs) - online,
-                    "entities": len(self.manager.known)}
         total = 0
         online = 0
-        for did in self.hub.devices:
+        for d in self.hub.devices.values():
+            did = d.did
             if did in excluded:
                 continue
             total += 1
