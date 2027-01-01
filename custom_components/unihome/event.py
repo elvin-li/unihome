@@ -82,6 +82,21 @@ def _unwrap_scalar_arg(raw_val: Any) -> Any:
     return raw_val
 
 
+def _same_arg_value(left: Any, right: Any) -> bool:
+    if left == right:
+        return True
+    if isinstance(left, bool) or isinstance(right, bool):
+        return False
+    return isinstance(left, (int, str)) and isinstance(right, (int, str)) and str(left) == str(right)
+
+
+def _event_arg_value(args: Sequence[Any], piid: Any) -> tuple[bool, Any]:
+    for arg in args:
+        if isinstance(arg, dict) and _same_arg_value(arg.get("piid"), piid):
+            return True, _unwrap_scalar_arg(arg.get("value"))
+    return False, None
+
+
 def _lookup_mapped_event_type(vmap: Mapping[Any, Any], raw_val: Any, ev_types: Sequence[str]) -> str | None:
     val = _unwrap_scalar_arg(raw_val)
     if isinstance(val, bool):
@@ -115,6 +130,19 @@ def resolve_event_type(
     opts: Mapping[str, Any] = getattr(desc, "options", None) or {}
     ev_types = event_types(desc) if types is None else types
     args = getattr(ev, "args", None) or []
+    directional_maps = opts.get("directional_event_maps")
+    direction_spec = directional_maps.get(f"{ref[0]}.{ref[1]}") if isinstance(directional_maps, Mapping) else None
+    if isinstance(direction_spec, Mapping):
+        saw_action, raw_action = _event_arg_value(args, direction_spec.get("action_arg"))
+        if saw_action and _same_arg_value(raw_action, direction_spec.get("action_value")):
+            saw_position, raw_position = _event_arg_value(args, direction_spec.get("position_arg"))
+            position_map = direction_spec.get("position_map")
+            if saw_position and isinstance(position_map, Mapping):
+                directional_type = _lookup_mapped_event_type(position_map, raw_position, ev_types)
+                if directional_type is not None:
+                    return directional_type
+            fallback = str(direction_spec.get("fallback") or "")
+            return fallback if fallback in ev_types else None
     value_map = opts.get("value_map")
     type_arg = opts.get("type_arg")
     if isinstance(value_map, Mapping) and value_map and type_arg is not None:
@@ -344,6 +372,9 @@ class UniHomeEvent(UniHomeEntity, EventEntity):
 
     def __init__(self, rt, info, desc, use_device_name=False) -> None:
         super().__init__(rt, info, desc, use_device_name)
+        translation_key = self.desc_opts.get("translation_key")
+        if isinstance(translation_key, str) and translation_key:
+            self._attr_translation_key = translation_key
         self._attr_event_types = event_types(desc)
         self._event_refs = frozenset(event_refs(desc))
         raw_dc = getattr(desc, "device_class", None) or self.desc_opts.get("device_class")

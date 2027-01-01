@@ -683,10 +683,22 @@ def action_entity(profile: Profile, key: str = "action") -> EntityDesc | None:
     events: dict[str, EventRef] = {}
     event_map: dict[str, list[str]] = {}
     event_arg_maps: dict[str, tuple[int, dict[Any, str]]] = {}
+    position_arg_maps: dict[str, tuple[int, dict[Any, str]]] = {}
+    unlock_args: dict[str, tuple[int, Any]] = {}
     for conv in profile.spec:
+        mi_ref = parse_mi(effective_mi(conv))
+        raw_map = conv.params.get("map")
+        if (
+            conv.attr == "position"
+            and mi_ref is not None
+            and mi_ref.kind == "event_arg"
+            and mi_ref.arg is not None
+            and isinstance(raw_map, dict)
+        ):
+            tag = f"{mi_ref.siid}.{mi_ref.iid}"
+            position_arg_maps[tag] = (int(mi_ref.arg), {mk: str(mv) for mk, mv in raw_map.items()})
         if not is_action(conv):
             continue
-        mi_ref = parse_mi(effective_mi(conv))
         ref = event_ref(mi_ref)
         if ref is None:
             continue
@@ -702,7 +714,6 @@ def action_entity(profile: Profile, key: str = "action") -> EntityDesc | None:
                 event_map[tag].append(t)
             if t not in types:
                 types.append(t)
-        raw_map = conv.params.get("map")
         if (
             mi_ref is not None
             and mi_ref.kind == "event_arg"
@@ -714,13 +725,44 @@ def action_entity(profile: Profile, key: str = "action") -> EntityDesc | None:
             merged_map = dict(cur_pair[1]) if cur_pair is not None and cur_pair[0] == mi_ref.arg else {}
             for mk, mv in raw_map.items():
                 merged_map[mk] = str(mv)
+                if mv == "unlock":
+                    unlock_args[tag] = (int(mi_ref.arg), mk)
             event_arg_maps[tag] = (int(mi_ref.arg), merged_map)
     if not types:
         return None
+    directional_event_maps: dict[str, dict[str, Any]] = {}
+    direction_names = {"indoor": "unlock_inside", "outdoor": "unlock_outside"}
+    for tag, (action_arg, action_value) in unlock_args.items():
+        pos_spec = position_arg_maps.get(tag)
+        if pos_spec is None:
+            continue
+        position_arg, position_map = pos_spec
+        directions = {
+            raw: direction_names[name]
+            for raw, name in position_map.items()
+            if name in direction_names
+        }
+        if set(directions.values()) != set(direction_names.values()):
+            continue
+        directional_event_maps[tag] = {
+            "action_arg": action_arg,
+            "action_value": action_value,
+            "position_arg": position_arg,
+            "position_map": directions,
+            "fallback": "unlock",
+        }
+        for event_type in direction_names.values():
+            if event_type not in event_map[tag]:
+                event_map[tag].append(event_type)
+            if event_type not in types:
+                types.append(event_type)
     first = next(iter(events.values()))
     opts: dict[str, Any] = {"event_types": types, "event_map": event_map, "event_type": types[0]}
     if event_arg_maps:
         opts["event_arg_maps"] = event_arg_maps
+    if directional_event_maps:
+        opts["directional_event_maps"] = directional_event_maps
+        opts["translation_key"] = "lock_action"
     return EntityDesc(Platform.EVENT, key, "Action", first.siid, events=events, options=opts)
 
 
