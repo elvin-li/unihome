@@ -125,7 +125,14 @@ async def test_options_flow_validates_ports_and_protocol(hass) -> None:
 # ------------------------------------------------------------------ [17]
 
 
-async def test_cloud_stats_resets_on_empty_and_rollover_and_logs_errors(caplog) -> None:
+async def test_cloud_stats_resets_on_empty_and_rollover_and_logs_errors(caplog, monkeypatch) -> None:
+    class _FixedDateTime(dt.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            value = cls(2026, 12, 15, 12)
+            return value if tz is None else value.replace(tzinfo=tz)
+
+    monkeypatch.setattr(dt, "datetime", _FixedDateTime)
     now_ts = dt.datetime.now().astimezone().timestamp()
     yest_ts = (dt.datetime.now().astimezone() - dt.timedelta(days=1)).timestamp()
     responses: list[Any] = [

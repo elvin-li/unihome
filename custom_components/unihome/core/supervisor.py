@@ -788,18 +788,18 @@ def _args_sig(ev: Any) -> Any:
         keyed_vals: list[tuple[int, int, Any]] = []
         for idx, item in enumerate(args):
             if isinstance(item, dict):
-                action = item.get("button_action", item.get("action"))
-                if isinstance(action, str):
-                    keyed_vals.append(
-                        (1_000_000 + idx, idx, _normalize_event_action(action))
-                    )
-                elif "value" in item:
+                if "value" in item:
                     piid = item.get("piid")
                     order = piid if isinstance(piid, int) and not isinstance(piid, bool) else (1_000_000 + idx)
                     keyed_vals.append((order, idx, _freeze_val(_unwrap_arg_val(item["value"]))))
                 else:
-                    can_extract_vals = False
-                    break
+                    action = item.get("button_action", item.get("action"))
+                    if not isinstance(action, str):
+                        can_extract_vals = False
+                        break
+                    keyed_vals.append(
+                        (1_000_000 + idx, idx, _normalize_event_action(action))
+                    )
             elif item is None or isinstance(item, (bool, int, float, str, bytes)):
                 keyed_vals.append((1_000_000 + idx, idx, item))
             else:
@@ -936,7 +936,11 @@ class EventGate:
             self.dropped["replay"] += 1
             return False
         semantic_window = (
-            CROSS_PATH_WINDOW_S if source_stamp is not None else UNIDENTIFIED_CROSS_PATH_WINDOW_S
+            UNIDENTIFIED_CROSS_PATH_WINDOW_S
+            if source_stamp is None
+            and asig
+            and all(isinstance(value, str) for value in asig)
+            else CROSS_PATH_WINDOW_S
         )
         ng = self._native_gate
         if ng is not None:
@@ -982,8 +986,8 @@ class EventGate:
         if (
             bprev is not None
             and bprev[0] != src_tag
-            and (now - bprev[1]) < CROSS_PATH_WINDOW_S
-            and (not asig or bprev[2])
+            and (now - bprev[1]) < semantic_window
+            and (not asig or bprev[2] or bprev[3] == asig)
         ):
             self.dropped["other_path"] += 1
             return False
