@@ -8018,6 +8018,13 @@
       "interval_seconds": 121,
       "select_actions": [
         "remote_control"
+      ],
+      "vacuum_map_type": "interim_file",
+      "vacuum_map_name": "{% set raw = attrs.get(\"vacuum_map.map_obj_name\") %}{% if raw is string and raw.strip().startswith(\"{\") %}{{ (raw | from_json).get(\"obj_name\", \"\") }}{% elif raw is mapping %}{{ raw.get(\"obj_name\", \"\") }}{% elif raw is string %}{{ raw }}{% else %}{{ \"\" }}{% endif %}",
+      "vacuum_map_image": true,
+      "vacuum_room_clean_action": [
+        "start_vacuum_room_sweep",
+        "{{ area_ids | map(\"int\") | list | tojson }}"
       ]
     },
     "xiaomi.vacuum.d102gl": {
@@ -8116,7 +8123,17 @@
           ]
         }
       ],
-      "interval_seconds": 120
+      "interval_seconds": 120,
+      "vacuum_room_action": [
+        "get_room_configs",
+        ""
+      ],
+      "vacuum_room_property": "room_information",
+      "vacuum_map_id": "{{ attrs[\"vacuum_map.current_map_id\"] }}",
+      "vacuum_room_clean_action": [
+        "start_vacuum_room_sweep",
+        "{{ area_ids | map(\"int\") | list | tojson }}"
+      ]
     },
     "xiaomi.vacuum.d109gl": {
       "button_actions": [
@@ -8270,7 +8287,9 @@
         "reset_detergent_management_level",
         "reset_dust_bag_life",
         "imu_calibration"
-      ]
+      ],
+      "vacuum_room_property": "room_information",
+      "vacuum_room_clean_action": "start_vacuum_room_sweep"
     },
     "xiaomi.vacuum.ov81gl": {
       "button_actions": [
@@ -8696,6 +8715,21 @@
         "wash_mop",
         "child_lock",
         "drying_switch"
+      ],
+      "vacuum_stop_action": "stop_clean",
+      "vacuum_room_clean_prepare": {
+        "action": "stop_clean",
+        "delay": 2,
+        "ignore_error": true
+      },
+      "vacuum_map_type": "interim_file",
+      "vacuum_map_name_action": "get_map_data",
+      "vacuum_map_name": "{{ action_results[0] if action_results and action_results[0] is string else (uid ~ \"/\" ~ did ~ \"/0\") }}",
+      "vacuum_map_id": "{{ map_data.mapId }}",
+      "vacuum_room_clean_action": [
+        "start_clean",
+        3,
+        "{{ area_ids | map(\"int\") | list | tojson }}"
       ]
     },
     "xwhzp.diffuser.xwxfj": {

@@ -133,6 +133,7 @@ PLATFORMS: tuple[str, ...] = (
     "remote",
     "update",
     "camera",
+    "image",
     "siren",
     "valve",
 )

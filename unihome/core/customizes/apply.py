@@ -72,7 +72,12 @@ _PRIMARY_PASSTHROUGH: dict[Platform, tuple[str, ...]] = {
     Platform.LIGHT: ("brightness_for_on", "brightness_for_off"),
     Platform.HUMIDIFIER: ("target_humidity_ratio", "without_mode_off"),
     Platform.VACUUM: (
-        "vacuum_map_type", "vacuum_map_name", "vacuum_map_template", "vacuum_map_interval",
+        "vacuum_map_type", "vacuum_map_name", "vacuum_map_name_action",
+        "vacuum_map_template", "vacuum_map_interval", "vacuum_map_image",
+        "vacuum_map_show_dock", "vacuum_map_show_robot", "vacuum_map_show_zones",
+        "vacuum_room_property", "vacuum_room_action", "vacuum_rooms_template",
+        "vacuum_room_clean_action", "vacuum_room_clean_prepare", "vacuum_map_id",
+        "vacuum_stop_action",
     ),
     Platform.SWITCH: ("descriptions_for_on", "descriptions_for_off"),
 }
@@ -517,6 +522,30 @@ def _post(spec: DeviceSpec, plan: _Plan, ents: list[EntityDesc]) -> list[EntityD
                         ent.options["icon"] = v
                     elif k == "entity_category":
                         ent.options["entity_category"] = v
+
+    map_images: list[EntityDesc] = []
+    for ent in ents:
+        if not ent.primary or ent.platform is not Platform.VACUUM:
+            continue
+        opts = ent.options
+        if (
+            opts.get("vacuum_map_image") is not True
+            or opts.get("vacuum_map_type") != "interim_file"
+            or not isinstance(opts.get("vacuum_map_name"), str)
+        ):
+            continue
+        status = ent.props.get("status")
+        map_images.append(
+            EntityDesc(
+                platform=Platform.IMAGE,
+                key=f"{ent.key}_map",
+                name="Map",
+                siid=ent.siid,
+                props={"status": status} if status is not None else {},
+                options={k: v for k, v in opts.items() if k.startswith("vacuum_map_")},
+            )
+        )
+    ents.extend(map_images)
     return ents
 
 

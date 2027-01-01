@@ -547,6 +547,11 @@
       "sgcc_tier": {
         "name": "Current Tariff Tier"
       }
+    },
+    "image": {
+      "map": {
+        "name": "Map"
+      }
     }
   }
 }

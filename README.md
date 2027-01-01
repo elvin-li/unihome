@@ -65,6 +65,12 @@
 | **ESPHome Seamless Takeover** | Zero-overhead ESPHome node/YAML/OTA management plus race-free entity ID handover (no `_2` suffixes) |
 | **Energy, AI & Migration** | Multi-account **SGCC 95598** & **CSG** billing sync, natural-language AI + deterministic HA rule compilation, XiaoAI voice bridge, and SHA-256 snapshot migration/rollback across 6 legacy integrations |
 
+#### Native Vacuum Rooms and Maps
+
+Compatible MIoT vacuums expose Home Assistant's native `vacuum.clean_area` action. UniHome discovers rooms on demand from the current device property or cloud map, binds each segment ID to its map/floor ID when the vacuum reports one, and rechecks the current map immediately before cleaning. A mapping saved for one floor therefore cannot start a same-numbered room on another floor. Models with a supported raster cloud map also expose an `image.*_map` entity as lossless PNG; map downloads reuse UniHome's authenticated cloud transport, signed-URL cache, request coalescing, and retry limits.
+
+Capability detection is based on the loaded MIoT spec and customization fields rather than vacuum subclasses. Additional models can use `vacuum_room_property`, `vacuum_room_action`, `vacuum_room_clean_action`, `vacuum_map_id`, `vacuum_map_name`, and `vacuum_map_image` in UniHome customizations. UniHome advertises `CLEAN_AREA` only when both a current room source and a valid clean action exist.
+
 ### Installation and One-QR Setup
 
 > Full instructions: **[docs/INSTALL.md](docs/INSTALL.md)** · Step-by-step guides: **[docs/TUTORIAL.md](docs/TUTORIAL.md)** · Complete FAQ: **[docs/FAQ.md](docs/FAQ.md)**
@@ -267,6 +273,12 @@ Use the **`Home - Room`** selector in Device Settings (and explicit Home assignm
 | **BLE Mesh 自愈、双向同步与彩光** | **BLE Mesh 开关/通断器连按重置自动自愈**（通过最强信号网关重配网绑定并自动恢复名称、房间、实体 ID 与灵动模式）、**新设备自动发现与按 RSSI 就近分配房间**、米家改房/删设备双向同步与扫地机云端地图快照；复用标准 ESPHome 蓝牙代理支持小米 Mesh 1.0/2.0（含 SIG Light HSL 彩光与群组多播）与多品牌被动蓝牙 |
 | **ESPHome 无感接管** | 零开销 ESPHome 节点、YAML 在线编辑校验与 OTA 管理；禁用官方 ESPHome 后可原样无 `_2` 冲突无缝接管实体 ID |
 | **国网 / 南网能源 · AI · 迁移** | 支持国家电网 95598 与南方电网（粤桂云贵琼）多户号阶梯/分时电价自动写入 HA 能源统计；内置 AI 控家、本地规则编译与小爱语音桥；兼容 6 大旧集成且支持 SHA-256 一键无损回滚 |
+
+#### 扫地机原生房间清扫与地图
+
+兼容的 MIoT 扫地机会直接提供 Home Assistant 原生 `vacuum.clean_area` 动作。UniHome 在用户打开区域映射时按需读取设备属性或当前云端地图；设备提供地图/楼层 ID 时，实体会把该 ID 编入房间段标识，并在真正发起清扫前重新读取当前地图。因此，即使不同楼层复用了相同房间编号，旧楼层映射也不会误启动另一层房间。支持栅格地图的型号还会提供无损 PNG `image.*_map` 实体；下载复用 UniHome 现有认证云传输、签名 URL 缓存、并发合并与退避限制。
+
+能力检测依据当前加载的 MIoT 规格与定制字段，不依赖型号专用子类。新增型号可通过 UniHome 定制中的 `vacuum_room_property`、`vacuum_room_action`、`vacuum_room_clean_action`、`vacuum_map_id`、`vacuum_map_name` 与 `vacuum_map_image` 接入。只有同时存在可验证的房间来源与有效清扫动作时，UniHome 才会声明 `CLEAN_AREA`。
 
 ### 快速安装与一次扫码
 
