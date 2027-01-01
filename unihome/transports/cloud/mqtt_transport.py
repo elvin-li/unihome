@@ -616,14 +616,17 @@ class CloudMqttTransport(Transport):
             loop = asyncio.get_running_loop()
         except RuntimeError:
             return
+        scheduled = tuple(dids)
+
         def _on_watch_done(t: asyncio.Task[Any]) -> None:
             self._watch_tasks.discard(t)
+            self._pending_watch.difference_update(scheduled)
             if not t.cancelled():
                 exc = t.exception()
                 if exc is not None:
                     _LOG.debug("cloud mqtt: background watch failed: %s", exc)
 
-        self._pending_watch.update(dids)
+        self._pending_watch.update(scheduled)
         task = loop.create_task(self._watch_impl(dids, expected_versions=expected_versions))
         self._watch_tasks.add(task)
         task.add_done_callback(_on_watch_done)
@@ -951,6 +954,11 @@ class CloudMqttTransport(Transport):
         self._known_dids.discard(did)
         self._pending_watch.discard(did)
         self._refused_retry_at.pop(did, None)
+        self._online_dids.discard(did)
+        self._explicit_offline_dids.discard(did)
+        self._disconnect_offline_dids.discard(did)
+        self._confirmed_online_dids.pop(did, None)
+        self._device_models.pop(did, None)
         if did not in self._unwatched_dids and len(self._unwatched_dids) >= _MAX_UNWATCHED_DIDS:
             self._unwatched_dids.discard(next(iter(self._unwatched_dids)))
         self._unwatched_dids.add(did)
