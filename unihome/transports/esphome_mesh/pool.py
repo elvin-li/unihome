@@ -1622,8 +1622,8 @@ class EspHomeProxyPool:
                     h.failures = (1.0 - sr) * 6.0
             if cleaned:
                 self._health_seeds[key] = cleaned
-    def _spawn_bg(self, coro: Awaitable[object], *, name: str = "") -> None:
-        _spawn_bg_task(self._bg_tasks, coro, name=name)
+    def _spawn_bg(self, coro: Awaitable[object], *, name: str = "") -> asyncio.Task[Any] | None:
+        return _spawn_bg_task(self._bg_tasks, coro, name=name)
     @property
     def has_connected_proxy(self) -> bool:
         return any(bool(getattr(c, "connected", False)) for c in self._clients.values())
@@ -2121,6 +2121,7 @@ class EspHomeProxyPool:
                 t.cancel()
             mgr_and_bg.append(t)
         self._bg_tasks.clear()
+        self._inflight_seg_acks.clear()
         if mgr_and_bg:
             await asyncio.gather(*mgr_and_bg, return_exceptions=True)
         old_sessions = self.active_sessions
@@ -2567,7 +2568,14 @@ class EspHomeProxyPool:
         if not active_pdus:
             return
         self._inflight_seg_acks.update(active_pdus)
-        self._spawn_bg(self._send_segment_acks(active_pdus, _premarked=True), name="mesh-seg-ack")
+        task = self._spawn_bg(self._send_segment_acks(active_pdus, _premarked=True), name="mesh-seg-ack")
+        if task is None:
+            self._inflight_seg_acks.difference_update(active_pdus)
+            self._requeue_segment_acks(active_pdus)
+        else:
+            task.add_done_callback(
+                lambda _t, pdus=tuple(active_pdus): self._inflight_seg_acks.difference_update(pdus)
+            )
     def _requeue_segment_acks(self, ack_pdus: list[bytes]) -> None:
         dec = self.decoder
         if dec is None or not ack_pdus:
