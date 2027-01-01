@@ -105,10 +105,11 @@ class LanHttpSessionMixin:
         return self._session
 
     async def close(self) -> None:
-        if self._owns_session and self._session is not None and not self._session.closed:
-            await self._session.close()
-        if self._owns_session:
-            self._session = None
+        if not self._owns_session:
+            return
+        sess, self._session = self._session, None
+        if sess is not None and not sess.closed:
+            await sess.close()
 def coerce_bool(value: Any, *, strict: bool = False) -> bool:
     """Coerce wire/UI value to ``bool`` (optionally raising ``ValueError``)."""
     if isinstance(value, bool):
@@ -1301,23 +1302,39 @@ class BaseLanPlatformTransport(Transport):
         if self._external_session is not None or self._owned_session is not None or not clients_and_timeouts:
             return
         max_timeout = max(max(0.5, float(t)) for _, t in clients_and_timeouts)
-        self._owned_session = make_lan_http_session(timeout=max_timeout)
-        for client, _ in clients_and_timeouts:
-            sess = getattr(client, "_session", None)
-            if external_attr:
-                if sess is not None and sess is not getattr(client, "_external_session", None) and not sess.closed:
-                    with contextlib.suppress(Exception):
-                        await sess.close()
-                client._external_session = self._owned_session
-                client._session = self._owned_session
-            else:
-                owns = bool(getattr(client, "_owns_session", False))
-                if owns and sess is not None and not sess.closed:
-                    with contextlib.suppress(Exception):
-                        await sess.close()
-                if sess is None or sess.closed or owns:
-                    client._session = self._owned_session
-                    client._owns_session = False
+        owned = make_lan_http_session(timeout=max_timeout)
+        self._owned_session = owned
+        attached: list[Any] = []
+        try:
+            for client, _ in clients_and_timeouts:
+                sess = getattr(client, "_session", None)
+                if external_attr:
+                    if sess is not None and sess is not getattr(client, "_external_session", None) and not sess.closed:
+                        with contextlib.suppress(Exception):
+                            await sess.close()
+                    client._external_session = owned
+                    client._session = owned
+                    attached.append(client)
+                else:
+                    owns = bool(getattr(client, "_owns_session", False))
+                    if owns and sess is not None and not sess.closed:
+                        with contextlib.suppress(Exception):
+                            await sess.close()
+                    if sess is None or sess.closed or owns:
+                        client._session = owned
+                        client._owns_session = False
+                        attached.append(client)
+        except BaseException:
+            for client in attached:
+                if getattr(client, "_session", None) is owned:
+                    client._session = None
+                if external_attr and getattr(client, "_external_session", None) is owned:
+                    client._external_session = None
+            if self._owned_session is owned:
+                self._owned_session = None
+            with contextlib.suppress(Exception):
+                await owned.close()
+            raise
     async def _close_clients(
         self,
         clients: Iterable[Any] | None = None,

@@ -474,6 +474,8 @@ class MeshHealthTracker:
     def unregister(self, did: str) -> None:
         self._records.pop(did, None)
         self._offline_reasons.pop(did, None)
+        for key in [k for k in self._supply_bindings if k[0] == did]:
+            self._supply_bindings.pop(key, None)
     def get(self, did: str) -> DeviceHealthRecord | None:
         return self._records.get(did)
     def state_of(self, did: str) -> HealthState | None:
@@ -485,6 +487,7 @@ class MeshHealthTracker:
     def clear(self) -> None:
         self._records.clear()
         self._offline_reasons.clear()
+        self._supply_bindings.clear()
     def register_supply_binding(self, binding: PowerSupplyBinding) -> None:
         key = (binding.switch_did, int(binding.switch_siid))
         bucket = self._supply_bindings.setdefault(key, [])
@@ -612,6 +615,9 @@ class MeshHealthTracker:
                     rec.shadow_state = HealthState.ONLINE
                     rec.offline_since = None
                     rec.offline_reason = ""
+                    rec.next_probe_at = 0.0
+                    rec.dimensions.reachable = True
+                    rec.dimensions.controllable = True
                     rec.generation += 1
                     rec.last_trusted_ts = ts
                     return True
@@ -1096,7 +1102,10 @@ class MeshProbeScheduler:
         due_probes, newly_offline = self.tracker.evaluate_due(now=now)
         for did in newly_offline:
             if self._on_offline is not None:
-                self._on_offline(did)
+                try:
+                    self._on_offline(did)
+                except Exception:
+                    _LOG.debug("esphome_mesh on_offline callback failed for %s", did, exc_info=True)
         if not due_probes:
             return False
         if self._is_tx_ready is not None and not self._is_tx_ready():
@@ -1204,9 +1213,15 @@ class MeshProbeScheduler:
             now=cur,
         )
         if transition is False and self._on_offline is not None:
-            self._on_offline(did)
+            try:
+                self._on_offline(did)
+            except Exception:
+                _LOG.debug("esphome_mesh on_offline callback failed for %s", did, exc_info=True)
         elif transition is True and self._on_online is not None:
-            self._on_online(did)
+            try:
+                self._on_online(did)
+            except Exception:
+                _LOG.debug("esphome_mesh on_online callback failed for %s", did, exc_info=True)
         return True
 
     async def _run(self) -> None:

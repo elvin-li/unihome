@@ -752,10 +752,11 @@ class EspHomeProxyClient:
                 self._native_conn_id = 0
                 self._io_hub = None
                 self._connected = False
+                self._ble_connected_addrs.clear()
                 self.last_error = reason
+                self._cancel_subscription_watchdog()
                 self._fail_pending(EspHomeApiError(f"disconnected: {reason}"))
                 self._fire_disconnect(reason)
-                self._cancel_subscription_watchdog()
 
             try:
                 cid = await hub.open_esphome(
@@ -1471,6 +1472,7 @@ class EspHomeProxyClient:
         finally:
             if gen == self._session_gen:
                 self._connected = False
+                self._ble_connected_addrs.clear()
                 self._cancel_subscription_watchdog()
                 if self._ping_task is not None and not self._ping_task.done():
                     self._ping_task.cancel()
@@ -1758,16 +1760,19 @@ class EspHomeProxyClient:
         self._bg_tasks.clear()
         cid, self._native_conn_id = self._native_conn_id, 0
         hub, self._io_hub = self._io_hub, None
-        if cid and hub is not None:
-            hub.close_esphome(cid)
         writer, self._writer = self._writer, None
-        await safe_close_writer(writer, timeout=2.0)
-        self._reader = None
-        self._codec = None
-        self._enc_cs = None
-        self._dec_cs = None
-        self._rx_queue.clear()
-        await cancel_tasks(tasks, exclude_current=True)
+        try:
+            if cid and hub is not None:
+                with contextlib.suppress(Exception):
+                    hub.close_esphome(cid)
+            await safe_close_writer(writer, timeout=2.0)
+        finally:
+            self._reader = None
+            self._codec = None
+            self._enc_cs = None
+            self._dec_cs = None
+            self._rx_queue.clear()
+            await cancel_tasks(tasks, exclude_current=True)
     async def close(self) -> None:
         caller = asyncio.current_task()
         await finish_cleanup(self._close_impl(caller=caller), grace=5.0)
