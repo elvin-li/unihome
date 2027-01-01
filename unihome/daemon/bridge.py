@@ -1095,6 +1095,7 @@ class MqttBridge:
         if worker and not worker.done():
             worker.cancel()
         self._cmd_queues.pop(did, None)
+        self._drop_warn_at.pop(did, None)
         self._devices.pop(did, None)
         self._specs.pop(did, None)
         self._synced_sig.pop(did, None)
@@ -1663,7 +1664,7 @@ class MqttBridge:
         """Queue a command for its device. Synchronous on purpose: the MQTT
         client calls handlers in arrival order, so enqueueing here keeps the
         order of commands per device (ON then OFF never lands as OFF, ON)."""
-        if msg.retain:  # a retained command would re-fire on every reconnect
+        if not self._started or msg.retain:  # a retained command would re-fire on every reconnect
             return
         route = self._cmd_routes.get(msg.topic)
         if route is None or len(msg.payload) > MAX_COMMAND_BYTES:
