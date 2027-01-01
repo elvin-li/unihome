@@ -1,6 +1,8 @@
 """Stub for homeassistant.components.vacuum matching HA 2026.12."""
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 from homeassistant.components._base import Entity, IntFlag, StrEnum
 
 
@@ -36,6 +38,13 @@ class StateVacuumEntity(Entity):
     _attr_fan_speed_list: list[str] = []
 
     @property
+    def last_seen_segments(self):
+        return None
+
+    def async_create_segments_issue(self) -> None:
+        return None
+
+    @property
     def activity(self) -> VacuumActivity | None:
         return self._attr_activity
 
@@ -46,3 +55,10 @@ class StateVacuumEntity(Entity):
     @property
     def fan_speed_list(self) -> list[str]:
         return self._attr_fan_speed_list
+
+
+@dataclass(slots=True)
+class Segment:
+    id: str
+    name: str
+    group: str | None = None

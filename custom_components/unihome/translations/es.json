@@ -531,6 +531,11 @@
       "sgcc_tier": {
         "name": "Tramo tarifario actual"
       }
+    },
+    "image": {
+      "map": {
+        "name": "Mapa"
+      }
     }
   }
 }

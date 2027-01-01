@@ -66,6 +66,7 @@ class Platform(str, enum.Enum):
     DEVICE_TRACKER = "device_tracker"
     REMOTE = "remote"
     CAMERA = "camera"
+    IMAGE = "image"
     SIREN = "siren"
     VALVE = "valve"
     UPDATE = "update"

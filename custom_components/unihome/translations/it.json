@@ -531,6 +531,11 @@
       "sgcc_tier": {
         "name": "Fascia tariffaria attuale"
       }
+    },
+    "image": {
+      "map": {
+        "name": "Mappa"
+      }
     }
   }
 }

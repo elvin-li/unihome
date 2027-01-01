@@ -36,6 +36,7 @@ _CHUNK_BYTES = 64 * 1024
 _SIGNING_TIMEOUT_S = 15.0
 _DOWNLOAD_TIMEOUT = ClientTimeout(total=15.0)
 _MAX_BACKOFF_S = 300.0
+MAP_FETCH_SKIPPED = object()
 
 
 class VacuumMapError(Exception):
@@ -105,9 +106,20 @@ def _retry_after(value: str | None) -> float | None:
 
 
 def _decode_map(data: bytearray | bytes) -> dict[str, Any]:
+    stripped = bytes(data).strip()
+    if stripped.startswith(b"{"):
+        if len(stripped) > _MAX_JSON_BYTES:
+            raise VacuumMapError("Vacuum map decode: JSON too large")
+        try:
+            decoded = json.loads(stripped)
+        except (ValueError, RecursionError):
+            raise VacuumMapError("Vacuum map decode: invalid payload") from None
+        if not isinstance(decoded, dict):
+            raise VacuumMapError("Vacuum map decode: expected a JSON object")
+        return decoded
     if _NATIVE_DECODE_VACUUM_MAP is not None:
         try:
-            res = _NATIVE_DECODE_VACUUM_MAP(data, int(_MAX_JSON_BYTES))
+            res = _NATIVE_DECODE_VACUUM_MAP(stripped, int(_MAX_JSON_BYTES))
         except (ValueError, TypeError) as exc:
             msg = str(exc)
             if msg.startswith("Vacuum map decode:"):
@@ -275,6 +287,40 @@ class VacuumMapSource:
         self.retry_at = 0.0
         self.rate_limit_until = 0.0
         self.failures = 0
+
+    async def async_request(
+        self, key: tuple[Any, str, str, str] | None, retry_interval: float
+    ) -> dict[str, Any] | object | None:
+        """Return one shared map fetch, or a sentinel when another key is in flight."""
+        if key is None:
+            return MAP_FETCH_SKIPPED
+        task = self.task
+        if task is not None and not task.done():
+            if self.key != key:
+                return MAP_FETCH_SKIPPED
+        else:
+            if self.key != key:
+                if self.key is None or self.key[2:] != key[2:]:
+                    self.rate_limit_until = 0.0
+                self.key = key
+                self.retry_at = 0.0
+                self.failures = 0
+            if self._clock() < max(self.retry_at, self.rate_limit_until):
+                return MAP_FETCH_SKIPPED
+            task = self.task = asyncio.create_task(
+                self.fetch(key[0], key[1], retry_interval),
+                name="unihome vacuum map download",
+            )
+            task.add_done_callback(self.release)
+        generation = self.generation
+        try:
+            result = await asyncio.shield(task)
+        except asyncio.CancelledError:
+            current = asyncio.current_task()
+            if not task.cancelled() or (current is not None and current.cancelling()):
+                raise
+            return MAP_FETCH_SKIPPED
+        return result if self.generation == generation else MAP_FETCH_SKIPPED
 
     def clear(self) -> None:
         self.client.clear()

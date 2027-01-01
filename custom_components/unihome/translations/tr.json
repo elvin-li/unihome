@@ -531,6 +531,11 @@
       "sgcc_tier": {
         "name": "Mevcut tarife kademesi"
       }
+    },
+    "image": {
+      "map": {
+        "name": "Harita"
+      }
     }
   }
 }

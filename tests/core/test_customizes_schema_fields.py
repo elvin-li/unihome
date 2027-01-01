@@ -157,6 +157,9 @@ def test_vacuum_map_options_passthrough() -> None:
             "vacuum_map_name": "{{ uid }}/{{ did }}/map",
             "vacuum_map_template": "{{ {'w': map_obj.width} }}",
             "vacuum_map_interval": 15,
+            "vacuum_map_image": True,
+            "vacuum_room_property": "room_information",
+            "vacuum_room_clean_action": "start_vacuum_room_sweep",
         }
     })
     ents = build_entities_for_model(spec, "xiaomi.vacuum.ov42gl", customizes=cz)
@@ -165,6 +168,11 @@ def test_vacuum_map_options_passthrough() -> None:
     assert vac.options["vacuum_map_name"] == "{{ uid }}/{{ did }}/map"
     assert vac.options["vacuum_map_template"] == "{{ {'w': map_obj.width} }}"
     assert vac.options["vacuum_map_interval"] == 15
+    assert vac.options["vacuum_room_property"] == "room_information"
+    assert vac.options["vacuum_room_clean_action"] == "start_vacuum_room_sweep"
+    image = next(e for e in ents if e.platform is Platform.IMAGE)
+    assert image.key == f"{vac.key}_map"
+    assert image.options["vacuum_map_image"] is True
 
 
 async def test_action_params_attached_and_passed_by_button() -> None:
