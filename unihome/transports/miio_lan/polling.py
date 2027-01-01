@@ -99,6 +99,12 @@ class AdaptivePoller:
     def unwatch(self, did: str) -> None:
         task = self._tasks.pop(did, None)
         if task:
+            def _consume_exc(done: asyncio.Task) -> None:
+                if not done.cancelled():
+                    with contextlib.suppress(BaseException):
+                        done.exception()
+
+            task.add_done_callback(_consume_exc)
             task.cancel()
         self._keys.pop(did, None)
         self._interval.pop(did, None)
