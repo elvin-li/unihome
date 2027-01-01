@@ -11,6 +11,7 @@ import pytest
 
 from unihome.ble import mesh
 from unihome.ble.ad import Advertisement
+from unihome.ble.adapter import BleAdapter
 from unihome.core import bus as topics
 from unihome.core.bus import EventBus
 from unihome.core.hub import Hub
@@ -29,10 +30,50 @@ from unihome.transports.esphome_mesh.health import (
     TrafficSource,
     classify_power_source,
 )
+from unihome.transports.esphome_mesh.pool import EspHomeProxyPool, ProxyConfig
 from unihome.transports.esphome_mesh.state import MeshDeviceSpec, MeshStateStore
 from unihome.transports.esphome_mesh.transport import EspHomeMeshTransport
 NET = bytes.fromhex("00112233445566778899aabbccddeeff")
 APP = bytes.fromhex("ffeeddccbbaa99887766554433221100")
+
+
+def test_proxy_snapshot_reuses_built_rows_for_summary_fields() -> None:
+    class SnapshotPool(EspHomeProxyPool):
+        @property
+        def has_connected_proxy(self) -> bool:
+            raise AssertionError("snapshot must not rescan clients for connected state")
+
+        @property
+        def has_adv_tx(self) -> bool:
+            raise AssertionError("snapshot must not rescan clients for ADV-TX state")
+
+        @property
+        def adv_tx_proxy_keys(self) -> list[str]:
+            raise AssertionError("snapshot must not rescan clients for ADV-TX keys")
+
+    pool = SnapshotPool(BleAdapter(EventBus()), MeshStateStore(auto_load=False))
+    cfg = ProxyConfig(host="proxy.invalid", name="proxy-a")
+    pool.set_proxies([cfg])
+    pool._clients[cfg.key] = SimpleNamespace(
+        connected=True,
+        supports_adv_tx=True,
+        connections_free=2,
+        connections_limit=3,
+        subscription_confirmed=True,
+        subscription_conflict=True,
+        scanner_state="running",
+        scanner_mode="active",
+        rtt_ms=5.0,
+    )
+
+    snapshot = pool.snapshot()
+
+    assert snapshot["connected"] is True
+    assert snapshot["adv_tx"] is True
+    assert snapshot["adv_tx_proxies"] == ["proxy-a"]
+    assert snapshot["subscription_conflicts"] == ["proxy-a"]
+
+
 def test_classify_power_source_variants() -> None:
     assert classify_power_source("lemesh.light.wy0c15", "light") is PowerSource.MAINS
     assert classify_power_source("linp.switch.s2", "switch") is PowerSource.MAINS

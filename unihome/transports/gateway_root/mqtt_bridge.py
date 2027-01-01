@@ -113,6 +113,22 @@ _GROUP_FALLBACK_CODES = frozenset({
 })
 
 
+def _partition_collected(
+    collected: Mapping[tuple[str, int, int], PropValue],
+) -> tuple[dict[tuple[str, int, int], PropValue], set[str], set[str]]:
+    """Partition collected values and device outcomes in one pass."""
+    ok: dict[tuple[str, int, int], PropValue] = {}
+    seen_dids: set[str] = set()
+    ok_dids: set[str] = set()
+    for key, value in collected.items():
+        did = key[0]
+        seen_dids.add(did)
+        if value.code == 0:
+            ok[key] = value
+            ok_dids.add(did)
+    return ok, seen_dids, ok_dids
+
+
 _LUMI_3_1_85 = _cat_conv.lumi_key("3.1.85")
 _LUMI_0_3_85 = _cat_conv.lumi_key("0.3.85")
 _LUMI_8_0_2008 = _cat_conv.lumi_key("8.0.2008")
@@ -2015,18 +2031,17 @@ class GatewayRootTransport(Transport):
             if non_skipped
             else {}
         )
-        ok_collected = {k: pv for k, pv in collected.items() if pv.code == 0}
+        ok_collected, collected_dids, ok_dids = _partition_collected(collected)
         if ok_collected:
             self._record_arrival_rtt(ok_collected, hit_ts, t0)
         if active_mesh_dids:
             ack_now = self.bridge.clock()
             for did in active_mesh_dids:
-                did_got = [pv for (d, _s, _p), pv in collected.items() if d == did]
-                if any(pv.code == 0 for pv in did_got):
+                if did in ok_dids:
                     self._active_mesh_read_ok.add(did)
                     self._mesh_read_backoff_until.pop(did, None)
                     self._miio_rpc_dead_until = 0.0
-                elif did_got:
+                elif did in collected_dids:
                     self._miio_rpc_dead_until = 0.0
                 elif not self.bridge.miio_ack_seen:
                     self._miio_rpc_dead_until = ack_now + _MIIO_RPC_DEAD_COOLDOWN_S

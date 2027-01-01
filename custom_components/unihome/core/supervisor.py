@@ -919,9 +919,7 @@ class EventGate:
         )
         bound = self.watch.replay_bound(src) if src else None
         sts = source_timestamp(ev)
-        asig = _args_sig(ev)
         base_key = (ev.did, ev.siid, ev.eiid)
-        bprev = self._base_recent.get(base_key)
         source_stamp = (
             float(sts)
             if isinstance(sts, (int, float)) and not isinstance(sts, bool) and math.isfinite(sts)
@@ -935,6 +933,8 @@ class EventGate:
         ):
             self.dropped["replay"] += 1
             return False
+        asig = _args_sig(ev)
+        bprev = self._base_recent.get(base_key)
         semantic_window = (
             UNIDENTIFIED_CROSS_PATH_WINDOW_S
             if source_stamp is None
@@ -1006,14 +1006,9 @@ class EventGate:
         return True
 
     def _trim(self, now: float) -> None:
-        cut = now - CROSS_PATH_WINDOW_S
-        while self._base_recent and (
-            len(self._base_recent) > EVENT_KEEP
-            or next(iter(self._base_recent.values()))[1] < cut
-        ):
-            self._base_recent.popitem(last=False)
         if self._native_gate is not None:
             return
+        cut = now - CROSS_PATH_WINDOW_S
         while self._seen and (len(self._seen) > EVENT_KEEP
                               or now - next(iter(self._seen.values())) > EVENT_TTL_S):
             self._seen.popitem(last=False)

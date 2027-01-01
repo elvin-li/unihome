@@ -1842,16 +1842,26 @@ class EspHomeProxyPool:
         """Return a JSON-safe status snapshot for the panel and diagnostics."""
         now = time.monotonic()
         proxies = list(self.proxies.values())
+        connected = False
+        adv_tx_proxies: list[str] = []
+        subscription_conflicts: list[str] = []
+        for proxy in proxies:
+            if proxy.get("connected"):
+                connected = True
+                if proxy.get("supports_adv_tx"):
+                    adv_tx_proxies.append(str(proxy["proxy_id"]))
+            if proxy.get("subscription_conflict"):
+                subscription_conflicts.append(str(proxy["proxy_id"]))
         sess = self._session
         all_sessions = self.active_sessions
         return {
-            "connected": self.has_connected_proxy,
+            "connected": connected,
             "proxy_count": len(proxies),
             "proxies": proxies,
             "cluster": self.cluster_snapshot(now=now),
-            "subscription_conflicts": [str(p["proxy_id"]) for p in proxies if p.get("subscription_conflict")],
+            "subscription_conflicts": subscription_conflicts,
             "mismatched_network_ids": self.mismatched_network_ids(),
-            "adv_tx_proxies": self.adv_tx_proxy_keys,
+            "adv_tx_proxies": adv_tx_proxies,
             "active_proxy": sess.proxy_key if sess is not None else "",
             "active_mac": sess.ble_mac if sess is not None else "",
             "gatt_session": (
@@ -1876,7 +1886,7 @@ class EspHomeProxyPool:
                 for s in all_sessions
             ],
             "device_assignments": self.device_assignments_snapshot(now=now),
-            "adv_tx": self.has_adv_tx,
+            "adv_tx": bool(adv_tx_proxies),
             "adv_total": self.adv_total,
             "candidate_count": len(self._candidates),
             "nearby_1828_count": len(self._nearby_proxies),

@@ -11,6 +11,38 @@ class _Watch:
         return None
 
 
+class _OnePassArgs(list):
+    def __init__(self, *args) -> None:
+        super().__init__(*args)
+        self.iterations = 0
+
+    def __iter__(self):
+        self.iterations += 1
+        if self.iterations > 1:
+            raise AssertionError("replayed events must not rebuild their argument signature")
+        return super().__iter__()
+
+
+def test_source_timestamp_replay_skips_argument_signature_allocation() -> None:
+    gate = EventGate(_Watch(), lambda: 100.0)  # type: ignore[arg-type]
+    assert gate.admit(
+        Event(
+            "button.fast",
+            2,
+            1,
+            [{"value": "single", "source_ts": 1000}],
+            source=TransportKind.XIAOMIHUB,
+        )
+    )
+    replay_args = _OnePassArgs([{"value": "single", "source_ts": 1000}])
+
+    assert not gate.admit(
+        Event("button.fast", 2, 1, replay_args, source=TransportKind.XIAOMIHUB)
+    )
+    assert replay_args.iterations == 1
+    assert gate.dropped["replay"] == 1
+
+
 def test_source_timestamp_watermark_survives_short_identity_cache() -> None:
     now = [100.0]
     gate = EventGate(_Watch(), lambda: now[0])  # type: ignore[arg-type]
