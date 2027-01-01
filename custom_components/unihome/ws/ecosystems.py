@@ -1804,7 +1804,7 @@ async def ws_sgcc_sync(hass: HomeAssistant, connection: Any, msg: dict, rt: Any)
         connection,
         msg,
         lambda: rt.sgcc.async_sync(force=bool(msg.get("force", False))),
-        ((ApiError, "sgcc_sync_failed"),),
+        ((ApiError, "sgcc_sync_failed"), (ValueError, "sgcc_sync_failed")),
     )
 def _save_csg_token(hass: HomeAssistant, rt: Any, token: str) -> None:
     stored = dict(rt.option("sgcc") or {})

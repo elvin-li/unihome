@@ -1563,6 +1563,7 @@ class _Builder:
                     and p.format != "float"
                     and p.transform is None
                     and "value_ratio" not in ent.options
+                    and str(self.model or "").strip().lower() != "cuco.plug.v3"
                     and (
                         (
                             p.value_range is not None
