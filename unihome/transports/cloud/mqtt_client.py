@@ -139,13 +139,14 @@ class MqttClient(_n.MqttClient):
         try:
             await super().stop()
         finally:
-            tasks = list(self._tasks)
+            me = asyncio.current_task()
+            tasks = [t for t in self._tasks if t is not me]
             self._tasks.clear()
             for t in tasks:
                 if not t.done():
                     t.cancel()
             if tasks:
-                await finish_cleanup(cancel_tasks(tasks, exclude_current=False))
+                await finish_cleanup(cancel_tasks(tasks, exclude_current=True))
 
     async def _subscribe_many(self, subs: dict[str, int]) -> list[int]:
         return await self.subscribe_many(subs)
@@ -167,12 +168,17 @@ class MqttClient(_n.MqttClient):
             self._cb_async_cache = (cb, is_async)
         else:
             is_async = cache[1]
+        coro = None
         try:
             if is_async:
-                t = asyncio.create_task(cb(msg.topic, msg.payload, msg.qos, msg.retain))
+                coro = cb(msg.topic, msg.payload, msg.qos, msg.retain)
+                t = asyncio.create_task(coro)
+                coro = None
                 self._tasks.add(t)
                 t.add_done_callback(self._on_deliver_done)
             else:
                 cb(msg.topic, msg.payload, msg.qos, msg.retain)
         except Exception:
+            if asyncio.iscoroutine(coro):
+                coro.close()
             _LOG.exception("mqtt on_message failed")
