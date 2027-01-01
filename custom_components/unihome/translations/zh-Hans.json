@@ -1,4 +1,20 @@
 {
+  "entity": {
+    "event": {
+      "lock_action": {
+        "name": "门锁动作",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "unlock": "已开锁",
+              "unlock_inside": "门内开锁",
+              "unlock_outside": "门外开锁"
+            }
+          }
+        }
+      }
+    }
+  },
   "config": {
     "flow_title": "{name}",
     "step": {

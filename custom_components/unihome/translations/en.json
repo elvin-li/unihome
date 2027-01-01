@@ -1,4 +1,20 @@
 {
+  "entity": {
+    "event": {
+      "lock_action": {
+        "name": "Lock action",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "unlock": "Unlocked",
+              "unlock_inside": "Unlocked from inside",
+              "unlock_outside": "Unlocked from outside"
+            }
+          }
+        }
+      }
+    }
+  },
   "config": {
     "flow_title": "{name}",
     "step": {

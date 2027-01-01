@@ -506,6 +506,10 @@ def _merge_actions(virtual: list[str], miot: EntityDesc | None) -> EntityDesc | 
     opts: dict[str, Any] = {"event_types": types, "event_map": event_map, "event_type": types[0]}
     if event_arg_maps:
         opts["event_arg_maps"] = event_arg_maps
+    if miot is not None:
+        for key in ("directional_event_maps", "translation_key"):
+            if key in miot.options:
+                opts[key] = miot.options[key]
     if virtual:
         opts["type_arg"] = 1   # (6, 2) args: piid 1 = action name
     return EntityDesc(Platform.EVENT, "action", "Action", first.siid, events=events, options=opts)
