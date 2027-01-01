@@ -14,6 +14,7 @@ from unihome.transports.central_mips import (
     StaticCertProvider,
 )
 from unihome.transports.central_mips.transport import CODE_TIMEOUT
+from unihome.transports.central_mips import mdns
 from tests.helpers import wait_until
 
 from .dnsbuild import FakeBrowser, profile, response
@@ -58,6 +59,30 @@ def test_config_defaults():
     c = CentralMipsConfig.from_dict({})
     assert c.enabled and c.host is None and c.client_id is None and c.request_timeout > 0
     assert CentralMipsConfig.from_dict({"port": 1, "junk": 2, "host": None}).port == 1
+
+
+async def test_resolve_deduplicates_ranked_endpoints_in_order(monkeypatch):
+    services = [
+        mdns.CentralService("a", port=8883, addresses=["10.0.0.1"]),
+        mdns.CentralService("a-copy", port=8883, addresses=["10.0.0.1"]),
+        mdns.CentralService("b", port=8884, addresses=["10.0.0.2"]),
+    ]
+
+    async def _discover(_browser, _timeout):
+        return services
+
+    monkeypatch.setattr(mdns, "discover", _discover)
+    monkeypatch.setattr(mdns, "rank_hubs", lambda rows, **_kw: rows)
+    t = CentralMipsTransport(EventBus())
+    t._ever_connected = True
+    t._hub_pool = [("10.0.0.3", 8885), ("10.0.0.1", 8883)]
+
+    assert await t._resolve() == ("10.0.0.1", 8883)
+    assert t._hub_pool == [
+        ("10.0.0.1", 8883),
+        ("10.0.0.2", 8884),
+        ("10.0.0.3", 8885),
+    ]
 
 
 async def test_zero_config_waits_for_cert_then_connects(hub, pki):
