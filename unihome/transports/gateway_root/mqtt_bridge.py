@@ -1785,6 +1785,10 @@ class GatewayRootTransport(Transport):
             def _clear_task(done_t: asyncio.Task[None]) -> None:
                 if self._ping_probe_task is done_t:
                     self._ping_probe_task = None
+                if not done_t.cancelled():
+                    exc = done_t.exception()
+                    if exc is not None:
+                        _LOG.debug("gateway root ping probe failed: %s", type(exc).__name__)
 
             task.add_done_callback(_clear_task)
     def _on_bridge_error(self, exc: BaseException) -> None:

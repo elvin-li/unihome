@@ -135,13 +135,24 @@ class UniHomeVacuumMapImage(UniHomeEntity, ImageEntity):
             if self._working():
                 self._schedule_fetch()
 
+    def _on_fetch_done(self, task: asyncio.Task[Any]) -> None:
+        if self._fetch_task is task:
+            self._fetch_task = None
+        if not task.cancelled():
+            exc = task.exception()
+            if exc is not None:
+                _LOG.debug("vacuum map image refresh failed for %s: %s", self.did, type(exc).__name__)
+
     @callback
     def _schedule_fetch(self, _now: Any = None) -> None:
         if self._map_source is None or (self._fetch_task is not None and not self._fetch_task.done()):
             return
-        self._fetch_task = self.hass.async_create_background_task(
+        task = self.hass.async_create_background_task(
             self._async_fetch(), "unihome vacuum map image refresh"
         )
+        self._fetch_task = task
+        if isinstance(task, asyncio.Task):
+            task.add_done_callback(self._on_fetch_done)
 
     def _context(self, action_results_value: list[Any] | None = None) -> dict[str, Any]:
         api = resolve_cloud_api(self.rt)

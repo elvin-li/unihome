@@ -454,6 +454,14 @@ class UniHomeVacuum(UniHomeEntity, StateVacuumEntity):
                 self._map_source.clear()
             self._publish_vacuum_map(None)
 
+    def _on_map_tick_done(self, task: asyncio.Task[Any]) -> None:
+        if self._map_tick_task is task:
+            self._map_tick_task = None
+        if not task.cancelled():
+            exc = task.exception()
+            if exc is not None:
+                _LOG.debug("vacuum map tick failed for %s: %s", self.did, type(exc).__name__)
+
     @callback
     def _vacuum_map_tick(self, _now: Any = None) -> None:
         token = (self._map_epoch, self._map_auto_epoch)
@@ -462,9 +470,12 @@ class UniHomeVacuum(UniHomeEntity, StateVacuumEntity):
         self._map_auto_waiter = token
         if self._map_tick_task is not None and not self._map_tick_task.done():
             self._map_tick_task.cancel()
-        self._map_tick_task = self.hass.async_create_background_task(
+        task = self.hass.async_create_background_task(
             self._async_vacuum_map_tick(token), "unihome vacuum map tick"
         )
+        self._map_tick_task = task
+        if isinstance(task, asyncio.Task):
+            task.add_done_callback(self._on_map_tick_done)
 
     async def _async_vacuum_map_tick(self, token: tuple[int, int]) -> None:
         try:

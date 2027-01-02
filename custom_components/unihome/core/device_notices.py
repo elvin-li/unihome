@@ -375,6 +375,10 @@ class DeviceNotices:
             def _clear_flush(done_t: asyncio.Task[None]) -> None:
                 if self._flush_task is done_t:
                     self._flush_task = None
+                if not done_t.cancelled():
+                    exc = done_t.exception()
+                    if exc is not None:
+                        _LOG.debug("device notices flush failed: %s", type(exc).__name__)
 
             t.add_done_callback(_clear_flush)
         tasks = getattr(self.rt, "_tasks", None)

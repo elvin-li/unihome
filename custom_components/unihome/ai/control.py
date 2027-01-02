@@ -289,6 +289,13 @@ class AiManager:
         self._tasks.clear()
         if self._service is not None:
             self._service.memory.clear()
+    def _on_task_done(self, task: asyncio.Task[Any]) -> None:
+        self._tasks.discard(task)
+        if not task.cancelled():
+            exc = task.exception()
+            if exc is not None:
+                _LOG.debug("AI background task failed: %s", type(exc).__name__)
+
     def _spawn(self, coro: Any) -> None:
         if self._stopped:
             coro.close()
@@ -300,7 +307,7 @@ class AiManager:
             create_task = getattr(self.hass, "async_create_task", None)
             task = create_task(coro) if callable(create_task) else self.hass.loop.create_task(coro)
         self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
+        task.add_done_callback(self._on_task_done)
     def apply_options(self) -> None:
         """Re-read the AI settings and stored rules (called on every options change)."""
         self.cfg = _ai_cfg_from_rt(self.rt)

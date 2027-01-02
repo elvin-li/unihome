@@ -522,6 +522,13 @@ class RuleEngine:
 
     # -------------------------------------------------------------- run
 
+    def _on_task_done(self, task: asyncio.Task[Any]) -> None:
+        self._tasks.discard(task)
+        if not task.cancelled():
+            exc = task.exception()
+            if exc is not None:
+                _LOG.debug("rule background task failed: %s", type(exc).__name__)
+
     def _start(self, rid: str, why: str) -> None:
         coro = self.fire(rid, why)
         if self._spawn is not None:
@@ -529,7 +536,7 @@ class RuleEngine:
             return
         task = asyncio.get_running_loop().create_task(coro)
         self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
+        task.add_done_callback(self._on_task_done)
 
     async def drain(self) -> None:
         while self._tasks:

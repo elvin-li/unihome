@@ -225,10 +225,13 @@ class YeelightLanClient:
                     if self._writer is writer:
                         task = self._reader_task
                         self._reader_task = None
-                        if task is not None and not task.done():
-                            task.cancel()
-                            with contextlib.suppress(asyncio.CancelledError, Exception):
-                                await task
+                        if task is not None:
+                            if not task.done():
+                                task.cancel()
+                                with contextlib.suppress(asyncio.CancelledError, Exception):
+                                    await task
+                            elif not task.cancelled():
+                                task.exception()
                         await self._cleanup_connection(notify_disconnect=not self._closing)
             raise
         except BaseException:

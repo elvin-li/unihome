@@ -22,6 +22,14 @@ _LOG = logging.getLogger(__name__)
 _CLEANUP_TASKS: set[asyncio.Task[Any]] = set()
 
 
+def _on_cleanup_task_done(task: asyncio.Task[Any]) -> None:
+    _CLEANUP_TASKS.discard(task)
+    if not task.cancelled():
+        exc = task.exception()
+        if exc is not None:
+            _LOG.debug("config flow cleanup task failed: %s", type(exc).__name__)
+
+
 def _mode_schema(default: str = MODE_CLOUD) -> vol.Schema:
     from homeassistant.helpers.selector import (
         SelectSelector,
@@ -330,7 +338,7 @@ class UniHomeConfigFlow(CloudLoginSteps, ReauthSteps, ConfigFlow, domain=DOMAIN)
             else:
                 task = asyncio.get_running_loop().create_task(coro)
                 _CLEANUP_TASKS.add(task)
-                task.add_done_callback(_CLEANUP_TASKS.discard)
+                task.add_done_callback(_on_cleanup_task_done)
         except Exception:
             coro.close()
 

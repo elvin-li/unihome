@@ -809,9 +809,16 @@ class XiaomiVideoAuth:
                     )
                 )
             )
+        def _on_wake_done(done_t: asyncio.Task[bool]) -> None:
+            self._wake_tasks.discard(done_t)
+            if not done_t.cancelled():
+                exc = done_t.exception()
+                if exc is not None:
+                    _LOG.debug("camera wake task failed: %s", type(exc).__name__)
+
         for task in tasks:
             self._wake_tasks.add(task)
-            task.add_done_callback(self._wake_tasks.discard)
+            task.add_done_callback(_on_wake_done)
 
         pending: set[asyncio.Task[bool]] = set(tasks)
         while pending:

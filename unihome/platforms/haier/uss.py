@@ -938,11 +938,16 @@ class HaierUssSession:
         """Close the persistent session and stop background reconnects."""
         self._stopped = True
         self._wake_ev.set()
-        tasks = [t for t in (self._ka_task, self._task) if t is not None and not t.done()]
+        all_tasks = [t for t in (self._ka_task, self._task) if t is not None]
         self._ka_task = None
         self._task = None
-        for task in tasks:
-            task.cancel()
+        tasks: list[asyncio.Task[Any]] = []
+        for task in all_tasks:
+            if not task.done():
+                task.cancel()
+                tasks.append(task)
+            elif not task.cancelled():
+                task.exception()
         closed_err = HaierProtocolError("haier uSS session closed")
         self._last_error = closed_err
         self._fail_waiters(closed_err)
@@ -1308,11 +1313,14 @@ class HaierUssSession:
                     err_out = err
                     self._last_error = err
                 finally:
-                    if self._ka_task is not None and not self._ka_task.done():
-                        self._ka_task.cancel()
-                        with contextlib.suppress(asyncio.CancelledError, Exception):
-                            await self._ka_task
-                    self._ka_task = None
+                    ka, self._ka_task = self._ka_task, None
+                    if ka is not None:
+                        if not ka.done():
+                            ka.cancel()
+                            with contextlib.suppress(asyncio.CancelledError, Exception):
+                                await ka
+                        elif not ka.cancelled():
+                            ka.exception()
                     self._fail_waiters(err_out or HaierProtocolError("haier uSS session disconnected"))
                     await self._close_writer()
                     # Clear transient session state so reconnects renegotiate cleanly.

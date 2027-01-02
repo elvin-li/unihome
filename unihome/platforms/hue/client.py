@@ -503,10 +503,13 @@ class HueBridgeClient:
         self._sse_stop = True
         task = self._sse_task
         self._sse_task = None
-        if task is not None and not task.done():
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await task
+        if task is not None:
+            if not task.done():
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await task
+            elif not task.cancelled():
+                task.exception()
 
 
 async def _run_with_auto_ssl(

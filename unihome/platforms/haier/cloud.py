@@ -992,11 +992,14 @@ class HaierCloudWsSession:
                 finally:
                     self._connected = False
                     self._ws = None
-                    if self._hb_task is not None and not self._hb_task.done():
-                        self._hb_task.cancel()
-                        with contextlib.suppress(asyncio.CancelledError, Exception):
-                            await self._hb_task
-                    self._hb_task = None
+                    hb, self._hb_task = self._hb_task, None
+                    if hb is not None:
+                        if not hb.done():
+                            hb.cancel()
+                            with contextlib.suppress(asyncio.CancelledError, Exception):
+                                await hb
+                        elif not hb.cancelled():
+                            hb.exception()
                 if self._stopped:
                     break
                 if auth_failed or not had_auth:
