@@ -88,6 +88,16 @@ def _is_ecosystem_transport(t: Any) -> bool:
     return type(t).__name__ in _ECOSYSTEM_TRANSPORT_NAMES
 
 
+def _can_reach_safe(t: Any, did: str) -> bool:
+    can_reach = getattr(t, "can_reach", None)
+    if not callable(can_reach):
+        return False
+    try:
+        return bool(can_reach(did))
+    except Exception:
+        return False
+
+
 def _default_clock() -> float:
     return time.monotonic()
 
@@ -272,10 +282,7 @@ class DeviceNotices:
                                 continue
                         else:
                             continue
-                    elif eco_transports and any(
-                        callable(getattr(t, "can_reach", None)) and t.can_reach(did)
-                        for t in eco_transports
-                    ):
+                    elif eco_transports and any(_can_reach_safe(t, did) for t in eco_transports):
                         continue
                     rec = self.known[did]
                     rec["sources"].remove(k)

@@ -192,6 +192,7 @@ def _parse_meta_fields(
                 if mk in ("rtt_ms", "ema_rssi", "success_rate")
                 and isinstance(mv, (int, float))
                 and not isinstance(mv, bool)
+                and math.isfinite(mv)
             }
             for k, v in raw_seeds.items()
             if isinstance(k, str) and k.strip() and isinstance(v, dict)

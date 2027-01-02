@@ -422,6 +422,7 @@ class XiaomiVideoAuth:
         login_url = str(started.get("login_url") or "")
         flow = _QrFlow(auth=auth, lp=str(started["lp"]), deadline=deadline, login_url=login_url)
         flow.task = asyncio.create_task(self._run_qr_flow(flow))
+        flow.task.add_done_callback(lambda t: None if t.cancelled() else t.exception())
         self._qr_sessions[login_id] = flow
         return {
             "ok": True,
@@ -440,6 +441,7 @@ class XiaomiVideoAuth:
             auth, lp, deadline = entry
             entry = _QrFlow(auth=auth, lp=lp, deadline=float(deadline))
             entry.task = asyncio.create_task(self._run_qr_flow(entry))
+            entry.task.add_done_callback(lambda t: None if t.cancelled() else t.exception())
             self._qr_sessions[login_id] = entry
         await asyncio.sleep(0)
         if entry.state == "pending":

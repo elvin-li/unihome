@@ -36,6 +36,7 @@ _CHUNK_BYTES = 64 * 1024
 _SIGNING_TIMEOUT_S = 15.0
 _DOWNLOAD_TIMEOUT = ClientTimeout(total=15.0)
 _MAX_BACKOFF_S = 300.0
+_MAX_RETRY_AFTER_S = 3600.0
 MAP_FETCH_SKIPPED = object()
 
 
@@ -333,6 +334,13 @@ class VacuumMapSource:
     def release(self, task: asyncio.Task[Any]) -> None:
         if self.task is task:
             self.task = None
+        if not task.cancelled():
+            try:
+                exc = task.exception()
+            except BaseException:
+                return
+            if exc is not None:
+                _LOG.debug("Vacuum map background task failed: %s", exc)
 
     async def fetch(self, api: Any, obj_name: str, retry_interval: float) -> dict[str, Any] | None:
         try:
@@ -343,7 +351,9 @@ class VacuumMapSource:
             now = self._clock()
             self.retry_at = now + delay
             if exc.retry_after is not None:
-                self.rate_limit_until = now + exc.retry_after
+                raw_ra = float(exc.retry_after)
+                if math.isfinite(raw_ra):
+                    self.rate_limit_until = now + max(0.0, min(_MAX_RETRY_AFTER_S, raw_ra))
             _LOG.debug("Vacuum map refresh failed: %s", exc)
             return None
         self.failures = 0

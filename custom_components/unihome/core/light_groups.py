@@ -1788,7 +1788,9 @@ class LightGroupManager:
                 spawn = getattr(self.hass, "async_create_task", None)
                 if callable(spawn):
                     with contextlib.suppress(Exception):
-                        spawn(rem(force_remove=True))
+                        rem_task = spawn(rem(force_remove=True))
+                        if rem_task is not None and hasattr(rem_task, "add_done_callback"):
+                            rem_task.add_done_callback(lambda t: None if t.cancelled() else t.exception())
         if to_add:
             self._light_adder(to_add)
         self._sync_registries()
@@ -2080,11 +2082,13 @@ class LightGroupManager:
                             t2 = self.hass.async_create_task(_sync_store())
                             if isinstance(t2, asyncio.Task):
                                 self._hidden_store_task = t2
+                                t2.add_done_callback(lambda done_t: None if done_t.cancelled() else done_t.exception())
 
         with contextlib.suppress(Exception):
             t = spawn(_sync_store())
             if isinstance(t, asyncio.Task):
                 self._hidden_store_task = t
+                t.add_done_callback(lambda done_t: None if done_t.cancelled() else done_t.exception())
     def _sync_registries(self) -> None:
         if self.hass is None or getattr(self.runtime, "_stopped", False):
             return

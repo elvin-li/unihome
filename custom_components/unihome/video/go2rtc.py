@@ -535,6 +535,7 @@ class Go2RtcSupervisor:
         self._session: aiohttp.ClientSession | None = None
         self._start_lock = asyncio.Lock()
         self._idle_handle: asyncio.TimerHandle | None = None
+        self._idle_task: asyncio.Task[None] | None = None
         self._active_streams: int = 0
         self._started_at: float | None = None
         self._stop_unsub: Callable[[], None] | None = None
@@ -656,8 +657,23 @@ class Go2RtcSupervisor:
         def _fire() -> None:
             self._idle_handle = None
             if self._active_streams <= 0 and self.running:
+                if self._idle_task is not None and not self._idle_task.done():
+                    return
                 spawn = getattr(self.hass, "async_create_task", None) if self.hass is not None else None
-                (spawn or asyncio.create_task)(self._idle_cleanup())
+                task = (spawn or asyncio.create_task)(self._idle_cleanup())
+                if isinstance(task, asyncio.Task):
+                    self._idle_task = task
+
+                    def _on_idle_done(t: asyncio.Task[None]) -> None:
+                        if self._idle_task is t:
+                            self._idle_task = None
+                        if not t.cancelled():
+                            with contextlib.suppress(BaseException):
+                                exc = t.exception()
+                                if exc is not None:
+                                    _LOG.debug("go2rtc idle cleanup failed: %s", exc)
+
+                    task.add_done_callback(_on_idle_done)
 
         self._idle_handle = loop.call_later(self.idle_ttl_s, _fire)
 
@@ -908,6 +924,9 @@ class Go2RtcSupervisor:
         unlink_cfg: bool = True,
     ) -> None:
         self._cancel_idle_timer()
+        idle_task, self._idle_task = self._idle_task, None
+        if idle_task is not None and idle_task is not asyncio.current_task() and not idle_task.done():
+            idle_task.cancel()
         for entry in list(self._inflight_snaps.values()):
             snap_task = entry[0]
             if not snap_task.done():
@@ -1444,7 +1463,16 @@ class UniHomeWebRTCProvider(CameraWebRTCProvider):
             task = spawn(self._async_teardown_session(sess, stream_gen=gen))
             if task is not None and hasattr(task, "add_done_callback"):
                 self._teardown_tasks.add(task)
-                task.add_done_callback(self._teardown_tasks.discard)
+
+                def _on_teardown_done(t: asyncio.Task[None]) -> None:
+                    self._teardown_tasks.discard(t)
+                    if not t.cancelled():
+                        with contextlib.suppress(BaseException):
+                            exc = t.exception()
+                            if exc is not None:
+                                _LOG.debug("UniHome WebRTC teardown failed for %s: %s", session_id, exc)
+
+                task.add_done_callback(_on_teardown_done)
             return
         if session_id in self._inflight_sessions:
             self._aborted_sessions.add(session_id)
