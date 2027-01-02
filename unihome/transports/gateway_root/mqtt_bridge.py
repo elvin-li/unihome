@@ -1673,8 +1673,11 @@ class GatewayRootTransport(Transport):
 
     def _cancel_ping_probe(self) -> None:
         task, self._ping_probe_task = self._ping_probe_task, None
-        if task is not None and not task.done():
-            task.cancel()
+        if task is not None:
+            if not task.done():
+                task.cancel()
+            elif not task.cancelled():
+                task.exception()
     def _on_ping_rtt(self, rtt_ms: float) -> None:
         if isinstance(rtt_ms, bool):
             return

@@ -272,6 +272,8 @@ class ZhongHongTransport(Transport):
             self._readback_task = None
             if not task.done():
                 task.cancel()
+            elif not task.cancelled():
+                task.exception()
 
     def _schedule_readback(self, addr: tuple[int, int]) -> None:
         """Debounce post-write readback: writes close together share one ``query_all``."""

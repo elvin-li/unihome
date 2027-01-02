@@ -1146,8 +1146,11 @@ class EspHomeProxyClient:
     def _cancel_subscription_watchdog(self) -> None:
         task = self._sub_watchdog_task
         self._sub_watchdog_task = None
-        if task is not None and not task.done():
-            task.cancel()
+        if task is not None:
+            if not task.done():
+                task.cancel()
+            elif not task.cancelled():
+                task.exception()
     def _arm_subscription_watchdog(self) -> None:
         self._cancel_subscription_watchdog()
         if not self.supports_scanner_state or not self._connected or self._closing or self.subscription_confirmed:
@@ -1474,8 +1477,12 @@ class EspHomeProxyClient:
                 self._connected = False
                 self._ble_connected_addrs.clear()
                 self._cancel_subscription_watchdog()
-                if self._ping_task is not None and not self._ping_task.done():
-                    self._ping_task.cancel()
+                ping_task, self._ping_task = self._ping_task, None
+                if ping_task is not None:
+                    if not ping_task.done():
+                        ping_task.cancel()
+                    elif not ping_task.cancelled():
+                        ping_task.exception()
                 writer = self._writer
                 if writer is not None and not self._closing and not self._peer_disconnecting:
                     self._writer = None

@@ -685,6 +685,8 @@ class TransportRouter(RouterHealthStatsMixin, RouterOrderingMixin, RouterDispatc
                     self._read_waiters.pop(task, None)
                     if not task.done():
                         task.cancel()
+                    elif not task.cancelled():
+                        task.exception()
         gs = self._guards.pop(did, None)
         if gs:
             for g in gs.values():

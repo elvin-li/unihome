@@ -1032,10 +1032,13 @@ class MeshProbeScheduler:
         self._wake_event.set()
         task = self._task
         self._task = None
-        if task is not None and not task.done():
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
+        if task is not None:
+            if not task.done():
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+            elif not task.cancelled():
+                task.exception()
 
     def wake(self) -> None:
         self._wake_event.set()

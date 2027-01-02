@@ -265,8 +265,11 @@ class PollingVrfMixin:
             task.add_done_callback(_clear_poll_task)
     def _restart_polling(self) -> None:
         task, self._poll_task = self._poll_task, None
-        if task is not None and not task.done():
-            task.cancel()
+        if task is not None:
+            if not task.done():
+                task.cancel()
+            elif not task.cancelled():
+                task.exception()
         if not getattr(self, "_stopped", False):
             self.start_polling()
     async def _poll_loop(self, interval: int) -> None:

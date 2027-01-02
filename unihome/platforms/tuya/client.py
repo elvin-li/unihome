@@ -631,9 +631,12 @@ class TuyaLanClient:
                     self._hb_task = None
                 writer, self._writer = self._writer, None
                 self._reader = None
-                rd = self._read_task
-                if rd is not None and not rd.done():
-                    rd.cancel()
+                rd, self._read_task = self._read_task, None
+                if rd is not None:
+                    if not rd.done():
+                        rd.cancel()
+                    elif not rd.cancelled():
+                        rd.exception()
                 await safe_close_writer(writer)
                 self._fail_waiters(err or "heartbeat failed")
                 break

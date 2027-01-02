@@ -1255,16 +1255,22 @@ class SmartCoreHapManager(ManagedBridge):
         if self._poll_handle is not None:
             self._poll_handle.cancel()
             self._poll_handle = None
-        if self._poll_task is not None and not self._poll_task.done():
-            self._poll_task.cancel()
-        self._poll_task = None
+        poll_task, self._poll_task = self._poll_task, None
+        if poll_task is not None:
+            if not poll_task.done():
+                poll_task.cancel()
+            elif not poll_task.cancelled():
+                poll_task.exception()
     async def _async_cancel_state_poll(self) -> None:
         if self._poll_handle is not None:
             self._poll_handle.cancel()
             self._poll_handle = None
         task, self._poll_task = self._poll_task, None
-        if task is not None and not task.done():
-            task.cancel()
+        if task is not None:
+            if not task.done():
+                task.cancel()
+            elif not task.cancelled():
+                task.exception()
             with suppress(asyncio.CancelledError, Exception):
                 await task
     async def async_refresh_devices(

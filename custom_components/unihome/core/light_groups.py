@@ -420,8 +420,11 @@ class _UniHomeLightGroupBase(LightEntity):
     def _cancel_sync_work(self) -> None:
         self._cancel_sync_timer()
         task, self._sync_task = self._sync_task, None
-        if task is not None and not task.done():
-            task.cancel()
+        if task is not None:
+            if not task.done():
+                task.cancel()
+            elif not task.cancelled():
+                task.exception()
     def _unsub(self) -> None:
         self._cancel_coalesce()
         self._cancel_sync_work()
@@ -1763,10 +1766,13 @@ class LightGroupManager:
         self._last_applied_config = None
         self._managed_hidden_eids.clear()
         htask, self._hidden_store_task = self._hidden_store_task, None
-        if htask is not None and not htask.done():
-            htask.cancel()
-            with contextlib.suppress(Exception, asyncio.CancelledError):
-                await htask
+        if htask is not None:
+            if not htask.done():
+                htask.cancel()
+                with contextlib.suppress(Exception, asyncio.CancelledError):
+                    await htask
+            elif not htask.cancelled():
+                htask.exception()
     def sync_entities(self) -> None:
         if self._light_adder is None:
             return

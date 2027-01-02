@@ -1100,8 +1100,11 @@ class MqttBridge:
             for t in [t for t in self._pending if t.startswith(prefix)]:
                 del self._pending[t]
         worker = self._cmd_workers.pop(did, None)
-        if worker and not worker.done():
-            worker.cancel()
+        if worker is not None:
+            if not worker.done():
+                worker.cancel()
+            elif not worker.cancelled():
+                worker.exception()
         self._cmd_queues.pop(did, None)
         self._drop_warn_at.pop(did, None)
         self._devices.pop(did, None)

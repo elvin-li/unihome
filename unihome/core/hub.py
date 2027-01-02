@@ -551,13 +551,19 @@ class Hub:
             self.spec_errors.pop(did, None)
             self._dev_specs.pop(did, None)
             vt = self._lan_verify_tasks.pop(did, None)
-            if vt is not None and not vt.done():
-                vt.cancel()
+            if vt is not None:
+                if not vt.done():
+                    vt.cancel()
+                elif not vt.cancelled():
+                    vt.exception()
             self._lan_verify_last_ts.pop(did, None)
             self._lan_wake_ts.pop(did, None)
             t = self._spec_tasks.pop(did, None)
-            if t is not None and not t.done():
-                t.cancel()
+            if t is not None:
+                if not t.done():
+                    t.cancel()
+                elif not t.cancelled():
+                    t.exception()
             uw_keys = self._unconfirmed_by_did.pop(did, None)
             if uw_keys:
                 for k in uw_keys:

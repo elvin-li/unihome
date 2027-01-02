@@ -1165,10 +1165,12 @@ class CloudAccountManager(CloudRoomMetadataMixin, CloudKeysSyncMixin, CloudAuthO
         return self._coord.session_epoch
     def _cancel_pending_save(self) -> None:
         self._delay_save_armed = False
-        task = self._coalesced_save_task
-        if task is not None and not task.done():
-            task.cancel()
-        self._coalesced_save_task = None
+        task, self._coalesced_save_task = self._coalesced_save_task, None
+        if task is not None:
+            if not task.done():
+                task.cancel()
+            elif not task.cancelled():
+                task.exception()
     def _materialize_delayed_save(self) -> dict[str, Any]:
         self._delay_save_armed = False
         self._dirty_snapshot = False

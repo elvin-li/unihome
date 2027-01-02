@@ -925,12 +925,17 @@ class Go2RtcSupervisor:
     ) -> None:
         self._cancel_idle_timer()
         idle_task, self._idle_task = self._idle_task, None
-        if idle_task is not None and idle_task is not asyncio.current_task() and not idle_task.done():
-            idle_task.cancel()
+        if idle_task is not None and idle_task is not asyncio.current_task():
+            if not idle_task.done():
+                idle_task.cancel()
+            elif not idle_task.cancelled():
+                idle_task.exception()
         for entry in list(self._inflight_snaps.values()):
             snap_task = entry[0]
             if not snap_task.done():
                 snap_task.cancel()
+            elif not snap_task.cancelled():
+                snap_task.exception()
         self._inflight_snaps.clear()
         sess, self._session = self._session, None
         if sess is not None and not sess.closed:

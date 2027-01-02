@@ -419,8 +419,11 @@ class SgccSensorBridge(EcosystemAdapter):
         if callable(unsub):
             unsub()
         task, self._refresh_task = self._refresh_task, None
-        if task is not None and not task.done():
-            task.cancel()
+        if task is not None:
+            if not task.done():
+                task.cancel()
+            elif not task.cancelled():
+                task.exception()
 
 
 async def async_setup_sgcc_sensors(

@@ -947,9 +947,12 @@ class MiioLanTransport(Transport):
                 dev.subscribed = False
                 dev.uplink_seen = False
                 self._clear_pushed_keys(did)
-                if dev.ka_task is not None and not dev.ka_task.done():
-                    dev.ka_task.cancel()
-                dev.ka_task = None
+                ka, dev.ka_task = dev.ka_task, None
+                if ka is not None:
+                    if not ka.done():
+                        ka.cancel()
+                    elif not ka.cancelled():
+                        ka.exception()
             elif self.subscribe and self._udp is not None and (dev.ka_task is None or dev.ka_task.done()):
                 self._start_keepalive(dev)
         self._refresh_transport_rtt()

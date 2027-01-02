@@ -1042,8 +1042,11 @@ class EspHomeMeshTransport(Transport):
             self._check_verify_prop(dev, 2, 4, d["rgb"], unsolicited=unsolicited)
     def _cancel_pending_verify(self, key: tuple[str, int, int]) -> None:
         prev = self._pending_cmd_verify.pop(key, None)
-        if prev is not None and prev.task is not None and not prev.task.done():
-            prev.task.cancel()
+        if prev is not None and prev.task is not None:
+            if not prev.task.done():
+                prev.task.cancel()
+            elif not prev.task.cancelled():
+                prev.task.exception()
 
     async def _async_verify_command(self, pending: _PendingMeshVerify) -> None:
         key = (pending.did, pending.siid, pending.piid)
