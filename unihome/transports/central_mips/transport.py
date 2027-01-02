@@ -234,6 +234,7 @@ class CentralMipsTransport(Transport):
         self._cert_gen: int | None = None
         self._ssl_cache: tuple[Any, Any, Any, Any, str, str, float | None] | None = None
         self._upgraded_ssh_probe: CentralSshProbe | None = None
+        self._last_ssh_probe: tuple[tuple[str, int, str], CentralSshProbe] | None = None
         self._drop_task: asyncio.Task | None = None
         self._bg_tasks: set[asyncio.Task[Any]] = set()
         # idle | waiting_certs | cert_rejected | no_hub | connecting | connected | disabled
@@ -519,6 +520,7 @@ class CentralMipsTransport(Transport):
 
     def _note_ssh_failure(self) -> None:
         """Push the next SSH fast-link try (connect or upgrade probe) out on the shared backoff."""
+        self._last_ssh_probe = None
         self._ssh_retry_at = time.monotonic() + self._ssh_backoff.next()
     def _no_cert_wait_error(self) -> str:
         if self._ssh_wait_retry:
@@ -668,6 +670,9 @@ class CentralMipsTransport(Transport):
 
         cached_probe, self._upgraded_ssh_probe = self._upgraded_ssh_probe, None
         if use_ssh and ssh_cfg is not None:
+            probe_key = (ssh_cfg.host, ssh_cfg.port, ssh_cfg.user)
+            if cached_probe is None and self._last_ssh_probe is not None and self._last_ssh_probe[0] == probe_key:
+                cached_probe = self._last_ssh_probe[1]
             self.state = "connecting"
             try:
                 if self._ssh_bridge_factory is not None:
@@ -681,6 +686,8 @@ class CentralMipsTransport(Transport):
                     bridge = CentralSshBridge(ssh_cfg)
                 self._starting_bridge = bridge
                 host, port = await bridge.start()
+                if getattr(bridge, "last_probe", None) is not None:
+                    self._last_ssh_probe = (probe_key, bridge.last_probe)
                 self._ssh_bridge_up = True
                 use_tls = bridge.use_tls
                 channel = bridge.active_mode or "ssh_tunnel"

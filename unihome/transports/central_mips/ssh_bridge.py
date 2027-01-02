@@ -126,6 +126,16 @@ class CentralSshConfig:
         kh = str(self.known_hosts or "").strip()
         if kh and (not os.path.isabs(kh) or any(c in kh for c in '\r\n"')):
             raise ValueError("invalid known_hosts path")
+        raw_to = self.connect_timeout
+        if isinstance(raw_to, bool):
+            eff_to = 8.0
+        else:
+            try:
+                f_to = float(raw_to)
+            except (TypeError, ValueError):
+                eff_to = 8.0
+            else:
+                eff_to = max(2.0, min(f_to, 30.0)) if math.isfinite(f_to) else 8.0
         return CentralSshConfig(
             enabled=bool(self.enabled),
             host=host,
@@ -137,7 +147,7 @@ class CentralSshConfig:
             remote_port=rport,
             lan_port=lport,
             plaintext=bool(self.plaintext),
-            connect_timeout=max(2.0, min(float(self.connect_timeout), 30.0)),
+            connect_timeout=eff_to,
             known_hosts=kh,
         )
 
@@ -499,12 +509,14 @@ async def probe_central_ssh(
 async def _wait_tcp_open(host: str, port: int, timeout: float, proc: Any = None) -> None:
     loop = asyncio.get_running_loop()
     deadline = loop.time() + timeout
+    delay = 0.03
     while loop.time() < deadline:
         if proc is not None and proc.returncode is not None:
             raise CentralSshError(f"ssh bridge exited early (rc={proc.returncode})")
         if await tcp_probe(host, port, timeout=0.5) is not None:
             return
-        await asyncio.sleep(0.12)
+        await asyncio.sleep(delay)
+        delay = min(0.12, delay * 2.0)
     raise CentralSshError(
         f"fast-link endpoint {format_host_port(host, port)} did not open within {timeout:.1f}s"
     )
@@ -541,6 +553,8 @@ class CentralSshBridge:
         self._proc: Any = None
         self._askpass: str | None = None
         self._legacy_rsa = False
+        self._cached_probe: tuple[tuple[str, int, str], int, bool, bool] | None = None
+        self.last_probe: CentralSshProbe | None = None
         self._err_tail = ""
         self._err_task: asyncio.Task[None] | None = None
         self.endpoint: tuple[str, int] | None = None
@@ -579,22 +593,34 @@ class CentralSshBridge:
             self.endpoint = (cfg.host, cfg.lan_port)
             _LOG.info("central_ssh fast-link ready (lan_direct -> %s:%d, tls=False, direct)", cfg.host, cfg.lan_port)
             return self.endpoint
+        used_cached_probe = False
+        probe_key = (cfg.host, cfg.port, cfg.user)
         if remote_port == 0:
-            probe = await self._probe_fn(cfg)
-            if not probe.reachable:
-                raise CentralSshError(probe.error or "router SSH unreachable")
-            if mode == "lan_direct" and plaintext and probe.lan_direct_open and cfg.lan_port > 0:
-                self.remote_port = 8884
-                self.use_tls = False
-                self.active_mode = "lan_direct"
-                self.endpoint = (cfg.host, cfg.lan_port)
-                _LOG.info("central_ssh fast-link ready (lan_direct -> %s:%d, tls=False, direct)", cfg.host, cfg.lan_port)
-                return self.endpoint
-            remote_port = probe.local_mips_port or 18883
-            self._legacy_rsa = self._legacy_rsa or bool(getattr(probe, "legacy_rsa", False))
-            plaintext = probe.plaintext_available if cfg.plaintext else False
-            if mode == "lan_direct" and not probe.has_socat:
-                mode = "ssh_tunnel"
+            cached = self._cached_probe
+            if cached is not None and cached[0] == probe_key:
+                _, remote_port, cached_plain, cached_socat = cached
+                plaintext = cached_plain if cfg.plaintext else False
+                if mode == "lan_direct" and not cached_socat:
+                    mode = "ssh_tunnel"
+                used_cached_probe = True
+            else:
+                probe = await self._probe_fn(cfg)
+                if not probe.reachable:
+                    raise CentralSshError(probe.error or "router SSH unreachable")
+                self.last_probe = probe
+                if mode == "lan_direct" and plaintext and probe.lan_direct_open and cfg.lan_port > 0:
+                    self.remote_port = 8884
+                    self.use_tls = False
+                    self.active_mode = "lan_direct"
+                    self.endpoint = (cfg.host, cfg.lan_port)
+                    _LOG.info("central_ssh fast-link ready (lan_direct -> %s:%d, tls=False, direct)", cfg.host, cfg.lan_port)
+                    return self.endpoint
+                remote_port = probe.local_mips_port or 18883
+                self._legacy_rsa = self._legacy_rsa or bool(getattr(probe, "legacy_rsa", False))
+                self._cached_probe = (probe_key, remote_port, bool(probe.plaintext_available), bool(probe.has_socat))
+                plaintext = probe.plaintext_available if cfg.plaintext else False
+                if mode == "lan_direct" and not probe.has_socat:
+                    mode = "ssh_tunnel"
         self.remote_port = remote_port
         self.use_tls = not plaintext
         self.active_mode = mode
@@ -643,11 +669,17 @@ class CentralSshBridge:
                 except CentralSshError:
                     # A modern handshake that an old dropbear hub rejects: retry once with ssh-rsa.
                     if legacy or not needs_legacy_rsa(await self._stderr_text()):
+                        if used_cached_probe:
+                            self._cached_probe = None
+                            self.last_probe = None
                         raise
                     legacy = True
                     self._legacy_rsa = True
                     await self._kill_proc()
         except BaseException:
+            if used_cached_probe:
+                self._cached_probe = None
+                self.last_probe = None
             if askpass_holder and not self._askpass:
                 self._askpass = askpass_holder[0]
             await self.stop()
