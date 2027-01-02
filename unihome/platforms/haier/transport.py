@@ -24,6 +24,7 @@ from unihome.platforms._lan_common import norm_mac_compact
 from unihome.transports.base import NotSupported, Transport, TransportError
 
 from .cloud import HaierCloudWsSession, HaierCredentials
+from .codecs import supports_model_epp_write
 from .profiles import (
     HaierAttrSpec,
     HaierProfile,
@@ -1200,6 +1201,30 @@ class HaierLanTransport(Transport):
             coerced: Any = False if spec.key == "dual_heater" else "heat_pump"
             return PropValue(key=key, value=coerced, code=0, source=self.kind)
         return None
+    def _mark_cloud_powered_on(self, dev: _HaierDev, prof: HaierProfile) -> None:
+        for idx, attr_spec in enumerate(prof.attrs, 1):
+            if attr_spec.key in ("on_off_status", "power"):
+                dev.attrs[attr_spec.key] = True
+                self.bus.publish(
+                    PROP,
+                    PropValue(
+                        key=PropKey(dev.info.did, 2, idx),
+                        value=True,
+                        code=0,
+                        source=self.kind,
+                    ),
+                )
+
+    @staticmethod
+    def _can_uss_write(dev: _HaierDev, attr_name: str, *, is_lhpa200: bool) -> bool:
+        if is_lhpa200 and attr_name in _USS_WRITABLE_ATTRS:
+            return True
+        return bool(
+            dev.session is not None
+            and getattr(dev.session, "has_raw_baseline", False)
+            and supports_model_epp_write(dev.cfg.model, attr_name)
+        )
+
     async def _send_cloud_prop_locked(
         self,
         dev: _HaierDev,
@@ -1223,18 +1248,7 @@ class HaierLanTransport(Transport):
             on_ok = await self._cloud_ws.send_command(cloud_id, {"onOffStatus": on_wire_val})
             if on_ok:
                 delay_s = 3
-                for idx, attr_spec in enumerate(prof.attrs, 1):
-                    if attr_spec.key in ("on_off_status", "power"):
-                        dev.attrs[attr_spec.key] = True
-                        self.bus.publish(
-                            PROP,
-                            PropValue(
-                                key=PropKey(dev.info.did, 2, idx),
-                                value=True,
-                                code=0,
-                                source=self.kind,
-                            ),
-                        )
+                self._mark_cloud_powered_on(dev, prof)
         cmd_args: dict[str, Any] = {spec.cloud_key: encode_cloud_value(spec, norm_val)}
         if spec.cloud_key == "operationMode" and is_off and str(norm_val).strip().lower() != "off":
             # Merge power-on + mode into one BatchCmdReq to avoid A00007 while device is off.
@@ -1262,18 +1276,7 @@ class HaierLanTransport(Transport):
         if not ok:
             raise TransportError("haier cloud command failed")
         if merged_power_on:
-            for idx, attr_spec in enumerate(prof.attrs, 1):
-                if attr_spec.key in ("on_off_status", "power"):
-                    dev.attrs[attr_spec.key] = True
-                    self.bus.publish(
-                        PROP,
-                        PropValue(
-                            key=PropKey(dev.info.did, 2, idx),
-                            value=True,
-                            code=0,
-                            source=self.kind,
-                        ),
-                    )
+            self._mark_cloud_powered_on(dev, prof)
         dev.attrs[spec.key] = norm_val
         pv = PropValue(key=key, value=norm_val, code=0, source=self.kind)
         if publish:
@@ -1332,14 +1335,15 @@ class HaierLanTransport(Transport):
                             )
                             continue
                         norm_val = _norm_mode_value(is_lhpa200, attr_name, value)
-                        if not (is_lhpa200 and attr_name in _USS_WRITABLE_ATTRS):
+                        use_uss = self._can_uss_write(dev, attr_name, is_lhpa200=is_lhpa200)
+                        if not use_uss:
                             if not spec.cloud_key or self._cloud_ws is None or not self._cloud_ws.connected:
                                 raise TransportError("haier cloud session not connected for digital-model control")
                         dev.pending[attr_name] = (norm_val, self._clock() + self._confirm_window)
                         opt_pv = PropValue(key=key, value=norm_val, code=0, source=self.kind)
                         self.bus.publish(PROP, opt_pv)
                         self._arm(dev)
-                        if not (is_lhpa200 and attr_name in _USS_WRITABLE_ATTRS):
+                        if not use_uss:
                             try:
                                 results[key] = await self._send_cloud_prop_locked(
                                     dev, key, spec, norm_val, cloud_id, publish=False

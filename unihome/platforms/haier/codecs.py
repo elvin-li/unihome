@@ -21,10 +21,35 @@ _EPP_RPT_ALARM = b"\x0f\x5a"
 
 _COMPACT12_STATUS_CMDS = (_EPP_RPT_STATUS, b"\x6d\x5f")
 _COMPACT12_GROUP_CMD = b"\x4d\x5f"
+_LAA81_GROUP_CMD = b"\x60\x01"
 AC_MODE_EPP_TO_NAME: dict[int, str] = {0: "auto", 1: "cool", 2: "heat", 3: "fan_only", 4: "dry"}
 _COMPACT12_MODE_CODES: dict[str, int] = {v: k for k, v in AC_MODE_EPP_TO_NAME.items()}
 _COMPACT12_FANS: dict[int, str] = {0: "high", 1: "medium", 2: "low", 3: "auto"}
 _COMPACT12_FAN_CODES: dict[str, int] = {v: k for k, v in _COMPACT12_FANS.items()}
+_CODEC_ATTR_ALIASES: dict[str, str] = {
+    "onOffStatus": "power",
+    "on_off_status": "power",
+    "operationMode": "mode",
+    "operation_mode": "mode",
+    "windSpeed": "fan_speed",
+    "wind_speed": "fan_speed",
+    "windDirectionVertical": "vertical_swing",
+    "wind_direction_vertical": "vertical_swing",
+    "windDirectionHorizontal": "horizontal_swing",
+    "wind_direction_horizontal": "horizontal_swing",
+    "targetTemperature": "target_temp",
+    "target_temperature": "target_temp",
+    "humanSensingStatus": "human_sensing_status",
+}
+_COMPACT12_WRITABLE_ATTRS = frozenset({
+    "power",
+    "mode",
+    "fan_speed",
+    "vertical_swing",
+    "horizontal_swing",
+    "target_temp",
+    "human_sensing_status",
+})
 
 
 def _is_casarte645(model: str) -> bool:
@@ -132,38 +157,39 @@ def encode_compact12_ac_group_payload(
     if len(baseline_24b) != 24:
         raise HaierProtocolError("compact-12 group write requires a 24-byte status baseline")
     words = bytearray(baseline_24b)
-    for k, v in updates.items():
-        if k in ("power", "onOffStatus"):
+    for raw_k, v in updates.items():
+        k = _CODEC_ATTR_ALIASES.get(raw_k, raw_k)
+        if k == "power":
             b = safe_bool(v)
             _set_u16_bits(words, 9, 0, 1, 1 if (b if b is not None else bool(v)) else 0)
-        elif k in ("mode", "operationMode"):
+        elif k == "mode":
             code = _COMPACT12_MODE_CODES.get(str(v).strip().lower())
             if code is None:
                 raise HaierProtocolError(f"unsupported compact-12 mode: {v!r}")
             _set_u16_bits(words, 6, 0, 16, code)
-        elif k in ("fan_speed", "windSpeed"):
+        elif k == "fan_speed":
             code = _COMPACT12_FAN_CODES.get(str(v).strip().lower())
             if code is None:
                 raise HaierProtocolError(f"unsupported compact-12 fan_speed: {v!r}")
             _set_u16_bits(words, 7, 0, 16, code)
-        elif k in ("vertical_swing", "windDirectionVertical"):
+        elif k == "vertical_swing":
             b = safe_bool(v)
             _set_u16_bits(words, 8, 0, 1, 1 if (b if b is not None else str(v) == "8") else 0)
-        elif k in ("horizontal_swing", "windDirectionHorizontal"):
+        elif k == "horizontal_swing":
             b = safe_bool(v)
             _set_u16_bits(words, 8, 1, 1, 1 if (b if b is not None else str(v) == "7") else 0)
-        elif k in ("target_temp", "targetTemperature"):
+        elif k == "target_temp":
             if isinstance(v, bool):
                 raise HaierProtocolError(f"invalid target_temp: {v!r}")
             tf = float(v)
             if not math.isfinite(tf) or not (16 <= round(tf) <= 30):
                 raise HaierProtocolError(f"compact-12 target_temp out of range (16..30): {v!r}")
             _set_u16_bits(words, 12, 0, 16, int(round(tf)) - 16)
-        elif k in ("human_sensing_status", "humanSensingStatus"):
+        elif k == "human_sensing_status":
             b = safe_bool(v)
             _set_u16_bits(words, 9, 12, 1, 1 if (b if b is not None else str(v) == "3") else 0)
         else:
-            raise HaierProtocolError(f"unsupported compact-12 writable attr: {k}")
+            raise HaierProtocolError(f"unsupported compact-12 writable attr: {raw_k}")
     return bytes(words)
 
 
@@ -254,10 +280,11 @@ def encode_kfr35g_laa81u1_group_payload(
         raise HaierProtocolError("KFR-35G/LAA81U1 group write requires full 6D01 status baseline")
     dac = bytearray(status_data[_LAA81_DAC_OFFSET : _LAA81_DAC_OFFSET + _LAA81_DAC_LEN])
     by_key = {f.key: f for f in _LAA81_FIELDS if f.dac_word_1b is not None}
-    for k, v in updates.items():
+    for raw_k, v in updates.items():
+        k = _CODEC_ATTR_ALIASES.get(raw_k, raw_k)
         spec = by_key.get(k)
         if spec is None or spec.dac_word_1b is None:
-            raise HaierProtocolError(f"unsupported KFR-35G/LAA81U1 writable attr: {k}")
+            raise HaierProtocolError(f"unsupported KFR-35G/LAA81U1 writable attr: {raw_k}")
         if spec.kind == "bool":
             b = safe_bool(v)
             raw = 1 if (b if b is not None else bool(v)) else 0
@@ -265,12 +292,38 @@ def encode_kfr35g_laa81u1_group_payload(
             rev = {str(mv): mk for mk, mv in spec.val_map.items()}
             sv = str(v).strip().lower()
             if sv not in rev:
-                raise HaierProtocolError(f"unsupported value for {k}: {v!r}")
+                raise HaierProtocolError(f"unsupported value for {raw_k}: {v!r}")
             raw = rev[sv]
         else:
             raw = int(round((float(v) - spec.offset) / spec.scale))
         _set_u16_bits(dac, spec.dac_word_1b, spec.bit, spec.width, raw)
     return bytes(dac)
+
+
+_LAA81_WRITABLE_ATTRS = frozenset(f.key for f in _LAA81_FIELDS if f.dac_word_1b is not None)
+
+
+def supports_model_epp_write(model: str, attr: str) -> bool:
+    """Return ``True`` when *model* has a local EPP group-write codec for *attr*."""
+    canon = _CODEC_ATTR_ALIASES.get(attr, attr)
+    if _is_compact12_ac(model):
+        return canon in _COMPACT12_WRITABLE_ATTRS
+    if _is_kfr35g_laa81u1(model):
+        return canon in _LAA81_WRITABLE_ATTRS
+    return False
+
+
+def encode_model_epp_command(
+    model: str,
+    updates: Mapping[str, Any],
+    baseline: bytes,
+) -> tuple[bytes, bytes] | None:
+    """Encode a model-specific local EPP group write into ``(cmd, payload)``, or ``None``."""
+    if _is_compact12_ac(model):
+        return _COMPACT12_GROUP_CMD, encode_compact12_ac_group_payload(updates, baseline)
+    if _is_kfr35g_laa81u1(model):
+        return _LAA81_GROUP_CMD, encode_kfr35g_laa81u1_group_payload(updates, baseline)
+    return None
 
 
 def decode_model_epp_status(

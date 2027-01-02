@@ -275,3 +275,57 @@ def test_kfr35g_laa81u1_status_and_dac_write_roundtrip() -> None:
 
     via_dispatch = decode_model_epp_status("KFR-35G/LAA81U1", 0x06, b"\x6d\x01", status)
     assert via_dispatch == decoded
+
+
+def test_model_epp_command_dispatch_and_frame_encoding() -> None:
+    from unihome.platforms.haier.codecs import encode_model_epp_command, supports_model_epp_write
+    from unihome.platforms.haier.uss import _encode_command_for_target, _epp_frame_parts
+
+    assert supports_model_epp_write("KFR-35G/XAB13TU1", "target_temp") is True
+    assert supports_model_epp_write("KFR-35G/XAB13TU1", "unknown_attr") is False
+    assert supports_model_epp_write("KFR-35G/LAA81U1", "mode") is True
+    assert supports_model_epp_write("BCD-645WGCTDM7Y9U1", "power") is False
+
+    c12_words = [0] * 12
+    c12_words[0] = 24
+    c12_words[11] = 25 - 16
+    c12_base = struct.pack(">12H", *c12_words)
+    res = encode_model_epp_command("KFR-35G/XAB13TU1", {"target_temp": 21}, c12_base)
+    assert res is not None and res[0] == b"\x4d\x5f" and len(res[1]) == 24
+    frame = _encode_command_for_target("target_temp", 21, model="KFR-35G/XAB13TU1", baseline=c12_base)
+    parts = _epp_frame_parts(frame)
+    assert parts is not None and parts[0] == 0x01 and parts[1] == b"\x4d\x5f" and len(parts[2]) == 24
+
+    laa_words = [0] * 34
+    laa_base = struct.pack(">34H", *laa_words)
+    frame2 = _encode_command_for_target("mode", "cool", model="KFR-35G/LAA81U1", baseline=laa_base)
+    parts2 = _epp_frame_parts(frame2)
+    assert parts2 is not None and parts2[0] == 0x01 and parts2[1] == b"\x60\x01" and len(parts2[2]) == 26
+
+
+@pytest.mark.asyncio
+async def test_compact12_ac_routes_local_uss_write_without_cloud() -> None:
+    prof = profile_from_digital_model(
+        "KFR-35G/XAB13TU1", "海尔空调", _ac_digital_model_string_bool()
+    )
+    tr = HaierLanTransport(
+        EventBus(),
+        [HaierLanConfig(host="192.0.2.50", mac="001122334455", key="00" * 16, model="KFR-35G/XAB13TU1")],
+    )
+    did = "haier:001122334455"
+    dev = tr._devs[did]
+    tr._profiles[did] = prof
+    tr._started = True
+
+    sess = AsyncMock()
+    sess.connected = True
+    sess.has_raw_baseline = True
+    sess.last_rtt_ms = 5.0
+    sess.send_command = AsyncMock(return_value={"target_temp": 23.0})
+    dev.session = sess
+    tr._cloud_ws = None
+
+    temp_idx = next(idx for idx, a in enumerate(prof.attrs, 1) if a.key == "target_temperature")
+    out = await tr.set_props([(PropKey(did, 2, temp_idx), 23.0)])
+    assert out[0].value == 23.0
+    sess.send_command.assert_awaited_once_with("target_temperature", 23.0, timeout=dev.cfg.timeout)

@@ -25,7 +25,11 @@ from unihome.net.engine import configure_tcp_socket, finish_cleanup, safe_close_
 from unihome.platforms._lan_common import norm_mac_compact, opt_int
 from unihome.transports.base import NotSupported
 
-from .codecs import AC_MODE_EPP_TO_NAME as _AC_MODE_EPP_TO_NAME
+from .codecs import (
+    AC_MODE_EPP_TO_NAME as _AC_MODE_EPP_TO_NAME,
+    decode_model_epp_status,
+    encode_model_epp_command,
+)
 from .protocol import HaierProtocolError
 _LOG = logging.getLogger(__name__)
 USS_PORT = 56800
@@ -523,8 +527,6 @@ def _decode_status_for_target(
     if model:
         parts = _parts if _parts is not None else _epp_frame_parts(blob)
         if parts is not None:
-            from .codecs import decode_model_epp_status
-
             model_decoded = decode_model_epp_status(model, *parts)
             if model_decoded is not None:
                 return model_decoded
@@ -539,7 +541,13 @@ def _encode_command_for_target(
     *,
     model: str = "",
     category: str = "",
+    baseline: bytes = b"",
 ) -> bytes:
+    if model and baseline:
+        encoded = encode_model_epp_command(model, {attr: value}, baseline)
+        if encoded is not None:
+            cmd, payload = encoded
+            return build_epp_frame(EPP_FRAME_TYPE_CTRL, cmd, payload)
     if _is_ac_target(model, category):
         return encode_ac_command(attr, value)
     if _is_lhpa200_target(model, category):
@@ -763,9 +771,10 @@ async def uss_set_property(
     expected_version: int | None = None,
     model: str = "",
     category: str = "",
+    baseline: bytes = b"",
 ) -> tuple[dict[str, Any], int]:
     """Send an EPP control command over Haier uSS v2 and return updated state and key version."""
-    epp = _encode_command_for_target(attr, value, model=model, category=category)
+    epp = _encode_command_for_target(attr, value, model=model, category=category, baseline=baseline)
     try:
         attrs, kv = await _uss_session(
             host,
@@ -811,6 +820,7 @@ class HaierUssSession:
         "_last_biz_at",
         "_last_error",
         "_last_key_refresh_at",
+        "_last_raw_status",
         "_last_rtt_ms",
         "_last_rx_at",
         "_localkey_version",
@@ -874,6 +884,7 @@ class HaierUssSession:
         self._stopped = False
         self._connected = False
         self._attrs: dict[str, Any] = {}
+        self._last_raw_status: bytes = b""
         self._localkey_version = 0
         self._last_rtt_ms: float | None = None
         self._last_error: Exception | None = None
@@ -910,6 +921,9 @@ class HaierUssSession:
     @property
     def last_rtt_ms(self) -> float | None:
         return self._last_rtt_ms
+    @property
+    def has_raw_baseline(self) -> bool:
+        return bool(self._last_raw_status)
     def start(self) -> None:
         """Start background uSS v2 session supervisor without blocking."""
         self._stopped = False
@@ -1038,7 +1052,13 @@ class HaierUssSession:
                     fut.exception()
     async def send_command(self, attr: str, value: Any, *, timeout: float | None = None) -> dict[str, Any]:
         """Send an EPP control write over the live TCP session, falling back if disconnected."""
-        epp = _encode_command_for_target(attr, value, model=self.model, category=self.category)
+        epp = _encode_command_for_target(
+            attr,
+            value,
+            model=self.model,
+            category=self.category,
+            baseline=self._last_raw_status,
+        )
         op_timeout = max(0.3, float(self.timeout if timeout is None else timeout))
         async with self._cmd_lock:
             if not self._connected or self._writer is None:
@@ -1054,6 +1074,7 @@ class HaierUssSession:
                         expected_version=self.expected_version,
                         model=self.model,
                         category=self.category,
+                        baseline=self._last_raw_status,
                     )
                 except Exception as err:
                     _reraise_redacted(err, self.host)
@@ -1168,6 +1189,8 @@ class HaierUssSession:
                     body, model=self.model, category=self.category, _parts=parts
                 )
                 if decoded is not None:
+                    if parts is not None and parts[1] in (EPP_RPT_STATUS, b"\x6d\x5f") and parts[2]:
+                        self._last_raw_status = parts[2]
                     ft = parts[0] if parts is not None else 0
                     self._attrs.update(decoded)
                     self._ready_ev.set()
