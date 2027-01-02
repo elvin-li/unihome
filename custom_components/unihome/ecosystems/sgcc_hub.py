@@ -406,12 +406,17 @@ class SgccHub(EcosystemAdapter):
             )
         )
     async def async_csg_qr_poll(self, login_id: str) -> tuple[bool, str]:
-        return await self._run_blocking(
+        done, token = await self._run_blocking(
             lambda: self._call_and_close(
                 self._make_csg_auth_api(),
                 lambda api: api.poll_login_qr(login_id),
             )
         )
+        if done:
+            self.cooldown_until = 0.0
+            self.last_error = ""
+            self._csg_session_present = True
+        return done, token
     async def async_csg_sms_send(self, phone: str) -> bool:
         return await self._run_blocking(
             lambda: self._call_and_close(
@@ -420,12 +425,17 @@ class SgccHub(EcosystemAdapter):
             )
         )
     async def async_csg_sms_login(self, phone: str, code: str, password: str = "") -> str:
-        return await self._run_blocking(
+        token = await self._run_blocking(
             lambda: self._call_and_close(
                 self._make_csg_auth_api(),
                 lambda api: api.login_with_sms(phone, code, password),
             )
         )
+        if token:
+            self.cooldown_until = 0.0
+            self.last_error = ""
+            self._csg_session_present = True
+        return token
     async def async_import_sgcc_session(self, raw_session: str = "", *, account: str = "") -> dict[str, Any]:
         """Validate and store a browser-verified 95598 session, clearing cooldown locks."""
         await self._run_blocking(

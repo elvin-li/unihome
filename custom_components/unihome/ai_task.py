@@ -1,6 +1,7 @@
 """Home Assistant AI Task entity for UniHome AI."""
 from __future__ import annotations
 
+import asyncio
 import base64
 import logging
 import stat
@@ -80,7 +81,7 @@ class UniHomeAiTaskEntity(_UniHomeAiEntityMixin, ai_task.AITaskEntity):
             if hass_ is not None and callable(getattr(hass_, "async_add_executor_job", None)):
                 images = await hass_.async_add_executor_job(_read_attachments, attachments)
             else:
-                images = _read_attachments(attachments)
+                images = await asyncio.to_thread(_read_attachments, attachments)
         sys_prompt = (
             "Complete the user task accurately. Answer with a valid JSON object only."
             if getattr(task, "structure", None) is not None

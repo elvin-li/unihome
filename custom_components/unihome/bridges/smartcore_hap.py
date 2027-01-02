@@ -374,7 +374,7 @@ class SmartCoreHapManager(ManagedBridge):
     async def _wait_port_free(self, port: int, timeout_s: float = 3.0) -> bool:
         deadline = time.monotonic() + timeout_s
         while time.monotonic() < deadline:
-            if _is_tcp_port_bindable(port):
+            if await run_blocking(self.hass, _is_tcp_port_bindable, port):
                 return True
             await asyncio.sleep(0.15)
         return False
@@ -714,7 +714,10 @@ class SmartCoreHapManager(ManagedBridge):
         # Active primary bridge or sub-bridges already exist -> create an independent sub-bridge
         reserved_ports = self._reserved_ports()
         desired_port = 0 if port is None else int(port)
-        if desired_port > 0 and (desired_port in reserved_ports or not _is_tcp_port_bindable(desired_port)):
+        if desired_port > 0 and (
+            desired_port in reserved_ports
+            or not await run_blocking(self.hass, _is_tcp_port_bindable, desired_port)
+        ):
             return {"ok": False, "error": "port_in_use", "port": desired_port}
         bind_port = desired_port
 
@@ -901,7 +904,7 @@ class SmartCoreHapManager(ManagedBridge):
             prev_port = int(prev.get("port") or 0)
             reserved_ports = self._reserved_ports(exclude_bridge_id=bid)
             if not (prev_port > 0 and prev_port not in reserved_ports):
-                prev_port = _alloc_free_port(start_port, reserved_ports)
+                prev_port = await run_blocking(self.hass, _alloc_free_port, start_port, reserved_ports)
             if prev_port <= 0:
                 _LOG.warning("SmartCore HAP room bridge skipped for %s: no free port", rkey)
                 continue
@@ -1255,6 +1258,15 @@ class SmartCoreHapManager(ManagedBridge):
         if self._poll_task is not None and not self._poll_task.done():
             self._poll_task.cancel()
         self._poll_task = None
+    async def _async_cancel_state_poll(self) -> None:
+        if self._poll_handle is not None:
+            self._poll_handle.cancel()
+            self._poll_handle = None
+        task, self._poll_task = self._poll_task, None
+        if task is not None and not task.done():
+            task.cancel()
+            with suppress(asyncio.CancelledError, Exception):
+                await task
     async def async_refresh_devices(
         self,
         *,
@@ -1582,7 +1594,7 @@ class SmartCoreHapManager(ManagedBridge):
         self._sync_mdns_records()
         self._recompute_bridged_eids()
     async def async_stop(self) -> None:
-        self._cancel_state_poll()
+        await self._async_cancel_state_poll()
         if self._running:
             with suppress(Exception):
                 await self.async_poll_state_changes()

@@ -2454,6 +2454,9 @@ class EspHomeHaBridge(ManagedBridge):
         if old_upd is not None and old_upd not in mem_items:
             mem_items.append(old_upd)
         for mem_ent in mem_items:
+            cancel_fn = getattr(mem_ent, "_cancel_coalesce", None)
+            if callable(cancel_fn):
+                cancel_fn()
             uid = str(getattr(mem_ent, "unique_id", "") or "")
             if uid:
                 self._added_uids.discard(uid)
@@ -3839,8 +3842,14 @@ class EspHomeHaBridge(ManagedBridge):
             )
         return rows
     def close(self) -> None:
-        self._unsub_state()
-        self._unsub_node()
+        unsub_state = getattr(self, "_unsub_state", None)
+        self._unsub_state = None
+        if callable(unsub_state):
+            unsub_state()
+        unsub_node = getattr(self, "_unsub_node", None)
+        self._unsub_node = None
+        if callable(unsub_node):
+            unsub_node()
         unsub_ce = getattr(self, "_unsub_entry_changed", None)
         self._unsub_entry_changed = None
         if callable(unsub_ce):
@@ -3859,6 +3868,11 @@ class EspHomeHaBridge(ManagedBridge):
                 task.cancel()
         if hasattr(self, "_bg_tasks"):
             self._bg_tasks.clear()
+        for node_ents in self._entities_by_node.values():
+            for ent in node_ents:
+                cancel_fn = getattr(ent, "_cancel_coalesce", None)
+                if callable(cancel_fn):
+                    cancel_fn()
         self._device_info_cache.clear()
         self._adders.clear()
         self._added_uids.clear()
