@@ -124,13 +124,17 @@ class CloudHttpTransport(Transport):
         self._stopping = False
         try:
             await self.api.open()
+            if self._stopping:
+                return
             if self._list_on_start:
                 try:
                     await self.list_devices()
                 except TransportError:
                     # Seeded devices remain reachable while background retry refreshes the live list.
-                    if self._retry_task is None or self._retry_task.done():
+                    if not self._stopping and (self._retry_task is None or self._retry_task.done()):
                         self._retry_task = asyncio.create_task(self._retry_list_devices())
+                if self._stopping:
+                    return
                 if self._refresh_interval_s > 0 and (self._refresh_task is None or self._refresh_task.done()):
                     self._refresh_task = asyncio.create_task(self._periodic_refresh_devices())
         except asyncio.CancelledError:

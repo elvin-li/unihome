@@ -668,6 +668,15 @@ class Hub:
         if isinstance(src_seen, dict):
             for s in drop:
                 src_seen.pop(s, None)
+        if r.control.writable_sources & drop:
+            r.control.writable_sources.difference_update(drop)
+            changed = True
+        if r.control.readonly_sources & drop:
+            r.control.readonly_sources.difference_update(drop)
+            changed = True
+        for s in drop:
+            if r.capabilities.per_source.pop(s, None) is not None:
+                changed = True
         if changed:
             r.control.recompute_roles(r.availability)
         return changed
@@ -929,6 +938,10 @@ class Hub:
         def _cleanup(done: asyncio.Task[None]) -> None:
             if self._lan_verify_tasks.get(did) is done:
                 self._lan_verify_tasks.pop(did, None)
+            if not done.cancelled():
+                exc = done.exception()
+                if exc is not None:
+                    _LOG.debug("lan offline verify failed for %s: %s", did, exc)
 
         task.add_done_callback(_cleanup)
         return True

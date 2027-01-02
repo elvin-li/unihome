@@ -10,6 +10,8 @@ from unihome.platforms._lan_common import (
     coerce_finite_float,
     coerce_strict_port,
     expand_exports,
+    extract_discovery_hosts,
+    extract_lan_timing_opts,
     extract_spec_loader,
     normalize_lan_device_entry,
     normalize_lan_platform_options,
@@ -118,7 +120,7 @@ class MideaUdpDiscovery:
 
         if not ctx.allow_active:
             return []
-        hosts = [str(h.get("host") or "").strip() for h in ctx.hosts if h.get("host")]
+        hosts = extract_discovery_hosts(ctx)
         found = await async_discover_midea(hosts=hosts, timeout=ctx.timeout)
         return [
             DiscoveredHub(
@@ -215,6 +217,7 @@ class MideaPlatform(SimpleLanPlatformMixin, Platform):
         host_raw = str(opts.get("host") or ("ble" if dtype == 0xFB else "")).strip()
         if not host_raw:
             raise KeyError("host")
+        timing = extract_lan_timing_opts(opts, "midea", timeout=2.5, poll_interval=4.0, confirm_window=6.0)
         cfg = MideaConfig(
             host=host_raw,
             port=port,
@@ -227,7 +230,7 @@ class MideaPlatform(SimpleLanPlatformMixin, Platform):
             sn=str(opts.get("sn") or "").strip(),
             ssid=str(opts.get("ssid") or "").strip(),
             is_fe=is_fe,
-            timeout=coerce_finite_float(opts.get("timeout"), 2.5, min_value=0.1, name="midea timeout"),
+            timeout=timing["timeout"],
             mac=str(opts.get("mac") or "").strip(),
             ble_gateway=str(opts.get("ble_gateway") or "").strip(),
         )
@@ -238,9 +241,9 @@ class MideaPlatform(SimpleLanPlatformMixin, Platform):
             spec_loader=extract_spec_loader(providers),
             esphome_manager=p_map.get("esphome_manager") or getattr(providers, "esphome", None),
             ble_adapter=p_map.get("ble_adapter") or getattr(providers, "ble_adapter", None),
-            poll_interval=coerce_finite_float(opts.get("poll_interval"), 4.0, min_value=0.5, name="midea poll_interval"),
+            poll_interval=timing["poll_interval"],
             readback_delay=coerce_finite_float(opts.get("readback_delay"), 0.4, min_value=0.0, name="midea readback_delay"),
-            confirm_window=coerce_finite_float(opts.get("confirm_window"), 6.0, min_value=0.0, name="midea confirm_window"),
+            confirm_window=timing["confirm_window"],
         )
 
 

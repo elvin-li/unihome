@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import math
-import struct
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -12,7 +11,7 @@ from unihome.platforms._lan_common import (
     MDNS_PORT as MDNS_PORT,
     mdns_browse_ptr,
     norm_mac_colon,
-    parse_mdns_service_packet,
+    parse_mdns_response_service,
 )
 
 DEFAULT_PORT = 443
@@ -147,18 +146,12 @@ def _mac_from_bridge_id(bridge_id: str) -> str:
 
 def parse_mdns_hue_packet(pkt: bytes, sender_ip: str = "") -> list[HueDiscoveryInfo]:
     """Parse one mDNS response packet and return any ``_hue._tcp.local.`` bridge records."""
-    if len(pkt) < 12 or (struct.unpack_from("!H", pkt, 2)[0] & 0x8000) == 0:
+    parsed = parse_mdns_response_service(
+        pkt, SERVICE_TYPE, sender_ip=sender_ip, default_port=DEFAULT_PORT
+    )
+    if parsed is None:
         return []
-    try:
-        instance, port, raw_txt, host_ip = parse_mdns_service_packet(
-            pkt, SERVICE_TYPE, sender_ip=sender_ip, default_port=DEFAULT_PORT
-        )
-    except Exception:
-        return []
-    if (not instance and not raw_txt) or not host_ip:
-        return []
-
-    txt = {k.lower(): v for k, v in raw_txt.items()} if raw_txt else {}
+    instance, port, txt, host_ip = parsed
     bridge_id = txt.get("bridgeid") or txt.get("id") or ""
     model_id = txt.get("modelid") or ""
     mac = norm_mac_colon(txt.get("mac", "")) or _mac_from_bridge_id(bridge_id)

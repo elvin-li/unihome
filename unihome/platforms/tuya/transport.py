@@ -77,25 +77,39 @@ class TuyaTransport(BaseLanPlatformTransport):
     async def start(self) -> None:
         if self._started:
             return
-        for client in self._clients.values():
-            await client.start()
-        if self._clients:
-            await asyncio.gather(
-                *(
-                    client.wait_ready(min(1.0, client.cfg.connect_timeout))
-                    for client in self._clients.values()
-                ),
-                return_exceptions=True,
-            )
-        await super().start()
+        started_clients: list[TuyaLanClient] = []
+        try:
+            for client in self._clients.values():
+                await client.start()
+                started_clients.append(client)
+            if started_clients:
+                await asyncio.gather(
+                    *(
+                        client.wait_ready(min(1.0, client.cfg.connect_timeout))
+                        for client in started_clients
+                    ),
+                    return_exceptions=True,
+                )
+            await super().start()
+        except BaseException:
+            if self._started:
+                await super().stop()
+            if started_clients:
+                await asyncio.gather(
+                    *(client.stop() for client in started_clients),
+                    return_exceptions=True,
+                )
+            raise
 
     async def stop(self) -> None:
-        await super().stop()
-        if self._clients:
-            await asyncio.gather(
-                *(client.stop() for client in self._clients.values()),
-                return_exceptions=True,
-            )
+        try:
+            await super().stop()
+        finally:
+            if self._clients:
+                await asyncio.gather(
+                    *(client.stop() for client in self._clients.values()),
+                    return_exceptions=True,
+                )
 
     async def _poll_one(
         self,

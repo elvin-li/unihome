@@ -2509,6 +2509,7 @@ class RouterBleProxyManager:
         self._clients: dict[str, RouterBleProxyClient] = {}
         self._stop_tasks: set[asyncio.Task[Any]] = set()
         self._pending_stop_by_pid: dict[str, asyncio.Task[Any]] = {}
+        self._stopping_clients: set[RouterBleProxyClient] = set()
         self._running = False
 
     def set_tracked_macs(self, tracked_macs: Callable[[], Iterable[str]] | Iterable[str] | None) -> None:
@@ -2553,6 +2554,10 @@ class RouterBleProxyManager:
             self._stop_tasks.discard(done_task)
             if self._pending_stop_by_pid.get(pid) is done_task:
                 self._pending_stop_by_pid.pop(pid, None)
+            if not done_task.cancelled():
+                exc = done_task.exception()
+                if exc is not None:
+                    _LOG.debug("router ble proxy background task for %s failed: %s", pid, exc)
 
         task.add_done_callback(_done)
 
@@ -2572,6 +2577,18 @@ class RouterBleProxyManager:
             else:
                 self._clients[pid].config = cfg
 
+        async def _stop_detached(old: RouterBleProxyClient, do_restore: bool) -> None:
+            completed = False
+            try:
+                await old.stop(restore_router=do_restore)
+                completed = True
+            except Exception:
+                completed = True
+                raise
+            finally:
+                if completed:
+                    self._stopping_clients.discard(old)
+
         async def _stop_after_prev(
             prev: asyncio.Task[Any] | None,
             old: RouterBleProxyClient,
@@ -2580,7 +2597,7 @@ class RouterBleProxyManager:
             if prev is not None and not prev.done():
                 with contextlib.suppress(Exception):
                     await prev
-            await old.stop(restore_router=do_restore)
+            await _stop_detached(old, do_restore)
 
         async def _swap_and_start(
             pid: str,
@@ -2593,7 +2610,7 @@ class RouterBleProxyManager:
                 with contextlib.suppress(Exception):
                     await prev
             if old is not None:
-                await old.stop(restore_router=do_restore)
+                await _stop_detached(old, do_restore)
             if self._running and pid not in self._clients and self._configs.get(pid) == cfg:
                 cli = RouterBleProxyClient(
                     cfg,
@@ -2606,11 +2623,13 @@ class RouterBleProxyManager:
                 cli.start()
 
         for pid, old, do_restore in to_stop:
+            self._stopping_clients.add(old)
             prev = self._pending_stop_by_pid.get(pid)
             t = asyncio.create_task(_stop_after_prev(prev, old, do_restore))
             self._track_pid_task(pid, t)
 
         for pid, cfg, old, do_restore in to_restart:
+            self._stopping_clients.add(old)
             prev = self._pending_stop_by_pid.get(pid)
             t = asyncio.create_task(_swap_and_start(pid, cfg, prev, old, do_restore))
             self._track_pid_task(pid, t)
@@ -2704,25 +2723,28 @@ class RouterBleProxyManager:
     async def stop(self, *, restore_router: bool = False) -> None:
         self._running = False
         pending = [t for t in tuple(self._stop_tasks) if not t.done()]
-        for t in pending:
-            t.cancel()
-        if pending:
-            await asyncio.gather(*pending, return_exceptions=True)
         self._stop_tasks.clear()
         self._pending_stop_by_pid.clear()
-        clients = list(self._clients.values())
+        clients = list(dict.fromkeys((*self._clients.values(), *self._stopping_clients)))
         self._clients.clear()
-        if clients:
-            for res in await asyncio.gather(
-                *(c.stop(restore_router=restore_router) for c in clients),
-                return_exceptions=True,
-            ):
-                if isinstance(res, asyncio.CancelledError):
-                    me = asyncio.current_task()
-                    if me is not None and me.cancelling():
-                        raise res
-                elif isinstance(res, Exception):
-                    _LOG.debug("router ble proxy stop failed: %s", res)
+        self._stopping_clients.clear()
+        for t in pending:
+            t.cancel()
+
+        async def _teardown() -> None:
+            try:
+                if pending:
+                    await asyncio.gather(*pending, return_exceptions=True)
+            finally:
+                if clients:
+                    for res in await asyncio.gather(
+                        *(c.stop(restore_router=restore_router) for c in clients),
+                        return_exceptions=True,
+                    ):
+                        if isinstance(res, Exception):
+                            _LOG.debug("router ble proxy stop failed: %s", res)
+
+        await finish_cleanup(_teardown())
 
     def proxy_ids(self) -> set[str]:
         """Return configured and active router BLE proxy identifiers."""

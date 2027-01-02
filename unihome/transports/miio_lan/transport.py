@@ -906,6 +906,12 @@ class MiioLanTransport(Transport):
         if did_num is not None:
             self._ip_missing.pop(did_num, None)
         self._last_op_rtt_ms.pop(did, None)
+        self._clear_pushed_keys(did)
+        probe_task = self._inflight_probes.pop(did, None)
+        if probe_task is not None and not probe_task.done():
+            probe_task.cancel()
+        for addr_k in [k for k, v in self._rehome_probes.items() if v[0] == did]:
+            del self._rehome_probes[addr_k]
         self._children.pop(did, None)
         self._pending_children.pop(did, None)
         for child_did in [c_did for c_did, c in self._children.items() if c.parent_did == did]:
@@ -1750,7 +1756,11 @@ class MiioLanTransport(Transport):
             for i in range(tries):
                 if i > 0:
                     await asyncio.sleep(0.25)
+                if self._devs.get(did) is not dev:
+                    return False
                 rtt_s = await self._wait_probe_wake(dev, per_try)
+                if self._devs.get(did) is not dev:
+                    return False
                 if rtt_s is not None:
                     if rtt_s >= 0.0:
                         self._rtt(rtt_s, dev)
@@ -1760,11 +1770,16 @@ class MiioLanTransport(Transport):
 
         task = asyncio.create_task(_run_probe())
         self._inflight_probes[did] = task
-        try:
-            return await asyncio.shield(task)
-        finally:
-            if self._inflight_probes.get(did) is task and task.done():
+
+        def _on_probe_done(done: asyncio.Task[bool]) -> None:
+            if self._inflight_probes.get(did) is done:
                 self._inflight_probes.pop(did, None)
+            if not done.cancelled():
+                with contextlib.suppress(BaseException):
+                    done.exception()
+
+        task.add_done_callback(_on_probe_done)
+        return await asyncio.shield(task)
     async def ping(self, did: str | None = None) -> float:
         """Cheap 32-byte UDP probe; follows up once past DTIM sleep threshold and returns RTT in ms."""
         if self._udp is None:

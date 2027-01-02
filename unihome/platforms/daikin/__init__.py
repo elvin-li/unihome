@@ -11,6 +11,7 @@ from unihome.platforms._lan_common import (
     coerce_bool,
     coerce_strict_port,
     expand_exports,
+    extract_discovery_hosts,
     extract_lan_timing_opts,
     extract_spec_loader,
     normalize_lan_device_entry,
@@ -63,7 +64,7 @@ class DaikinUdpDiscovery:
 
         if not ctx.allow_active:
             return []
-        hosts = [str(h.get("host") or "").strip() for h in ctx.hosts if h.get("host")]
+        hosts = extract_discovery_hosts(ctx)
         found = await async_discover_daikin(hosts=hosts, timeout=ctx.timeout)
         return [
             DiscoveredHub(

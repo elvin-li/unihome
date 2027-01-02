@@ -8,6 +8,7 @@ from typing import Any
 
 from unihome.core.bus import EventBus
 from unihome.core.types import PropValue, TransportKind
+from unihome.net.engine import finish_cleanup
 from unihome.platforms._lan_common import (
     BaseLanPlatformTransport,
     ManagedLanDevice,
@@ -215,8 +216,15 @@ class GreeTransport(BaseLanPlatformTransport):
 
     async def stop(self) -> None:
         self._started = False
-        await super().stop()
-        await self._close_clients(self._clients)
+        parent_stop = super().stop
+
+        async def _teardown() -> None:
+            try:
+                await parent_stop()
+            finally:
+                await self._close_clients(self._clients)
+
+        await finish_cleanup(_teardown())
 
     async def _on_device_offline(self, dev: ManagedLanDevice) -> None:
         client: GreeLanClient | None = dev.meta.get("client")

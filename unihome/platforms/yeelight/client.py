@@ -9,7 +9,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from unihome.net.engine import configure_tcp_socket, safe_close_writer
+from unihome.net.engine import configure_tcp_socket, finish_cleanup, safe_close_writer
 
 from . import converter as C
 from . import protocol as P
@@ -117,14 +117,20 @@ class YeelightLanClient:
     async def close(self) -> None:
         """Close the persistent TCP connection and cancel pending RPC futures."""
         self._closing = True
-        async with self._connect_lock:
-            task = self._reader_task
-            self._reader_task = None
-            if task is not None:
-                task.cancel()
-                with contextlib.suppress(asyncio.CancelledError, Exception):
-                    await task
-            await self._cleanup_connection(notify_disconnect=False)
+
+        async def _teardown() -> None:
+            async with self._connect_lock:
+                task, self._reader_task = self._reader_task, None
+                if task is not None:
+                    task.cancel()
+                try:
+                    if task is not None:
+                        with contextlib.suppress(asyncio.CancelledError, Exception):
+                            await task
+                finally:
+                    await self._cleanup_connection(notify_disconnect=False)
+
+        await finish_cleanup(_teardown())
 
     async def _cleanup_connection(self, *, notify_disconnect: bool) -> None:
         writer = self._writer

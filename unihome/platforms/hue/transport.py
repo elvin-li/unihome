@@ -212,25 +212,23 @@ class HueTransport(BaseLanPlatformTransport):
             [(client, cfg.timeout) for cfg, client in self._bridges],
             external_attr=True,
         )
-        await super().start()
-        if self._bridges:
-            from unihome.net.engine import spawn_bg_task
+        try:
+            await super().start()
+            if self._bridges:
+                from unihome.net.engine import spawn_bg_task
 
-            tasks = [
-                t
-                for idx, (cfg, client) in enumerate(self._bridges)
-                if (t := spawn_bg_task(self._bg_tasks, self._sync_one_bridge(idx, cfg, client))) is not None
-            ]
-            budget = min(0.8, max((float(cfg.timeout) for cfg, _ in self._bridges), default=0.8))
-            try:
+                tasks = [
+                    t
+                    for idx, (cfg, client) in enumerate(self._bridges)
+                    if (t := spawn_bg_task(self._bg_tasks, self._sync_one_bridge(idx, cfg, client))) is not None
+                ]
+                budget = min(0.8, max((float(cfg.timeout) for cfg, _ in self._bridges), default=0.8))
                 if tasks:
                     await asyncio.wait(tasks, timeout=budget)
-            except asyncio.CancelledError:
-                for task in tasks:
-                    if not task.done():
-                        task.cancel()
-                raise
-            self._last_sync_at = self._clock()
+                self._last_sync_at = self._clock()
+        except BaseException:
+            await self.stop()
+            raise
 
     def _on_bridge_sse_disconnect(self, idx: int) -> None:
         if 0 <= idx < len(self._bridge_sse_down_since) and self._bridge_sse_down_since[idx] is None:
@@ -249,13 +247,15 @@ class HueTransport(BaseLanPlatformTransport):
             spawn_bg_task(self._bg_tasks, self._sync_one_bridge(idx, cfg, client))
 
     async def stop(self) -> None:
-        await super().stop()
-        clients: list[HueBridgeClient] = []
-        for idx, (_cfg, client) in enumerate(self._bridges):
-            self._bridge_sync[idx] = (0, 0.0)
-            self._bridge_sse_down_since[idx] = None
-            clients.append(client)
-        await self._close_clients(clients, clear_external=True)
+        try:
+            await super().stop()
+        finally:
+            clients: list[HueBridgeClient] = []
+            for idx, (_cfg, client) in enumerate(self._bridges):
+                self._bridge_sync[idx] = (0, 0.0)
+                self._bridge_sse_down_since[idx] = None
+                clients.append(client)
+            await self._close_clients(clients, clear_external=True)
 
     async def _run_poll_cycle(self) -> None:
         now = self._clock()

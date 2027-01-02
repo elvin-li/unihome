@@ -44,7 +44,7 @@ from unihome.core.types import (
     TransportKind,
 )
 from unihome.net.backoff import Backoff, after_session, extended_delay, stable_after
-from unihome.net.engine import cancel_tasks, format_host_port
+from unihome.net.engine import cancel_tasks, finish_cleanup, format_host_port
 from unihome.net.jsonwire import dumps_bytes, loads_object
 from unihome.net.mqtt import MqttError
 from unihome.transports._common import (
@@ -686,9 +686,7 @@ class MqttBridge:
             self._disconnect_grace = None
         bg = list(self._bg_tasks)
         self._bg_tasks.clear()
-        await cancel_tasks(bg, exclude_current=False)
         task, self._reconnect_task = self._reconnect_task, None
-        await cancel_tasks((task,), exclude_current=False)
         self._set_connected(False)
         sess = self._native_mqtt_sess()
         clear_fn = getattr(sess, "clear_prop_diff", None)
@@ -696,7 +694,18 @@ class MqttBridge:
             clear_fn()
         self._recent_events.clear()
         self._ble_frm_dedup.clear()
-        await self.client.disconnect()
+
+        async def _teardown() -> None:
+            try:
+                await cancel_tasks(bg, exclude_current=False)
+            finally:
+                try:
+                    await cancel_tasks((task,), exclude_current=False)
+                finally:
+                    with contextlib.suppress(Exception):
+                        await self.client.disconnect()
+
+        await finish_cleanup(_teardown())
     def set_excluded(self, excluded: Iterable[str]) -> None:
         """Skip excluded DIDs during push decoding."""
         self._excluded = normalize_excluded(excluded)
@@ -1813,13 +1822,13 @@ class GatewayRootTransport(Transport):
         self.health.connected = self.bridge.connected
     async def stop(self) -> None:
         self._cancel_ping_probe()
-        await self.bridge.stop()
         self._last_op_rtt_ms.clear()
         self._clear_active_mesh_state()
         self._has_ping_rtt = False
         self._rtt_spike_pending = False
         self.health.connected = False
         self.health.state = "idle"
+        await finish_cleanup(self.bridge.stop())
     def _recovery_device(self) -> DeviceInfo:
         gw_did_fn = getattr(self.bridge, "_gateway_did", None)
         gw_did = self.config.gateway_did or (gw_did_fn() if callable(gw_did_fn) else None) or ""

@@ -19,7 +19,7 @@ from typing import Any
 from unihome.core.bus import AVAILABILITY, DEVICES, PROP, AvailEvent, DevicesEvent, EventBus
 from unihome.core.types import ActionCall, DeviceInfo, PropKey, PropValue, TransportKind
 from unihome.core.values import safe_bool
-from unihome.net.engine import clamp_rtt_spike, configure_tcp_socket, safe_close_writer, spawn_bg_task
+from unihome.net.engine import clamp_rtt_spike, configure_tcp_socket, finish_cleanup, safe_close_writer, spawn_bg_task
 from unihome.platforms._lan_common import norm_mac_compact
 from unihome.transports.base import NotSupported, Transport, TransportError
 
@@ -1026,30 +1026,46 @@ class HaierLanTransport(Transport):
             )
     async def stop(self) -> None:
         self._started = False
-        await self._drain_tasks(self._enforce_tasks)
-        await self._drain_tasks(self._bg_tasks)
         cws, self._cloud_ws = self._cloud_ws, None
-        stop_fn = getattr(cws, "stop", None)
-        if callable(stop_fn):
-            await stop_fn()
         self._cloud_online.clear()
         self._last_op_rtt_ms.clear()
         self._rtt_spike_pending = False
         self._last_dm_sig.clear()
+        json_clients: list[Any] = []
+        sessions: list[Any] = []
         for dev in self._devs.values():
             if dev.timer is not None:
                 dev.timer.cancel()
                 dev.timer = None
             dev.pending.clear()
             if dev.json_client is not None:
-                with contextlib.suppress(Exception):
-                    await dev.json_client.close()
+                json_clients.append(dev.json_client)
                 dev.json_client = None
             if dev.session is not None:
-                await dev.session.stop()
+                sessions.append(dev.session)
                 dev.session = None
         self.health.state = "disabled"
         self.health.connected = False
+
+        async def _teardown() -> None:
+            try:
+                await self._drain_tasks(self._enforce_tasks)
+            finally:
+                try:
+                    await self._drain_tasks(self._bg_tasks)
+                finally:
+                    stop_fn = getattr(cws, "stop", None)
+                    if callable(stop_fn):
+                        with contextlib.suppress(Exception):
+                            await stop_fn()
+                    for jc in json_clients:
+                        with contextlib.suppress(Exception):
+                            await jc.close()
+                    for sess in sessions:
+                        with contextlib.suppress(Exception):
+                            await sess.stop()
+
+        await finish_cleanup(_teardown())
     async def ping(self, did: str | None = None) -> float:
         if not self._started:
             raise TransportError("haier LAN transport not started")

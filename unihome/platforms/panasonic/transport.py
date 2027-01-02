@@ -10,6 +10,7 @@ from typing import Any
 
 from unihome.core.bus import AVAILABILITY, DEVICES, PROP, AvailEvent, DevicesEvent, EventBus
 from unihome.core.types import ActionCall, DeviceInfo, PropKey, PropValue, TransportKind
+from unihome.net.engine import finish_cleanup
 from unihome.platforms._lan_common import (
     CODE_NO_DATA,
     CODE_TIMEOUT,
@@ -534,18 +535,30 @@ class PanasonicChinaCloudTransport(Transport):
 
     async def stop(self) -> None:
         self._started = False
-        if self._poll_task is not None:
-            self._poll_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await self._poll_task
-            self._poll_task = None
-        if self._static_session is not None and getattr(self._static_session, "_owns_session", False):
-            with contextlib.suppress(Exception):
-                await self._static_session.close()
+        task, self._poll_task = self._poll_task, None
         for md in self._devs.values():
             md.online = None
         self.health.state = "disabled"
         self.health.connected = False
+        if task is not None:
+            task.cancel()
+        sess = (
+            self._static_session
+            if self._static_session is not None and getattr(self._static_session, "_owns_session", False)
+            else None
+        )
+
+        async def _teardown() -> None:
+            try:
+                if task is not None:
+                    with contextlib.suppress(asyncio.CancelledError, Exception):
+                        await task
+            finally:
+                if sess is not None:
+                    with contextlib.suppress(Exception):
+                        await sess.close()
+
+        await finish_cleanup(_teardown())
 
     async def _poll_loop(self) -> None:
         while self._started:

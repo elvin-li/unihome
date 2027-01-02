@@ -15,6 +15,7 @@ from urllib.parse import quote
 import aiohttp
 
 from unihome.net import jsonwire as _jsonwire
+from unihome.net.engine import finish_cleanup
 
 from unihome.platforms._lan_common import (
     cached_insecure_ssl_context,
@@ -165,12 +166,19 @@ class HueBridgeClient:
 
     async def close(self) -> None:
         """Stop EventStream listener and close owned HTTP session."""
-        await self.stop_eventstream()
-        if self._session is not None and self._session is not self._external_session:
-            sess = self._session
+        sess = self._session if self._session is not self._external_session else None
+        if sess is not None:
             self._session = None
-            with contextlib.suppress(Exception):
-                await sess.close()
+
+        async def _teardown() -> None:
+            try:
+                await self.stop_eventstream()
+            finally:
+                if sess is not None:
+                    with contextlib.suppress(Exception):
+                        await sess.close()
+
+        await finish_cleanup(_teardown())
 
     async def _request_json(
         self,

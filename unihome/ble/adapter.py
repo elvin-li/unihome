@@ -1696,24 +1696,16 @@ class BleAdapter:
                     suppress_bri = True
             elif raw_l > 100:
                 pct_scale = False
-            if m.kind == "lightness":
-                if suppress_bri:
-                    return 0
+            pub = 0
+            if not suppress_bri:
                 bri = meshmod.sig_lightness_to_miot(
                     raw_l, node.formats, getattr(node, "prop_ranges", None), (2, 2), pct_scale=pct_scale
                 )
                 last_bri[node.did] = int(bri)
-                return self._publish_prop(node.did, 2, 2, bri, src)
-            if suppress_bri:
-                return self._publish_prop(node.did, 2, 3, d["temperature"], src)
-            bri = meshmod.sig_lightness_to_miot(
-                raw_l, node.formats, getattr(node, "prop_ranges", None), (2, 2), pct_scale=pct_scale
-            )
-            last_bri[node.did] = int(bri)
-            return (
-                self._publish_prop(node.did, 2, 2, bri, src)
-                + self._publish_prop(node.did, 2, 3, d["temperature"], src)
-            )
+                pub += self._publish_prop(node.did, 2, 2, bri, src)
+            if m.kind == "ctl":
+                pub += self._publish_prop(node.did, 2, 3, d["temperature"], src)
+            return pub
         if m.kind == "ctl_temp":
             return self._publish_prop(node.did, 2, 3, d["temperature"], src)
         if m.kind == "light_hsl":

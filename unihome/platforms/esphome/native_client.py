@@ -571,6 +571,16 @@ def _infer_service_arg_specs(data: dict[str, Any]) -> list[tuple[str, int]]:
     return specs
 
 
+def _set_typed_params(
+    params: dict[str, Any],
+    pairs: tuple[tuple[str, Any], ...],
+    cast: Callable[[Any], Any],
+) -> None:
+    for name, val in pairs:
+        if val is not None:
+            params[name] = cast(val)
+
+
 class EspHomeNativeClient(EspHomeProxyClient):
     """Full ESPHome Native API client backed by Rust ``unihome_core`` codecs."""
     def __init__(
@@ -918,38 +928,26 @@ class EspHomeNativeClient(EspHomeProxyClient):
     ) -> None:
         self._invalidate_state_gate(key)
         params: dict[str, Any] = {}
-        if state is not None:
-            params["state"] = bool(state)
-        for name, val in (
-            ("brightness", brightness),
-            ("color_brightness", color_brightness),
-            ("white", white),
-            ("color_temperature", color_temperature),
-            ("cold_white", cold_white),
-            ("warm_white", warm_white),
-        ):
-            if val is not None:
-                params[name] = float(val)
+        _set_typed_params(params, (("state", state),), bool)
+        _set_typed_params(
+            params,
+            (
+                ("brightness", brightness),
+                ("color_brightness", color_brightness),
+                ("white", white),
+                ("color_temperature", color_temperature),
+                ("cold_white", cold_white),
+                ("warm_white", warm_white),
+            ),
+            float,
+        )
         if rgb is not None:
             params["rgb"] = (float(rgb[0]), float(rgb[1]), float(rgb[2]))
-        if color_mode is not None:
-            params["color_mode"] = int(color_mode)
-        if transition_length is not None:
-            params["transition_length"] = (
-                int(round(transition_length * 1000))
-                if isinstance(transition_length, float)
-                else int(transition_length)
-            )
-        if flash_length is not None:
-            params["flash_length"] = (
-                int(round(flash_length * 1000))
-                if isinstance(flash_length, float)
-                else int(flash_length)
-            )
-        if effect is not None:
-            params["effect"] = str(effect)
-        if device_id is not None:
-            params["device_id"] = int(device_id)
+        _set_typed_params(params, (("color_mode", color_mode), ("device_id", device_id)), int)
+        for name, dur in (("transition_length", transition_length), ("flash_length", flash_length)):
+            if dur is not None:
+                params[name] = int(round(dur * 1000)) if isinstance(dur, float) else int(dur)
+        _set_typed_params(params, (("effect", effect),), str)
         self._send_packet(MSG_LIGHT_COMMAND_REQ, _ENCODE_LIGHT_CMD(int(key), params))
 
     def climate_command(
@@ -970,27 +968,32 @@ class EspHomeNativeClient(EspHomeProxyClient):
     ) -> None:
         self._invalidate_state_gate(key)
         params: dict[str, Any] = {}
-        for name, val in (
-            ("mode", mode),
-            ("fan_mode", fan_mode),
-            ("swing_mode", swing_mode),
-            ("preset", preset),
-            ("device_id", device_id),
-        ):
-            if val is not None:
-                params[name] = int(val)
-        for name, val in (
-            ("target_temperature", target_temperature),
-            ("target_temperature_low", target_temperature_low),
-            ("target_temperature_high", target_temperature_high),
-            ("target_humidity", target_humidity),
-        ):
-            if val is not None:
-                params[name] = float(val)
-        if custom_fan_mode is not None:
-            params["custom_fan_mode"] = str(custom_fan_mode)
-        if custom_preset is not None:
-            params["custom_preset"] = str(custom_preset)
+        _set_typed_params(
+            params,
+            (
+                ("mode", mode),
+                ("fan_mode", fan_mode),
+                ("swing_mode", swing_mode),
+                ("preset", preset),
+                ("device_id", device_id),
+            ),
+            int,
+        )
+        _set_typed_params(
+            params,
+            (
+                ("target_temperature", target_temperature),
+                ("target_temperature_low", target_temperature_low),
+                ("target_temperature_high", target_temperature_high),
+                ("target_humidity", target_humidity),
+            ),
+            float,
+        )
+        _set_typed_params(
+            params,
+            (("custom_fan_mode", custom_fan_mode), ("custom_preset", custom_preset)),
+            str,
+        )
         self._send_packet(MSG_CLIMATE_COMMAND_REQ, _ENCODE_CLIMATE_CMD(int(key), params))
 
     def cover_command(
@@ -1011,14 +1014,8 @@ class EspHomeNativeClient(EspHomeProxyClient):
             "stop_tilt": bool(stop_tilt),
             "toggle": bool(toggle),
         }
-        if legacy_command is not None:
-            params["legacy_command"] = int(legacy_command)
-        if position is not None:
-            params["position"] = float(position)
-        if tilt is not None:
-            params["tilt"] = float(tilt)
-        if device_id is not None:
-            params["device_id"] = int(device_id)
+        _set_typed_params(params, (("legacy_command", legacy_command), ("device_id", device_id)), int)
+        _set_typed_params(params, (("position", position), ("tilt", tilt)), float)
         self._send_packet(MSG_COVER_COMMAND_REQ, _ENCODE_COVER_CMD(int(key), params))
 
     def fan_command(
@@ -1035,20 +1032,18 @@ class EspHomeNativeClient(EspHomeProxyClient):
     ) -> None:
         self._invalidate_state_gate(key)
         params: dict[str, Any] = {}
-        if state is not None:
-            params["state"] = bool(state)
-        if oscillating is not None:
-            params["oscillating"] = bool(oscillating)
-        for name, val in (
-            ("speed", speed),
-            ("direction", direction),
-            ("speed_level", speed_level),
-            ("device_id", device_id),
-        ):
-            if val is not None:
-                params[name] = int(val)
-        if preset_mode is not None:
-            params["preset_mode"] = str(preset_mode)
+        _set_typed_params(params, (("state", state), ("oscillating", oscillating)), bool)
+        _set_typed_params(
+            params,
+            (
+                ("speed", speed),
+                ("direction", direction),
+                ("speed_level", speed_level),
+                ("device_id", device_id),
+            ),
+            int,
+        )
+        _set_typed_params(params, (("preset_mode", preset_mode),), str)
         self._send_packet(MSG_FAN_COMMAND_REQ, _ENCODE_FAN_CMD(int(key), params))
 
     def lock_command(
@@ -1082,21 +1077,17 @@ class EspHomeNativeClient(EspHomeProxyClient):
     ) -> None:
         self._invalidate_state_gate(key)
         params: dict[str, Any] = {}
-        if mode is not None:
-            params["mode"] = int(mode)
-        if device_id is not None:
-            params["device_id"] = int(device_id)
-        for name, val in (
-            ("target_temperature", target_temperature),
-            ("target_temperature_low", target_temperature_low),
-            ("target_temperature_high", target_temperature_high),
-        ):
-            if val is not None:
-                params[name] = float(val)
-        if on is not None:
-            params["on"] = bool(on)
-        if away is not None:
-            params["away"] = bool(away)
+        _set_typed_params(params, (("mode", mode), ("device_id", device_id)), int)
+        _set_typed_params(
+            params,
+            (
+                ("target_temperature", target_temperature),
+                ("target_temperature_low", target_temperature_low),
+                ("target_temperature_high", target_temperature_high),
+            ),
+            float,
+        )
+        _set_typed_params(params, (("on", on), ("away", away)), bool)
         self._send_packet(MSG_WATER_HEATER_COMMAND_REQ, _ENCODE_WATER_HEATER_CMD(int(key), params))
 
     async def execute_service(

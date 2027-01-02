@@ -24,7 +24,7 @@ import zlib
 
 from unihome.net import jsonwire
 from unihome.net.backoff import Backoff
-from unihome.net.engine import read_bounded_response
+from unihome.net.engine import finish_cleanup, read_bounded_response
 from unihome.platforms._lan_common import norm_mac_compact
 from unihome.platforms.haier.protocol import HaierProtocolError
 from unihome.platforms.haier.uss import CHINA_GW_HOST, CHINA_GW_PORT, fetch_china_local_key
@@ -708,22 +708,28 @@ class HaierCloudWsSession:
     async def stop(self) -> None:
         self._stopped = True
         self._connected = False
-        for t in (self._hb_task, self._task):
-            if t is not None and not t.done():
-                t.cancel()
-        ws, self._ws = self._ws, None
-        if ws is not None:
-            with contextlib.suppress(Exception):
-                await ws.close()
-        for t in (self._hb_task, self._task):
-            if t is not None:
-                with contextlib.suppress(asyncio.CancelledError, Exception):
-                    await t
+        tasks = [t for t in (self._hb_task, self._task) if t is not None]
         self._hb_task = None
         self._task = None
+        ws, self._ws = self._ws, None
         self._last_cloud_attrs.clear()
         self._schema_synced.clear()
         self._last_fallback_fetch_at = -1e9
+        for t in tasks:
+            if not t.done():
+                t.cancel()
+
+        async def _teardown() -> None:
+            try:
+                if ws is not None:
+                    with contextlib.suppress(Exception):
+                        await ws.close()
+            finally:
+                for t in tasks:
+                    with contextlib.suppress(asyncio.CancelledError, Exception):
+                        await t
+
+        await finish_cleanup(_teardown())
 
     async def send_command(
         self,

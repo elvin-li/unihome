@@ -60,7 +60,11 @@ class DaikinTransport(BaseLanPlatformTransport):
                 [(dev.meta["client"], dev.meta["config"].timeout) for dev in self._devices.values()],
                 external_attr=True,
             )
-        await super().start()
+        try:
+            await super().start()
+        except BaseException:
+            await self.stop()
+            raise
 
     async def _poll_device(self, dev: ManagedLanDevice) -> None:
         client: DaikinLanClient = dev.meta["client"]

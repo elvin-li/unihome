@@ -16,6 +16,7 @@ from __future__ import annotations
 
 
 import asyncio
+import contextlib
 import ipaddress
 import logging
 import math
@@ -266,14 +267,17 @@ class XiaomiHubTransport(Transport):
         http, self._http = self._http, None
         try:
             if client:
-                await client.close()
+                with contextlib.suppress(Exception):
+                    await client.close()
         finally:
             self._on_disconnected()
             if http:
-                await http.close()
+                with contextlib.suppress(Exception):
+                    await http.close()
             if self._http:
                 late_http, self._http = self._http, None
-                await late_http.close()
+                with contextlib.suppress(Exception):
+                    await late_http.close()
             self._state = "stopped"
             self._first_sweep.clear()
     def status(self) -> dict[str, Any]:
@@ -419,13 +423,17 @@ class XiaomiHubTransport(Transport):
         finally:
             for t in pending:
                 t.cancel()
-            if pending:
-                leftover = await asyncio.gather(*pending, return_exceptions=True)
-                for item in leftover:
-                    if isinstance(item, tuple) and len(item) >= 1 and isinstance(item[0], MqttClient):
-                        await asyncio.shield(item[0].close())
-            for loser_client, *_ in winners.values():
-                await asyncio.shield(loser_client.close())
+            to_close: list[MqttClient] = [c for c, *_ in winners.values()]
+            try:
+                if pending:
+                    leftover = await asyncio.gather(*pending, return_exceptions=True)
+                    for item in leftover:
+                        if isinstance(item, tuple) and len(item) >= 1 and isinstance(item[0], MqttClient):
+                            to_close.append(item[0])
+            finally:
+                for loser_client in to_close:
+                    with contextlib.suppress(Exception):
+                        await finish_cleanup(loser_client.close())
     def _activate_candidate(
         self,
         cand: Candidate,
@@ -554,7 +562,8 @@ class XiaomiHubTransport(Transport):
             return None
         finally:
             if not ok:
-                await asyncio.shield(client.close())
+                with contextlib.suppress(Exception):
+                    await finish_cleanup(client.close())
         return client, topics, buf, _end_probe
     def _on_disconnected(self) -> None:
         self.health.connected = False
@@ -753,6 +762,12 @@ class XiaomiHubTransport(Transport):
                 if not node.keys:
                     for siid, piid in node.last:
                         self._prop_lru.pop((node.nid, siid, piid), None)
+                    for ikey in [k for k in self._inflight if k[0] == node.nid]:
+                        for w in self._inflight.pop(ikey, ()):
+                            if not w.fut.done():
+                                w.fut.cancel()
+                    self._pushed_event_dids.discard(node.did)
+                    self._last_op_rtt_ms.pop(node.did, None)
                     del self._nodes[node.nid]
                 self._schedule_devices()
             return

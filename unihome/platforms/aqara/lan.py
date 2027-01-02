@@ -340,17 +340,24 @@ class AqaraLanTransport(Transport):
             listed = await self._bootstrap()
         except BaseException as exc:
             self._started = False
+            for futs in self._waiters.values():
+                for f in futs:
+                    if not f.done():
+                        f.cancel()
+            self._waiters.clear()
             bg = list(self._bg_tasks)
             self._bg_tasks.clear()
             for t in bg:
                 t.cancel()
-            if bg:
-                await asyncio.gather(*bg, return_exceptions=True)
             try:
-                await self.sock.close()
+                if bg:
+                    await asyncio.gather(*bg, return_exceptions=True)
             finally:
-                if not isinstance(exc, asyncio.CancelledError):
-                    self.health.state = "error"
+                try:
+                    await self.sock.close()
+                finally:
+                    if not isinstance(exc, asyncio.CancelledError):
+                        self.health.state = "error"
             raise
         from unihome.net.engine import spawn_bg_task
 
@@ -463,20 +470,24 @@ class AqaraLanTransport(Transport):
         self._started = False
         self._ready = False
         self._listed = False
-        bg = list(self._bg_tasks)
-        self._bg_tasks.clear()
-        for t in bg:
-            t.cancel()
-        if bg:
-            await asyncio.gather(*bg, return_exceptions=True)
         for futs in self._waiters.values():
             for f in futs:
                 if not f.done():
                     f.cancel()
         self._waiters.clear()
-        await self.sock.close()
-        self.health.connected = False
-        self.health.state = "idle"
+        bg = list(self._bg_tasks)
+        self._bg_tasks.clear()
+        for t in bg:
+            t.cancel()
+        try:
+            if bg:
+                await asyncio.gather(*bg, return_exceptions=True)
+        finally:
+            try:
+                await self.sock.close()
+            finally:
+                self.health.connected = False
+                self.health.state = "idle"
 
     # -- discovery ---------------------------------------------------------
     async def list_devices(self) -> list[DeviceInfo]:

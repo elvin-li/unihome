@@ -10,9 +10,8 @@ from unihome.core.bus import EventBus
 from unihome.platforms._lan_common import (
     SimpleLanPlatformMixin,
     coerce_port,
-    coerce_strict_port,
     expand_exports,
-    extract_lan_timing_opts,
+    extract_lan_device_opts,
     extract_spec_loader,
     norm_mac_colon,
     normalize_lan_device_entry,
@@ -191,16 +190,12 @@ class ShellyPlatform(SimpleLanPlatformMixin, Platform):
         if isinstance(raw_gen, bool):
             raise ValueError("shelly gen cannot be bool")
         cfg = ShellyConfig(
-            host=str(opts["host"]).strip(),
-            port=coerce_strict_port(opts.get("port"), DEFAULT_PORT, "shelly"),
+            **extract_lan_device_opts(
+                opts, "shelly", default_port=DEFAULT_PORT, timeout=4.0, poll_interval=4.0, confirm_window=6.0
+            ),
             password=str(opts.get("password") or "").strip(),
             username=str(opts.get("username") or "admin").strip() or "admin",
             gen=int(raw_gen) if raw_gen not in (None, "") else 0,
-            mac=str(opts.get("mac") or "").strip(),
-            device_id=str(opts.get("device_id") or "").strip(),
-            model=str(opts.get("model") or "").strip(),
-            name=str(opts.get("name") or "").strip(),
-            **extract_lan_timing_opts(opts, "shelly", timeout=4.0, poll_interval=4.0, confirm_window=6.0),
         )
         return ShellyTransport(bus, [cfg], spec_loader=extract_spec_loader(providers))
 

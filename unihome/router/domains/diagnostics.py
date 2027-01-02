@@ -185,6 +185,14 @@ class RouterDiagnosticsMixin:
                         if not s:
                             del self._confirmed_by_did[k.did]
 
+    def _forget_confirmed(self, key: PropKey) -> None:
+        if self._confirmed.pop(key, None) is not None:
+            s = self._confirmed_by_did.get(key.did)
+            if s is not None:
+                s.discard(key)
+                if not s:
+                    del self._confirmed_by_did[key.did]
+
     def _on_prop(self, pv: Any) -> None:
         if type(pv) is PropValue or isinstance(pv, PropValue):
             src = pv.source

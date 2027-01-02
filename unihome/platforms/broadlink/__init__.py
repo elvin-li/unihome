@@ -7,9 +7,10 @@ from typing import Any
 from unihome.core.bus import EventBus
 from unihome.platforms._lan_common import (
     SimpleLanPlatformMixin,
-    coerce_finite_float,
     coerce_strict_port,
     expand_exports,
+    extract_discovery_hosts,
+    extract_lan_timing_opts,
     extract_spec_loader,
     normalize_lan_device_entry,
     normalize_lan_platform_options,
@@ -68,7 +69,7 @@ class BroadlinkUdpDiscovery:
 
         if not ctx.allow_active:
             return []
-        hosts = [str(h.get("host") or "").strip() for h in ctx.hosts if h.get("host")]
+        hosts = extract_discovery_hosts(ctx)
         found = await async_discover_broadlink(hosts=hosts, timeout=ctx.timeout)
         return [
             DiscoveredHub(
@@ -146,9 +147,7 @@ class BroadlinkPlatform(SimpleLanPlatformMixin, Platform):
             devtype=devtype,
             name=str(opts.get("name") or "").strip(),
             model=str(opts.get("model") or "").strip(),
-            timeout=coerce_finite_float(opts.get("timeout"), 2.2, min_value=0.1, name="broadlink timeout"),
-            poll_interval=coerce_finite_float(opts.get("poll_interval"), 4.0, min_value=0.5, name="broadlink poll_interval"),
-            confirm_window=coerce_finite_float(opts.get("confirm_window"), 6.0, min_value=0.0, name="broadlink confirm_window"),
+            **extract_lan_timing_opts(opts, "broadlink", timeout=2.2, poll_interval=4.0, confirm_window=6.0),
         )
         return BroadlinkTransport(bus, [cfg], spec_loader=extract_spec_loader(providers))
 

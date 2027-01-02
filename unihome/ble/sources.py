@@ -450,7 +450,7 @@ class NativeMacosBleSource:
             factory = self._resolve_factory()
             init_task = asyncio.create_task(asyncio.to_thread(factory, timeout_ms=self._timeout_ms))
             try:
-                scanner = await init_task
+                scanner = await asyncio.shield(init_task)
             except BaseException:
                 def _stop_abandoned(t: asyncio.Task[Any]) -> None:
                     if t.cancelled():
@@ -706,7 +706,8 @@ class BleakSource:
             except BaseException:
                 self._scanner = None
                 try:
-                    await finish_cleanup(scanner.stop())
+                    with contextlib.suppress(Exception):
+                        await finish_cleanup(scanner.stop())
                 finally:
                     _clear_seen_devices(scanner)
                 raise

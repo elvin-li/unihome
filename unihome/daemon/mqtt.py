@@ -92,17 +92,22 @@ class MqttClient(_n.MqttClient):
             await self.wait_connected(timeout)
         except TimeoutError:
             _LOG.warning("MQTT not connected after %.0fs; will keep retrying", timeout)
+        except BaseException:
+            await self.stop()
+            raise
 
     async def stop(self) -> None:
         """Clean shutdown. A clean DISCONNECT suppresses the will, so callers publish
         their own offline status first."""
-        await super().stop()
-        pending = [t for t in self._tasks if not t.done()]
-        for task in pending:
-            task.cancel()
-        if pending:
-            await asyncio.gather(*pending, return_exceptions=True)
-        self._tasks.clear()
+        try:
+            await super().stop()
+        finally:
+            pending = [t for t in self._tasks if not t.done()]
+            for task in pending:
+                task.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
+            self._tasks.clear()
 
     # ---- subscriptions
     def subscribe_handler(self, topic_filter: str, handler: MessageHandler) -> None:
@@ -188,13 +193,22 @@ class MqttClient(_n.MqttClient):
             task.exception()
 
     def _invoke_handler(self, handler: MessageHandler, msg: Message) -> None:
+        res = None
+        guard = None
         try:
             res = handler(msg)
             if asyncio.iscoroutine(res):
-                t = asyncio.get_running_loop().create_task(self._guard(res))
+                guard = self._guard(res)
+                t = asyncio.get_running_loop().create_task(guard)
+                res = None
+                guard = None
                 self._tasks.add(t)
                 t.add_done_callback(self._on_task_done)
         except Exception:
+            if asyncio.iscoroutine(guard):
+                guard.close()
+            if asyncio.iscoroutine(res):
+                res.close()
             _LOG.exception("MQTT handler failed for %s", msg.topic)
 
     def _deliver(self, m: _n.Publish) -> None:

@@ -8,9 +8,9 @@ from unihome.core.bus import EventBus
 from unihome.platforms._lan_common import (
     PASSTHROUGH_DEVICE_KEYS as _PASSTHROUGH_KEYS,
     SimpleLanPlatformMixin,
-    coerce_strict_port,
     expand_exports,
-    extract_lan_timing_opts,
+    extract_discovery_hosts,
+    extract_lan_device_opts,
     extract_spec_loader,
     normalize_lan_device_entry,
     normalize_lan_platform_options,
@@ -46,7 +46,7 @@ class YeelightSsdpDiscovery:
         from .converter import MODEL, make_did
         from .protocol import async_discover_yeelight
 
-        hosts = [str(h.get("host") or "").strip() for h in ctx.hosts if h.get("host")]
+        hosts = extract_discovery_hosts(ctx)
         create_ep = ctx.extra.get("create_datagram_endpoint")
         found = await async_discover_yeelight(
             hosts=hosts,
@@ -95,13 +95,9 @@ class YeelightPlatform(SimpleLanPlatformMixin, Platform):
         from .transport import YeelightTransport
 
         cfg = YeelightConfig(
-            host=str(opts["host"]).strip(),
-            port=coerce_strict_port(opts.get("port"), DEFAULT_PORT, "yeelight"),
-            mac=str(opts.get("mac") or "").strip(),
-            device_id=str(opts.get("device_id") or "").strip(),
-            model=str(opts.get("model") or "").strip(),
-            name=str(opts.get("name") or "").strip(),
-            **extract_lan_timing_opts(opts, "yeelight", timeout=4.0, poll_interval=6.0, confirm_window=6.0),
+            **extract_lan_device_opts(
+                opts, "yeelight", default_port=DEFAULT_PORT, timeout=4.0, poll_interval=6.0, confirm_window=6.0
+            )
         )
         return YeelightTransport(
             bus,

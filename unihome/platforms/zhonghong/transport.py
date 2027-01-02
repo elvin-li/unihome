@@ -19,7 +19,7 @@ from typing import Any
 
 from unihome.core.bus import AVAILABILITY, DEVICES, PROP, AvailEvent, DevicesEvent, EventBus
 from unihome.core.types import ActionCall, DeviceInfo, PropKey, PropValue, TransportKind
-from unihome.net.engine import record_connected, spawn_bg_task
+from unihome.net.engine import finish_cleanup, record_connected, spawn_bg_task
 from unihome.platforms._lan_common import (
     CODE_NO_DATA,
     CODE_TIMEOUT as CODE_NO_ECHO,
@@ -138,11 +138,6 @@ class ZhongHongTransport(Transport):
         rb_tasks = [self._readback_task] if self._readback_task is not None else []
         self._readback_task = None
         self._readback_addrs.clear()
-        for task in (*tasks, *rb_tasks):
-            task.cancel()
-        if tasks or rb_tasks:
-            await asyncio.gather(*tasks, *rb_tasks, return_exceptions=True)
-        await self.client.stop()
         self._cancel_offline()
         self._pending_addrs.clear()
         self._pending_discovery.clear()
@@ -161,6 +156,18 @@ class ZhongHongTransport(Transport):
             u.raw_status = None
         self.health.state = "disabled"
         self.health.connected = False
+        for task in (*tasks, *rb_tasks):
+            task.cancel()
+
+        async def _teardown() -> None:
+            try:
+                if tasks or rb_tasks:
+                    await asyncio.gather(*tasks, *rb_tasks, return_exceptions=True)
+            finally:
+                with contextlib.suppress(Exception):
+                    await self.client.stop()
+
+        await finish_cleanup(_teardown())
 
     async def list_devices(self) -> list[DeviceInfo]:
         return [u.info for u in self._units.values()]

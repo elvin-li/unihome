@@ -21,7 +21,7 @@ from typing import Any
 import weakref
 
 from unihome.core.native import get_native_core
-from unihome.net.engine import configure_tcp_socket, safe_close_writer
+from unihome.net.engine import configure_tcp_socket, finish_cleanup, safe_close_writer
 from unihome.platforms._lan_common import norm_mac_compact, opt_int
 from unihome.transports.base import NotSupported
 
@@ -920,21 +920,27 @@ class HaierUssSession:
         """Close the persistent session and stop background reconnects."""
         self._stopped = True
         tasks = [t for t in (self._ka_task, self._task) if t is not None and not t.done()]
+        self._ka_task = None
+        self._task = None
         for task in tasks:
             task.cancel()
         closed_err = HaierProtocolError("haier uSS session closed")
         self._last_error = closed_err
         self._fail_waiters(closed_err)
         self._ready_ev.set()
-        await self._close_writer()
-        for task in tasks:
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await task
-        self._ka_task = None
-        self._task = None
         if self._connected:
             self._connected = False
             self._emit_state(False, None)
+
+        async def _teardown() -> None:
+            try:
+                await self._close_writer()
+            finally:
+                for task in tasks:
+                    with contextlib.suppress(asyncio.CancelledError, Exception):
+                        await task
+
+        await finish_cleanup(_teardown())
     async def request_reconnect(self) -> None:
         """Close the active socket so the supervisor reconnects immediately with updated key."""
         await self._close_writer()
@@ -1185,6 +1191,8 @@ class HaierUssSession:
         if now - self._last_key_refresh_at < 120.0:
             return False
         self._last_key_refresh_at = now
+        prev_key = self.local_key
+        prev_vers = self.expected_version
         with contextlib.suppress(Exception):
             res = self._on_key_refresh(self._resolved_did)
             if asyncio.iscoroutine(res):
@@ -1196,7 +1204,7 @@ class HaierUssSession:
                 and res[0].strip()
             ):
                 new_key, new_vers = res[0].strip(), res[1]
-                changed = new_key != self.local_key or new_vers != self.expected_version
+                changed = new_key != prev_key or new_vers != prev_vers
                 self.local_key = new_key
                 self.expected_version = new_vers
                 return changed
@@ -1207,6 +1215,7 @@ class HaierUssSession:
         transient_drops = 0
         had_silent_retry = False
         connected_at = 0.0
+        last_reported_rot: tuple[int, int] | None = None
         try:
             while not self._stopped:
                 err_out: Exception | None = None
@@ -1251,6 +1260,7 @@ class HaierUssSession:
                     self._last_rx_at = now
                     self._last_biz_at = now
                     self._last_error = None
+                    last_reported_rot = None
                     backoff = 1.0
                     fail_streak = 0
                     connected_at = now
@@ -1297,7 +1307,16 @@ class HaierUssSession:
                             )
                     if not silent_retry and (was_up or had_silent_retry or err_out is not None):
                         had_silent_retry = False
-                        self._emit_state(False, err_out)
+                        rot_sig = (
+                            (err_out.device_version, err_out.held_version)
+                            if isinstance(err_out, LocalKeyRotatedError)
+                            else None
+                        )
+                        if not was_up and rot_sig is not None and rot_sig == last_reported_rot:
+                            pass
+                        else:
+                            last_reported_rot = rot_sig
+                            self._emit_state(False, err_out)
 
                 if self._stopped:
                     break
@@ -1314,10 +1333,14 @@ class HaierUssSession:
                 if key_err and await self._try_refresh_key():
                     backoff = 1.0
                     fail_streak = 0
+                    last_reported_rot = None
                     refreshed = True
                 else:
                     fail_streak += 1
-                max_backoff = 60.0 if fail_streak >= 4 else 30.0
+                if key_err and fail_streak >= 4:
+                    max_backoff = 300.0
+                else:
+                    max_backoff = 60.0 if fail_streak >= 4 else 30.0
                 delay = 0.2 if refreshed else (max_backoff if key_err else backoff)
                 if not refreshed:
                     backoff = min(max_backoff, max(1.0, backoff * 2.0))

@@ -46,6 +46,7 @@ from unihome.core.types import (
     is_write_ok,
 )
 from unihome.core.values import safe_float as _finite_float
+from unihome.net.engine import finish_cleanup
 from unihome.net.jsonwire import dumps_bytes, dumps_compact
 
 from .config import Config, DeviceOverride
@@ -799,12 +800,6 @@ class MqttBridge:
         tasks = [
             t for t in (self._sync_task, self._ha_status_task, self._flusher, *self._bg, *self._cmd_workers.values()) if t
         ]
-        for t in tasks:
-            if not t.done():
-                t.cancel()
-        for t in tasks:
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await t
         self._sync_task = None
         self._ha_status_task = None
         self._reset_on_next_sync = False
@@ -814,9 +809,22 @@ class MqttBridge:
         self._cmd_queues.clear()
         self._drop_warn_at.clear()
         self._pending.clear()
-        # a clean DISCONNECT suppresses the will, so say goodbye ourselves
-        if self.mqtt is not None:
-            await self.mqtt.publish(self.status_topic, "offline", qos=1, retain=True)
+        for t in tasks:
+            if not t.done():
+                t.cancel()
+
+        async def _teardown() -> None:
+            try:
+                for t in tasks:
+                    with contextlib.suppress(asyncio.CancelledError, Exception):
+                        await t
+            finally:
+                # a clean DISCONNECT suppresses the will, so say goodbye ourselves
+                if self.mqtt is not None:
+                    with contextlib.suppress(Exception):
+                        await self.mqtt.publish(self.status_topic, "offline", qos=1, retain=True)
+
+        await finish_cleanup(_teardown())
     # ---- topics -----------------------------------------------------------
     def _t(self, did: str, *parts: str) -> str:
         return "/".join((self._base, self._tdid[did], *parts))
@@ -1095,6 +1103,7 @@ class MqttBridge:
         if worker and not worker.done():
             worker.cancel()
         self._cmd_queues.pop(did, None)
+        self._drop_warn_at.pop(did, None)
         self._devices.pop(did, None)
         self._specs.pop(did, None)
         self._synced_sig.pop(did, None)
@@ -1663,7 +1672,7 @@ class MqttBridge:
         """Queue a command for its device. Synchronous on purpose: the MQTT
         client calls handlers in arrival order, so enqueueing here keeps the
         order of commands per device (ON then OFF never lands as OFF, ON)."""
-        if msg.retain:  # a retained command would re-fire on every reconnect
+        if not self._started or msg.retain:  # a retained command would re-fire on every reconnect
             return
         route = self._cmd_routes.get(msg.topic)
         if route is None or len(msg.payload) > MAX_COMMAND_BYTES:

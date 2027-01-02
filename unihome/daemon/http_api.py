@@ -198,9 +198,9 @@ class HttpApi:
         _LOG.info("HTTP API on %s:%s", self.cfg.host, self.port)
 
     async def stop(self) -> None:
-        if self._runner:
-            await self._runner.cleanup()
-            self._runner = None
+        runner, self._runner = self._runner, None
+        if runner is not None:
+            await runner.cleanup()
 
     # ---- auth + errors ----
     def _consume_rate_limit(self, client: str, now: float) -> bool:

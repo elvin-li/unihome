@@ -29,6 +29,7 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from unihome.net.engine import finish_cleanup
 from unihome.voice.mina import MAX_TEXT, MinaAuthError, MinaDevice, MinaError, Record
 
 _LOG = logging.getLogger(__name__)
@@ -238,14 +239,14 @@ class XiaoAiBridge:
         self._stopped = True
         tasks = [t for t in (self._loop_task, *(s.task for s in self._speakers.values()))
                  if t is not None]
-        for t in tasks:
-            t.cancel()
-        if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
         self._loop_task = None
         for s in self._speakers.values():
             s.task = None
         self.state = "off"
+        for t in tasks:
+            t.cancel()
+        if tasks:
+            await finish_cleanup(asyncio.gather(*tasks, return_exceptions=True))
 
     def status(self) -> dict[str, Any]:
         """Counts and states only: no utterance or answer text."""

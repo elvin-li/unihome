@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, ClassVar
 
 from unihome.core.native import get_native_core
 from unihome.net.jsonwire import dumps_bytes, loads_object
@@ -51,15 +51,15 @@ def _parse_json_with_trailing_tolerance(raw: bytes, *, allow_lossy: bool = False
     return obj
 
 
-class CipherV1:
-    """Gree V1 cipher: AES-128-ECB with PKCS7 padding backed by Rust."""
+class _BaseGreeCipher:
+    """Shared key lifecycle for Gree V1/V2 LAN packet ciphers."""
 
     __slots__ = ("_key",)
 
-    version = 1
+    _default_key: ClassVar[bytes]
 
     def __init__(self, key: str | bytes | None = None) -> None:
-        self._key: bytes = GENERIC_KEY_V1 if key is None else _normalize_aes_key(key)
+        self._key: bytes = self._default_key if key is None else _normalize_aes_key(key)
 
     @property
     def key(self) -> bytes:
@@ -68,6 +68,15 @@ class CipherV1:
     def set_key(self, key: str | bytes) -> None:
         """Install the per-device session key from ``bindok``."""
         self._key = _normalize_aes_key(key)
+
+
+class CipherV1(_BaseGreeCipher):
+    """Gree V1 cipher: AES-128-ECB with PKCS7 padding backed by Rust."""
+
+    __slots__ = ()
+
+    version = 1
+    _default_key = GENERIC_KEY_V1
 
     def encrypt(self, payload: Mapping[str, Any] | str | bytes) -> tuple[str, str | None]:
         return get_native_core().gree_v1_encrypt(self._key, _serialize_payload(payload)), None
@@ -78,23 +87,13 @@ class CipherV1:
         return _parse_json_with_trailing_tolerance(pt)
 
 
-class CipherV2:
+class CipherV2(_BaseGreeCipher):
     """Gree V2 cipher: AES-128-GCM with fixed 12-byte nonce and ``qualcomm-test`` AAD backed by Rust."""
 
-    __slots__ = ("_key",)
+    __slots__ = ()
 
     version = 2
-
-    def __init__(self, key: str | bytes | None = None) -> None:
-        self._key: bytes = GENERIC_KEY_V2 if key is None else _normalize_aes_key(key)
-
-    @property
-    def key(self) -> bytes:
-        return self._key
-
-    def set_key(self, key: str | bytes) -> None:
-        """Install the per-device session key from ``bindok``."""
-        self._key = _normalize_aes_key(key)
+    _default_key = GENERIC_KEY_V2
 
     def encrypt(self, payload: Mapping[str, Any] | str | bytes) -> tuple[str, str]:
         return get_native_core().gree_v2_encrypt(self._key, _serialize_payload(payload))

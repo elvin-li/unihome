@@ -72,8 +72,8 @@ class Daemon:
             factory = default_stack_factory
         bus, hub = await factory(cfg)
         self.hub = hub
-        await hub.start()
         try:
+            await hub.start()
             self._register_gauges()
             if cfg.http.enabled:
                 self.http = HttpApi(cfg.http, hub, self.metrics, self._health)
@@ -90,31 +90,43 @@ class Daemon:
         _LOG.info("UniHome daemon started (node %s)", cfg.node_id)
 
     async def stop(self) -> None:
-        if self.bridge:
-            with contextlib.suppress(Exception):
-                await self.bridge.stop()
-        if self.mqtt:
-            with contextlib.suppress(Exception):
-                await self.mqtt.stop()
-        if self.http:
-            with contextlib.suppress(Exception):
-                await self.http.stop()
-        if self.hub:
-            with contextlib.suppress(Exception):
-                await self.hub.stop()
-        self.bridge = self.mqtt = self.http = self.hub = None
-        self._stopped.set()
+        bridge, self.bridge = self.bridge, None
+        mqtt, self.mqtt = self.mqtt, None
+        http, self.http = self.http, None
+        hub, self.hub = self.hub, None
+        try:
+            if bridge:
+                with contextlib.suppress(Exception):
+                    await bridge.stop()
+            if mqtt:
+                with contextlib.suppress(Exception):
+                    await mqtt.stop()
+            if http:
+                with contextlib.suppress(Exception):
+                    await http.stop()
+            if hub:
+                with contextlib.suppress(Exception):
+                    await hub.stop()
+        finally:
+            self._stopped.set()
 
     async def run_forever(self) -> None:
         loop = asyncio.get_running_loop()
         stop = asyncio.Event()
+        registered: list[signal.Signals] = []
         for sig in (signal.SIGINT, signal.SIGTERM):
-            with contextlib.suppress(NotImplementedError, RuntimeError):
+            try:
                 loop.add_signal_handler(sig, stop.set)
-        await self.start()
+            except (NotImplementedError, RuntimeError):
+                continue
+            registered.append(sig)
         try:
+            await self.start()
             await stop.wait()
         finally:
+            for sig in registered:
+                with contextlib.suppress(NotImplementedError, RuntimeError):
+                    loop.remove_signal_handler(sig)
             await self.stop()
 
     def _register_gauges(self) -> None:
