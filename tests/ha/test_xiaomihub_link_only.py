@@ -50,6 +50,14 @@ async def test_linked_transport_never_spawns_mqtt_fallback_by_default(
         assert tr._active is None
         assert tr._fallback is None
         assert tr._fb_task is None
+
+        # Outer bus DEVICES broadcast must not raise when _ibus is lazily uninitialized (None)
+        from unihome.core import bus as busmod
+        from unihome.core.types import DeviceInfo
+
+        bus.publish(busmod.DEVICES, (TransportKind.CLOUD_HTTP, [DeviceInfo(did="999001", model="m")]))
+        assert "999001" in tr._known_dids
+        assert tr._ibus is None
     finally:
         await tr.stop()
 

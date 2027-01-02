@@ -183,7 +183,13 @@ async def test_live_xiaomihub_server_contract_secondary_failover_and_mqtt_switch
         t = LinkedXiaomiHubTransport(
             bus,
             XhubConfig(mqtt_ports=(broker.port,), confirm_timeout_s=0.5, **XCFG),
-            LinkConfig(socket_paths=(sock_path,), tcp_port=srv.bound_tcp_port, key="e2e-shared-key", **LFAST),
+            LinkConfig(
+                socket_paths=(sock_path,),
+                tcp_port=srv.bound_tcp_port,
+                key="e2e-shared-key",
+                mqtt_fallback=True,
+                **LFAST,
+            ),
         )
         router = TransportRouter(
             [t, _FakeCentralMips(bus)],

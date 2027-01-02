@@ -586,7 +586,8 @@ class LinkedXiaomiHubTransport(HubPushStateMixin, Transport):
                 did = getattr(d, "did", None)
                 if did and len(self._known_dids) < _MAX_DEVICES:
                     self._known_dids.add(str(did))
-            self._ibus.publish(busmod.DEVICES, payload)
+            if self._ibus is not None:
+                self._ibus.publish(busmod.DEVICES, payload)
     def _publish_avail(self, did: str, online: bool, *, force: bool = False) -> None:
         if not force and self._online.get(did) is online:
             return

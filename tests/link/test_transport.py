@@ -161,7 +161,7 @@ async def test_tcp_link_with_key(world):
 async def test_wrong_key_falls_back_to_mqtt_and_reports(world):
     broker, _, _, make, _, serve_tcp = world
     srv = await serve_tcp(key=KEY)
-    t = await make(link_kw=dict(tcp_port=srv.port, key="other-fake"))
+    t = await make(link_kw=dict(tcp_port=srv.port, key="other-fake", mqtt_fallback=True))
     assert await until(lambda: t.channel == "mqtt")
     assert "auth" in t.status()["error"] and "other-fake" not in str(t.status())
     res = await t.set_props([PropValue(PropKey("5001", 2, 1), True)])
@@ -170,7 +170,7 @@ async def test_wrong_key_falls_back_to_mqtt_and_reports(world):
 
 async def test_no_link_uses_mqtt_then_upgrades_without_flap(world):
     broker, hub, rig, make, serve_unix, _ = world
-    t = await make()
+    t = await make(link_kw=dict(mqtt_fallback=True))
     assert await until(lambda: t.channel == "mqtt")
     assert await until(lambda: t.can_reach("5001"))
     res = await t.set_props([PropValue(PropKey(P.node_id_for_did("5001"), 2, 1), True)])
@@ -193,7 +193,7 @@ async def test_no_link_uses_mqtt_then_upgrades_without_flap(world):
 async def test_link_drop_fails_over_to_mqtt_and_back(world):
     broker, hub, rig, make, serve_unix, _ = world
     srv = await serve_unix()
-    t = await make(link_kw={"failover_grace_s": 0.1})
+    t = await make(link_kw={"failover_grace_s": 0.1, "mqtt_fallback": True})
     assert t.channel == "link-unix"
     await srv.stop()
     assert await until(lambda: t.channel == "mqtt")
@@ -378,7 +378,7 @@ async def test_graceful_bye_failover_does_not_increment_errors(world):
 
     _, _, _, make, serve_unix, _ = world
     srv = await serve_unix()
-    t = await make()
+    t = await make(link_kw=dict(mqtt_fallback=True))
     assert t.channel == "link-unix"
     err_before = t.health.errors
     for s in list(srv._servers):
