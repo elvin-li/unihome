@@ -730,15 +730,13 @@ class Stack:
                 return True, "cloud login present", {"session": session}, []
             return False, "not logged in to the cloud", {}, []
         if kind is TransportKind.XIAOMIHUB:
-            # Any of the hub's channels counts; the transport itself picks link first, MQTT as
-            # fallback. MQTT is probed first so the common case costs a single connect.
+            # Prefer UniHome Link (UDS socket, then link TCP); only probe legacy MQTT when opted in.
             host = str(o["xiaomihub"].get("host") or DEFAULT_XIAOMIHUB_HOST)
             port = int(o["xiaomihub"].get("port") or DEFAULT_XIAOMIHUB_PORT)
             found_on = {"host": host, "port": port}
-            if await self._probe(host, port):
-                return True, f"MQTT port open on {host}:{port}", found_on, []
             topts = o["transports"].get(kind, {}).get("options", {})
-            if topts.get("link", True) is not False and topts.get("link_enabled", True) is not False:
+            link_on = topts.get("link", True) is not False and topts.get("link_enabled", True) is not False
+            if link_on:
                 present = p.socket_present
                 for path in topts.get("link_socket_paths") or DEFAULT_LINK_SOCKETS:
                     ok = present(str(path)) if present is not None else await asyncio.to_thread(_unix_socket_present, str(path))
@@ -747,7 +745,9 @@ class Stack:
                 lport = int(topts.get("link_tcp_port") or DEFAULT_LINK_TCP_PORT)
                 if await self._probe(host, lport):
                     return True, f"link port open on {host}:{lport}", found_on, []
-            return False, f"nothing listening on {host}:{port}", {}, []
+            if (not link_on or bool(topts.get("link_mqtt_fallback"))) and await self._probe(host, port):
+                return True, f"MQTT port open on {host}:{port}", found_on, []
+            return False, f"no xiaomihub link listening on {host}", {}, []
         if kind is TransportKind.CENTRAL_MIPS:
             st = self.status.get(kind)
             if st is not None:

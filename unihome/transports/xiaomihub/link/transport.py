@@ -71,11 +71,7 @@ class LinkedXiaomiHubTransport(Transport):
         self.link_cfg = link or LinkConfig()
         self._link_auto_discover = False
         self._link_config_path: Any = None
-        self._ibus = EventBus()          # private bus of the MQTT fallback
-        self._ibus.subscribe(busmod.PROP, self._fb_prop)
-        self._ibus.subscribe(busmod.EVENT, self._fb_event)
-        self._ibus.subscribe(busmod.AVAILABILITY, self._fb_avail)
-        self._ibus.subscribe(busmod.DEVICES, self._fb_devices)
+        self._ibus: EventBus | None = None   # created lazily only when MQTT fallback is enabled
         self._fallback: XiaomiHubTransport | None = None
         self._fb_lock = asyncio.Lock()
         self._fb_task: asyncio.Task | None = None
@@ -254,7 +250,7 @@ class LinkedXiaomiHubTransport(Transport):
                 with contextlib.suppress(TimeoutError):
                     async with asyncio.timeout(self.link_cfg.first_wait_s):
                         await self._link_ready.wait()
-            if not self._link_ready.is_set():
+            if not self._link_ready.is_set() and self._mqtt_fallback_enabled():
                 # MQTT first sweep is bounded by the fallback; a link that comes up meanwhile wins
                 fb_task = self._spawn_fallback()
                 waiter = asyncio.ensure_future(self._link_ready.wait())
@@ -403,7 +399,7 @@ class LinkedXiaomiHubTransport(Transport):
         while not self._stopping:
             client = await self._connect_link()
             if client is None:
-                if not self._stopping and self._fallback is None:
+                if not self._stopping and self._fallback is None and self._mqtt_fallback_enabled():
                     self._spawn_fallback()
                 await asyncio.sleep(backoff.next())
                 continue
@@ -452,14 +448,18 @@ class LinkedXiaomiHubTransport(Transport):
             was_on = self._online.pop(did)
             if did not in self._did_by_nid and was_on:
                 self._publish_avail(did, False)
+    def _mqtt_fallback_enabled(self) -> bool:
+        return (not self.link_cfg.enabled) or bool(self.link_cfg.mqtt_fallback)
     def _link_lost(self) -> None:
         self._link_ready.clear()
-        self._active = "mqtt"
+        use_mqtt = self._mqtt_fallback_enabled()
+        self._active = "mqtt" if use_mqtt else None
         self._switches += 1
         self._state = "searching"
         self.health.connected = False
         self.health.state = "searching"
-        self._spawn_fallback()
+        if use_mqtt:
+            self._spawn_fallback()
         loop = asyncio.get_running_loop()
         if self._grace:
             self._grace.cancel()
@@ -480,9 +480,17 @@ class LinkedXiaomiHubTransport(Transport):
             self._fb_task = task
         return task
     async def _ensure_fallback(self) -> None:
+        if not self._mqtt_fallback_enabled():
+            return
         async with self._fb_lock:
             if self._fallback is not None or self._stopping or self._link_ready.is_set():
                 return
+            if self._ibus is None:
+                self._ibus = EventBus()
+                self._ibus.subscribe(busmod.PROP, self._fb_prop)
+                self._ibus.subscribe(busmod.EVENT, self._fb_event)
+                self._ibus.subscribe(busmod.AVAILABILITY, self._fb_avail)
+                self._ibus.subscribe(busmod.DEVICES, self._fb_devices)
             fb = XiaomiHubTransport(self._ibus, self.cfg)
             if self._excluded:
                 fb.set_excluded(self._excluded)

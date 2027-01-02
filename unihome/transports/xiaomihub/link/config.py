@@ -106,11 +106,12 @@ def discover_local_link_config(config_path: str | os.PathLike[str] | None = None
 @dataclass(slots=True)
 class LinkConfig:
     enabled: bool = True
+    mqtt_fallback: bool = False              # opt-in legacy MQTT fallback; off by default (UDS/TCP link only)
     socket_paths: tuple[str, ...] = DEFAULT_SOCKET_PATHS   # same-host Unix sockets, tried first
     tcp_port: int = DEFAULT_TCP_PORT
     tcp_loopback: bool = True                # also try 127.0.0.1:tcp_port
     host: str = ""                           # LAN host hint (defaults to XhubConfig.host)
-    follow_mqtt_host: bool = True            # try the host the MQTT fallback found the hub on
+    follow_mqtt_host: bool = False           # try the host the MQTT fallback found the hub on
     key: str = field(default="", repr=False) # shared secret; required by servers on TCP
     connect_timeout_s: float = 1.0
     request_timeout_s: float = 3.0
