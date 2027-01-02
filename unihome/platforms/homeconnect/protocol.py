@@ -413,6 +413,14 @@ def _profile_record_from_json(obj: Mapping[str, Any], features: Mapping[str, Any
     host = str(obj.get("host") or "").strip()
     if not host and brand and app_type and ha_id:
         host = f"{brand.lower()}-{app_type.lower()}-{ha_id}.local"
+    default_port = DEFAULT_TLS_PORT if use_tls else DEFAULT_AES_PORT
+    raw_port = obj.get("port")
+    port = default_port
+    if raw_port is not None and not isinstance(raw_port, bool):
+        with contextlib.suppress(TypeError, ValueError, OverflowError):
+            cand_port = int(raw_port)
+            if 1 <= cand_port <= 65535:
+                port = cand_port
     rec: dict[str, Any] = {
         "brand": "homeconnect",
         "ha_id": ha_id,
@@ -423,7 +431,7 @@ def _profile_record_from_json(obj: Mapping[str, Any], features: Mapping[str, Any
         "model": vib or app_type,
         "name": str(obj.get("name") or f"{brand.title()} {vib or app_type}".strip()),
         "host": host,
-        "port": int(obj.get("port") or (DEFAULT_TLS_PORT if use_tls else DEFAULT_AES_PORT)),
+        "port": port,
         "tls": use_tls,
         "key": key,
     }
@@ -480,11 +488,8 @@ def parse_profile_upload(raw_bytes: bytes, filename: str = "") -> list[dict[str,
     try:
         with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
             max_uncomp = MAX_PROFILE_UPLOAD_BYTES * 4
-            total_uncomp = 0
+            actual_uncomp = 0
             for info in zf.infolist():
-                total_uncomp += max(0, int(info.file_size))
-                if total_uncomp > max_uncomp:
-                    raise HomeConnectProtocolError("zip archive uncompressed size exceeds limit")
                 name = info.filename
                 base = os.path.basename(name)
                 if not base or name.endswith("/"):
@@ -495,10 +500,13 @@ def parse_profile_upload(raw_bytes: bytes, filename: str = "") -> list[dict[str,
                     or base.endswith("_DeviceDescription.xml")
                 ):
                     continue
-                rem = max_uncomp - (total_uncomp - max(0, int(info.file_size)))
+                rem = max_uncomp - actual_uncomp
+                if rem < 0:
+                    raise HomeConnectProtocolError("zip archive uncompressed size exceeds limit")
                 with zf.open(info) as zfp:
                     entry_bytes = zfp.read(rem + 1)
-                if len(entry_bytes) > rem:
+                actual_uncomp += len(entry_bytes)
+                if actual_uncomp > max_uncomp:
                     raise HomeConnectProtocolError("zip archive uncompressed size exceeds limit")
                 text_entry = entry_bytes.decode("utf-8", errors="replace")
                 if base.endswith(".json"):

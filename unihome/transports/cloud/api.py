@@ -600,7 +600,10 @@ class CloudApi(abc.ABC):
             return (fold_split_devices(devs) if fold else devs), bool(has_more), next_cursor
         from unihome.net import jsonwire
 
-        body = jsonwire.loads(bytes(raw_json))
+        try:
+            body = jsonwire.loads(bytes(raw_json))
+        except ValueError as exc:
+            raise CloudError("device_list: undecodable reply") from exc
         res = _result(body, "device_list") if isinstance(body, dict) and ("result" in body or "code" in body) else body
         parsed = [d for d in (parse_device(x) for x in device_rows(res, "device_list")) if d]
         has_more = bool(res.get("has_more")) if isinstance(res, dict) else False
@@ -658,7 +661,10 @@ class CloudApi(abc.ABC):
                     raise
             from unihome.net import jsonwire
 
-            body = jsonwire.loads(bytes(res))
+            try:
+                body = jsonwire.loads(bytes(res))
+            except ValueError as exc:
+                raise CloudError("prop/get: undecodable reply") from exc
             res = _result(body, "prop/get") if isinstance(body, dict) and ("result" in body or "code" in body) else body
         by_key: dict[tuple[str, int, int], tuple[Any, int, float | None]] = {}
         for r in _rows(res):

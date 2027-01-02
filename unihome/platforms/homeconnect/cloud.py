@@ -114,11 +114,13 @@ async def _fetch_appliance_xml_features(
     asset_base: str,
     ha_id: str,
     headers: Mapping[str, str],
+    *,
+    timeout: aiohttp.ClientTimeout | None = None,
 ) -> dict[str, Any]:
     """Fetch per-appliance IDDF XML archive and return parsed feature table (or ``{}``)."""
     url = f"{asset_base}/api/iddf/v1/iddf/{quote(ha_id, safe='')}"
     try:
-        async with session.get(url, headers=headers) as resp:
+        async with session.get(url, headers=headers, timeout=timeout) as resp:
             if resp.status != 200:
                 return {}
             zip_bytes = await read_bounded_response(resp, MAX_PROFILE_UPLOAD_BYTES)
@@ -176,9 +178,10 @@ async def async_fetch_cloud_profiles(
     reg = normalize_region(region)
     api_base, asset_base = REGIONS[reg]
     code = extract_oauth_code(code_or_url)
+    req_timeout = aiohttp.ClientTimeout(total=max(0.5, float(timeout)))
     owned = session is None
     if session is None:
-        session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout))
+        session = aiohttp.ClientSession(timeout=req_timeout)
     try:
         token_body = urlencode({
             "grant_type": "authorization_code",
@@ -191,6 +194,7 @@ async def async_fetch_cloud_profiles(
             f"{api_base}/security/oauth/token",
             headers={"Content-Type": "application/x-www-form-urlencoded"},
             data=token_body,
+            timeout=req_timeout,
         ) as resp:
             if resp.status in (400, 401, 403):
                 raise HomeConnectAuthError(f"OAuth token exchange rejected (HTTP {resp.status})")
@@ -207,6 +211,7 @@ async def async_fetch_cloud_profiles(
         async with session.get(
             f"{asset_base}/api/account/v2/accounts/{quote(hc_id, safe='')}/paired-appliances",
             headers=headers,
+            timeout=req_timeout,
         ) as resp:
             if resp.status == 401:
                 raise HomeConnectAuthError(f"Wrong Home Connect region ({reg})")
@@ -229,6 +234,7 @@ async def async_fetch_cloud_profiles(
             async with session.get(
                 f"{asset_base}/api/appliance/v2/appliances/{quote(ha_id, safe='')}/encryption-information",
                 headers=headers,
+                timeout=req_timeout,
             ) as enc_resp:
                 if enc_resp.status != 200:
                     continue
@@ -241,7 +247,9 @@ async def async_fetch_cloud_profiles(
             iv = str(aes_info.get("iv") or "").strip() if not tls_info.get("key") else ""
             if not key:
                 continue
-            feats = await _fetch_appliance_xml_features(session, asset_base, ha_id, headers)
+            feats = await _fetch_appliance_xml_features(
+                session, asset_base, ha_id, headers, timeout=req_timeout
+            )
             rec = _profile_record_from_json(
                 {
                     "haId": ha_id,

@@ -429,10 +429,26 @@ class HomeConnectLanClient:
 
             try:
                 init_msg = await self._recv_raw_msg(timeout=self.config.timeout)
-                if init_msg.resource != "/ei/initialValues" or not isinstance(init_msg.data, list) or not init_msg.data:
+                if (
+                    init_msg.resource != "/ei/initialValues"
+                    or not isinstance(init_msg.data, list)
+                    or not init_msg.data
+                    or not isinstance(init_msg.data[0], Mapping)
+                ):
                     raise HomeConnectProtocolError(f"unexpected init frame: {init_msg.resource!r}")
                 self._sid = init_msg.sid
-                ed_msg_id = int(init_msg.data[0].get("edMsgID") or 1)
+                raw_ed_msg_id = init_msg.data[0].get("edMsgID")
+                if raw_ed_msg_id in (None, ""):
+                    ed_msg_id = 1
+                elif isinstance(raw_ed_msg_id, bool):
+                    raise HomeConnectProtocolError("invalid edMsgID in init frame")
+                else:
+                    try:
+                        ed_msg_id = int(raw_ed_msg_id)
+                    except (TypeError, ValueError, OverflowError) as exc:
+                        raise HomeConnectProtocolError(
+                            f"invalid edMsgID in init frame: {raw_ed_msg_id!r}"
+                        ) from exc
                 self._last_msg_id = ed_msg_id - 1
 
                 self._recv_task = asyncio.get_running_loop().create_task(self._recv_loop())
@@ -448,11 +464,16 @@ class HomeConnectLanClient:
 
                 # Query service versions
                 svc_rsp = await self._send_sync(HCMessage(resource="/ci/services", version=1, action="GET"))
-                self.service_versions = {
-                    str(s["service"]): int(s["version"])
-                    for s in (svc_rsp.data or ())
-                    if isinstance(s, Mapping) and "service" in s and "version" in s
-                }
+                self.service_versions = {}
+                for s in svc_rsp.data or ():
+                    if (
+                        isinstance(s, Mapping)
+                        and "service" in s
+                        and "version" in s
+                        and not isinstance(s["version"], bool)
+                    ):
+                        with contextlib.suppress(TypeError, ValueError, OverflowError):
+                            self.service_versions[str(s["service"])] = int(s["version"])
 
                 if self.service_versions.get("ci", 1) < 3:
                     nonce = os.urandom(32).hex()[:32]
@@ -460,13 +481,13 @@ class HomeConnectLanClient:
                     if "iz" not in self.service_versions:
                         with contextlib.suppress(HomeConnectProtocolError):
                             ci_info = await self._send_sync(HCMessage(resource="/ci/info", action="GET"))
-                            if isinstance(ci_info.data, list) and ci_info.data:
+                            if isinstance(ci_info.data, list) and ci_info.data and isinstance(ci_info.data[0], Mapping):
                                 self.device_info.update(ci_info.data[0])
 
                 if "iz" in self.service_versions:
                     with contextlib.suppress(HomeConnectProtocolError):
                         iz_info = await self._send_sync(HCMessage(resource="/iz/info", action="GET"))
-                        if isinstance(iz_info.data, list) and iz_info.data:
+                        if isinstance(iz_info.data, list) and iz_info.data and isinstance(iz_info.data[0], Mapping):
                             self.device_info.update(iz_info.data[0])
 
                 if self.service_versions.get("ei", 1) == 2:
