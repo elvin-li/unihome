@@ -837,6 +837,7 @@ class HaierUssSession:
         "_speak",
         "_stopped",
         "_task",
+        "_wake_ev",
         "_writer",
         "category",
         "expected_version",
@@ -894,6 +895,7 @@ class HaierUssSession:
         self._task: asyncio.Task[None] | None = None
         self._ka_task: asyncio.Task[None] | None = None
         self._ready_ev = asyncio.Event()
+        self._wake_ev = asyncio.Event()
         self._send_lock = asyncio.Lock()
         self._cmd_lock = asyncio.Lock()
         self._hb_lock = asyncio.Lock()
@@ -935,6 +937,7 @@ class HaierUssSession:
     async def stop(self) -> None:
         """Close the persistent session and stop background reconnects."""
         self._stopped = True
+        self._wake_ev.set()
         tasks = [t for t in (self._ka_task, self._task) if t is not None and not t.done()]
         self._ka_task = None
         self._task = None
@@ -958,7 +961,8 @@ class HaierUssSession:
 
         await finish_cleanup(_teardown())
     async def request_reconnect(self) -> None:
-        """Close the active socket so the supervisor reconnects immediately with updated key."""
+        """Close the active socket and wake any backoff sleep so the supervisor reconnects immediately."""
+        self._wake_ev.set()
         await self._close_writer()
     async def wait_ready(self, timeout: float = 3.0) -> dict[str, Any]:
         """Wait for initial appliance status frame on this persistent session."""
@@ -1369,7 +1373,17 @@ class HaierUssSession:
                 delay = 0.2 if refreshed else (max_backoff if key_err else backoff)
                 if not refreshed:
                     backoff = min(max_backoff, max(1.0, backoff * 2.0))
-                await asyncio.sleep(delay)
+                self._wake_ev.clear()
+                woken = False
+                try:
+                    await asyncio.wait_for(self._wake_ev.wait(), timeout=delay)
+                    woken = True
+                except TimeoutError:
+                    pass
+                if woken and not self._stopped:
+                    backoff = 1.0
+                    fail_streak = 0
+                    last_reported_rot = None
         except asyncio.CancelledError:
             raise
 

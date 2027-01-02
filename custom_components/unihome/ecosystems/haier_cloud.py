@@ -813,11 +813,16 @@ class HaierAccountManager(EcosystemAdapter):
 
         saved = {"enabled": bool(cur.get("enabled", False) or devs), "devices": devs}
         will_reload = saved != cur and bool(cur or devs)
-        if pending_dm_profiles and not will_reload and rt_obj is not None and hasattr(self.hass, "async_create_task"):
+        if pending_dm_profiles and not will_reload and rt_obj is not None:
+            spawn_fn = getattr(rt_obj, "_spawn", None)
             for eff_model, dm_did in pending_dm_profiles:
-                self.hass.async_create_task(
-                    async_apply_live_haier_profile(rt_obj, eff_model, raw_did=dm_did)
-                )
+                coro = async_apply_live_haier_profile(rt_obj, eff_model, raw_did=dm_did)
+                if callable(spawn_fn):
+                    spawn_fn(coro, background=True, name=f"unihome_haier_dm:{dm_did}")
+                elif hasattr(self.hass, "async_create_task"):
+                    task = self.hass.async_create_task(coro)
+                    if hasattr(task, "add_done_callback"):
+                        task.add_done_callback(lambda t: None if t.cancelled() else t.exception())
         if rt_obj is not None:
             transports = getattr(getattr(rt_obj, "stack", None), "transports", None) or ()
             for d in devs:

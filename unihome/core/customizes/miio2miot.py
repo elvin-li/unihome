@@ -488,6 +488,19 @@ def clear_overlays() -> None:
         _is_unsupported_legacy_cached.cache_clear()
 
 
+def clear_derived_caches() -> None:
+    """Release derived per-model caches while keeping the shipped miio2miot table warm."""
+    with _DATA_LOCK:
+        _compiled_model.cache_clear()
+        _is_unsupported_legacy_cached.cache_clear()
+        if is_rodata_available():
+            eng = get_catalog_engine()
+            fn = getattr(eng, "clear_miio_overlay_cache", None)
+            if callable(fn):
+                with contextlib.suppress(Exception):
+                    fn()
+
+
 def clear_cache() -> None:
     """Release the cached miio2miot mapping table (preserving active user overlays)."""
     global _LOWER_CACHE, _ACTIVE_DATA_REF

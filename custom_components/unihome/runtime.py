@@ -503,7 +503,7 @@ def _trim_all_caches(loader: Any) -> None:
     try:
         from unihome.core.customizes import miio2miot
 
-        miio2miot.clear_cache()
+        miio2miot.clear_derived_caches()
     except Exception:
         pass
     try:
@@ -570,7 +570,10 @@ def _sleepy_wifi_cloud_pollable(info: Any, srcs: Iterable[Any], spec: Any = None
                 allow_io = False
             with contextlib.suppress(Exception):
                 spec_arg = spec if hasattr(spec, "services") else None
-                hints = device_hints(spec_arg, model, allow_io=allow_io)
+                try:
+                    hints = device_hints(spec_arg, model, allow_io=allow_io)
+                except TypeError:
+                    hints = device_hints(spec_arg, model)
         if hints is not None and bool(getattr(hints, "unreadable", False)):
             return False
         services = getattr(spec, "services", None)
@@ -2569,10 +2572,11 @@ class UniHomeRuntime(PollingVrfMixin, BleMeshOpsMixin, CatalogFiltersBusMixin, P
         if trim_h is not None:
             trim_h.cancel()
             self._post_trim_handle = None
-        if callable(getattr(self.supervisor, "async_stop", None)):
+        sup_reads = getattr(self.supervisor, "reads", None)
+        if callable(getattr(sup_reads, "async_stop", None)):
             await _bounded_stop(
-                "supervisor",
-                lambda: self.supervisor.async_stop(timeout=min(2.0, stop_timeout)),
+                "supervisor reads",
+                lambda: sup_reads.async_stop(timeout=min(2.0, stop_timeout)),
                 min(2.5, stop_timeout),
             )
         def_task = getattr(self, "_deferred_add_task", None)

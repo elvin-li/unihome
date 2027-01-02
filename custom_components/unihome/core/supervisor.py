@@ -85,7 +85,10 @@ def is_sleepy_or_passive_device(info: Any, spec: Any = None, hints: Any = None) 
         else:
             allow_io = False
         with contextlib.suppress(Exception):
-            hints = device_hints(spec_arg, model, allow_io=allow_io)
+            try:
+                hints = device_hints(spec_arg, model, allow_io=allow_io)
+            except TypeError:
+                hints = device_hints(spec_arg, model)
         if hints is not None and bool(getattr(hints, "unreadable", False)):
             return True
     services = getattr(spec, "services", None)

@@ -350,6 +350,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: UniHomeConfigEntry) -> b
 
                         if not _use_rodata():
                             load_customizes()
+                    with contextlib.suppress(Exception):
+                        from unihome.core.customizes import miio2miot
+
+                        if not miio2miot._use_rodata():
+                            miio2miot.for_model("_preload_")
+                    with contextlib.suppress(Exception):
+                        from unihome.core.customizes.product_names import (
+                            _use_rodata_product_names,
+                            load_product_names,
+                        )
+
+                        if not _use_rodata_product_names():
+                            load_product_names()
 
             task = asyncio.create_task(run_blocking(hass, _warm))
             data["_preload_task"] = task

@@ -955,13 +955,15 @@ class HaierLanTransport(Transport):
                     key_changed = key != dev.session.local_key or version != dev.session.expected_version
                     dev.session.local_key = key
                     dev.session.expected_version = version
-                    if key_changed and dev.session.connected:
-                        try:
-                            asyncio.get_running_loop()
-                        except RuntimeError:
-                            pass
-                        else:
-                            self._spawn_bg_task(dev.session.request_reconnect())
+                    if key_changed:
+                        dev.session._wake_ev.set()
+                        if dev.session.connected:
+                            try:
+                                asyncio.get_running_loop()
+                            except RuntimeError:
+                                pass
+                            else:
+                                self._spawn_bg_task(dev.session.request_reconnect())
                 return True
         return False
     async def send_raw_attrs(self, did: str, attrs: Mapping[str, Any]) -> list[PropValue]:
