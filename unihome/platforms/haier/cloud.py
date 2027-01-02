@@ -163,6 +163,7 @@ def _app_creds(app_source: str, fallback_id: str = DEFAULT_APP_ID) -> tuple[str,
 _STRIP_WS_TRANS = str.maketrans("", "", " \t\r\n")
 _OK_RET_CODES = frozenset({None, "00000", "0", 0, 200})
 _AUTH_RET_CODES = frozenset({"401", "1001", "1002", "20001", "43005"})
+_AUTH_RET_INFO_TOKENS = ("无效token", "token无效", "invalid token", "token expired", "授权异常", "未授权")
 def _sign_request(app_id: str, app_key: str, timestamp: str, url: str, body: str = "") -> str:
     return get_native_core().haier_sign_cloud_request(
         str(app_id), str(app_key), str(timestamp), str(url), str(body or "")
@@ -172,8 +173,11 @@ def _extract_data(doc: Any) -> dict[str, Any]:
         raise HaierCloudError("haier_bad_reply", "unexpected cloud response")
     ret_code = doc.get("retCode")
     if ret_code not in _OK_RET_CODES:
-        code = "haier_auth" if str(ret_code) in _AUTH_RET_CODES else "haier_http"
-        raise HaierCloudError(code, str(doc.get("retInfo") or f"Haier API error {ret_code}"))
+        ret_info = str(doc.get("retInfo") or f"Haier API error {ret_code}")
+        low_info = ret_info.lower()
+        is_auth = str(ret_code) in _AUTH_RET_CODES or any(tok in low_info for tok in _AUTH_RET_INFO_TOKENS)
+        code = "haier_auth" if is_auth else "haier_http"
+        raise HaierCloudError(code, ret_info)
     inner = doc.get("data")
     if isinstance(inner, Mapping):
         return dict(inner)
@@ -449,18 +453,31 @@ class HaierCloudClient:
         ):
             return creds.access_token, creds, False
         if creds.refresh_token:
-            try:
-                updated = await self.refresh_tokens(creds)
-                self._refresh_cooldown_until.pop(cooldown_key, None)
-                return updated.access_token, updated, True
-            except HaierCloudError as err:
-                if creds.username and creds.password:
-                    pass
-                elif creds.access_token and cur < creds.expires_at and err.code != "haier_auth":
-                    self._refresh_cooldown_until[cooldown_key] = cur + OAUTH_REFRESH_COOLDOWN_S
-                    return creds.access_token, creds, False
-                else:
-                    raise
+            cur_src = str(creds.app_source or DEFAULT_APP_SOURCE).strip().lower() or DEFAULT_APP_SOURCE
+            cand_srcs: list[str] = [cur_src]
+            for alt in (APP_SOURCE_OAUTH, APP_SOURCE_WXAPP, APP_SOURCE_APP):
+                if alt not in cand_srcs:
+                    cand_srcs.append(alt)
+            last_refresh_err: HaierCloudError | None = None
+            for cand_src in cand_srcs:
+                try:
+                    req_creds = creds if cand_src == cur_src else replace(creds, app_source=cand_src)
+                    updated = await self.refresh_tokens(req_creds)
+                    self._refresh_cooldown_until.pop(cooldown_key, None)
+                    return updated.access_token, updated, True
+                except HaierCloudError as err:
+                    if last_refresh_err is None:
+                        last_refresh_err = err
+                    if err.code != "haier_auth":
+                        break
+            assert last_refresh_err is not None
+            if creds.username and creds.password:
+                pass
+            elif creds.access_token and cur < creds.expires_at and last_refresh_err.code != "haier_auth":
+                self._refresh_cooldown_until[cooldown_key] = cur + OAUTH_REFRESH_COOLDOWN_S
+                return creds.access_token, creds, False
+            else:
+                raise last_refresh_err
         if creds.username and creds.password:
             updated = await self.login_password(
                 creds.username,

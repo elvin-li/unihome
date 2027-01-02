@@ -165,3 +165,66 @@ async def test_haier_account_manager_refresh_local_key_forces_token_refresh_on_g
     assert res == ("ffeeddccbbaa99887766554433221100", 5210)
     assert cloud.fetch_tokens == ["stale-tok", "fresh-tok"]
     assert entry.options["haier"]["devices"][0]["localkey_version"] == 5210
+
+
+@pytest.mark.asyncio
+async def test_ensure_access_token_falls_back_from_wxapp_to_oauth_and_classifies_invalid_token() -> None:
+    from unihome.platforms.haier.cloud import HaierCloudClient, _extract_data
+
+    with pytest.raises(HaierCloudError) as exc_info:
+        _extract_data({"retCode": "99999", "retInfo": "无效token"})
+    assert exc_info.value.code == "haier_auth"
+
+    cli = HaierCloudClient(session=None)
+    tried: list[str] = []
+
+    async def fake_refresh(creds: HaierCredentials) -> HaierCredentials:
+        tried.append(creds.app_source)
+        if creds.app_source != "oauth":
+            raise HaierCloudError("haier_auth", "授权异常或失败")
+        return HaierCredentials(
+            access_token="oauth-fresh-tok",
+            refresh_token="oauth-fresh-rtok",
+            client_id=creds.client_id,
+            app_source="oauth",
+            expires_at=9_999_999_999.0,
+        )
+
+    cli.refresh_tokens = fake_refresh  # type: ignore[method-assign]
+    tok, upd, changed = await cli.ensure_access_token(
+        HaierCredentials(
+            access_token="old-tok",
+            refresh_token="oauth-rtok",
+            client_id="MacOSX2620arm641766677509223",
+            app_source="wxapp",
+            expires_at=1.0,
+        ),
+        now=1000.0,
+    )
+    assert changed is True
+    assert tok == "oauth-fresh-tok"
+    assert upd.app_source == "oauth"
+    assert tried == ["wxapp", "oauth"]
+
+
+def test_extract_external_haier_creds_defaults_oauth_when_client_id_without_password() -> None:
+    from custom_components.unihome.ecosystems.haier_cloud import _extract_external_haier_creds
+
+    fake_entry = SimpleNamespace(
+        title="haier:13800001234",
+        data={
+            "account": {
+                "token": "t1",
+                "refresh_token": "r1",
+                "client_id": "MacOSX2620arm641766677509223",
+                "expires_at": 1798689576.0,
+            }
+        },
+    )
+    fake_hass = SimpleNamespace(
+        config_entries=SimpleNamespace(async_entries=lambda dom: [fake_entry] if dom == "haier" else [])
+    )
+    creds = _extract_external_haier_creds(fake_hass)
+    assert creds is not None
+    assert creds.app_source == "oauth"
+

@@ -125,11 +125,14 @@ def _extract_external_haier_creds(hass: HomeAssistant) -> HaierCredentials | Non
 
         title = str(getattr(entry, "title", "") or "").strip()
         raw_hint = title.split(":", 1)[1].strip() if title.lower().startswith("haier:") else title
+        cid = str(acct.get("client_id") or "").strip()
+        raw_src = str(acct.get("app_source") or "").strip()
+        default_src = "oauth" if (cid and not (user and pw)) else "wxapp"
         return HaierCredentials(
             access_token=tok,
             refresh_token=rtok,
-            client_id=str(acct.get("client_id") or "").strip(),
-            app_source=str(acct.get("app_source") or "wxapp").strip() or "wxapp",
+            client_id=cid,
+            app_source=raw_src or default_src,
             expires_at=float(acct.get("expires_at") or 0.0),
             account_hint=_mask_account(user or raw_hint),
             username=user,
