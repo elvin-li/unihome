@@ -150,5 +150,7 @@ class MqttClient:
         await self._s.publish(topic, payload, 0, retain=retain)
 
     async def close(self) -> None:
-        await self._s.close()
-        self._ended(None)
+        try:
+            await self._s.close()
+        finally:
+            self._ended(None)

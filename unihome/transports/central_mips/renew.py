@@ -21,7 +21,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from unihome.net.backoff import Backoff
-from unihome.net.engine import maybe_await
+from unihome.net.engine import cancel_task, maybe_await
 
 _LOG = logging.getLogger(__name__)
 
@@ -177,10 +177,7 @@ class CertRenewer:
 
     async def stop(self) -> None:
         t, self._task = self._task, None
-        if t is not None and not t.done():
-            t.cancel()
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await t
+        await cancel_task(t)
 
     async def _wait(self, delay: float) -> None:
         sleeper = asyncio.ensure_future(self._sleep(delay))
@@ -198,6 +195,9 @@ class CertRenewer:
                     with contextlib.suppress(RuntimeError):
                         f.cancel()
                     pending.append(f)
+                elif not f.cancelled():
+                    with contextlib.suppress(Exception):
+                        f.exception()
             if pending and not gen_exit:
                 with contextlib.suppress(RuntimeError):
                     await asyncio.gather(*pending, return_exceptions=True)
