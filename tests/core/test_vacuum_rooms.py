@@ -141,6 +141,13 @@ def test_plain_json_map_decode_and_bounded_png_render() -> None:
     }
     png = render_map_png(map_data, scale=1)
     assert png.startswith(b"\x89PNG\r\n\x1a\n")
+    assert png[12:16] == b"IHDR"
+    assert int.from_bytes(png[16:20], "big") == 2
+    assert int.from_bytes(png[20:24], "big") == 2
+    assert png.endswith(b"\x00\x00\x00\x00IEND\xaeB`\x82")
+    png2 = render_map_png(map_data, scale=2)
+    assert int.from_bytes(png2[16:20], "big") == 4
+    assert int.from_bytes(png2[20:24], "big") == 4
     with pytest.raises(VacuumMapRenderError):
         render_map_png({**map_data, "width": 5000})
 
