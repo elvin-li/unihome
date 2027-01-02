@@ -1085,6 +1085,51 @@ class PanelStatusMixin:
                 promoted_ble = True
         healer = getattr(self, "_mesh_self_healer", None)
         pending_reset = bool(healer is not None and healer.is_pending_reset_did(did))
+        tr_list = _transports if _transports is not None else self._router_transports()
+        lan_push_st: str | None = None
+        has_local_push = bool(ble_seen)
+        has_cloud_push = False
+        for _tname, tr in tr_list:
+            tk = sa.kind_str(getattr(tr, "kind", ""))
+            th = getattr(tr, "health", None)
+            t_conn = bool(getattr(th, "connected", True)) if th is not None else True
+            if tk == "miio_lan" and lan_push_st is None:
+                lps_fn = getattr(tr, "lan_push_state", None)
+                if callable(lps_fn):
+                    with contextlib.suppress(Exception):
+                        cand_st = str(lps_fn(did) or "")
+                        if cand_st and cand_st != "unknown":
+                            lan_push_st = cand_st
+            if not t_conn or not getattr(tr, "supports_push", False):
+                continue
+            is_sb = getattr(tr, "is_standby_for", None)
+            if callable(is_sb):
+                with contextlib.suppress(Exception):
+                    if is_sb(did):
+                        continue
+            has_vp = getattr(tr, "has_verified_push", None)
+            has_p = getattr(tr, "has_push", None)
+            pushed = False
+            with contextlib.suppress(Exception):
+                if callable(has_vp):
+                    pushed = bool(has_vp(did))
+                elif callable(has_p):
+                    pushed = bool(has_p(did))
+                elif callable(getattr(tr, "can_reach", None)):
+                    pushed = bool(tr.can_reach(did))
+            if pushed:
+                if tk in _base.rt.LOCAL_KINDS:
+                    has_local_push = True
+                elif tk == "cloud_mqtt":
+                    has_cloud_push = True
+        if has_local_push:
+            sync_mode = "local_push"
+        elif has_cloud_push:
+            sync_mode = "cloud_push"
+        elif chosen_kind in _base.rt.LOCAL_KINDS:
+            sync_mode = "local_poll"
+        else:
+            sync_mode = "cloud_poll"
         state_row: dict[str, Any] = {
             "did": did,
             "online": self.available(did),
@@ -1098,7 +1143,10 @@ class PanelStatusMixin:
             "pinned": pinned or None,
             "paths": paths,
             "sources": sources,
+            "sync_mode": sync_mode,
         }
+        if lan_push_st is not None:
+            state_row["lan_push"] = lan_push_st
         explain = (
             {"order": [chosen_path, *fallbacks], "reason": "ble_push"}
             if promoted_ble
@@ -1383,11 +1431,14 @@ class PanelStatusMixin:
         if changed_dids:
             fast_bo = getattr(self, "_fast_occ_backoff", None)
             poll_bo = getattr(self, "_poll_backoff", None)
+            fast_lan = getattr(self, "_fast_lan_state", None)
             for did in changed_dids:
                 if isinstance(fast_bo, dict):
                     fast_bo.pop(did, None)
                 if isinstance(poll_bo, dict):
                     poll_bo.pop(did, None)
+                if isinstance(fast_lan, dict):
+                    fast_lan.pop(did, None)
             poll_task = getattr(self, "_poll_task", None)
             if (
                 poll_task is not None

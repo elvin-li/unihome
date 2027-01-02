@@ -566,6 +566,9 @@ class DeviceRegistryMixin:
             if callable(note):
                 note(did)
             self.schedule_vrf_write_confirm(did, values)
+            poke_lan = getattr(self, "poke_fast_lan_poll", None)
+            if callable(poke_lan):
+                poke_lan(did)
         if bad or not res:
             code = bad[0].code if bad else -1
             raise HomeAssistantError(f"UniHome: device {did} rejected the write (code {code})")

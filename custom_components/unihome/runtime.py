@@ -56,6 +56,9 @@ HISTORY = 60                 # latency samples kept per path (panel sparkline)
 SAMPLE_S = 10.0              # how often a latency sample is taken while the panel is open
 HEAVY_PROP_TTL_S = 300.0     # min refresh interval (s) for cached heavy router/diagnostic props
 FAST_OCCUPANCY_POLL_S = 5.0  # fast sync cadence (s) for unpushed mains-powered occupancy sensors
+FAST_LAN_POLL_ACTIVE_S = 5.0  # burst local UDP cadence (s) after writes/changes on non-push miio_lan devices
+FAST_LAN_POLL_STEADY_S = 15.0  # steady local UDP cadence (s) for confirmed non-push mains miio_lan devices
+FAST_LAN_POLL_BURST_WINDOW_S = 30.0  # duration (s) to stay at active cadence after write/change
 _SLEEPY_CLOUD_POLL_INTERVAL_S = 600.0  # periodic cloud_http cooldown (s) for sleepy Wi-Fi / cloud-only blt.* devices without push
 _MAINS_OCCUPANCY_MODELS = MAINS_OCCUPANCY_MODELS
 _OCCUPANCY_PROP_NAMES = frozenset({
@@ -701,6 +704,8 @@ class UniHomeRuntime(PollingVrfMixin, BleMeshOpsMixin, CatalogFiltersBusMixin, P
         self._poll_backoff: dict[str, tuple[int, float]] = {}
         self._sleepy_cloud_poll_at: dict[str, float] = {}
         self._fast_occ_backoff: dict[str, tuple[int, float]] = {}
+        self._fast_lan_state: dict[str, dict[str, Any]] = {}
+        self._fast_lan_inflight: set[str] = set()
         self.manager = EntityManager(self)
         self._scene_adder: Callable[[list[Any]], None] | None = None
         self._scene_entities: dict[str, Any] = {}
@@ -2501,6 +2506,12 @@ class UniHomeRuntime(PollingVrfMixin, BleMeshOpsMixin, CatalogFiltersBusMixin, P
         fast_bo = getattr(self, "_fast_occ_backoff", None)
         if fast_bo is not None:
             fast_bo.clear()
+        fast_lan = getattr(self, "_fast_lan_state", None)
+        if fast_lan is not None:
+            fast_lan.clear()
+        fast_lan_inf = getattr(self, "_fast_lan_inflight", None)
+        if fast_lan_inf is not None:
+            fast_lan_inf.clear()
         meter_at = getattr(self, "_meter_poll_at", None)
         if meter_at is not None:
             meter_at.clear()
