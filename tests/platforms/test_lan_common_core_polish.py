@@ -137,6 +137,14 @@ def test_parse_mdns_response_service_filters_queries_and_lowercases_txt() -> Non
 
 
 def test_extract_lan_device_opts_and_device_classify_helpers() -> None:
+    from types import SimpleNamespace
+
+    from unihome.platforms._lan_common import extract_discovery_hosts
+    from unihome.platforms.broadlink import BroadlinkPlatform
+    from unihome.platforms.midea import MideaPlatform
+    from unihome.platforms.shelly import ShellyPlatform
+    from unihome.platforms.tplink import TpLinkPlatform
+
     opts = extract_lan_device_opts(
         {"host": " 192.168.1.20 ", "port": "38899", "mac": " aa:bb ", "name": " Lamp "},
         "wiz",
@@ -156,6 +164,19 @@ def test_extract_lan_device_opts_and_device_classify_helpers() -> None:
         "poll_interval": 4.0,
         "confirm_window": 6.0,
     }
+
+    ctx = SimpleNamespace(hosts=[{"host": " 192.168.1.10 "}, {"host": "   "}, {}, {"host": "10.0.0.2"}])
+    assert extract_discovery_hosts(ctx) == ["192.168.1.10", "10.0.0.2"]
+
+    bus = EventBus()
+    tp = TpLinkPlatform()._make_lan(bus, {"host": " 192.168.1.30 ", "protocol": "tapo", "timeout": 3.5}, None)
+    assert tp.health.instance_id == "tplink:192.168.1.30:80"
+    sh = ShellyPlatform()._make_lan(bus, {"host": "192.168.1.31", "gen": 2, "poll_interval": 5.0}, None)
+    assert sh.health.instance_id == "shelly:192.168.1.31:80"
+    bl = BroadlinkPlatform()._make_lan(bus, {"host": "192.168.1.32", "timeout": 1.5}, None)
+    assert bl.health.instance_id == "broadlink:192.168.1.32:80"
+    md = MideaPlatform()._make_lan(bus, {"host": "192.168.1.33", "poll_interval": 3.0, "timeout": 2.0}, None)
+    assert md.health.instance_id == "midea:192.168.1.33:6444"
 
     assert dc.is_wifi_override_model("xiaomi.light.bar2")
     assert not dc.is_wifi_override_model("xiaomi.light.other")

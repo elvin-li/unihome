@@ -358,6 +358,11 @@ def extract_lan_device_opts(
             confirm_window=confirm_window,
         ),
     }
+
+
+def extract_discovery_hosts(ctx: Any) -> list[str]:
+    """Extract stripped non-empty host strings from ``DiscoveryContext.hosts``."""
+    return [hs for h in getattr(ctx, "hosts", ()) if (hs := str(h.get("host") or "").strip())]
 class SimpleLanPlatformMixin:
     """Shared static accessors for LAN Platform subclasses."""
 

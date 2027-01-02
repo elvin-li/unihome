@@ -1303,6 +1303,27 @@ class MeshDecoder:
         except MeshSeqUnavailableError as exc:
             _LOG.debug("mesh RX ACK skipped (SEQ unavailable): %s", exc)
             return None
+    def _build_rx_seg_ack(
+        self, iv_index: int, dst: int, seq_zero: int, block_ack: int, rx_ttl: int
+    ) -> bytes:
+        seq = self._safe_next_seq()
+        if seq is None:
+            return b""
+        return build_segment_ack_pdu(
+            net_key=self.net_key,
+            iv_index=iv_index,
+            seq=seq,
+            src=self.own_address,
+            dst=dst,
+            seq_zero=seq_zero,
+            block_ack=block_ack,
+            ttl=reply_ttl_for_rx(rx_ttl),
+            _k2=self._net_k2,
+            _priv_enc=self._priv_enc,
+            _net_ccm=self._net_ccm,
+            _pdu_codec=self._pdu_codec,
+        )
+
     def _prune_stale_segments(self, now: float) -> None:
         if not self._segs:
             return
@@ -1322,25 +1343,12 @@ class MeshDecoder:
                 and self._next_seq_cb is not None
             ):
                 seg.partial_ack_sent = True
-                seq = self._safe_next_seq()
-                if seq is not None:
-                    mask = sum(1 << i for i in seg.parts)
-                    ack_pdu = build_segment_ack_pdu(
-                        net_key=self.net_key,
-                        iv_index=seg.iv_index,
-                        seq=seq,
-                        src=self.own_address,
-                        dst=seg.src,
-                        seq_zero=seg.seq_auth & 0x1FFF,
-                        block_ack=mask,
-                        ttl=reply_ttl_for_rx(seg.ttl),
-                        _k2=self._net_k2,
-                        _priv_enc=self._priv_enc,
-                        _net_ccm=self._net_ccm,
-                        _pdu_codec=self._pdu_codec,
-                    )
-                    if ack_pdu:
-                        self._enqueue_seg_ack(ack_pdu, seg.src)
+                mask = sum(1 << i for i in seg.parts)
+                ack_pdu = self._build_rx_seg_ack(
+                    seg.iv_index, seg.src, seg.seq_auth & 0x1FFF, mask, seg.ttl
+                )
+                if ack_pdu:
+                    self._enqueue_seg_ack(ack_pdu, seg.src)
         for k in expired:
             del self._segs[k]
     def _prune_expired_tx_segs(self, now: float) -> None:
@@ -1545,27 +1553,14 @@ class MeshDecoder:
                 and 1 <= s.src <= 0x7FFF
                 and self._next_seq_cb is not None
             ):
-                seq = self._safe_next_seq()
-                if seq is not None:
-                    block_ack = (1 << (s.seg_n + 1)) - 1
-                    ack_pdu = build_segment_ack_pdu(
-                        net_key=self.net_key,
-                        iv_index=s.iv_index,
-                        seq=seq,
-                        src=self.own_address,
-                        dst=s.src,
-                        seq_zero=s.seq_auth & 0x1FFF,
-                        block_ack=block_ack,
-                        ttl=reply_ttl_for_rx(s.ttl),
-                        _k2=self._net_k2,
-                        _priv_enc=self._priv_enc,
-                        _net_ccm=self._net_ccm,
-                        _pdu_codec=self._pdu_codec,
-                    )
-                    if ack_pdu:
-                        ack_key = (s.iv_index, s.src, s.dst, s.seq_auth & 0x1FFF)
-                        self._store_completed_rx_ack(ack_key, ack_pdu, s.raw_pdus, now)
-                        self._enqueue_seg_ack(ack_pdu, s.src)
+                block_ack = (1 << (s.seg_n + 1)) - 1
+                ack_pdu = self._build_rx_seg_ack(
+                    s.iv_index, s.src, s.seq_auth & 0x1FFF, block_ack, s.ttl
+                )
+                if ack_pdu:
+                    ack_key = (s.iv_index, s.src, s.dst, s.seq_auth & 0x1FFF)
+                    self._store_completed_rx_ack(ack_key, ack_pdu, s.raw_pdus, now)
+                    self._enqueue_seg_ack(ack_pdu, s.src)
         return msgs
     def _should_ack_indications(self) -> bool:
         cb = self._ack_indications

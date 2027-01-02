@@ -8,9 +8,9 @@ from typing import Any
 from unihome.core.bus import EventBus
 from unihome.platforms._lan_common import (
     SimpleLanPlatformMixin,
-    coerce_strict_port,
     expand_exports,
-    extract_lan_timing_opts,
+    extract_discovery_hosts,
+    extract_lan_device_opts,
     extract_spec_loader,
     normalize_lan_device_entry,
     normalize_lan_platform_options,
@@ -82,7 +82,7 @@ class TpLinkMdnsDiscovery:
                         )
                         hubs[hub.key] = hub
 
-        hosts = [str(h.get("host") or "").strip() for h in ctx.hosts if h.get("host")]
+        hosts = extract_discovery_hosts(ctx)
         found = await async_discover_tplink(
             hosts=hosts,
             timeout=ctx.timeout,
@@ -158,19 +158,14 @@ class TpLinkPlatform(SimpleLanPlatformMixin, Platform):
 
         protocol = str(opts.get("protocol") or "").strip().lower()
         default_port = P.KLAP_PORT if protocol in ("klap", "tapo") else P.DEFAULT_PORT
-        port = coerce_strict_port(opts.get("port"), default_port, "tplink")
 
         cfg = TpLinkConfig(
-            host=str(opts["host"]).strip(),
-            port=port,
+            **extract_lan_device_opts(
+                opts, "tplink", default_port=default_port, timeout=4.0, poll_interval=4.0, confirm_window=6.0
+            ),
             username=str(opts.get("username") or "").strip(),
             password=str(opts.get("password") or ""),
-            mac=str(opts.get("mac") or "").strip(),
-            device_id=str(opts.get("device_id") or "").strip(),
-            model=str(opts.get("model") or "").strip(),
-            name=str(opts.get("name") or "").strip(),
             protocol=protocol,
-            **extract_lan_timing_opts(opts, "tplink", timeout=4.0, poll_interval=4.0, confirm_window=6.0),
         )
         loader = extract_spec_loader(providers)
         return TpLinkTransport(bus, [cfg], spec_loader=loader)

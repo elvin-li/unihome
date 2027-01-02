@@ -9,6 +9,7 @@ from unihome.platforms._lan_common import (
     PASSTHROUGH_DEVICE_KEYS as _PASSTHROUGH_KEYS,
     SimpleLanPlatformMixin,
     expand_exports,
+    extract_discovery_hosts,
     extract_lan_device_opts,
     extract_spec_loader,
     normalize_lan_device_entry,
@@ -45,7 +46,7 @@ class YeelightSsdpDiscovery:
         from .converter import MODEL, make_did
         from .protocol import async_discover_yeelight
 
-        hosts = [str(h.get("host") or "").strip() for h in ctx.hosts if h.get("host")]
+        hosts = extract_discovery_hosts(ctx)
         create_ep = ctx.extra.get("create_datagram_endpoint")
         found = await async_discover_yeelight(
             hosts=hosts,
