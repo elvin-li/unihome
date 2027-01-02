@@ -7,6 +7,19 @@ that matches the tag as the GitHub release notes.
 
 ## [Unreleased]
 
+## [1.3.4] - 2027-01-02
+
+### Added & Changed
+- **Local `xiaomihub` Link-Only Default & Shared `HubPushStateMixin`**: Defaulted local `xiaomihub` transport to UDS/TCP Link-only mode (`mqtt_fallback=False`) without initializing an unused MQTT fallback bus, cached BLE decode helpers, reused monotonic push timestamps, switched cache eviction to O(1) LRU, and extracted `HubPushStateMixin` (`unihome/transports/_hub_state.py`) shared between `CentralMipsTransport` and `LinkedXiaomiHubTransport`.
+- **`central_mips` SSH Fast-Link Optimization**: Cached SSH probe results across reconnects and hardened fast-link startup in `unihome/transports/central_mips/{ssh_bridge,transport}.py`.
+- **Haier Model-Specific EPP Group Writes**: Wired model-specific EPP group writes into `HaierUssSession` and `HaierLanTransport`.
+
+### Fixed
+- **8-Hour Full-Sweep Stability & Lifecycle Hardening (Rounds 1–10)**:
+  - Fixed runtime shutdown (`await supervisor.async_stop`), stop double-call, `device_hints` compatibility, `miio2miot` / customizes event-loop I/O offloading, and Haier key-rotation wakeup.
+  - Hardened background task teardown & unretrieved exception retrieval across AI, entities, video, gateway, platforms, HAP/ESPHome, SGCC, Matter, and omni fallback paths.
+  - Enforced request timeouts, non-finite float guards, handshake/JSON/zip-byte bounds, numeric/timestamp/RPC-id parsing guards across 7 platforms (HomeConnect, Cloud, go2rtc, CSG, Aqara, etc.), and BLE/Mesh seed validation.
+
 ## [1.3.3] - 2027-01-02
 
 ### Added
