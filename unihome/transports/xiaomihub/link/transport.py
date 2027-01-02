@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import itertools
 import logging
 import math
 import time
@@ -60,6 +61,18 @@ _CONFIRMED_ONLINE_TTL_S = 1800.0
 _INT64_MIN = -(1 << 63)
 _INT64_MAX = 1 << 63
 _NONETYPE = type(None)
+_BLE_HELPERS: tuple[Any, Any, Any, Any, Any] | None = None
+
+
+def _ble_helpers() -> tuple[Any, Any, Any, Any, Any]:
+    global _BLE_HELPERS
+    if _BLE_HELPERS is None:
+        from unihome.ble.adapter import BLE_VIRTUAL_ORIGIN
+        from unihome.ble.catalog import decode_convs, resolve_ble_convs
+        from unihome.ble.objects import decode_object, event_args
+
+        _BLE_HELPERS = (decode_convs, resolve_ble_convs, decode_object, event_args, BLE_VIRTUAL_ORIGIN)
+    return _BLE_HELPERS
 
 
 class LinkedXiaomiHubTransport(Transport):
@@ -118,14 +131,19 @@ class LinkedXiaomiHubTransport(Transport):
         if self._active == "mqtt" and self._fallback is not None:
             return self._fallback.is_device_offline_authoritative(did)
         return bool(self.health.connected) and self._active == "link" and self._bridge_online is not False
-    def _mark_confirmed_online(self, did: str, *, emit: bool = True) -> bool:
-        now = time.monotonic()
+    def _mark_confirmed_online(self, did: str, *, emit: bool = True, now: float | None = None) -> bool:
+        ts = time.monotonic() if now is None else now
         dev = self._devs.get(did)
         was_offline = dev is not None and dev.online is False
-        was_confirmed = self.is_device_confirmed_online(did)
+        prev_ts = self._confirmed_online_dids.get(did)
+        was_confirmed = (
+            (self._link() is not None and self._bridge_online is not False)
+            if self._hub_did and (did == self._hub_did or self._resolve(did) == self._hub_did)
+            else (prev_ts is not None and (ts - prev_ts) < _CONFIRMED_ONLINE_TTL_S)
+        )
         if len(self._confirmed_online_dids) >= 8192 and did not in self._confirmed_online_dids:
             self._confirmed_online_dids.clear()
-        self._confirmed_online_dids[did] = now
+        self._confirmed_online_dids[did] = ts
         if was_offline and dev is not None and self._bridge_online is not False:
             dev.online = True
         if was_confirmed and not was_offline:
@@ -641,13 +659,15 @@ class LinkedXiaomiHubTransport(Transport):
         if self._confirmed_online_dids:
             self._confirmed_online_dids = {k: v for k, v in self._confirmed_online_dids.items() if k in devs}
     def _cache_set(self, did: str, siid: int, piid: int, val: Any, now: float) -> None:
-        self._cache[(did, siid, piid)] = (val, now)
+        ckey = (did, siid, piid)
+        self._cache.pop(ckey, None)
+        self._cache[ckey] = (val, now)
         kmap = self._pushed_keys.setdefault(did, {})
         if len(kmap) >= 128 and (siid, piid) not in kmap:
             kmap.pop(next(iter(kmap)), None)
         kmap[(siid, piid)] = now
         if len(self._cache) > 65536:
-            for old_k, _ in sorted(self._cache.items(), key=lambda kv: kv[1][1])[:32768]:
+            for old_k in list(itertools.islice(self._cache, 32768)):
                 self._cache.pop(old_k, None)
                 self._virtual_cache_keys.discard(old_k)
     def _apply_snapshot(self, snap: Any) -> None:
@@ -712,7 +732,7 @@ class LinkedXiaomiHubTransport(Transport):
                     continue
                 if rec[1] != 0:
                     self._cache_set(did, rec[1], rec[2], rec[3], now)
-                self._mark_confirmed_online(did)
+                self._mark_confirmed_online(did, now=now)
                 self._publish_link_prop(did, rec[1], rec[2], rec[3], now)
             self.health.last_ok = now
         elif ftype == C.EVENT and isinstance(body, list) and len(body) >= 3:
@@ -726,7 +746,7 @@ class LinkedXiaomiHubTransport(Transport):
                 args = P.clean_event_args(body[3] if len(body) > 3 else None)
                 if len(self._pushed_event_dids) < 8192:
                     self._pushed_event_dids.add(did)
-                self._mark_confirmed_online(did)
+                self._mark_confirmed_online(did, now=now)
                 orig_base = self.health.instance_id or (self._client.endpoint.label if self._client is not None else "link")
                 self.bus.publish(busmod.EVENT, Event(did, body[1], body[2], args, now, self.kind, origin=f"{orig_base}#event"))
         elif ftype == C.AVAIL and isinstance(body, list):
@@ -772,8 +792,7 @@ class LinkedXiaomiHubTransport(Transport):
         if not raw:
             return None
         try:
-            from unihome.ble.catalog import decode_convs, resolve_ble_convs
-            from unihome.ble.objects import decode_object
+            decode_convs, resolve_ble_convs, decode_object, _, _ = _ble_helpers()
 
             dev = self._devs.get(did)
             model = dev.model if dev is not None else ""
@@ -797,8 +816,7 @@ class LinkedXiaomiHubTransport(Transport):
             readings = self._decode_siid0(did, piid, val)
             if readings:
                 try:
-                    from unihome.ble.adapter import BLE_VIRTUAL_ORIGIN
-                    from unihome.ble.objects import event_args
+                    _, _, _, event_args, BLE_VIRTUAL_ORIGIN = _ble_helpers()
 
                     for r in readings:
                         if r.kind == "prop":
