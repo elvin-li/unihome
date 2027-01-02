@@ -7,6 +7,18 @@ that matches the tag as the GitHub release notes.
 
 ## [Unreleased]
 
+## [1.3.3] - 2027-01-02
+
+### Added
+- **Haier upstream v1.5.0 parity**: digital-model `wire_type` command encoding (`bool`, `bool_string`, `int`, `int_string`, `float`), atomic `onOffStatus` + `operationMode` `BatchCmdReq` merge when powering on from off, and local EPP codecs for Casarte `BCD-645WGCTDM7Y9U1`, Compact-12 AC (`KFR-35G/XAB13TU1`), and `KFR-35G/LAA81U1`.
+- **Vacuum map & room cleaning (#148)**: model-independent room cleaning, map-ID safety checks, ImageEntity map display, and stdlib PNG fallback when Pillow is absent.
+- **Xiaomi Lock 2 Vein (#147)**: distinguish indoor/outdoor unlock direction on BLE lock events.
+
+### Fixed
+- **Haier localKey rotation & OAuth recovery**: auto-fallback token refresh across `app_source`, default migrated OAuth credentials to `oauth`, force token refresh on `localKey` rotation, and deduplicate rotation errors.
+- **Full-sweep cancellation-safe cleanup**: hardened `stop`/`close`/cancel teardown across MiIO LAN, Cloud MQTT, ESPHome Mesh, BLE, Aqara, Tuya, Hue, Central MIPS, XiaoMiHub, and Daemon runtime.
+- **Device fixes**: pinned `cuco.plug.v3` `electric_power` ratio and mapped `ws_sgcc_sync` `ValueError`.
+
 ## [1.3.2] - 2026-12-30
 
 Production hardening release. Full details: `OPTIMIZATION_REPORT.md`.
