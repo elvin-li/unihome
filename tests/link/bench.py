@@ -77,7 +77,7 @@ async def run(n: int) -> dict[str, list[float]]:
         hub.add_mesh_switch("5001")
         for name, confirm in (("mqtt-confirmed", 2.0), ("mqtt-published", 0.0)):
             t = LinkedXiaomiHubTransport(EventBus(), XhubConfig(mqtt_ports=(broker.port,), confirm_timeout_s=confirm,
-                                                                **XCFG), LinkConfig(**off))
+                                                                **XCFG), LinkConfig(**off, mqtt_fallback=True))
             await t.start()
             t._fallback.register_dids(["5001"])      # bench only: no HTTP panel to learn DIDs from
             for _ in range(200):
