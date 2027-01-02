@@ -176,7 +176,7 @@ class _RuleRuntime:
 class HouseholdTaskEngine:
     """Multi-rule household task evaluator with guard gating, hysteresis, and device slots."""
 
-    __slots__ = ("_runtime", "_slots", "_tasks", "echo_s", "fight_s", "ledger")
+    __slots__ = ("_runtime", "_slots", "_tasks", "_watch_cache", "echo_s", "fight_s", "ledger")
 
     def __init__(
         self,
@@ -188,6 +188,7 @@ class HouseholdTaskEngine:
         self._tasks: dict[str, dict[str, Any]] = {}
         self._runtime: dict[tuple[str, str], _RuleRuntime] = {}
         self._slots: dict[str, tuple[str, float]] = {}
+        self._watch_cache: tuple[frozenset[str], frozenset[tuple[str, str]]] | None = None
         self.ledger = ActionLedger(ledger_capacity)
         self.echo_s = max(0.0, float(echo_s))
         self.fight_s = max(0.0, float(fight_s))
@@ -195,10 +196,12 @@ class HouseholdTaskEngine:
     def upsert_task(self, task: Mapping[str, Any]) -> None:
         tid = str(task["id"])
         self._tasks[tid] = dict(task)
+        self._watch_cache = None
 
     def remove_task(self, task_id: str) -> bool:
         removed = self._tasks.pop(task_id, None) is not None
         if removed:
+            self._watch_cache = None
             for k in [key for key in self._runtime if key[0] == task_id]:
                 del self._runtime[k]
         return removed
@@ -212,11 +215,32 @@ class HouseholdTaskEngine:
     def load_tasks(self, raw: Any) -> None:
         self._tasks.clear()
         self._runtime.clear()
+        self._watch_cache = None
         if not isinstance(raw, list):
             return
         for item in raw[:32]:
             if isinstance(item, Mapping) and isinstance(item.get("id"), str) and item["id"].strip():
                 self._tasks[str(item["id"]).strip()] = dict(item)
+
+    def watched_scope(self) -> tuple[frozenset[str], frozenset[tuple[str, str]]]:
+        """Return cached ``(watched_dids, watched_(did, prop_id))`` across enabled tasks."""
+        if self._watch_cache is None:
+            dids: set[str] = set()
+            keys: set[tuple[str, str]] = set()
+            for task in self._tasks.values():
+                if not task.get("enabled", True):
+                    continue
+                for rule in task.get("rules") or ():
+                    if not isinstance(rule, Mapping):
+                        continue
+                    for c in (*(rule.get("entry_conditions") or ()), *(rule.get("exit_conditions") or ())):
+                        if isinstance(c, Mapping) and c.get("device") and c.get("prop"):
+                            d = str(c["device"])
+                            p = str(c["prop"])
+                            dids.add(d)
+                            keys.add((d, p))
+            self._watch_cache = (frozenset(dids), frozenset(keys))
+        return self._watch_cache
 
     def rule_phase(self, task_id: str, rule_id: str) -> str:
         rt = self._runtime.get((task_id, rule_id))

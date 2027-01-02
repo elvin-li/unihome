@@ -432,8 +432,11 @@ ${swRow(`data-ch="lazy" data-mod="ai" data-fn="allow" data-did="${esc(x.did)}"${
   const tasks = data.tasks || [];
   const ledger = data.ledger || [];
   const memInner = cachedTab("mem", [
-    resolvedLang, langReady, esc, icon, memories, tasks, ledger,
-    d.mem_text || "", d.mem_kind || "preference", d.mem_scope || "global", b.has("ai:mem"),
+    resolvedLang, langReady, esc, icon, devs, memories, tasks, ledger,
+    d.mem_text || "", d.mem_kind || "preference", d.mem_scope || "global",
+    d.task_new_open, d.tk_name || "", d.tk_tdev || "", d.tk_tprop || "", d.tk_op || "gt",
+    d.tk_tval || "", d.tk_eval || "", d.tk_adev || "", d.tk_aprop || "", d.tk_aval || "", d.tk_cd || "60",
+    b.has("ai:mem"),
   ], () => {
     const mKind = d.mem_kind || "preference";
     const kindOpts = ["preference", "feedback", "habit", "fact"].map((k) => opt(k, s["mem_kind_" + k] || k, mKind === k, false, esc)).join("");
@@ -443,12 +446,37 @@ ${swRow(`data-ch="lazy" data-mod="ai" data-fn="allow" data-did="${esc(x.did)}"${
 <div class="acts my6"><input style="flex:1;min-width:180px" data-bind="lazy.ai.mem_text" value="${esc(d.mem_text || "")}" placeholder="${esc(s.mem_ph)}">${ab("mem_add", esc(s.mem_add), { cls: "btn sm pri", ic: icon("plus", 15), dis: !String(d.mem_text || "").trim() || b.has("ai:mem") })}</div>
 ${memories.length ? memories.map((m) => `<div class="row"><span class="pill">${esc(s["mem_kind_" + m.kind] || m.kind)}</span><span class="pill">${esc(m.scope || "global")}</span><span>${esc(m.text)}</span><span class="sp"></span>${ab("mem_delete", icon("delete-outline", 16), { cls: "ib", attrs: `data-eid="${esc(m.id)}" title="${esc(s.delete)}" aria-label="${esc(s.delete)}"` })}</div>`).join("") : `<p class="muted">${esc(s.mem_none)}</p>`}</div>`;
 
+    const devNames = new Map(devs.map((x) => [x.did, x.name || x.did]));
+    const devOpts = (sel) => `${opt("", isZh ? "选择设备…" : "Select device…", !sel, false, esc)}${devs.map((x) => opt(x.did, x.name || x.did, sel === x.did, false, esc)).join("")}`;
+    const opOpts = Object.entries(OPS).map(([k, lbl]) => opt(k, lbl, (d.tk_op || "gt") === k, false, esc)).join("");
+    const taskSummary = (tk) => {
+      const r0 = (tk.rules || [])[0];
+      if (!r0) return "";
+      const c0 = (r0.entry_conditions || [])[0], e0 = (r0.exit_conditions || [])[0], a0 = (r0.actions || [])[0];
+      const lhs = c0 ? `${devNames.get(c0.device) || c0.device}.${c0.prop} ${OPS[c0.op] || c0.op} ${fmtV(c0.value, s)}${e0 ? ` (${isZh ? "退" : "exit"} ${OPS[e0.op] || e0.op} ${fmtV(e0.value, s)})` : ""}` : "";
+      const rhs = a0 ? ` → ${devNames.get(a0.device) || a0.device}.${a0.prop || a0.action}=${fmtV(a0.value, s)}` : "";
+      return lhs || rhs ? `<small class="muted">${esc(lhs + rhs)}</small>` : "";
+    };
+    const tkReady = !!(String(d.tk_tdev || "").trim() && String(d.tk_tprop || "").trim() && String(d.tk_tval ?? "").trim() !== "" && String(d.tk_adev || "").trim() && String(d.tk_aprop || "").trim() && String(d.tk_aval ?? "").trim() !== "");
+    const tkForm = `<div class="acts my6">${ab("task_tpl", esc(s.task_tpl_cool), { attrs: 'data-tpl="cool"' })}${ab("task_tpl", esc(s.task_tpl_dry), { attrs: 'data-tpl="dry"' })}${ab("task_tpl", esc(s.task_tpl_off), { attrs: 'data-tpl="off"' })}</div>
+<div class="form-grid my6">${fieldHtml(esc(isZh ? "任务名称" : "Name"), `<input data-bind="lazy.ai.tk_name" value="${esc(d.tk_name || "")}" placeholder="${esc(s.task_name_ph)}">`, "span2")}
+${fieldHtml(esc(s.task_trig_dev), `<select data-bind="lazy.ai.tk_tdev">${devOpts(d.tk_tdev || "")}</select>`)}
+${fieldHtml(esc(s.task_trig_prop), `<input data-bind="lazy.ai.tk_tprop" value="${esc(d.tk_tprop || "")}" placeholder="temperature">`)}
+${fieldHtml(esc(isZh ? "条件" : "Op"), `<select data-bind="lazy.ai.tk_op">${opOpts}</select>`)}
+${fieldHtml(esc(s.task_trig_val), `<input data-bind="lazy.ai.tk_tval" value="${esc(d.tk_tval ?? "")}" placeholder="28">`)}
+${fieldHtml(esc(s.task_exit_val), `<input data-bind="lazy.ai.tk_eval" value="${esc(d.tk_eval ?? "")}" placeholder="26">`)}
+${fieldHtml(esc(s.cooldown), `<input type="number" min="0" max="86400" data-bind="lazy.ai.tk_cd" value="${esc(d.tk_cd || "60")}">`)}
+${fieldHtml(esc(s.task_act_dev), `<select data-bind="lazy.ai.tk_adev">${devOpts(d.tk_adev || "")}</select>`)}
+${fieldHtml(esc(s.task_act_prop), `<input data-bind="lazy.ai.tk_aprop" value="${esc(d.tk_aprop || "")}" placeholder="on">`)}
+${fieldHtml(esc(s.task_act_val), `<input data-bind="lazy.ai.tk_aval" value="${esc(d.tk_aval ?? "")}" placeholder="true">`)}</div>
+<div class="acts mt8">${ab("task_save", esc(s.task_save), { cls: "btn sm pri", ic: icon("plus", 15), dis: !tkReady || b.has("ai:mem") })}</div>`;
     const taskCard = `<div class="card"><h2>${icon("shield-key-outline")}<span>${esc(s.task_title)}</span><span class="sp"></span><span class="muted num">${tasks.length}</span></h2>
 <p class="muted">${esc(s.task_hint)}</p>
-${tasks.length ? tasks.map((tk) => `<div class="row"><span><b>${esc(tk.name || tk.id)}</b> <span class="muted num">(${esc((tk.rules || []).length)} rules)</span></span><span class="pill ${tk.enabled !== false ? "ok" : ""}">${esc(tk.enabled !== false ? s.r_enabled : s.r_disabled)}</span><span class="sp"></span>${ab("task_delete", icon("delete-outline", 16), { cls: "ib", attrs: `data-tid="${esc(tk.id)}" title="${esc(s.delete)}" aria-label="${esc(s.delete)}"` })}</div>`).join("") : `<p class="muted">${esc(s.task_none)}</p>`}</div>`;
+${tasks.length ? tasks.map((tk) => `<div class="row"><div class="name"><b>${esc(tk.name || tk.id)}</b>${taskSummary(tk)}</div><span class="sp"></span>${swRow(`data-ch="lazy" data-mod="ai" data-fn="task_toggle" data-tid="${esc(tk.id)}"`, tk.enabled !== false, tk.enabled !== false ? s.r_enabled : s.r_disabled, esc)}${ab("task_delete", icon("delete-outline", 16), { cls: "ib", attrs: `data-tid="${esc(tk.id)}" title="${esc(s.delete)}" aria-label="${esc(s.delete)}"` })}</div>`).join("") : `<p class="muted">${esc(s.task_none)}</p>`}
+${detailsBox("ai-details", "lazy.ai.task_new_open", d.task_new_open !== undefined ? !!d.task_new_open : !tasks.length, `${icon("plus", 16)}<span>${esc(s.task_new)}</span><span class="sp"></span>${icon("chevron-down", 16, "chev")}`, tkForm)}</div>`;
 
     const ledgerCard = `<div class="card"><h2>${icon("text-box-outline")}<span>${esc(s.ledger_title)}</span><span class="sp"></span><span class="muted num">${ledger.length}</span></h2>
-${ledger.length ? `<div class="ai-audit-list">${ledger.map((e) => `<div class="row ai-audit"><span class="pill">${esc(e.source || e.task_id || "task")}</span><span><b>${esc(e.device)}</b> · ${esc(e.target)} → ${esc(fmtV(e.value, s))}</span><span class="pill ${e.status === "ok" ? "ok" : "err"}">${esc(e.status || "ok")}</span></div>`).join("")}</div>` : `<p class="muted">${esc(s.ledger_none)}</p>`}</div>`;
+${ledger.length ? `<div class="ai-audit-list">${ledger.map((e) => `<div class="row ai-audit"><span class="pill">${esc(e.source || e.task_id || "task")}</span><span><b>${esc(devNames.get(e.device) || e.device)}</b> · ${esc(e.target)} → ${esc(fmtV(e.value, s))}</span><span class="pill ${e.status === "ok" ? "ok" : "err"}">${esc(e.status || "ok")}</span></div>`).join("")}</div>` : `<p class="muted">${esc(s.ledger_none)}</p>`}</div>`;
     return `<div class="grid">${memCard}${taskCard}${ledgerCard}</div>`;
   });
 
@@ -761,6 +789,11 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
         ai.preview = r || {};
         ai.result = null;
         if (r && r.error) ai.lastErr = r.error;
+        if (r && r.memory_saved && WS.AI_MEMORY_LIST) {
+          d.text = "";
+          const m = await panel._ws(WS.AI_MEMORY_LIST).catch(() => null);
+          if (m && m.memories) ai.memories = m.memories;
+        }
       });
     }
     case "run": {
@@ -876,6 +909,56 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
       return busyCall(panel, "ai:mem", async () => {
         const r = await call(panel, WS.AI_MEMORY_DELETE, { entry_id: ds.eid });
         ai.memories = (r && r.memories) || [];
+      });
+    }
+    case "task_tpl": {
+      const devs = (ai.st && ai.st.devices) || [];
+      const pick = (re) => (devs.find((x) => re.test(`${x.name || ""} ${x.did || ""}`)) || {}).did || "";
+      const tpl = ds.tpl;
+      if (tpl === "cool") {
+        Object.assign(d, { tk_name: isZhLang(lang) ? "高温自动开空调" : "Auto cool when hot", tk_tdev: pick(/温|temp|climate|sensor_ht/i), tk_tprop: "temperature", tk_op: "gt", tk_tval: "28", tk_eval: "26", tk_adev: pick(/空调|风扇|ac|fan|climate/i), tk_aprop: "on", tk_aval: "true", tk_cd: "300", task_new_open: true });
+      } else if (tpl === "dry") {
+        Object.assign(d, { tk_name: isZhLang(lang) ? "高湿自动除湿" : "Auto dehumidify", tk_tdev: pick(/湿|hum|sensor_ht/i), tk_tprop: "humidity", tk_op: "gt", tk_tval: "70", tk_eval: "60", tk_adev: pick(/除湿|空调|dehum|ac/i), tk_aprop: "on", tk_aval: "true", tk_cd: "300", task_new_open: true });
+      } else if (tpl === "off") {
+        Object.assign(d, { tk_name: isZhLang(lang) ? "无人自动关灯" : "Auto lights off", tk_tdev: pick(/人|存在|occup|motion/i), tk_tprop: "occupancy", tk_op: "eq", tk_tval: "false", tk_eval: "true", tk_adev: pick(/灯|light|lamp/i), tk_aprop: "on", tk_aval: "false", tk_cd: "120", task_new_open: true });
+      }
+      return panel._render();
+    }
+    case "task_save": {
+      const parseVal = (raw) => {
+        const v = String(raw ?? "").trim();
+        if (v.toLowerCase() === "true") return true;
+        if (v.toLowerCase() === "false") return false;
+        const num = Number(v);
+        return v !== "" && Number.isFinite(num) ? num : v;
+      };
+      const op = String(d.tk_op || "gt");
+      const opp = { gt: "le", ge: "lt", lt: "ge", le: "gt", eq: "ne", ne: "eq" }[op] || "ne";
+      const tdev = String(d.tk_tdev || "").trim(), tprop = String(d.tk_tprop || "").trim();
+      const adev = String(d.tk_adev || "").trim(), aprop = String(d.tk_aprop || "").trim();
+      if (!tdev || !tprop || !adev || !aprop) return undefined;
+      const exitRaw = String(d.tk_eval ?? "").trim();
+      const rule = {
+        id: "r1", role: "trigger", cooldown_s: Math.max(0, Number(d.tk_cd || 60) || 60), max_per_hour: 12,
+        entry_conditions: [{ device: tdev, prop: tprop, op, value: parseVal(d.tk_tval) }],
+        exit_conditions: exitRaw !== "" ? [{ device: tdev, prop: tprop, op: opp, value: parseVal(exitRaw) }] : [],
+        actions: [{ device: adev, prop: aprop, value: parseVal(d.tk_aval) }],
+      };
+      const tid = `tk_${Date.now().toString(36)}`;
+      const name = String(d.tk_name || "").trim() || tid;
+      return busyCall(panel, "ai:mem", async () => {
+        const r = await call(panel, WS.AI_TASK_UPSERT, { task: { id: tid, name, enabled: true, rules: [rule] } });
+        ai.tasks = (r && r.tasks) || ai.tasks || [];
+        d.tk_name = ""; d.task_new_open = false;
+        panel._toast(t.task_saved);
+      });
+    }
+    case "task_toggle": {
+      const cur = (ai.tasks || []).find((x) => x.id === ds.tid);
+      if (!cur) return undefined;
+      return busyCall(panel, "ai:mem", async () => {
+        const r = await call(panel, WS.AI_TASK_UPSERT, { task: { ...cur, enabled: !!el.checked } });
+        ai.tasks = (r && r.tasks) || ai.tasks || [];
       });
     }
     case "task_delete": {

@@ -854,7 +854,12 @@ async def _apply_live_options(hass: HomeAssistant, entry: UniHomeConfigEntry) ->
         sgcc = getattr(rt, "sgcc", None)
         if sgcc is not None and callable(getattr(sgcc, "start", None)):
             sgcc.start()
-    if cur_opts.get("ai") != prev_opts.get("ai") or cur_opts.get("ai_rules") != prev_opts.get("ai_rules"):
+    if (
+        cur_opts.get("ai") != prev_opts.get("ai")
+        or cur_opts.get("ai_rules") != prev_opts.get("ai_rules")
+        or cur_opts.get("ai_memory") != prev_opts.get("ai_memory")
+        or cur_opts.get("ai_tasks") != prev_opts.get("ai_tasks")
+    ):
         ai = _attached_ai(rt)
         if ai is not None:
             ai.apply_options()

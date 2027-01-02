@@ -466,18 +466,37 @@ class AiManager:
             value = cur.value if cur is not None else pv.value
             eng.on_prop(did, pv.key.siid, pv.key.piid, value)
         if has_tasks:
-            self._eval_household_tasks(f"prop:{did}:{pv.key.siid}.{pv.key.piid}")
+            watch_dids, watch_keys = self.task_engine.watched_scope()
+            if did in watch_dids:
+                self._eval_household_tasks(
+                    f"prop:{did}:{pv.key.siid}.{pv.key.piid}",
+                    watch_keys=watch_keys,
+                )
         if st_on:
             st.note_event()
 
-    def _eval_household_tasks(self, trigger_event_id: str) -> None:
+    def _eval_household_tasks(
+        self,
+        trigger_event_id: str,
+        *,
+        watch_keys: frozenset[tuple[str, str]] | None = None,
+    ) -> None:
+        keys = watch_keys if watch_keys is not None else self.task_engine.watched_scope()[1]
+        if not keys:
+            return
         cat = self.catalog()
         state: dict[tuple[str, str], Any] = {}
-        for d in cat.devices.values():
-            for prop in d.props:
-                val = self._read(d.did, prop.siid, prop.piid)
-                if val is not None:
-                    state[(d.did, prop.id)] = val
+        for d_id, prop_id in keys:
+            hit = cat.resolve(d_id)
+            if hit is None:
+                continue
+            _alias, dev = hit
+            prop = dev.prop(prop_id)
+            if prop is None:
+                continue
+            val = self._read(dev.did, prop.siid, prop.piid)
+            if val is not None:
+                state[(dev.did, prop.id)] = val
         fired = self.task_engine.evaluate(
             state, trigger_event_id=trigger_event_id, now_s=time.monotonic()
         )
@@ -915,14 +934,14 @@ class AiManager:
         from unihome.ai.agent_core import extract_memory_command
         from .voice import SPEAK_SOURCES
 
-        if not dry_run and source != "steward":
+        if source != "steward":
             mem_cmd = extract_memory_command(text)
             if mem_cmd is not None:
                 kind, scope, body = mem_cmd
                 entry = self.upsert_memory(kind=kind, scope=scope, text=body)
                 zh = str(lang or self._lang()).lower().startswith("zh")
                 ans = f"已记住：{body}" if zh else f"Remembered: {body}"
-                if source in SPEAK_SOURCES:
+                if not dry_run and source in SPEAK_SOURCES:
                     self.voice.spawn_answer(ans, lang)
                 return {
                     "plan_id": None, "plan": None, "done": [], "skipped": [],
@@ -1092,7 +1111,10 @@ class AiManager:
     # ------------------------------------------------ phase 2a: memory, tasks, quick setup
 
     def _save_memory(self) -> None:
-        update_entry_options(self.hass, self.rt.entry, ai_memory=self.home_memory.to_store())
+        mem_store = self.home_memory.to_store()
+        if isinstance(getattr(self.rt, "applied_options", None), dict):
+            self.rt.applied_options["ai_memory"] = fast_copy(mem_store)
+        update_entry_options(self.hass, self.rt.entry, ai_memory=mem_store)
 
     def memory_rows(self) -> list[dict[str, Any]]:
         if self._home_memory is not None:
@@ -1123,7 +1145,10 @@ class AiManager:
         return removed
 
     def _save_tasks(self) -> None:
-        update_entry_options(self.hass, self.rt.entry, ai_tasks=self.task_engine.to_store())
+        tasks_store = self.task_engine.to_store()
+        if isinstance(getattr(self.rt, "applied_options", None), dict):
+            self.rt.applied_options["ai_tasks"] = fast_copy(tasks_store)
+        update_entry_options(self.hass, self.rt.entry, ai_tasks=tasks_store)
         self._sync_subscriptions()
 
     def task_rows(self) -> list[dict[str, Any]]:

@@ -267,3 +267,51 @@ def test_phase2a_ws_commands_registered() -> None:
         "ws_ai_ledger",
     ):
         assert expected in names
+
+
+async def test_phase2c_dry_run_memory_fast_path() -> None:
+    mgr, entry, _cached, _writes, _gem = _make_fake_env()
+    out = await mgr.command("记住：客厅空调保持26度", dry_run=True, lang="zh", source="panel")
+    assert out["fast"] is True
+    assert out["memory_saved"]["scope"] == "living_room"
+    assert len(entry.options["ai_memory"]) == 1
+
+
+def test_phase2c_watched_scope_o1_gating_and_toggle() -> None:
+    mgr, _entry, cached, _writes, _gem = _make_fake_env()
+    assert mgr.task_engine.watched_scope() == (frozenset(), frozenset())
+
+    task = {
+        "id": "hot_light",
+        "name": "高温提示灯",
+        "enabled": True,
+        "rules": [
+            {
+                "id": "r_hot",
+                "role": "trigger",
+                "entry_conditions": [
+                    {
+                        "device": "d_temp",
+                        "prop": "temperature-humidity-sensor.temperature",
+                        "op": "ge",
+                        "value": 28.0,
+                    }
+                ],
+                "actions": [{"device": "d_light", "prop": "light.on", "value": True}],
+            }
+        ],
+    }
+    mgr.upsert_task(task)
+    dids, keys = mgr.task_engine.watched_scope()
+    assert dids == frozenset({"d_temp"})
+    assert keys == frozenset({("d_temp", "temperature-humidity-sensor.temperature")})
+
+    pv_other = PropValue(PropKey("d_light", 2, 1), True, code=0)
+    cached[pv_other.key] = pv_other
+    mgr._on_prop(pv_other)
+    assert mgr.ledger_rows(10) == []
+
+    mgr.upsert_task({**task, "enabled": False})
+    assert mgr.task_engine.watched_scope() == (frozenset(), frozenset())
+    assert mgr.task_rows()[0]["enabled"] is False
+
