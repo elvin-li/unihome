@@ -24,7 +24,7 @@ from unihome.core.types import (
     PropValue,
     TransportKind,
 )
-from unihome.net.engine import spawn_bg_task
+from unihome.net.engine import finish_cleanup, spawn_bg_task
 from unihome.transports._common import is_sleepy_mesh_model, mark_connected, mark_error
 from unihome.transports.base import DeviceOffline, NotSupported, Transport, TransportError
 
@@ -1307,14 +1307,12 @@ class EspHomeMeshTransport(Transport):
             self._probe_scheduler.start()
     async def stop(self) -> None:
         self._stopped = True
-        await self._probe_scheduler.stop()
         for pending in list(self._pending_cmd_verify.values()):
             if pending.task is not None and not pending.task.done():
                 pending.task.cancel()
         self._pending_cmd_verify.clear()
-        if self._cmd_verify_tasks:
-            await asyncio.gather(*list(self._cmd_verify_tasks), return_exceptions=True)
-            self._cmd_verify_tasks.clear()
+        verify_tasks = list(self._cmd_verify_tasks)
+        self._cmd_verify_tasks.clear()
         if self._unsub_mesh_learn is not None:
             with contextlib.suppress(Exception):
                 self._unsub_mesh_learn()
@@ -1331,27 +1329,43 @@ class EspHomeMeshTransport(Transport):
             with contextlib.suppress(Exception):
                 self._mgr_detach()
             self._mgr_detach = None
-        await self.pool.stop()
-        seeds = self.pool.export_health_seeds()
-        if seeds and not proxy_seeds_within_epsilon(seeds, self.state.proxy_health_seeds):
-            self.state.update_proxy_health_seeds(seeds, schedule=False)
-        await self.state.flush(fsync=True)
-        self.health.connected = False
-        self.health.state = "idle"
-        self._write_locks.clear()
-        self._heard_dids.clear()
-        self._heard_ts.clear()
-        self._unacked_streak.clear()
-        self._last_adv_seen_ts.clear()
-        self._last_wake_rx_ts.clear()
-        self._wake_callbacks.clear()
-        self._health_tracker.clear()
-        self._heard_prop_dids.clear()
-        self._heard_prop_keys.clear()
-        self._heard_prop_key_ts.clear()
-        for d in self.state.devices.values():
-            if d.pri_address > 0:
-                self.bus.publish(AVAILABILITY, AvailEvent(d.did, False, self.kind, origin=self))
+
+        async def _teardown() -> None:
+            try:
+                with contextlib.suppress(Exception):
+                    await self._probe_scheduler.stop()
+            finally:
+                try:
+                    if verify_tasks:
+                        await asyncio.gather(*verify_tasks, return_exceptions=True)
+                finally:
+                    try:
+                        with contextlib.suppress(Exception):
+                            await self.pool.stop()
+                    finally:
+                        seeds = self.pool.export_health_seeds()
+                        if seeds and not proxy_seeds_within_epsilon(seeds, self.state.proxy_health_seeds):
+                            self.state.update_proxy_health_seeds(seeds, schedule=False)
+                        with contextlib.suppress(Exception):
+                            await self.state.flush(fsync=True)
+                        self.health.connected = False
+                        self.health.state = "idle"
+                        self._write_locks.clear()
+                        self._heard_dids.clear()
+                        self._heard_ts.clear()
+                        self._unacked_streak.clear()
+                        self._last_adv_seen_ts.clear()
+                        self._last_wake_rx_ts.clear()
+                        self._wake_callbacks.clear()
+                        self._health_tracker.clear()
+                        self._heard_prop_dids.clear()
+                        self._heard_prop_keys.clear()
+                        self._heard_prop_key_ts.clear()
+                        for d in self.state.devices.values():
+                            if d.pri_address > 0:
+                                self.bus.publish(AVAILABILITY, AvailEvent(d.did, False, self.kind, origin=self))
+
+        await finish_cleanup(_teardown())
     def _device_infos(self) -> list[DeviceInfo]:
         online = self.pool.has_connected_proxy or self.channel != "passive"
         return [

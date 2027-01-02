@@ -604,9 +604,15 @@ class _SimpleReconnectLoop:
 
     async def stop(self) -> None:
         self._disconnect_ev.set()
-        await self._runner.stop()
-        with contextlib.suppress(Exception):
-            await self._client.disconnect()
+
+        async def _teardown() -> None:
+            try:
+                await self._runner.stop()
+            finally:
+                with contextlib.suppress(Exception):
+                    await self._client.disconnect()
+
+        await finish_cleanup(_teardown())
 
 
 class EspHomeManager:

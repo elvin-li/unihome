@@ -18,6 +18,7 @@ import time
 from typing import Any
 from urllib.parse import quote
 
+from unihome.net.engine import finish_cleanup
 from unihome.platforms._lan_common import make_lan_http_session
 
 from .china_protocols import (
@@ -166,11 +167,12 @@ class PanasonicChinaSession:
         return self._session
 
     async def close(self) -> None:
-        if self._owns_session and self._session is not None and not getattr(self._session, "closed", False):
-            await self._session.close()
+        sess = self._session if self._owns_session else None
         if self._owns_session:
             self._session = None
             self._owns_session = False
+        if sess is not None and not getattr(sess, "closed", False):
+            await finish_cleanup(sess.close())
 
     async def __aenter__(self) -> PanasonicChinaSession:
         return self

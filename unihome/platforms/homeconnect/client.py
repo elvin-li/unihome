@@ -634,22 +634,28 @@ class HomeConnectLanClient:
                 if not fut.done():
                     fut.set_exception(closed_err)
             self._pending.clear()
-        t = self._recv_task
-        self._recv_task = None
+        t, self._recv_task = self._recv_task, None
+        ws, self._ws = self._ws, None
+        sess, self._session = self._session, None
         if t is not None:
             t.cancel()
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await t
-        ws = self._ws
-        self._ws = None
-        if ws is not None:
-            with contextlib.suppress(Exception):
-                await ws.close()
-        sess = self._session
-        self._session = None
-        if sess is not None:
-            with contextlib.suppress(Exception):
-                await sess.close()
+
+        async def _teardown() -> None:
+            try:
+                if t is not None:
+                    with contextlib.suppress(asyncio.CancelledError, Exception):
+                        await t
+            finally:
+                try:
+                    if ws is not None:
+                        with contextlib.suppress(Exception):
+                            await ws.close()
+                finally:
+                    if sess is not None:
+                        with contextlib.suppress(Exception):
+                            await sess.close()
+
+        await finish_cleanup(_teardown())
 
 
 async def probe_homeconnect_lan(

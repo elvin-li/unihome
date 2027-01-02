@@ -2723,26 +2723,28 @@ class RouterBleProxyManager:
     async def stop(self, *, restore_router: bool = False) -> None:
         self._running = False
         pending = [t for t in tuple(self._stop_tasks) if not t.done()]
-        for t in pending:
-            t.cancel()
-        if pending:
-            await asyncio.gather(*pending, return_exceptions=True)
         self._stop_tasks.clear()
         self._pending_stop_by_pid.clear()
         clients = list(dict.fromkeys((*self._clients.values(), *self._stopping_clients)))
         self._clients.clear()
         self._stopping_clients.clear()
-        if clients:
-            for res in await asyncio.gather(
-                *(c.stop(restore_router=restore_router) for c in clients),
-                return_exceptions=True,
-            ):
-                if isinstance(res, asyncio.CancelledError):
-                    me = asyncio.current_task()
-                    if me is not None and me.cancelling():
-                        raise res
-                elif isinstance(res, Exception):
-                    _LOG.debug("router ble proxy stop failed: %s", res)
+        for t in pending:
+            t.cancel()
+
+        async def _teardown() -> None:
+            try:
+                if pending:
+                    await asyncio.gather(*pending, return_exceptions=True)
+            finally:
+                if clients:
+                    for res in await asyncio.gather(
+                        *(c.stop(restore_router=restore_router) for c in clients),
+                        return_exceptions=True,
+                    ):
+                        if isinstance(res, Exception):
+                            _LOG.debug("router ble proxy stop failed: %s", res)
+
+        await finish_cleanup(_teardown())
 
     def proxy_ids(self) -> set[str]:
         """Return configured and active router BLE proxy identifiers."""

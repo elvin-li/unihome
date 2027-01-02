@@ -2123,36 +2123,50 @@ class EspHomeProxyPool:
         self._bg_tasks.clear()
         self._inflight_seg_acks.clear()
         if mgr_and_bg:
-            await asyncio.gather(*mgr_and_bg, return_exceptions=True)
-        old_sessions = self.active_sessions
-        self._clear_session(notify=False)
-        for sess in old_sessions:
-            cl = self._clients.get(sess.proxy_key)
-            if cl is not None and getattr(cl, "connected", False):
-                with contextlib.suppress(Exception):
-                    await asyncio.wait_for(cl.ble_disconnect(sess.ble_addr_int), timeout=1.5)
-        proxy_tasks: list[asyncio.Task[Any]] = []
-        for key in list(self._tasks):
-            t = self._tasks.pop(key, None)
-            if t is not None and not t.done():
-                t.cancel()
-                proxy_tasks.append(t)
-        if proxy_tasks:
-            await asyncio.gather(*proxy_tasks, return_exceptions=True)
-        for k, cl in self._clients.items():
-            self._snapshot_client_rtt(k, cl)
-        shared_adapters = [
-            cl for nid in list(self._shared_nodes)
-            if isinstance((cl := self._clients.get(nid)), SharedProxyAdapter)
-        ]
-        for nid in list(self._shared_nodes):
-            self._unbind_shared_node(nid)
-        clients = list(self._clients.values()) + shared_adapters
-        self._clients.clear()
-        self._shared_nodes.clear()
-        if clients:
-            await asyncio.gather(*(c.close() for c in clients), return_exceptions=True)
-        self._session = None
+            mgr_and_bg_tasks = mgr_and_bg
+        else:
+            mgr_and_bg_tasks = []
+
+        async def _teardown() -> None:
+            try:
+                if mgr_and_bg_tasks:
+                    await asyncio.gather(*mgr_and_bg_tasks, return_exceptions=True)
+            finally:
+                old_sessions = self.active_sessions
+                self._clear_session(notify=False)
+                try:
+                    for sess in old_sessions:
+                        cl = self._clients.get(sess.proxy_key)
+                        if cl is not None and getattr(cl, "connected", False):
+                            with contextlib.suppress(Exception):
+                                await asyncio.wait_for(cl.ble_disconnect(sess.ble_addr_int), timeout=1.5)
+                finally:
+                    proxy_tasks: list[asyncio.Task[Any]] = []
+                    for key in list(self._tasks):
+                        t = self._tasks.pop(key, None)
+                        if t is not None and not t.done():
+                            t.cancel()
+                            proxy_tasks.append(t)
+                    try:
+                        if proxy_tasks:
+                            await asyncio.gather(*proxy_tasks, return_exceptions=True)
+                    finally:
+                        for k, cl in self._clients.items():
+                            self._snapshot_client_rtt(k, cl)
+                        shared_adapters = [
+                            cl for nid in list(self._shared_nodes)
+                            if isinstance((cl := self._clients.get(nid)), SharedProxyAdapter)
+                        ]
+                        for nid in list(self._shared_nodes):
+                            self._unbind_shared_node(nid)
+                        clients = list(self._clients.values()) + shared_adapters
+                        self._clients.clear()
+                        self._shared_nodes.clear()
+                        self._session = None
+                        if clients:
+                            await asyncio.gather(*(c.close() for c in clients), return_exceptions=True)
+
+        await finish_cleanup(_teardown())
     def _stop_proxy_task(self, key: str) -> None:
         old_gen = self._proxy_gens.pop(key, None)
         ev = self._proxy_disc_events.pop(key, None)

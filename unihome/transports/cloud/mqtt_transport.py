@@ -696,7 +696,6 @@ class CloudMqttTransport(Transport):
         if self._start_task is not None and self._start_task is not asyncio.current_task():
             tasks.append(self._start_task)
         self._start_task = None
-        await cancel_tasks(tasks, exclude_current=False)
         self._pending_watch.clear()
         self._confirmed_topics.clear()
         self._refused_retry_at.clear()
@@ -714,9 +713,17 @@ class CloudMqttTransport(Transport):
         clear_fn: Any = getattr(sess, "clear_prop_diff", None)
         if callable(clear_fn):
             clear_fn()
-        await self.client.stop()
         self.health.connected = False
         self.health.state = "idle"
+
+        async def _teardown() -> None:
+            try:
+                await cancel_tasks(tasks, exclude_current=False)
+            finally:
+                with contextlib.suppress(Exception):
+                    await self.client.stop()
+
+        await finish_cleanup(_teardown())
     async def set_excluded(self, excluded: Iterable[str]) -> None:
         """Unsubscribe excluded DIDs and re-watch any newly included DIDs."""
         prev_excluded = set(self._excluded)

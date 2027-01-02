@@ -21,7 +21,7 @@ from typing import Any
 import weakref
 
 from unihome.core.native import get_native_core
-from unihome.net.engine import configure_tcp_socket, safe_close_writer
+from unihome.net.engine import configure_tcp_socket, finish_cleanup, safe_close_writer
 from unihome.platforms._lan_common import norm_mac_compact, opt_int
 from unihome.transports.base import NotSupported
 
@@ -920,21 +920,27 @@ class HaierUssSession:
         """Close the persistent session and stop background reconnects."""
         self._stopped = True
         tasks = [t for t in (self._ka_task, self._task) if t is not None and not t.done()]
+        self._ka_task = None
+        self._task = None
         for task in tasks:
             task.cancel()
         closed_err = HaierProtocolError("haier uSS session closed")
         self._last_error = closed_err
         self._fail_waiters(closed_err)
         self._ready_ev.set()
-        await self._close_writer()
-        for task in tasks:
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await task
-        self._ka_task = None
-        self._task = None
         if self._connected:
             self._connected = False
             self._emit_state(False, None)
+
+        async def _teardown() -> None:
+            try:
+                await self._close_writer()
+            finally:
+                for task in tasks:
+                    with contextlib.suppress(asyncio.CancelledError, Exception):
+                        await task
+
+        await finish_cleanup(_teardown())
     async def request_reconnect(self) -> None:
         """Close the active socket so the supervisor reconnects immediately with updated key."""
         await self._close_writer()
