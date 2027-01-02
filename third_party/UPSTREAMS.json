@@ -17,7 +17,7 @@
         "unihome/transports/gateway_root/",
         "unihome/ble/"
       ],
-      "synced_sha": "9d98b3a4058fcc7fd6f8c53a0ff6be185361e035"
+      "synced_sha": "6f7a5ea"
     },
     {
       "name": "miot",
@@ -37,7 +37,7 @@
         "unihome/core/entities.py",
         "unihome/transports/cloud/"
       ],
-      "synced_sha": "b7cdd6944781aac7173831cc718eb06035e0e12f"
+      "synced_sha": "10f3979"
     },
     {
       "name": "xiaomi_home",

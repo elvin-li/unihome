@@ -46,9 +46,9 @@ class _DummyRouter:
     [
         (260823, {31: 72.7}),
         (260901, {31: 80.5}),
-        (1338768096, {31: 73.6, 33: 510.6}),
-        (1234960384, {34: 471.1}),
-        (1174444720, {31: 68.8, 32: 69, 33: 448.0}),
+        (1338768096, {31: 73.6, 34: 510.6}),
+        (1234960384, {33: 471.1}),
+        (1174444720, {31: 68.8, 32: 69, 34: 448.0}),
         (0, {}),
         (-1, {}),
         (True, {}),
@@ -146,16 +146,16 @@ def test_hub_s400_event_dispatch_preserves_event_and_emits_virtual_props() -> No
         assert {(pv.key, pv.value) for pv in seen_props} == {
             (PropKey("s400", 90, 31), 68.8),
             (PropKey("s400", 90, 32), 69),
-            (PropKey("s400", 90, 33), 448.0),
+            (PropKey("s400", 90, 34), 448.0),
         }
         assert hub.cached_value("s400", 90, 31) == 68.8
         assert hub.cached_value("s400", 90, 32) == 69
-        assert hub.cached_value("s400", 90, 33) == 448.0
+        assert hub.cached_value("s400", 90, 34) == 448.0
 
-        # Low-freq impedance frame (weight == 0, imp > 0) populates piid=34 without overwriting weight=31.
+        # High-freq impedance frame (weight == 0, imp > 0) populates piid=33 without overwriting weight=31.
         ev2 = Event("s400", 11, 1022, [{"piid": 2, "value": 1234960384}], ts=101.0, source=TransportKind.BLE)
         bus.publish(topics.EVENT, ev2)
-        assert hub.cached_value("s400", 90, 34) == 471.1
+        assert hub.cached_value("s400", 90, 33) == 471.1
         assert hub.cached_value("s400", 90, 31) == 68.8
 
         # Non-S400 device event must not emit virtual props.

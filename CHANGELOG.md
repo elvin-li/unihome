@@ -10,11 +10,14 @@ that matches the tag as the GitHub release notes.
 ## [1.3.4] - 2027-01-02
 
 ### Added & Changed
+- **Lightweight AI Agent Phase 1 (`unihome/ai/agent_core.py`, `smartcore-gemini`)**: Added clean-room `HouseholdTaskEngine` (multi-rule guard/trigger with asymmetric entry/exit hysteresis & per-device concurrency slots), bounded `ActionLedger` (trigger-event linkage & echo/conflict guard), `HomeMemoryStore` (CJK/ASCII relevance scoring, exponential time decay, JSON persistence & `AiService` prompt context injection), and pure-Rust/Python `VisionMotionGate` + Smart Crop bounding-box calculator.
+- **Upstream Sync (#154)**: Synced `xg3` (`9d98b3a -> 6f7a5ea`) and `miot` (`b7cdd69 -> 10f3979`, vacuum map & room cleaning parity already shipped in `v1.3.3`) in `third_party/UPSTREAMS.json`.
 - **Local `xiaomihub` Link-Only Default & Shared `HubPushStateMixin`**: Defaulted local `xiaomihub` transport to UDS/TCP Link-only mode (`mqtt_fallback=False`) without initializing an unused MQTT fallback bus, cached BLE decode helpers, reused monotonic push timestamps, switched cache eviction to O(1) LRU, and extracted `HubPushStateMixin` (`unihome/transports/_hub_state.py`) shared between `CentralMipsTransport` and `LinkedXiaomiHubTransport`.
 - **`central_mips` SSH Fast-Link Optimization**: Cached SSH probe results across reconnects and hardened fast-link startup in `unihome/transports/central_mips/{ssh_bridge,transport}.py`.
 - **Haier Model-Specific EPP Group Writes**: Wired model-specific EPP group writes into `HaierUssSession` and `HaierLanTransport`.
 
 ### Fixed
+- **Xiaomi S400 Scale High/Low Impedance Swap (#154)**: Fixed swapped 50 kHz (`impedance_low`, `piid=34`) vs. 250 kHz (`impedance_high`, `piid=33`) decoding in `unihome/core/scale_s400.py` matching `AlexxIT/XiaomiGateway3@6f7a5ea`.
 - **8-Hour Full-Sweep Stability & Lifecycle Hardening (Rounds 1–10)**:
   - Fixed runtime shutdown (`await supervisor.async_stop`), stop double-call, `device_hints` compatibility, `miio2miot` / customizes event-loop I/O offloading, and Haier key-rotation wakeup.
   - Hardened background task teardown & unretrieved exception retrieval across AI, entities, video, gateway, platforms, HAP/ESPHome, SGCC, Matter, and omni fallback paths.

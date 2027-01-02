@@ -51,7 +51,7 @@ def decode_s400_packed(raw: Any) -> dict[int, float | int]:
     if 0 < heart < 127:
         out[S400_HEART_RATE_PIID] = heart + 50
     if imp:
-        out[S400_IMPEDANCE_HIGH_PIID if weight else S400_IMPEDANCE_LOW_PIID] = imp / 10
+        out[S400_IMPEDANCE_LOW_PIID if weight else S400_IMPEDANCE_HIGH_PIID] = imp / 10
     return out
 
 

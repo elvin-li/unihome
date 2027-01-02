@@ -209,9 +209,11 @@ class AiService:
         "_catalog",
         "_client",
         "_pending",
+        "action_ledger",
         "clock",
         "executor",
         "fast_enabled",
+        "home_memory",
         "max_actions",
         "memory",
         "pending_ttl",
@@ -229,6 +231,8 @@ class AiService:
         history_turns: int = DEFAULT_HISTORY_TURNS,
         strip_emoji_flag: bool = False,
         max_actions: int = MAX_ACTIONS,
+        home_memory: Any = None,
+        action_ledger: Any = None,
     ) -> None:
         self._client = client
         self._catalog = catalog
@@ -240,6 +244,8 @@ class AiService:
         self.memory = ConversationMemory(max_turns=history_turns, clock=clock)
         self.strip_emoji = bool(strip_emoji_flag)
         self.max_actions = max(1, int(max_actions))
+        self.home_memory = home_memory
+        self.action_ledger = action_ledger
 
     def client(self) -> ChatClient:
         c = self._client()
@@ -320,13 +326,18 @@ class AiService:
         history = self.memory.get(conversation_id) if use_mem else ()
         if fast is _UNSET:
             fast = self.try_fast(text, system=system, source=source)
+        eff_note = context_note
+        if fast is None and self.home_memory is not None and len(self.home_memory) > 0:
+            mem_ctx = self.home_memory.render_prompt_context(text, max_chars=180)
+            if mem_ctx:
+                eff_note = f"{eff_note}; {mem_ctx}" if eff_note else mem_ctx
         try:
             if fast is not None:
                 plan = fast.plan
                 out["fast"] = True
             else:
                 obj, cat = await self.ask(
-                    text, lang, system=system, history=history, context_note=context_note
+                    text, lang, system=system, history=history, context_note=eff_note
                 )
                 plan = validate_plan(obj, cat, max_actions=self.max_actions)
         except (AiError, PlanError) as e:
@@ -361,6 +372,18 @@ class AiService:
             res = await self.executor.run(plan.safe_steps, source=source, reason=reason,
                                           cooldown=fast is None)
             out["done"], out["skipped"], out["batch"] = res.done, res.skipped, res.batch
+            if self.action_ledger is not None and out["done"]:
+                now_s = self.clock()
+                for row in out["done"]:
+                    self.action_ledger.record(
+                        trigger_event_id=str(conversation_id or source),
+                        device=str(row.get("did") or row.get("device") or ""),
+                        target=str(row.get("target") or ""),
+                        value=row.get("value"),
+                        source=source,
+                        ts_s=now_s,
+                        status="ok",
+                    )
         if fast is not None and out["done"] and not out["skipped"] and not out["pending_confirm"]:
             ans = plan.reply                    # said in plain words, and it all ran
         else:
