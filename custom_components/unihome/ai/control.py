@@ -135,6 +135,7 @@ class AiManager:
         "_tick_handle",
         "_tts_cfg",
         "_unsub",
+        "_vision_gates",
         "_voice",
         "agent_loaded",
         "cfg",
@@ -174,6 +175,7 @@ class AiManager:
         self._pipeline: AiPipeline | None = None
         self._unsub: Any = None
         self._spec_unsub: Any = None
+        self._vision_gates: dict[str, Any] = {}
         self._tick_handle: asyncio.TimerHandle | None = None
         self._tasks: set[asyncio.Task] = set()
         self._stopped = False
@@ -384,13 +386,24 @@ class AiManager:
             self.steward.lang = self._lang()
             self.steward.configure(enabled=steward_on,
                                    interval_s=int(self.cfg.get("steward_interval_s") or 900))
-        raw_rules = (getattr(self.rt.entry, "options", None) or {}).get("ai_rules")
+        opts_map = getattr(self.rt.entry, "options", None) or {}
+        raw_rules = opts_map.get("ai_rules")
         stored = fast_copy(raw_rules) if raw_rules else list(DEFAULT_OPTIONS["ai_rules"])
         if stored:
             if stored != self.book.to_store():
                 self.book.load(stored)
         elif self._book is not None and self._book.rules:
             self._book.load([])
+        if self._home_memory is not None:
+            raw_mem = opts_map.get("ai_memory")
+            mem_list = fast_copy(raw_mem) if isinstance(raw_mem, list) else []
+            if mem_list != self._home_memory.to_store():
+                self._home_memory.load_entries(mem_list)
+        if self._task_engine is not None:
+            raw_tasks = opts_map.get("ai_tasks")
+            task_list = fast_copy(raw_tasks) if isinstance(raw_tasks, list) else []
+            if task_list != self._task_engine.to_store():
+                self._task_engine.load_tasks(task_list)
         self._sync_subscriptions()
         self._schedule_tick()
     @property
@@ -471,6 +484,9 @@ class AiManager:
                 self._eval_household_tasks(
                     f"prop:{did}:{pv.key.siid}.{pv.key.piid}",
                     watch_keys=watch_keys,
+                    changed_did=did,
+                    changed_siid=pv.key.siid,
+                    changed_piid=pv.key.piid,
                 )
         if st_on:
             st.note_event()
@@ -480,11 +496,31 @@ class AiManager:
         trigger_event_id: str,
         *,
         watch_keys: frozenset[tuple[str, str]] | None = None,
+        changed_did: str | None = None,
+        changed_siid: int | None = None,
+        changed_piid: int | None = None,
     ) -> None:
         keys = watch_keys if watch_keys is not None else self.task_engine.watched_scope()[1]
         if not keys:
             return
         cat = self.catalog()
+        now_s = time.monotonic()
+        if (
+            changed_did
+            and changed_siid is not None
+            and changed_piid is not None
+            and self._action_ledger is not None
+        ):
+            ch_hit = cat.resolve(changed_did)
+            if ch_hit is not None:
+                _al, ch_dev = ch_hit
+                for p in ch_dev.props:
+                    if p.siid == changed_siid and p.piid == changed_piid:
+                        if self._action_ledger.is_recent_echo(
+                            ch_dev.did, p.id, now_s, echo_s=self.task_engine.echo_s
+                        ):
+                            return
+                        break
         state: dict[tuple[str, str], Any] = {}
         for d_id, prop_id in keys:
             hit = cat.resolve(d_id)
@@ -498,7 +534,7 @@ class AiManager:
             if val is not None:
                 state[(dev.did, prop.id)] = val
         fired = self.task_engine.evaluate(
-            state, trigger_event_id=trigger_event_id, now_s=time.monotonic()
+            state, trigger_event_id=trigger_event_id, now_s=now_s
         )
         if fired:
             self._spawn(self._run_fired_tasks(fired))
@@ -558,6 +594,25 @@ class AiManager:
         pv = self.hub.cached(PropKey(did, siid, piid))
         return pv.value if pv is not None and pv.code == 0 else None
     def _on_audit(self, row: dict[str, Any]) -> None:
+        src = str(row.get("source") or "")
+        if (
+            row.get("ok")
+            and src
+            and not src.startswith("task:")
+            and src != "undo"
+            and (self._action_ledger is not None or self._has_enabled_tasks())
+        ):
+            val = row.get("value") if row.get("after") is None else row.get("after")
+            self.action_ledger.record(
+                task_id="",
+                rule_id=f"src:{src}",
+                trigger_event_id="",
+                device=str(row.get("did") or ""),
+                target=str(row.get("target") or ""),
+                value=val,
+                source=src,
+                status="ok",
+            )
         try:
             self.rt.panel_push("ai_audit", row)
         except Exception:
@@ -931,7 +986,7 @@ class AiManager:
                 "pending_confirm": [], "batch": None, "error": "ai_disabled", "fast": False,
                 "answer": "AI 控制未开启。" if zh else "AI control is off.",
             }
-        from unihome.ai.agent_core import extract_memory_command
+        from unihome.ai.agent_core import extract_forget_command, extract_memory_command
         from .voice import SPEAK_SOURCES
 
         if source != "steward":
@@ -947,6 +1002,26 @@ class AiManager:
                     "plan_id": None, "plan": None, "done": [], "skipped": [],
                     "pending_confirm": [], "batch": None, "error": None, "fast": True,
                     "memory_saved": entry, "answer": ans,
+                }
+            forget_q = extract_forget_command(text)
+            if forget_q is not None:
+                zh = str(lang or self._lang()).lower().startswith("zh")
+                hits = self.home_memory.query(forget_q, top_k=1)
+                deleted_entry = None
+                if hits and float(hits[0].get("score", 0.0)) >= 0.15:
+                    cand = hits[0]["entry"]
+                    if self.delete_memory(str(cand["id"])):
+                        deleted_entry = cand
+                if deleted_entry is not None:
+                    ans = f"已忘记：{deleted_entry['text']}" if zh else f"Forgot: {deleted_entry['text']}"
+                else:
+                    ans = f"未找到相关记忆：{forget_q}" if zh else f"No matching memory found: {forget_q}"
+                if not dry_run and source in SPEAK_SOURCES:
+                    self.voice.spawn_answer(ans, lang)
+                return {
+                    "plan_id": None, "plan": None, "done": [], "skipped": [],
+                    "pending_confirm": [], "batch": None, "error": None, "fast": True,
+                    "memory_deleted": deleted_entry, "answer": ans,
                 }
 
         fast = self.service.try_fast(text, source=source)
@@ -1179,6 +1254,73 @@ class AiManager:
 
     def ledger_rows(self, limit: int = 50) -> list[dict[str, Any]]:
         return self._action_ledger.recent(limit) if self._action_ledger is not None else []
+
+    def vision_gate_status(self) -> dict[str, Any]:
+        return {
+            "cameras": sorted(self._vision_gates),
+            "count": len(self._vision_gates),
+        }
+
+    def vision_gate_reset(self, camera_id: str | None = None) -> dict[str, Any]:
+        if camera_id:
+            gate = self._vision_gates.pop(camera_id, None)
+            if gate is not None:
+                gate.reset()
+        else:
+            for gate in self._vision_gates.values():
+                gate.reset()
+            self._vision_gates.clear()
+        return self.vision_gate_status()
+
+    async def vision_gate_check(
+        self,
+        camera_id: str,
+        *,
+        luma: bytes | bytearray | None = None,
+        width: int = 0,
+        height: int = 0,
+        ts_s: float | None = None,
+    ) -> dict[str, Any]:
+        """On-demand zero-idle motion gate & Smart Crop check for a camera."""
+        from unihome.ai.agent_core import VisionMotionGate
+
+        cid = str(camera_id or "").strip()
+        if not cid or len(cid) > 128:
+            raise ValueError("camera_id must be 1..128 characters")
+        if luma is None:
+            from homeassistant.components.camera import async_get_image
+
+            img = await async_get_image(self.hass, cid)
+            raw_bytes = getattr(img, "content", None)
+            if not isinstance(raw_bytes, (bytes, bytearray)) or not raw_bytes:
+                raise ValueError("camera snapshot unavailable")
+            try:
+                import io
+                from PIL import Image
+            except Exception as exc:
+                raise ValueError("Pillow is required to decode camera snapshots") from exc
+            w = max(16, min(320, int(width or 160)))
+            h = max(16, min(240, int(height or 120)))
+            with Image.open(io.BytesIO(raw_bytes)) as im:
+                luma = im.convert("L").resize((w, h)).tobytes()
+            width, height = w, h
+        gate = self._vision_gates.get(cid)
+        if gate is None:
+            if len(self._vision_gates) >= 16:
+                self._vision_gates.pop(next(iter(self._vision_gates)))
+            gate = VisionMotionGate()
+            self._vision_gates[cid] = gate
+        dec = gate.push_frame(luma, int(width), int(height), ts_s=ts_s)
+        return {
+            "camera_id": cid,
+            "triggered": dec.triggered,
+            "reason": dec.reason,
+            "motion_score": dec.motion_score,
+            "changed_pixels": dec.changed_pixels,
+            "total_pixels": dec.total_pixels,
+            "active_tiles": dec.active_tiles,
+            "crop": dec.crop.to_dict() if dec.crop is not None else None,
+        }
 
     def allow_safe_devices(self) -> dict[str, Any]:
         """Auto-authorize all non-risky, non-protected devices with specs in one click."""

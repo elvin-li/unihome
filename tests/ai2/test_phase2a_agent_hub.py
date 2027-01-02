@@ -8,7 +8,7 @@ from typing import Any
 
 from custom_components.unihome.ai.control import AiManager
 from custom_components.unihome.ws import ai as ws_ai
-from unihome.ai.agent_core import extract_memory_command
+from unihome.ai.agent_core import extract_forget_command, extract_memory_command
 from unihome.core.bus import EventBus
 from unihome.core.spec import parse_spec
 from unihome.core.types import DeviceInfo, PropKey, PropValue
@@ -314,4 +314,156 @@ def test_phase2c_watched_scope_o1_gating_and_toggle() -> None:
     mgr.upsert_task({**task, "enabled": False})
     assert mgr.task_engine.watched_scope() == (frozenset(), frozenset())
     assert mgr.task_rows()[0]["enabled"] is False
+
+
+async def test_phase2d_forget_fast_path_and_extract() -> None:
+    assert extract_forget_command("忘记：客厅空调保持26度") == "客厅空调保持26度"
+    assert extract_forget_command("forget: study lamp rule") == "study lamp rule"
+    assert extract_forget_command("打开客厅灯") is None
+
+    mgr, entry, _cached, _writes, _gem = _make_fake_env()
+    await mgr.command("记住：卧室空调保持26度", dry_run=True, lang="zh", source="panel")
+    assert len(mgr.memory_rows()) == 1
+
+    out = await mgr.command("忘记：卧室空调", dry_run=True, lang="zh", source="panel")
+    assert out["fast"] is True
+    assert out["memory_deleted"] is not None
+    assert out["memory_deleted"]["scope"] == "bedroom"
+    assert mgr.memory_rows() == []
+    assert entry.options["ai_memory"] == []
+
+    miss = await mgr.command("忘记：根本不存在的条目xyz", dry_run=True, lang="zh", source="panel")
+    assert miss["fast"] is True
+    assert miss["memory_deleted"] is None
+
+
+async def test_phase2d_ledger_anti_fight_and_anti_echo() -> None:
+    mgr, _entry, cached, writes, _gem = _make_fake_env()
+    mgr.allow_safe_devices()
+    mgr.upsert_task(
+        {
+            "id": "hot_light",
+            "name": "高温提示灯",
+            "enabled": True,
+            "rules": [
+                {
+                    "id": "r_hot",
+                    "role": "trigger",
+                    "entry_conditions": [
+                        {
+                            "device": "d_temp",
+                            "prop": "temperature-humidity-sensor.temperature",
+                            "op": "ge",
+                            "value": 28.0,
+                        }
+                    ],
+                    "actions": [{"device": "d_light", "prop": "light.on", "value": True}],
+                }
+            ],
+        }
+    )
+
+    # Simulate a recent manual/panel action on d_light.light.on recorded via _on_audit.
+    mgr._on_audit(
+        {
+            "source": "panel",
+            "did": "d_light",
+            "target": "light.on",
+            "after": False,
+            "ok": True,
+        }
+    )
+    pv_hot = PropValue(PropKey("d_temp", 2, 1), 29.5, code=0)
+    cached[pv_hot.key] = pv_hot
+    mgr._on_prop(pv_hot)
+    if mgr._tasks:
+        await asyncio.gather(*list(mgr._tasks))
+    # Anti-fight suppresses task write within fight_s of manual action.
+    assert writes == []
+
+    # Self-echo suppression: if d_temp itself was just written in the ledger, skip re-eval.
+    mgr.action_ledger.record(
+        task_id="t_echo",
+        rule_id="r_echo",
+        trigger_event_id="ev_echo",
+        device="d_temp",
+        target="temperature-humidity-sensor.temperature",
+        value=30.0,
+        source="task:t_echo",
+        status="ok",
+    )
+    pv_echo = PropValue(PropKey("d_temp", 2, 1), 30.0, code=0)
+    cached[pv_echo.key] = pv_echo
+    mgr._on_prop(pv_echo)
+    if mgr._tasks:
+        await asyncio.gather(*list(mgr._tasks))
+    assert writes == []
+
+
+def test_phase2d_apply_options_hot_reloads_memory_and_tasks() -> None:
+    mgr, entry, _cached, _writes, _gem = _make_fake_env()
+    # Touch lazy properties so they are materialized.
+    assert mgr.memory_rows() == []
+    assert mgr.task_rows() == []
+
+    entry.options = {
+        **entry.options,
+        "ai_memory": [
+            {
+                "id": "m_ext",
+                "kind": "preference",
+                "scope": "bedroom",
+                "text": "卧室灯保持柔和",
+            }
+        ],
+        "ai_tasks": [
+            {
+                "id": "t_ext",
+                "name": "外部同步任务",
+                "enabled": True,
+                "rules": [
+                    {
+                        "id": "r1",
+                        "role": "trigger",
+                        "entry_conditions": [
+                            {
+                                "device": "d_temp",
+                                "prop": "temperature-humidity-sensor.temperature",
+                                "op": "ge",
+                                "value": 30.0,
+                            }
+                        ],
+                        "actions": [{"device": "d_light", "prop": "light.on", "value": True}],
+                    }
+                ],
+            }
+        ],
+    }
+    mgr.apply_options()
+    assert [m["id"] for m in mgr.memory_rows()] == ["m_ext"]
+    assert [t["id"] for t in mgr.task_rows()] == ["t_ext"]
+
+
+async def test_phase2d_vision_gate_on_demand_and_ws_registered() -> None:
+    names = {fn.__name__ for fn in ws_ai.AI_COMMANDS}
+    assert "ws_ai_vision_gate" in names
+
+    mgr, _entry, _cached, _writes, _gem = _make_fake_env()
+    assert mgr.vision_gate_status() == {"cameras": [], "count": 0}
+
+    w, h = 16, 12
+    dark = bytes([10] * (w * h))
+    bright = bytes([240] * (w * h))
+
+    first = await mgr.vision_gate_check("camera.door", luma=dark, width=w, height=h, ts_s=100.0)
+    assert first["camera_id"] == "camera.door"
+    assert first["triggered"] is False
+
+    moved = await mgr.vision_gate_check("camera.door", luma=bright, width=w, height=h, ts_s=105.0)
+    assert moved["camera_id"] == "camera.door"
+    assert moved["triggered"] is True
+    assert moved["crop"] is not None
+    assert mgr.vision_gate_status() == {"cameras": ["camera.door"], "count": 1}
+
+    assert mgr.vision_gate_reset("camera.door") == {"cameras": [], "count": 0}
 

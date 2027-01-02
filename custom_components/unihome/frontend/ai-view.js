@@ -328,6 +328,7 @@ ${acts ? ab("stop", esc(s.stop_all), { cls: "btn sm danger", ic: icon("stop", 16
       preview = `<div class="ai-preview mt">
 ${pv.error ? bannerHtml(icon, "err", `${esc(s.plan_failed)}: <code>${esc(pv.error)}</code>${pv.answer ? ` · ${esc(pv.answer)}` : ""}`) : ""}
 ${pv.memory_saved ? bannerHtml(icon, "ok", `${esc(s.mem_saved)}: ${esc(pv.memory_saved.text || pv.answer || "")}`) : ""}
+${pv.memory_deleted ? bannerHtml(icon, "ok", `${esc(s.mem_deleted)}: ${esc(pv.memory_deleted.text || pv.answer || "")}`) : (pv.memory_deleted === null && pv.fast && pv.answer && !plan ? bannerHtml(icon, "warn", esc(pv.answer)) : "")}
 ${plan && plan.reply ? `<p>${esc(plan.reply)}</p>` : ""}
 ${plan ? `<h3>${esc(s.steps)}</h3>${steps.length ? `<ol class="plan">${steps.map((x) => stepLine(x, s, esc)).join("")}</ol>` : `<p class="muted">${esc(s.no_steps)}</p>`}` : ""}
 ${plan && plan.rejected && plan.rejected.length ? `<h3>${esc(s.rejected)}</h3><ul class="plan">${plan.rejected.map((r) => `<li class="muted">${esc(r.device || "#" + r.index)}: ${esc(r.reason)}</li>`).join("")}</ul>` : ""}
@@ -434,7 +435,7 @@ ${swRow(`data-ch="lazy" data-mod="ai" data-fn="allow" data-did="${esc(x.did)}"${
   const memInner = cachedTab("mem", [
     resolvedLang, langReady, esc, icon, devs, memories, tasks, ledger,
     d.mem_text || "", d.mem_kind || "preference", d.mem_scope || "global",
-    d.task_new_open, d.tk_name || "", d.tk_tdev || "", d.tk_tprop || "", d.tk_op || "gt",
+    d.task_new_open, d.tk_id || "", d.tk_name || "", d.tk_tdev || "", d.tk_tprop || "", d.tk_op || "gt",
     d.tk_tval || "", d.tk_eval || "", d.tk_adev || "", d.tk_aprop || "", d.tk_aval || "", d.tk_cd || "60",
     b.has("ai:mem"),
   ], () => {
@@ -469,10 +470,10 @@ ${fieldHtml(esc(s.cooldown), `<input type="number" min="0" max="86400" data-bind
 ${fieldHtml(esc(s.task_act_dev), `<select data-bind="lazy.ai.tk_adev">${devOpts(d.tk_adev || "")}</select>`)}
 ${fieldHtml(esc(s.task_act_prop), `<input data-bind="lazy.ai.tk_aprop" value="${esc(d.tk_aprop || "")}" placeholder="on">`)}
 ${fieldHtml(esc(s.task_act_val), `<input data-bind="lazy.ai.tk_aval" value="${esc(d.tk_aval ?? "")}" placeholder="true">`)}</div>
-<div class="acts mt8">${ab("task_save", esc(s.task_save), { cls: "btn sm pri", ic: icon("plus", 15), dis: !tkReady || b.has("ai:mem") })}</div>`;
+<div class="acts mt8">${ab("task_save", esc(s.task_save), { cls: "btn sm pri", ic: icon("plus", 15), dis: !tkReady || b.has("ai:mem") })}${d.tk_id ? ab("task_cancel", esc(s.task_cancel), { cls: "btn sm", ic: icon("close", 15) }) : ""}</div>`;
     const taskCard = `<div class="card"><h2>${icon("shield-key-outline")}<span>${esc(s.task_title)}</span><span class="sp"></span><span class="muted num">${tasks.length}</span></h2>
 <p class="muted">${esc(s.task_hint)}</p>
-${tasks.length ? tasks.map((tk) => `<div class="row"><div class="name"><b>${esc(tk.name || tk.id)}</b>${taskSummary(tk)}</div><span class="sp"></span>${swRow(`data-ch="lazy" data-mod="ai" data-fn="task_toggle" data-tid="${esc(tk.id)}"`, tk.enabled !== false, tk.enabled !== false ? s.r_enabled : s.r_disabled, esc)}${ab("task_delete", icon("delete-outline", 16), { cls: "ib", attrs: `data-tid="${esc(tk.id)}" title="${esc(s.delete)}" aria-label="${esc(s.delete)}"` })}</div>`).join("") : `<p class="muted">${esc(s.task_none)}</p>`}
+${tasks.length ? tasks.map((tk) => `<div class="row"><div class="name"><b>${esc(tk.name || tk.id)}</b>${taskSummary(tk)}</div><span class="sp"></span>${swRow(`data-ch="lazy" data-mod="ai" data-fn="task_toggle" data-tid="${esc(tk.id)}"`, tk.enabled !== false, tk.enabled !== false ? s.r_enabled : s.r_disabled, esc)}${ab("task_edit", icon("tune", 16), { cls: "ib", attrs: `data-tid="${esc(tk.id)}" title="${esc(s.task_edit)}" aria-label="${esc(s.task_edit)}"` })}${ab("task_delete", icon("delete-outline", 16), { cls: "ib", attrs: `data-tid="${esc(tk.id)}" title="${esc(s.delete)}" aria-label="${esc(s.delete)}"` })}</div>`).join("") : `<p class="muted">${esc(s.task_none)}</p>`}
 ${detailsBox("ai-details", "lazy.ai.task_new_open", d.task_new_open !== undefined ? !!d.task_new_open : !tasks.length, `${icon("plus", 16)}<span>${esc(s.task_new)}</span><span class="sp"></span>${icon("chevron-down", 16, "chev")}`, tkForm)}</div>`;
 
     const ledgerCard = `<div class="card"><h2>${icon("text-box-outline")}<span>${esc(s.ledger_title)}</span><span class="sp"></span><span class="muted num">${ledger.length}</span></h2>
@@ -789,7 +790,7 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
         ai.preview = r || {};
         ai.result = null;
         if (r && r.error) ai.lastErr = r.error;
-        if (r && r.memory_saved && WS.AI_MEMORY_LIST) {
+        if (r && (r.memory_saved || r.memory_deleted) && WS.AI_MEMORY_LIST) {
           d.text = "";
           const m = await panel._ws(WS.AI_MEMORY_LIST).catch(() => null);
           if (m && m.memories) ai.memories = m.memories;
@@ -912,6 +913,7 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
       });
     }
     case "task_tpl": {
+      delete d.tk_id;
       const devs = (ai.st && ai.st.devices) || [];
       const pick = (re) => (devs.find((x) => re.test(`${x.name || ""} ${x.did || ""}`)) || {}).did || "";
       const tpl = ds.tpl;
@@ -922,6 +924,35 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
       } else if (tpl === "off") {
         Object.assign(d, { tk_name: isZhLang(lang) ? "无人自动关灯" : "Auto lights off", tk_tdev: pick(/人|存在|occup|motion/i), tk_tprop: "occupancy", tk_op: "eq", tk_tval: "false", tk_eval: "true", tk_adev: pick(/灯|light|lamp/i), tk_aprop: "on", tk_aval: "false", tk_cd: "120", task_new_open: true });
       }
+      return panel._render();
+    }
+    case "task_edit": {
+      const cur = (ai.tasks || []).find((x) => x.id === ds.tid);
+      if (!cur) return undefined;
+      const r0 = (cur.rules || [])[0] || {};
+      const c0 = (r0.entry_conditions || [])[0] || {};
+      const e0 = (r0.exit_conditions || [])[0] || {};
+      const a0 = (r0.actions || [])[0] || {};
+      Object.assign(d, {
+        tk_id: cur.id,
+        tk_name: cur.name || cur.id,
+        tk_tdev: c0.device || "",
+        tk_tprop: c0.prop || "",
+        tk_op: c0.op || "gt",
+        tk_tval: c0.value != null ? String(c0.value) : "",
+        tk_eval: e0.value != null ? String(e0.value) : "",
+        tk_cd: String(r0.cooldown_s ?? 60),
+        tk_adev: a0.device || "",
+        tk_aprop: a0.prop || "",
+        tk_aval: a0.value != null ? String(a0.value) : "",
+        task_new_open: true,
+      });
+      return panel._render();
+    }
+    case "task_cancel": {
+      delete d.tk_id;
+      d.tk_name = "";
+      d.task_new_open = false;
       return panel._render();
     }
     case "task_save": {
@@ -944,12 +975,14 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
         exit_conditions: exitRaw !== "" ? [{ device: tdev, prop: tprop, op: opp, value: parseVal(exitRaw) }] : [],
         actions: [{ device: adev, prop: aprop, value: parseVal(d.tk_aval) }],
       };
-      const tid = `tk_${Date.now().toString(36)}`;
+      const tid = String(d.tk_id || "").trim() || `tk_${Date.now().toString(36)}`;
+      const existing = (ai.tasks || []).find((x) => x.id === tid);
+      const enabled = existing ? existing.enabled !== false : true;
       const name = String(d.tk_name || "").trim() || tid;
       return busyCall(panel, "ai:mem", async () => {
-        const r = await call(panel, WS.AI_TASK_UPSERT, { task: { id: tid, name, enabled: true, rules: [rule] } });
+        const r = await call(panel, WS.AI_TASK_UPSERT, { task: { id: tid, name, enabled, rules: [rule] } });
         ai.tasks = (r && r.tasks) || ai.tasks || [];
-        d.tk_name = ""; d.task_new_open = false;
+        delete d.tk_id; d.tk_name = ""; d.task_new_open = false;
         panel._toast(t.task_saved);
       });
     }

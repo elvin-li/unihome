@@ -632,6 +632,53 @@ def ws_ai_ledger(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> No
     connection.send_result(msg["id"], {"ledger": rt.ai.ledger_rows(limit)})
 
 
+@make_ws_cmd("unihome/ai_vision_gate", {
+    vol.Optional("action", default="status"): vol.In(("status", "reset", "check")),
+    vol.Optional("camera_id"): str,
+    vol.Optional("luma_b64"): str,
+    vol.Optional("width"): int,
+    vol.Optional("height"): int,
+}, pass_rt=True, attr="ai")
+async def ws_ai_vision_gate(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
+    import base64
+
+    ai = rt.ai
+    action = str(msg.get("action") or "status")
+    if action == "status":
+        connection.send_result(msg["id"], ai.vision_gate_status())
+        return
+    if action == "reset":
+        cid = msg.get("camera_id")
+        connection.send_result(msg["id"], ai.vision_gate_reset(str(cid) if cid else None))
+        return
+    cid = _ident(connection, msg, "camera_id")
+    if cid is None:
+        return
+    luma_b64 = msg.get("luma_b64")
+    luma: bytes | None = None
+    if luma_b64 is not None:
+        if not isinstance(luma_b64, str) or len(luma_b64) > 360000:
+            connection.send_error(msg["id"], "invalid_format", "luma_b64 is too large")
+            return
+        try:
+            luma = base64.b64decode(luma_b64, validate=True)
+        except Exception:
+            connection.send_error(msg["id"], "invalid_format", "invalid base64 luma_b64")
+            return
+        if len(luma) > 262144:
+            connection.send_error(msg["id"], "invalid_format", "decoded luma exceeds 256 KiB")
+            return
+    width = int(msg.get("width") or 0)
+    height = int(msg.get("height") or 0)
+    await _answer(
+        connection,
+        msg,
+        lambda: ai.vision_gate_check(cid, luma=luma, width=width, height=height),
+        ((ValueError, "invalid_format"),),
+        fail=_fail,
+    )
+
+
 AI_COMMANDS = (
     ws_ai_status, ws_ai_settings_get, ws_ai_settings_set, ws_ai_detect, ws_ai_models,
     ws_ai_allow, ws_ai_plan, ws_ai_run, ws_ai_discard, ws_ai_audit, ws_ai_undo, ws_ai_stop,
@@ -641,5 +688,5 @@ AI_COMMANDS = (
     ws_ai_quick_setup, ws_ai_allow_safe,
     ws_ai_memory_list, ws_ai_memory_upsert, ws_ai_memory_delete,
     ws_ai_tasks_list, ws_ai_task_upsert, ws_ai_task_delete,
-    ws_ai_ledger,
+    ws_ai_ledger, ws_ai_vision_gate,
 )

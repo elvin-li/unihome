@@ -624,6 +624,8 @@ class HomeMemoryStore:
 
 _MEM_PREFIXES_ZH = ("记住：", "记住:", "请记住：", "请记住:", "请记住", "帮我记住", "以后记住", "记住")
 _MEM_PREFIXES_EN = ("remember:", "remember that ", "remember ", "note that ")
+_FORGET_PREFIXES_ZH = ("忘记：", "忘记:", "忘掉：", "忘掉:", "别记了：", "别记了:", "别记了", "忘记", "忘掉")
+_FORGET_PREFIXES_EN = ("forget:", "forget that ", "forget ")
 _FEEDBACK_HINTS = ("太亮", "太暗", "太冷", "太热", "太吵", "别关", "不要关", "别开", "too bright", "too cold", "too hot", "don't turn")
 _SCOPE_HINTS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("bedroom", ("卧室", "主卧", "次卧", "bedroom")),
@@ -666,6 +668,26 @@ def extract_memory_command(text: str) -> tuple[str, str, str] | None:
             break
     return kind, scope, clean_text(body, 240)
 
+
+def extract_forget_command(text: str) -> str | None:
+    """Detect explicit zero-LLM forget instructions like '忘记：卧室空调26度'."""
+    raw = clean_text(text, 260).strip()
+    if not raw:
+        return None
+    low = raw.lower()
+    body = ""
+    for pfx in _FORGET_PREFIXES_ZH:
+        if raw.startswith(pfx):
+            body = raw[len(pfx) :].lstrip(" ：:,，")
+            break
+    if not body:
+        for pfx in _FORGET_PREFIXES_EN:
+            if low.startswith(pfx):
+                body = raw[len(pfx) :].lstrip(" :,")
+                break
+    if len(body) < 2:
+        return None
+    return clean_text(body, 240)
 
 
 # ---------------------------------------------------------------------------
@@ -916,6 +938,7 @@ __all__ = [
     "VisionGateConfig",
     "VisionMotionGate",
     "analyze_luma_diff",
+    "extract_forget_command",
     "extract_memory_command",
     "tokenize_terms",
 ]
