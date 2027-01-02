@@ -69,7 +69,11 @@ class ShellyTransport(BaseLanPlatformTransport):
         await self._attach_owned_http_session(
             [(dev.meta["client"], dev.meta["config"].timeout) for dev in self._devices.values()]
         )
-        await super().start()
+        try:
+            await super().start()
+        except BaseException:
+            await self.stop()
+            raise
 
     async def _poll_device(self, dev: ManagedLanDevice) -> None:
         client: ShellyLanClient = dev.meta["client"]
