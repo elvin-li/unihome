@@ -255,13 +255,26 @@ def is_mains_occupancy_model(model: str | None) -> bool:
     return bool(m) and (m in MAINS_OCCUPANCY_MODELS or m.startswith(MAINS_OCCUPANCY_PREFIXES))
 
 
-def is_wifi_override_model(model: str | None) -> bool:
-    """Return True for dual-radio Wi-Fi models that must never be steered via BLE Mesh."""
+def _match_model_exact(model: str | None, native_fn: Any, exact_set: frozenset[str]) -> bool:
     if not model:
         return False
-    if _N_IS_WIFI_OVERRIDE is not None:
-        return bool(_N_IS_WIFI_OVERRIDE(str(model)))
-    return str(model).strip().lower() in WIFI_OVERRIDE_MODELS
+    if native_fn is not None:
+        return bool(native_fn(str(model)))
+    return str(model).strip().lower() in exact_set
+
+
+def _match_model_tokens(model: str | None, native_fn: Any, tokens: tuple[str, ...]) -> bool:
+    if not model:
+        return False
+    if native_fn is not None:
+        return bool(native_fn(str(model)))
+    m = str(model).strip().lower()
+    return bool(m) and any(tok in m for tok in tokens)
+
+
+def is_wifi_override_model(model: str | None) -> bool:
+    """Return True for dual-radio Wi-Fi models that must never be steered via BLE Mesh."""
+    return _match_model_exact(model, _N_IS_WIFI_OVERRIDE, WIFI_OVERRIDE_MODELS)
 
 
 def is_lumi_motion_model(model: str | None) -> bool:
@@ -278,11 +291,7 @@ def is_lumi_motion_model(model: str | None) -> bool:
 
 def is_lumi_presence_model(model: str | None) -> bool:
     """Return True for Aqara/Lumi mmWave presence models (not PIR motion sensors)."""
-    if not model:
-        return False
-    if _N_IS_LUMI_PRESENCE is not None:
-        return bool(_N_IS_LUMI_PRESENCE(str(model)))
-    return str(model).strip().lower() in LUMI_PRESENCE_MODELS
+    return _match_model_exact(model, _N_IS_LUMI_PRESENCE, LUMI_PRESENCE_MODELS)
 
 
 def is_zigbee_or_lumi_device(
@@ -312,22 +321,12 @@ def is_non_miot_did(did: str | None) -> bool:
 
 def is_camera_model(model: str | None) -> bool:
     """Return True if *model* matches known camera/cateye/doorbell tokens."""
-    if not model:
-        return False
-    if _N_IS_CAMERA is not None:
-        return bool(_N_IS_CAMERA(str(model)))
-    m = str(model).strip().lower()
-    return bool(m) and any(tok in m for tok in CAMERA_MODEL_TOKENS)
+    return _match_model_tokens(model, _N_IS_CAMERA, CAMERA_MODEL_TOKENS)
 
 
 def is_battery_p2p_model(model: str | None) -> bool:
     """Return True if *model* matches known battery-powered P2P camera/lock tokens."""
-    if not model:
-        return False
-    if _N_IS_BATTERY_P2P is not None:
-        return bool(_N_IS_BATTERY_P2P(str(model)))
-    m = str(model).strip().lower()
-    return bool(m) and any(tok in m for tok in BATTERY_P2P_MODEL_TOKENS)
+    return _match_model_tokens(model, _N_IS_BATTERY_P2P, BATTERY_P2P_MODEL_TOKENS)
 
 
 def is_stateless_event_or_presence_blt(

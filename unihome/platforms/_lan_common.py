@@ -25,7 +25,7 @@ from unihome.core._lazy import (
 from unihome.core.bus import AVAILABILITY, DEVICES, PROP, AvailEvent, DevicesEvent, EventBus
 from unihome.core.types import ActionCall, DeviceInfo, Event, PropKey, PropValue, TransportKind
 from unihome.core.values import safe_bool
-from unihome.net.engine import cancel_task, cancel_tasks, record_connected, spawn_bg_task
+from unihome.net.engine import cancel_task, cancel_tasks, finish_cleanup, record_connected, spawn_bg_task
 from unihome.transports.base import NotSupported, Transport, TransportError
 RW: list[str] = ["read", "write", "notify"]
 RO: list[str] = ["read", "notify"]
@@ -329,6 +329,33 @@ def extract_lan_timing_opts(
         ),
         "confirm_window": coerce_finite_float(
             opts.get("confirm_window"), confirm_window, min_value=0.0, name=f"{name} confirm_window"
+        ),
+    }
+
+
+def extract_lan_device_opts(
+    opts: Mapping[str, Any],
+    name: str,
+    *,
+    default_port: int,
+    timeout: float = 4.0,
+    poll_interval: float = 4.0,
+    confirm_window: float = 6.0,
+) -> dict[str, Any]:
+    """Extract standard LAN device config kwargs (host, port, identity, and timing)."""
+    return {
+        "host": str(opts["host"]).strip(),
+        "port": coerce_strict_port(opts.get("port"), default_port, name),
+        "mac": str(opts.get("mac") or "").strip(),
+        "device_id": str(opts.get("device_id") or "").strip(),
+        "model": str(opts.get("model") or "").strip(),
+        "name": str(opts.get("name") or "").strip(),
+        **extract_lan_timing_opts(
+            opts,
+            name,
+            timeout=timeout,
+            poll_interval=poll_interval,
+            confirm_window=confirm_window,
         ),
     }
 class SimpleLanPlatformMixin:
@@ -1093,6 +1120,30 @@ def parse_mdns_service_packet(
                 host_ip = socket.inet_ntoa(pkt[pos:end])
         pos = end
     return (instance, port, txt, host_ip)
+
+
+def parse_mdns_response_service(
+    pkt: bytes,
+    service_type: str,
+    *,
+    sender_ip: str = "",
+    default_port: int = 80,
+) -> tuple[str, int, dict[str, str], str] | None:
+    """Validate an mDNS response packet and return ``(instance, port, lower_txt, host_ip)`` or ``None``."""
+    if len(pkt) < 12 or (_DNS_HDR.unpack_from(pkt, 0)[1] & 0x8000) == 0:
+        return None
+    try:
+        instance, port, raw_txt, host_ip = parse_mdns_service_packet(
+            pkt, service_type, sender_ip=sender_ip, default_port=default_port
+        )
+    except Exception:
+        return None
+    if (not instance and not raw_txt) or not host_ip:
+        return None
+    txt = {k.lower(): v for k, v in raw_txt.items()} if raw_txt else {}
+    return (instance, port or default_port, txt, host_ip)
+
+
 def build_mdns_ptr_query(service_type: str) -> bytes:
     """Build a standard mDNS PTR query packet for *service_type*."""
     return (
@@ -1588,31 +1639,36 @@ class BaseLanPlatformTransport(Transport):
         self._wake_poll = asyncio.Event()
         self._poll_task = asyncio.get_running_loop().create_task(self._poll_loop())
     async def stop(self) -> None:
+        await finish_cleanup(self._stop_impl())
+
+    async def _stop_impl(self) -> None:
         self._started = False
         self._wake_poller()
-        await cancel_task(self._poll_task)
-        self._poll_task = None
+        poll_task, self._poll_task = self._poll_task, None
         self._wake_poll = None
         tasks = list(self._bg_tasks)
         self._bg_tasks.clear()
-        await cancel_tasks(tasks, exclude_current=False)
-        for dev in self._devices.values():
-            if dev.timer is not None:
-                dev.timer.cancel()
-                dev.timer = None
-            if dev.readback_timer is not None:
-                dev.readback_timer.cancel()
-                dev.readback_timer = None
-            dev.pending.clear()
-            dev.fail_streak = 0
-            dev.next_poll_at = 0.0
-            dev.idle_polls = 0
-            dev.last_activity_at = 0.0
-            dev.online = None
-        self._last_op_rtt_ms.clear()
-        self.health.state = "disabled"
-        self.health.connected = False
-        await self._close_clients(clear_external=self._clear_external_on_stop)
+        try:
+            await cancel_task(poll_task)
+            await cancel_tasks(tasks, exclude_current=False)
+        finally:
+            for dev in self._devices.values():
+                if dev.timer is not None:
+                    dev.timer.cancel()
+                    dev.timer = None
+                if dev.readback_timer is not None:
+                    dev.readback_timer.cancel()
+                    dev.readback_timer = None
+                dev.pending.clear()
+                dev.fail_streak = 0
+                dev.next_poll_at = 0.0
+                dev.idle_polls = 0
+                dev.last_activity_at = 0.0
+                dev.online = None
+            self._last_op_rtt_ms.clear()
+            self.health.state = "disabled"
+            self.health.connected = False
+            await self._close_clients(clear_external=self._clear_external_on_stop)
     async def get_props(self, keys: Iterable[PropKey]) -> list[PropValue]:
         key_list = list(keys)
         for k in key_list:
@@ -1651,13 +1707,14 @@ class BaseLanPlatformTransport(Transport):
             by_did.setdefault(pv.key.did, []).append(pv)
         codes: dict[tuple[str, int, int], int] = {}
         tokens: dict[tuple[str, int, int], tuple[Any, float]] = {}
-        now = self._clock()
-
         def _rollback_prop(dev: ManagedLanDevice, did: str, p: tuple[int, int], attempted: Any) -> None:
             tok = tokens.get((did, p[0], p[1]))
             if tok is None or dev.pending.get(p) is not tok:
                 return
             dev.pending.pop(p, None)
+            if not dev.pending and dev.timer is not None:
+                dev.timer.cancel()
+                dev.timer = None
             if p in dev.values and dev.shown(p) != attempted:
                 self._publish_prop(did, p, dev.shown(p))
 
@@ -1717,7 +1774,7 @@ class BaseLanPlatformTransport(Transport):
             self._arm_pending(dev)
             if accepted:
                 dev.idle_polls = 0
-                dev.last_activity_at = now
+                dev.last_activity_at = self._clock()
                 if self._should_schedule_readback(dev):
                     if self._poll_task is None:
                         dev.next_poll_at = 0.0

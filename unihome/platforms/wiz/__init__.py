@@ -9,9 +9,8 @@ from unihome.core.bus import EventBus
 from unihome.platforms._lan_common import (
     PASSTHROUGH_DEVICE_KEYS as _PASSTHROUGH_KEYS,
     SimpleLanPlatformMixin,
-    coerce_strict_port,
     expand_exports,
-    extract_lan_timing_opts,
+    extract_lan_device_opts,
     extract_spec_loader,
     normalize_lan_device_entry,
     normalize_lan_platform_options,
@@ -97,13 +96,9 @@ class WizPlatform(SimpleLanPlatformMixin, Platform):
         from .transport import WizTransport
 
         cfg = WizConfig(
-            host=str(opts["host"]).strip(),
-            port=coerce_strict_port(opts.get("port"), DEFAULT_PORT, "wiz"),
-            mac=str(opts.get("mac") or "").strip(),
-            device_id=str(opts.get("device_id") or "").strip(),
-            model=str(opts.get("model") or "").strip(),
-            name=str(opts.get("name") or "").strip(),
-            **extract_lan_timing_opts(opts, "wiz", timeout=3.0, poll_interval=4.0, confirm_window=6.0),
+            **extract_lan_device_opts(
+                opts, "wiz", default_port=DEFAULT_PORT, timeout=3.0, poll_interval=4.0, confirm_window=6.0
+            )
         )
         return WizTransport(bus, [cfg], spec_loader=extract_spec_loader(providers))
 

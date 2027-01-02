@@ -8,7 +8,6 @@ from dataclasses import dataclass
 import hashlib
 import re
 import secrets
-import struct
 from typing import Any
 
 from unihome.platforms._lan_common import (
@@ -18,7 +17,7 @@ from unihome.platforms._lan_common import (
     norm_mac_colon,
     norm_mac_compact,
     opt_int,
-    parse_mdns_service_packet,
+    parse_mdns_response_service,
 )
 
 DEFAULT_PORT = 80
@@ -213,18 +212,12 @@ def parse_mdns_shelly_packet(
     sender_ip: str = "",
 ) -> list[ShellyDiscoveryInfo]:
     """Parse one mDNS response packet and return any ``_shelly._tcp`` discovery records."""
-    if len(data) < 12 or (struct.unpack_from("!H", data, 2)[0] & 0x8000) == 0:
+    parsed = parse_mdns_response_service(
+        data, SERVICE_TYPE, sender_ip=sender_ip, default_port=DEFAULT_PORT
+    )
+    if parsed is None:
         return []
-    try:
-        instance, port, raw_txt, host_ip = parse_mdns_service_packet(
-            data, SERVICE_TYPE, sender_ip=sender_ip, default_port=DEFAULT_PORT
-        )
-    except Exception:
-        return []
-    if (not instance and not raw_txt) or not host_ip:
-        return []
-
-    txt = {k.lower(): v for k, v in raw_txt.items()} if raw_txt else {}
+    instance, port, txt, host_ip = parsed
     raw_inst_name = instance
     inst_prefix = raw_inst_name.split(f".{SERVICE_TYPE}", 1)[0]
     if inst_prefix.lower() == raw_inst_name.lower():
