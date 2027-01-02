@@ -1212,15 +1212,18 @@ class HaierLanTransport(Transport):
     ) -> PropValue:
         if not spec.cloud_key or self._cloud_ws is None or not self._cloud_ws.connected:
             raise TransportError("haier cloud session not connected for digital-model control")
+        prof = self._profile_for_dev(dev)
+        by_cloud = cloud_attr_index(prof)
+        on_specs = by_cloud.get("onOffStatus") or ()
+        on_wire_val: Any = encode_cloud_value(on_specs[0], True) if on_specs else True
+        is_off = dev.attrs.get("on_off_status") is False or dev.attrs.get("power") is False
         delay_s = 0
-        if spec.cloud_key == "heatingMode" and (
-            dev.attrs.get("on_off_status") is False or dev.attrs.get("power") is False
-        ):
-            on_ok = await self._cloud_ws.send_command(cloud_id, {"onOffStatus": True})
+        merged_power_on = False
+        if spec.cloud_key == "heatingMode" and is_off:
+            on_ok = await self._cloud_ws.send_command(cloud_id, {"onOffStatus": on_wire_val})
             if on_ok:
                 delay_s = 3
-                prof_attrs = self._profile_for_dev(dev).attrs
-                for idx, attr_spec in enumerate(prof_attrs, 1):
+                for idx, attr_spec in enumerate(prof.attrs, 1):
                     if attr_spec.key in ("on_off_status", "power"):
                         dev.attrs[attr_spec.key] = True
                         self.bus.publish(
@@ -1233,12 +1236,14 @@ class HaierLanTransport(Transport):
                             ),
                         )
         cmd_args: dict[str, Any] = {spec.cloud_key: encode_cloud_value(spec, norm_val)}
+        if spec.cloud_key == "operationMode" and is_off and str(norm_val).strip().lower() != "off":
+            # Merge power-on + mode into one BatchCmdReq to avoid A00007 while device is off.
+            cmd_args["onOffStatus"] = on_wire_val
+            merged_power_on = True
         mirrored_spec: HaierAttrSpec | None = None
         mirror_ckey = _MIRROR_CLOUD_KEYS.get(spec.cloud_key)
         mirror_key = _MIRROR_ATTR_KEYS.get(spec.key)
         if mirror_ckey or mirror_key:
-            prof = self._profile_for_dev(dev)
-            by_cloud = cloud_attr_index(prof)
             if mirror_ckey and mirror_ckey in by_cloud:
                 mirrored_spec = by_cloud[mirror_ckey][0]
             elif mirror_key:
@@ -1256,6 +1261,19 @@ class HaierLanTransport(Transport):
             ok = await self._cloud_ws.send_command(cloud_id, cmd_args)
         if not ok:
             raise TransportError("haier cloud command failed")
+        if merged_power_on:
+            for idx, attr_spec in enumerate(prof.attrs, 1):
+                if attr_spec.key in ("on_off_status", "power"):
+                    dev.attrs[attr_spec.key] = True
+                    self.bus.publish(
+                        PROP,
+                        PropValue(
+                            key=PropKey(dev.info.did, 2, idx),
+                            value=True,
+                            code=0,
+                            source=self.kind,
+                        ),
+                    )
         dev.attrs[spec.key] = norm_val
         pv = PropValue(key=key, value=norm_val, code=0, source=self.kind)
         if publish:

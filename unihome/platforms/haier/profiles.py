@@ -32,6 +32,7 @@ class HaierAttrSpec:
     value_map: tuple[tuple[str, str], ...] = ()
     int_value: bool = False
     entity_category: str | None = None
+    wire_type: str = ""
 _CATEGORY_MIOT: dict[str, tuple[str, str, str, str]] = {
     "water_heater": ("water-heater", "0000A02A", "water-heater", "0000783E"),
     "climate": ("air-conditioner", "0000A004", "air-conditioner", "00007818"),
@@ -517,25 +518,87 @@ def decode_cloud_value(spec: HaierAttrSpec, raw: Any) -> Any:
         if fv is not None:
             return fv
     return str(raw) if spec.platform in ("select", "time", "sensor") else raw
+def _infer_wire_type(raw: Mapping[str, Any]) -> str:
+    """Infer Haier cloud ``BatchCmdReq`` wire type from a digital-model attribute definition."""
+    vr = raw.get("valueRange")
+    vr_map = vr if isinstance(vr, Mapping) else {}
+    vtype = str(vr_map.get("type") or "").upper()
+    if vtype == "LIST":
+        dlist = [x for x in (vr_map.get("dataList") or ()) if isinstance(x, Mapping)]
+        values = [it.get("data") for it in dlist]
+        if not values:
+            return ""
+        if all(isinstance(v, bool) for v in values):
+            return "bool"
+        if all(isinstance(v, str) and v.strip().lower() in ("true", "false") for v in values):
+            return "bool_string"
+        if all(isinstance(v, int) and not isinstance(v, bool) for v in values):
+            return "int"
+        if all(isinstance(v, str) and v.strip().lstrip("-").isdigit() for v in values):
+            return "int_string"
+        if all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in values):
+            return "float"
+        return ""
+    if vtype == "STEP":
+        step_m = vr_map.get("dataStep") if isinstance(vr_map.get("dataStep"), Mapping) else {}
+        dtype = str(step_m.get("dataType") or "").strip().lower()
+        if dtype in ("integer", "int"):
+            return "int"
+        if dtype in ("double", "float"):
+            return "float"
+        return ""
+    if vtype == "BOOLEAN":
+        return "bool"
+    return ""
+
+
+def _coerce_wire_type(wire_type: str, value: Any) -> Any:
+    """Coerce *value* to the exact JSON wire type declared by the Haier digital model."""
+    if wire_type == "bool":
+        b = safe_bool(value)
+        return bool(b) if b is not None else bool(value)
+    if wire_type == "bool_string":
+        b = safe_bool(value)
+        return "true" if (b if b is not None else bool(value)) else "false"
+    if wire_type == "int":
+        fv = safe_float(value)
+        return round(fv) if fv is not None else value
+    if wire_type == "int_string":
+        fv = safe_float(value)
+        return str(round(fv)) if fv is not None else str(value)
+    if wire_type == "float":
+        fv = safe_float(value)
+        return float(fv) if fv is not None else value
+    return value
+
+
 def encode_cloud_value(spec: HaierAttrSpec, value: Any) -> Any:
     """Encode a normalized UniHome value into the wire format expected by Haier ``BatchCmdReq``."""
     if spec.platform in ("switch", "binary_sensor"):
-        return bool(value)
+        b = safe_bool(value)
+        bval = bool(b) if b is not None else bool(value)
+        if spec.wire_type:
+            return _coerce_wire_type(spec.wire_type, bval)
+        return bval
     if spec.value_map:
         sval = str(value).strip()
         if spec.cloud_key == "dualHeaterMode" and spec.key == "mode":
             low = sval.lower()
             if low in ("dual_heat", "fast_heat", "performance", "1", "true"):
-                return True
+                return _coerce_wire_type(spec.wire_type, True) if spec.wire_type else True
             if low in ("heat_pump", "normal", "eco", "smart", "0", "false"):
-                return False
+                return _coerce_wire_type(spec.wire_type, False) if spec.wire_type else False
         _vmap, rev, _has_bool, exact_bool = _value_map_tables(spec.value_map)
         mapped = rev.get(sval, sval)
+        if spec.wire_type:
+            return _coerce_wire_type(spec.wire_type, mapped)
         if exact_bool:
             b = safe_bool(mapped)
             if b is not None:
                 return b
         return mapped
+    if spec.wire_type and not isinstance(value, bool):
+        return _coerce_wire_type(spec.wire_type, value)
     if spec.int_value and not isinstance(value, bool):
         fv = safe_float(value)
         if fv is not None:
@@ -767,6 +830,7 @@ def profile_from_digital_model(
         vr = raw.get("valueRange")
         vr_map = vr if isinstance(vr, Mapping) else {}
         vtype = str(vr_map.get("type") or "").upper()
+        wtype = _infer_wire_type(raw)
         key = "reported_target_temp" if (has_scour_setter and ckey == "targetTemperature") else (_camel_to_snake(ckey) or ckey.lower())
         if key in known_keys:
             key = f"{key}_dm"
@@ -787,7 +851,9 @@ def profile_from_digital_model(
                 continue
             if is_bool and len(dlist) == 2:
                 plat = "switch" if writable else "binary_sensor"
-                attrs.append(HaierAttrSpec(key, desc, plat, writable=writable, cloud_key=ckey))
+                attrs.append(
+                    HaierAttrSpec(key, desc, plat, writable=writable, cloud_key=ckey, wire_type=wtype)
+                )
             else:
                 raw_pairs = [
                     (str(it.get("data", "")), str(it.get("desc") or it.get("data", "")))
@@ -813,7 +879,14 @@ def profile_from_digital_model(
                 plat = "select" if writable else "sensor"
                 attrs.append(
                     HaierAttrSpec(
-                        key, desc, plat, options=opts, writable=writable, cloud_key=ckey, value_map=pairs
+                        key,
+                        desc,
+                        plat,
+                        options=opts,
+                        writable=writable,
+                        cloud_key=ckey,
+                        value_map=pairs,
+                        wire_type=wtype,
                     )
                 )
                 if (
@@ -833,6 +906,7 @@ def profile_from_digital_model(
                                 writable=True,
                                 cloud_key=ckey,
                                 value_map=pairs,
+                                wire_type=wtype,
                             )
                         )
                         known_keys.add(sel_key)
@@ -858,6 +932,7 @@ def profile_from_digital_model(
                         writable=True,
                         cloud_key=ckey,
                         int_value=is_int,
+                        wire_type=wtype,
                     )
                 )
             elif readable:
@@ -880,7 +955,9 @@ def profile_from_digital_model(
                 known_keys.add(key)
                 continue
             plat = "switch" if writable else "binary_sensor"
-            attrs.append(HaierAttrSpec(key, desc, plat, writable=writable, cloud_key=ckey))
+            attrs.append(
+                HaierAttrSpec(key, desc, plat, writable=writable, cloud_key=ckey, wire_type="bool")
+            )
         known_cloud.add(ckey)
         known_keys.add(key)
 

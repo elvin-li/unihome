@@ -526,6 +526,14 @@ def _decode_status_for_target(
     category: str = "",
     _parts: tuple[int, bytes, bytes] | None = None,
 ) -> dict[str, Any] | None:
+    if model:
+        parts = _parts if _parts is not None else _epp_frame_parts(blob)
+        if parts is not None:
+            from .codecs import decode_model_epp_status
+
+            model_decoded = decode_model_epp_status(model, *parts)
+            if model_decoded is not None:
+                return model_decoded
     if _is_ac_target(model, category):
         return decode_ac_status(blob, _parts=_parts)
     if _is_lhpa200_target(model, category):
