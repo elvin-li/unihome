@@ -524,10 +524,122 @@ def ws_ai_shortcut_recipes(hass: HomeAssistant, connection: Any, msg: dict, rt: 
     )
 
 
+
+@make_ws_cmd("unihome/ai_quick_setup", {
+    vol.Optional("enabled", default=True): bool,
+    vol.Optional("preset", default=""): str,
+    vol.Optional("base_url"): str,
+    vol.Optional("api_key"): str,
+    vol.Optional("model"): str,
+    vol.Optional("protocol"): str,
+    vol.Optional("auto_allow_safe", default=True): bool,
+    vol.Optional("steward"): bool,
+    vol.Optional("sync_gemini", default=True): bool,
+}, pass_rt=True, attr="ai")
+async def ws_ai_quick_setup(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
+    ai = rt.ai
+
+    async def _work() -> dict[str, Any]:
+        res = await ai.quick_setup(
+            enabled=bool(msg.get("enabled", True)),
+            preset=str(msg.get("preset") or ""),
+            base_url=msg.get("base_url"),
+            api_key=msg.get("api_key"),
+            model=msg.get("model"),
+            protocol=msg.get("protocol"),
+            auto_allow_safe=bool(msg.get("auto_allow_safe", True)),
+            steward=msg.get("steward"),
+            sync_gemini=bool(msg.get("sync_gemini", True)),
+        )
+        if ai.enabled and not ai.agent_loaded:
+            _spawn_ensure_ai_agent(hass, rt, ai)
+        return res
+
+    await _answer(connection, msg, _work, fail=_fail)
+
+
+@make_ws_cmd("unihome/ai_allow_safe", pass_rt=True, attr="ai")
+def ws_ai_allow_safe(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
+    connection.send_result(msg["id"], rt.ai.allow_safe_devices())
+
+
+@make_ws_cmd("unihome/ai_memory_list", pass_rt=True, attr="ai")
+def ws_ai_memory_list(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
+    connection.send_result(msg["id"], {"memories": rt.ai.memory_rows()})
+
+
+@make_ws_cmd("unihome/ai_memory_upsert", {
+    vol.Required("text"): str,
+    vol.Optional("kind", default="preference"): str,
+    vol.Optional("scope", default="global"): str,
+    vol.Optional("tags"): [str],
+    vol.Optional("weight", default=1.0): vol.Coerce(float),
+    vol.Optional("entry_id"): str,
+}, pass_rt=True, attr="ai")
+def ws_ai_memory_upsert(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
+    text = _text(connection, msg)
+    if text is None:
+        return
+    entry = rt.ai.upsert_memory(
+        text=text,
+        kind=str(msg.get("kind") or "preference"),
+        scope=str(msg.get("scope") or "global"),
+        tags=list(msg.get("tags") or ()),
+        weight=float(msg.get("weight", 1.0)),
+        entry_id=msg.get("entry_id"),
+    )
+    connection.send_result(msg["id"], {"memory": entry, "memories": rt.ai.memory_rows()})
+
+
+@make_ws_cmd("unihome/ai_memory_delete", {vol.Required("entry_id"): str}, pass_rt=True, attr="ai")
+def ws_ai_memory_delete(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
+    eid = _ident(connection, msg, "entry_id")
+    if eid is None:
+        return
+    removed = rt.ai.delete_memory(eid)
+    connection.send_result(msg["id"], {"deleted": removed, "memories": rt.ai.memory_rows()})
+
+
+@make_ws_cmd("unihome/ai_tasks_list", pass_rt=True, attr="ai")
+def ws_ai_tasks_list(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
+    connection.send_result(msg["id"], {"tasks": rt.ai.task_rows()})
+
+
+@make_ws_cmd("unihome/ai_task_upsert", {vol.Required("task"): dict}, pass_rt=True, attr="ai")
+def ws_ai_task_upsert(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
+    try:
+        saved = rt.ai.upsert_task(msg["task"])
+    except ValueError as e:
+        connection.send_error(msg["id"], "invalid_task", scrub(str(e))[:200])
+        return
+    connection.send_result(msg["id"], {"task": saved, "tasks": rt.ai.task_rows()})
+
+
+@make_ws_cmd("unihome/ai_task_delete", {vol.Required("task_id"): str}, pass_rt=True, attr="ai")
+def ws_ai_task_delete(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
+    tid = _ident(connection, msg, "task_id")
+    if tid is None:
+        return
+    removed = rt.ai.delete_task(tid)
+    connection.send_result(msg["id"], {"deleted": removed, "tasks": rt.ai.task_rows()})
+
+
+@make_ws_cmd("unihome/ai_ledger", {vol.Optional("limit", default=50): int}, pass_rt=True, attr="ai")
+def ws_ai_ledger(hass: HomeAssistant, connection: Any, msg: dict, rt: Any) -> None:
+    limit = msg.get("limit", 50)
+    if type(limit) is not int or not 1 <= limit <= 200:
+        limit = 50
+    connection.send_result(msg["id"], {"ledger": rt.ai.ledger_rows(limit)})
+
+
 AI_COMMANDS = (
     ws_ai_status, ws_ai_settings_get, ws_ai_settings_set, ws_ai_detect, ws_ai_models,
     ws_ai_allow, ws_ai_plan, ws_ai_run, ws_ai_discard, ws_ai_audit, ws_ai_undo, ws_ai_stop,
     ws_ai_rules, ws_ai_rule_compile, ws_ai_rule_approve, ws_ai_rule_disable, ws_ai_rule_delete,
     ws_ai_voice_get, ws_ai_voice_set, ws_ai_voice_test, ws_ai_pipeline_create,
     ws_ai_voice_audit, ws_ai_voice_fix, ws_ai_shortcut_recipes,
+    ws_ai_quick_setup, ws_ai_allow_safe,
+    ws_ai_memory_list, ws_ai_memory_upsert, ws_ai_memory_delete,
+    ws_ai_tasks_list, ws_ai_task_upsert, ws_ai_task_delete,
+    ws_ai_ledger,
 )

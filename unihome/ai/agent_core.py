@@ -206,6 +206,18 @@ class HouseholdTaskEngine:
     def list_tasks(self) -> list[dict[str, Any]]:
         return [dict(self._tasks[k]) for k in sorted(self._tasks)]
 
+    def to_store(self) -> list[dict[str, Any]]:
+        return self.list_tasks()[:32]
+
+    def load_tasks(self, raw: Any) -> None:
+        self._tasks.clear()
+        self._runtime.clear()
+        if not isinstance(raw, list):
+            return
+        for item in raw[:32]:
+            if isinstance(item, Mapping) and isinstance(item.get("id"), str) and item["id"].strip():
+                self._tasks[str(item["id"]).strip()] = dict(item)
+
     def rule_phase(self, task_id: str, rule_id: str) -> str:
         rt = self._runtime.get((task_id, rule_id))
         return rt.phase if rt is not None else "idle"
@@ -543,6 +555,29 @@ class HomeMemoryStore:
             used += sep_len + len(line)
         return "; ".join(parts)
 
+    def list_entries(self) -> list[dict[str, Any]]:
+        return [dict(e) for e in self._entries]
+
+    def to_store(self) -> list[dict[str, Any]]:
+        return self.list_entries()[: self._max_entries]
+
+    def load_entries(self, raw: Any) -> None:
+        self._entries.clear()
+        self._next_seq = 1
+        if not isinstance(raw, list):
+            return
+        for item in raw[: self._max_entries]:
+            if isinstance(item, Mapping) and isinstance(item.get("text"), str) and item["text"].strip():
+                e = dict(item)
+                eid = str(e.get("id") or f"mem_{self._next_seq}")
+                e["id"] = eid
+                self._entries.append(e)
+                if eid.startswith("mem_") and eid[4:].isdigit():
+                    self._next_seq = max(self._next_seq, int(eid[4:]) + 1)
+                else:
+                    self._next_seq += 1
+
+
     def to_json(self) -> str:
         return json.dumps(
             {
@@ -562,6 +597,51 @@ class HomeMemoryStore:
         if isinstance(raw_entries, list):
             store._entries = [dict(e) for e in raw_entries[: store._max_entries] if isinstance(e, Mapping)]
         return store
+
+_MEM_PREFIXES_ZH = ("记住：", "记住:", "请记住：", "请记住:", "请记住", "帮我记住", "以后记住", "记住")
+_MEM_PREFIXES_EN = ("remember:", "remember that ", "remember ", "note that ")
+_FEEDBACK_HINTS = ("太亮", "太暗", "太冷", "太热", "太吵", "别关", "不要关", "别开", "too bright", "too cold", "too hot", "don't turn")
+_SCOPE_HINTS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("bedroom", ("卧室", "主卧", "次卧", "bedroom")),
+    ("living_room", ("客厅", "起居室", "living room", "living_room")),
+    ("study", ("书房", "办公室", "study", "office")),
+    ("kitchen", ("厨房", "kitchen")),
+    ("bathroom", ("卫生间", "浴室", "洗手间", "bathroom")),
+    ("balcony", ("阳台", "balcony")),
+    ("entryway", ("玄关", "门口", "入户", "entryway", "hallway")),
+)
+
+
+def extract_memory_command(text: str) -> tuple[str, str, str] | None:
+    """Detect explicit zero-LLM memory instructions like '记住：卧室空调保持26度'.
+
+    Returns ``(kind, scope, clean_content)`` or ``None`` if *text* is a regular command.
+    """
+    raw = clean_text(text, 260).strip()
+    if not raw:
+        return None
+    low = raw.lower()
+    body = ""
+    for pfx in _MEM_PREFIXES_ZH:
+        if raw.startswith(pfx):
+            body = raw[len(pfx) :].lstrip(" ：:,，")
+            break
+    if not body:
+        for pfx in _MEM_PREFIXES_EN:
+            if low.startswith(pfx):
+                body = raw[len(pfx) :].lstrip(" :,")
+                break
+    if len(body) < 3:
+        return None
+    body_low = body.lower()
+    kind = "feedback" if any(h in body_low for h in _FEEDBACK_HINTS) else "preference"
+    scope = "global"
+    for sc, words in _SCOPE_HINTS:
+        if any(w in body_low for w in words):
+            scope = sc
+            break
+    return kind, scope, clean_text(body, 240)
+
 
 
 # ---------------------------------------------------------------------------
@@ -812,5 +892,6 @@ __all__ = [
     "VisionGateConfig",
     "VisionMotionGate",
     "analyze_luma_diff",
+    "extract_memory_command",
     "tokenize_terms",
 ]

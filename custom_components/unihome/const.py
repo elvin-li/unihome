@@ -264,6 +264,8 @@ DEFAULT_OPTIONS: dict[str, Any] = {
     },
     "features": dict(DEFAULT_FEATURES),         # opt-in feature flags (YAML or stored)
     "ai_rules": [],                             # approved/pending local rules, see ai/rules.py
+    "ai_memory": [],                            # persistent HomeMemoryStore entries
+    "ai_tasks": [],                             # persistent HouseholdTaskEngine tasks
     "panel": {"hidden_tabs": []},               # optional top nav tabs hidden in UI
     "system_optimizer": {
         "auto_trim_enabled": True,
@@ -275,7 +277,7 @@ DEFAULT_OPTIONS: dict[str, Any] = {
 CONF_CENTRAL_CLIENT_ID = "central_client_id"   # persistent hub client id
 LIVE_KEYS = frozenset({
     "pins", "device_homes", "light_groups", "ha_entity_cards", "central_pins", "filters", "display", "esphome", "sgcc", "customizes", "ecosystems", CONF_CENTRAL_CLIENT_ID,
-    "ai", "ai_rules", "features", "panel", "log_level", "ble_ssh_proxies", "ble_auto_discover_join", "ble_mesh_reset_self_heal",
+    "ai", "ai_rules", "ai_memory", "ai_tasks", "features", "panel", "log_level", "ble_ssh_proxies", "ble_auto_discover_join", "ble_mesh_reset_self_heal",
     "auto_enable_switch_flex_mode", "auto_assign_ble_mesh_room", "video", "smartcore",
     "router_wan", "auto_import_xh", "system_optimizer",
 })

@@ -109,7 +109,10 @@ def _ai_cfg_from_rt(rt: Any) -> dict[str, Any]:
 class AiManager:
     __slots__ = (
         "__dict__",
+        "_action_ledger",
         "_allowed",
+        "_home_memory",
+        "_task_engine",
         "_allowed_set",
         "_book",
         "_cat",
@@ -160,6 +163,9 @@ class AiManager:
         self._cat_dirty = True
         self._risk_cache: dict[str, tuple[Any, str, str | None]] = {}
         self._executor: Executor | None = None
+        self._action_ledger: Any = None
+        self._home_memory: Any = None
+        self._task_engine: Any = None
         self._service: AiService | None = None
         self._engine: RuleEngine | None = None
         self._book: RuleBook | None = None
@@ -196,6 +202,45 @@ class AiManager:
             self._executor = ex
         return self._executor
     @property
+    def action_ledger(self) -> Any:
+        if self._action_ledger is None:
+            from unihome.ai.agent_core import ActionLedger
+
+            self._action_ledger = ActionLedger(max_entries=256)
+        return self._action_ledger
+
+    @property
+    def home_memory(self) -> Any:
+        if self._home_memory is None:
+            from unihome.ai.agent_core import HomeMemoryStore
+
+            store = HomeMemoryStore(max_entries=128)
+            raw = (getattr(self.rt.entry, "options", None) or {}).get("ai_memory")
+            store.load_entries(raw)
+            self._home_memory = store
+        return self._home_memory
+
+    @property
+    def task_engine(self) -> Any:
+        if self._task_engine is None:
+            from unihome.ai.agent_core import HouseholdTaskEngine
+
+            eng = HouseholdTaskEngine(ledger_capacity=256)
+            eng.ledger = self.action_ledger
+            raw = (getattr(self.rt.entry, "options", None) or {}).get("ai_tasks")
+            eng.load_tasks(raw)
+            self._task_engine = eng
+        return self._task_engine
+
+    def _has_enabled_tasks(self) -> bool:
+        if self._task_engine is not None:
+            return any(t.get("enabled", True) for t in self._task_engine.list_tasks())
+        raw = (getattr(self.rt.entry, "options", None) or {}).get("ai_tasks")
+        return isinstance(raw, list) and any(
+            isinstance(t, Mapping) and t.get("enabled", True) for t in raw
+        )
+
+    @property
     def service(self) -> AiService:
         if self._service is None:
             from unihome.ai.service import AiService
@@ -209,6 +254,8 @@ class AiManager:
                 history_turns=int(6 if ht is None else ht),
                 strip_emoji_flag=bool(self.cfg.get("strip_emoji", False)),
                 max_actions=max_act,
+                home_memory=self.home_memory,
+                action_ledger=self.action_ledger,
             )
         return self._service
     @property
@@ -257,6 +304,7 @@ class AiManager:
         need_prop = need_spec and (
             (self._steward is not None and self._steward.enabled)
             or (self._engine is not None and bool(self._engine._watch))
+            or self._has_enabled_tasks()
         )
         if need_prop:
             if self._unsub is None:
@@ -410,14 +458,83 @@ class AiManager:
         st = self._steward
         watch = eng is not None and eng.watches(did, pv.key.siid, pv.key.piid)
         st_on = st is not None and st.enabled
-        if not watch and not st_on:
+        has_tasks = self._has_enabled_tasks()
+        if not watch and not st_on and not has_tasks:
             return
         if watch:
             cur = self.hub.cached(pv.key)
             value = cur.value if cur is not None else pv.value
             eng.on_prop(did, pv.key.siid, pv.key.piid, value)
+        if has_tasks:
+            self._eval_household_tasks(f"prop:{did}:{pv.key.siid}.{pv.key.piid}")
         if st_on:
             st.note_event()
+
+    def _eval_household_tasks(self, trigger_event_id: str) -> None:
+        cat = self.catalog()
+        state: dict[tuple[str, str], Any] = {}
+        for d in cat.devices.values():
+            for prop in d.props:
+                val = self._read(d.did, prop.siid, prop.piid)
+                if val is not None:
+                    state[(d.did, prop.id)] = val
+        fired = self.task_engine.evaluate(
+            state, trigger_event_id=trigger_event_id, now_s=time.monotonic()
+        )
+        if fired:
+            self._spawn(self._run_fired_tasks(fired))
+
+    async def _run_fired_tasks(self, fired: list[dict[str, Any]]) -> None:
+        from unihome.ai.plan import StepError, check_step
+
+        cat = self.catalog()
+        now_s = time.monotonic()
+        for item in fired:
+            tid = str(item.get("task_id") or "")
+            rid = str(item.get("rule_id") or "")
+            ev_id = str(item.get("trigger_event_id") or "")
+            steps = []
+            for raw_act in item.get("actions") or ():
+                try:
+                    step = check_step(raw_act, cat)
+                except StepError:
+                    continue
+                if step.needs_confirm:
+                    continue
+                steps.append(step)
+            if not steps:
+                continue
+            acquired: list[str] = []
+            owner = f"task:{tid}:{rid}"
+            for step in steps:
+                if self.task_engine.try_acquire_device_slot(step.did, owner, now_s, 10.0):
+                    acquired.append(step.did)
+            if len(acquired) < len(steps):
+                for d_id in acquired:
+                    self.task_engine.release_device_slot(d_id, owner)
+                continue
+            try:
+                res = await self.executor.run(
+                    steps,
+                    source=f"task:{tid}",
+                    reason=f"{tid}/{rid} ({ev_id})"[:120],
+                )
+                done_ts = time.monotonic()
+                for row in res.done:
+                    self.action_ledger.record(
+                        task_id=tid,
+                        rule_id=rid,
+                        trigger_event_id=ev_id,
+                        device=str(row.get("did") or ""),
+                        target=str(row.get("target") or ""),
+                        value=row.get("value"),
+                        source=f"task:{tid}",
+                        ts_s=done_ts,
+                        status="ok",
+                    )
+            finally:
+                for d_id in acquired:
+                    self.task_engine.release_device_slot(d_id, owner)
     def _read(self, did: str, siid: int, piid: int) -> Any:
         pv = self.hub.cached(PropKey(did, siid, piid))
         return pv.value if pv is not None and pv.code == 0 else None
@@ -795,7 +912,23 @@ class AiManager:
                 "pending_confirm": [], "batch": None, "error": "ai_disabled", "fast": False,
                 "answer": "AI 控制未开启。" if zh else "AI control is off.",
             }
+        from unihome.ai.agent_core import extract_memory_command
         from .voice import SPEAK_SOURCES
+
+        if not dry_run and source != "steward":
+            mem_cmd = extract_memory_command(text)
+            if mem_cmd is not None:
+                kind, scope, body = mem_cmd
+                entry = self.upsert_memory(kind=kind, scope=scope, text=body)
+                zh = str(lang or self._lang()).lower().startswith("zh")
+                ans = f"已记住：{body}" if zh else f"Remembered: {body}"
+                if source in SPEAK_SOURCES:
+                    self.voice.spawn_answer(ans, lang)
+                return {
+                    "plan_id": None, "plan": None, "done": [], "skipped": [],
+                    "pending_confirm": [], "batch": None, "error": None, "fast": True,
+                    "memory_saved": entry, "answer": ans,
+                }
 
         fast = self.service.try_fast(text, source=source)
         if fast is None:
@@ -956,6 +1089,168 @@ class AiManager:
     def audit_rows(self, limit: int = 100) -> list[dict[str, Any]]:
         """Return audit log rows without instantiating Executor."""
         return self._executor.audit(limit) if self._executor is not None else []
+    # ------------------------------------------------ phase 2a: memory, tasks, quick setup
+
+    def _save_memory(self) -> None:
+        update_entry_options(self.hass, self.rt.entry, ai_memory=self.home_memory.to_store())
+
+    def memory_rows(self) -> list[dict[str, Any]]:
+        if self._home_memory is not None:
+            return self._home_memory.list_entries()
+        raw = (getattr(self.rt.entry, "options", None) or {}).get("ai_memory")
+        return [dict(r) for r in raw if isinstance(r, Mapping)] if isinstance(raw, list) else []
+
+    def upsert_memory(
+        self,
+        *,
+        text: str,
+        kind: str = "preference",
+        scope: str = "global",
+        tags: list[str] | tuple[str, ...] = (),
+        weight: float = 1.0,
+        entry_id: str | None = None,
+    ) -> dict[str, Any]:
+        entry = self.home_memory.upsert(
+            kind=kind, scope=scope, text=text, tags=tags, weight=weight, entry_id=entry_id
+        )
+        self._save_memory()
+        return entry
+
+    def delete_memory(self, entry_id: str) -> bool:
+        removed = self.home_memory.remove(entry_id)
+        if removed:
+            self._save_memory()
+        return removed
+
+    def _save_tasks(self) -> None:
+        update_entry_options(self.hass, self.rt.entry, ai_tasks=self.task_engine.to_store())
+        self._sync_subscriptions()
+
+    def task_rows(self) -> list[dict[str, Any]]:
+        if self._task_engine is not None:
+            return self._task_engine.list_tasks()
+        raw = (getattr(self.rt.entry, "options", None) or {}).get("ai_tasks")
+        return [dict(r) for r in raw if isinstance(r, Mapping)] if isinstance(raw, list) else []
+
+    def upsert_task(self, task: Mapping[str, Any]) -> dict[str, Any]:
+        tid = str(task.get("id") or "").strip()
+        if not tid or len(tid) > 64:
+            raise ValueError("task id must be 1..64 characters")
+        clean = {
+            "id": tid,
+            "name": str(task.get("name") or tid)[:80],
+            "enabled": bool(task.get("enabled", True)),
+            "rules": list(task.get("rules") or ()),
+        }
+        self.task_engine.upsert_task(clean)
+        self._save_tasks()
+        return clean
+
+    def delete_task(self, task_id: str) -> bool:
+        removed = self.task_engine.remove_task(task_id)
+        if removed:
+            self._save_tasks()
+        return removed
+
+    def ledger_rows(self, limit: int = 50) -> list[dict[str, Any]]:
+        return self._action_ledger.recent(limit) if self._action_ledger is not None else []
+
+    def allow_safe_devices(self) -> dict[str, Any]:
+        """Auto-authorize all non-risky, non-protected devices with specs in one click."""
+        from unihome.ai.steward import is_steward_protected_name
+
+        safe_dids: list[str] = []
+        skipped_risky: list[str] = []
+        for dev in self.devices():
+            did = str(dev["did"])
+            if not dev.get("has_spec"):
+                continue
+            if dev.get("risk") is not None or is_steward_protected_name(str(dev.get("name") or "")):
+                skipped_risky.append(did)
+                continue
+            safe_dids.append(did)
+        before = set(self._allowed)
+        updated = self.set_allowed_many(safe_dids, True) if safe_dids else list(self._allowed)
+        added = [d for d in safe_dids if d not in before]
+        return {
+            "allowed": updated,
+            "added": added,
+            "skipped_risky": skipped_risky,
+        }
+
+    async def quick_setup(
+        self,
+        *,
+        enabled: bool = True,
+        preset: str = "",
+        base_url: str | None = None,
+        api_key: str | None = None,
+        model: str | None = None,
+        protocol: str | None = None,
+        auto_allow_safe: bool = True,
+        steward: bool | None = None,
+        sync_gemini: bool = True,
+    ) -> dict[str, Any]:
+        """One-step minimal AI configuration unifying AiManager, safe devices, and Gemini Home."""
+        from unihome.ai.presets import preset_payload, resolve_protocol
+
+        updates: dict[str, Any] = {"enabled": bool(enabled), "actions_enabled": True}
+        if preset:
+            hit = next((x for x in preset_payload() if x.get("id") == preset), None)
+            if hit is not None:
+                if base_url is None and hit.get("base_url"):
+                    base_url = str(hit["base_url"])
+                if model is None and (hit.get("default_model") or hit.get("model")):
+                    model = str(hit.get("default_model") or hit.get("model"))
+                if protocol is None and hit.get("protocol"):
+                    protocol = str(hit["protocol"])
+        if base_url is not None:
+            updates["base_url"] = str(base_url).strip()
+        if api_key is not None and str(api_key).strip():
+            updates["api_key"] = str(api_key).strip()
+        if model is not None:
+            updates["model"] = str(model).strip()
+        if protocol is not None:
+            updates["protocol"] = str(protocol).strip().lower()
+        if steward is not None:
+            updates["steward"] = bool(steward)
+
+        self._update_ai_options(**updates)
+        self.apply_options()
+
+        safe_res: dict[str, Any] | None = None
+        if auto_allow_safe and self.enabled:
+            safe_res = self.allow_safe_devices()
+
+        gemini_synced = False
+        if sync_gemini:
+            sc = getattr(self.rt, "smartcore", None)
+            gem = getattr(sc, "gemini", None) if sc is not None else None
+            if gem is not None and hasattr(gem, "async_save_config"):
+                eff_base, eff_model = self.endpoint()
+                eff_proto = resolve_protocol(str(self.cfg.get("protocol") or "auto"), eff_base)
+                gem_patch: dict[str, Any] = {
+                    "enabled": bool(self.enabled),
+                    "protocol": eff_proto if eff_proto in ("auto", "gemini", "openai") else "auto",
+                }
+                if eff_base:
+                    gem_patch["base_url"] = eff_base
+                if eff_model:
+                    gem_patch["model"] = eff_model
+                if self.cfg.get("api_key"):
+                    gem_patch["api_key"] = str(self.cfg["api_key"])
+                try:
+                    await gem.async_save_config(gem_patch)
+                    gemini_synced = True
+                except Exception:
+                    _LOG.debug("Quick setup Gemini Home sync skipped", exc_info=True)
+
+        return {
+            "status": self.status(),
+            "safe_allow": safe_res,
+            "gemini_synced": gemini_synced,
+        }
+
     # ------------------------------------------------------------ payload
 
     def status(self) -> dict[str, Any]:
@@ -987,6 +1282,9 @@ class AiManager:
             "allowed": self.allowed,
             "steward": steward_st,
             "rules": len(self.rule_rows()),
+            "memory_count": len(self.memory_rows()),
+            "task_count": len(self.task_rows()),
+            "ledger_count": len(self._action_ledger) if self._action_ledger is not None else 0,
             "pending": len(self._service.pending()) if self._service is not None else 0,
             "privacy": dict(PRIVACY),
         }
