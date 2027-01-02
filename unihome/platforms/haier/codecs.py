@@ -21,8 +21,8 @@ _EPP_RPT_ALARM = b"\x0f\x5a"
 
 _COMPACT12_STATUS_CMDS = (_EPP_RPT_STATUS, b"\x6d\x5f")
 _COMPACT12_GROUP_CMD = b"\x4d\x5f"
-_COMPACT12_MODES: dict[int, str] = {0: "auto", 1: "cool", 2: "heat", 3: "fan_only", 4: "dry"}
-_COMPACT12_MODE_CODES: dict[str, int] = {v: k for k, v in _COMPACT12_MODES.items()}
+AC_MODE_EPP_TO_NAME: dict[int, str] = {0: "auto", 1: "cool", 2: "heat", 3: "fan_only", 4: "dry"}
+_COMPACT12_MODE_CODES: dict[str, int] = {v: k for k, v in AC_MODE_EPP_TO_NAME.items()}
 _COMPACT12_FANS: dict[int, str] = {0: "high", 1: "medium", 2: "low", 3: "auto"}
 _COMPACT12_FAN_CODES: dict[str, int] = {v: k for k, v in _COMPACT12_FANS.items()}
 
@@ -107,8 +107,8 @@ def decode_compact12_ac_status(frame_type: int, cmd: bytes, data: bytes) -> dict
         "mute_status": bool(w10 & 0x0004),
         "screen_display_status": not bool(w10 & 0x0020),
     }
-    if w6 in _COMPACT12_MODES:
-        out["mode"] = _COMPACT12_MODES[w6]
+    if w6 in AC_MODE_EPP_TO_NAME:
+        out["mode"] = AC_MODE_EPP_TO_NAME[w6]
     if w7 in _COMPACT12_FANS:
         out["fan_speed"] = _COMPACT12_FANS[w7]
     target_hum = (w11 >> 8) & 0xFF

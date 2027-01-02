@@ -196,7 +196,7 @@ async def test_haier_v140_product_code_running_mode_and_electric_water_heater() 
 
     hm_idx = next(i for i, a in enumerate(prof.attrs, 1) if a.key == "heating_mode")
     await tr.set_props([PropValue(PropKey(did, 2, hm_idx), "整胆加热")])
-    assert sent_cmds == [("001122334455", {"onOffStatus": True}), ("001122334455", {"heatingMode": "2"})]
+    assert sent_cmds == [("001122334455", {"onOffStatus": "true"}), ("001122334455", {"heatingMode": "2"})]
     assert frame.startswith(b"\xff\xff")
 
 

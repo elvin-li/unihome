@@ -455,9 +455,10 @@ class HaierCloudClient:
         if creds.refresh_token:
             cur_src = str(creds.app_source or DEFAULT_APP_SOURCE).strip().lower() or DEFAULT_APP_SOURCE
             cand_srcs: list[str] = [cur_src]
-            for alt in (APP_SOURCE_OAUTH, APP_SOURCE_WXAPP, APP_SOURCE_APP):
-                if alt not in cand_srcs:
-                    cand_srcs.append(alt)
+            if not (creds.username and creds.password):
+                for alt in (APP_SOURCE_OAUTH, APP_SOURCE_WXAPP, APP_SOURCE_APP):
+                    if alt not in cand_srcs:
+                        cand_srcs.append(alt)
             last_refresh_err: HaierCloudError | None = None
             for cand_src in cand_srcs:
                 try:

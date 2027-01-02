@@ -25,6 +25,7 @@ from unihome.net.engine import configure_tcp_socket, finish_cleanup, safe_close_
 from unihome.platforms._lan_common import norm_mac_compact, opt_int
 from unihome.transports.base import NotSupported
 
+from .codecs import AC_MODE_EPP_TO_NAME as _AC_MODE_EPP_TO_NAME
 from .protocol import HaierProtocolError
 _LOG = logging.getLogger(__name__)
 USS_PORT = 56800
@@ -64,13 +65,6 @@ _HEAT_PUMP_MODES = frozenset({"heat_pump", "normal", "eco", "smart", "off", "0",
 DUAL_HEAT_MODES = frozenset({"dual_heat", "fast_heat", "performance", "1", "true"})
 _DUAL_HEAT_MODES = DUAL_HEAT_MODES
 AC_SWING_MODES: tuple[str, ...] = ("off", "vertical", "horizontal", "both")
-_AC_MODE_EPP_TO_NAME: dict[int, str] = {
-    0: "auto",
-    1: "cool",
-    2: "heat",
-    3: "fan_only",
-    4: "dry",
-}
 _AC_MODE_NAME_TO_EPP: dict[str, int] = {v: k for k, v in _AC_MODE_EPP_TO_NAME.items()}
 _AC_FAN_EPP_TO_NAME: dict[int, str] = {
     0: "auto",
