@@ -296,14 +296,20 @@ async def async_collect_proactive_diagnostics(
     hap = getattr(sc, "hap", None) if sc is not None else None
     if hap is not None and callable(getattr(hap, "status", None)):
         try:
-            hst = hap.status()
+            try:
+                hst = hap.status(include_qr=False)
+            except TypeError:
+                hst = hap.status()
             shard_sum = hst.get("shard_summary") or {}
             metrics = hst.get("metrics") or {}
-            acc_cnt = int(
-                shard_sum.get("total_accessories")
-                or metrics.get("accessory_count")
-                or 0
-            )
+            shard_total = shard_sum.get("total_accessories")
+            if shard_total is None and (
+                "primary_entities" in shard_sum or "sub_bridge_entities" in shard_sum
+            ):
+                shard_total = int(shard_sum.get("primary_entities") or 0) + int(
+                    shard_sum.get("sub_bridge_entities") or 0
+                )
+            acc_cnt = int(shard_total or metrics.get("accessory_count") or 0)
             rec_shards = max(1, (max(0, acc_cnt) + 148) // 149) if acc_cnt > 0 else 1
             hap_capacity.update({
                 "running": bool(hst.get("running")),

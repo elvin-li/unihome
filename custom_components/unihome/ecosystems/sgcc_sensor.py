@@ -2,6 +2,7 @@
 """Home Assistant sensor entities for State Grid (SGCC / 95598) accounts."""
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import logging
 from collections.abc import Callable
@@ -333,7 +334,7 @@ class SgccSensorBridge(EcosystemAdapter):
 
     @property
     def is_ecosystem_active(self) -> bool:
-        return bool(self._unsub is not None)
+        return bool(not self._closed and self._unsub is not None)
 
     def __init__(
         self,
@@ -345,6 +346,9 @@ class SgccSensorBridge(EcosystemAdapter):
         self._add_entities = async_add_entities
         self._records: dict[str, dict[str, Any]] = dict(initial_records or {})
         self._entities: dict[str, list[UniHomeSgccSensor]] = {}
+        self._closed = False
+        self._refresh_task: asyncio.Task[Any] | None = None
+        self._refresh_pending = False
         self._unsub = hub.add_listener(self._on_sync)
         self._ensure_entities(self._records)
 
@@ -352,6 +356,8 @@ class SgccSensorBridge(EcosystemAdapter):
         return self._records.get(uid)
 
     def _ensure_entities(self, records: dict[str, dict[str, Any]]) -> list[Entity]:
+        if self._closed:
+            return []
         to_add: list[Entity] = []
         for uid in sorted(records):
             if uid in self._entities:
@@ -366,18 +372,39 @@ class SgccSensorBridge(EcosystemAdapter):
             self._add_entities(to_add)
         return to_add
 
+    def _on_refresh_done(self, task: asyncio.Task[Any]) -> None:
+        if self._refresh_task is task:
+            self._refresh_task = None
+        if self._refresh_pending and not self._closed:
+            self._refresh_pending = False
+            self._on_sync()
+
     @callback
     def _on_sync(self) -> None:
+        if self._closed:
+            return
+        if self._refresh_task is not None and not self._refresh_task.done():
+            self._refresh_pending = True
+            return
         hass = getattr(self._hub, "hass", None)
         async_task = getattr(hass, "async_create_task", None)
         if callable(async_task):
-            async_task(self.async_refresh())
+            task = async_task(self.async_refresh())
+            if isinstance(task, asyncio.Task):
+                self._refresh_task = task
+                task.add_done_callback(self._on_refresh_done)
 
     async def async_refresh(self) -> None:
+        if self._closed:
+            return
         try:
             records = await self._hub._run_blocking(self._hub.account_records)
+        except asyncio.CancelledError:
+            raise
         except Exception:
             _LOG.debug("sgcc sensor refresh failed", exc_info=True)
+            return
+        if self._closed:
             return
         self._records = dict(records or {})
         self._ensure_entities(self._records)
@@ -386,9 +413,14 @@ class SgccSensorBridge(EcosystemAdapter):
                 ent.notify_state()
 
     def close(self) -> None:
-        if callable(self._unsub):
-            self._unsub()
-            self._unsub = None
+        self._closed = True
+        self._refresh_pending = False
+        unsub, self._unsub = self._unsub, None
+        if callable(unsub):
+            unsub()
+        task, self._refresh_task = self._refresh_task, None
+        if task is not None and not task.done():
+            task.cancel()
 
 
 async def async_setup_sgcc_sensors(

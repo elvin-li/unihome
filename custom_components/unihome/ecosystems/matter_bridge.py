@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Mapping, Sequence
 import logging
+import math
 import os
 from typing import Any
 
@@ -91,7 +92,7 @@ def _normalize_config(raw: Any) -> dict[str, Any]:
 
     def _int_bound(key: str, default: int, lo: int, hi: int) -> int:
         val = d.get(key, default)
-        if isinstance(val, bool) or not isinstance(val, (int, float)):
+        if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):
             return default
         return max(lo, min(hi, int(val)))
 

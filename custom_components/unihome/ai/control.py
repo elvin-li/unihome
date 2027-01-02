@@ -875,7 +875,7 @@ class AiManager:
 
         await self.ensure_ready()
         rule = await compile_rule(self.service, text, lang)
-        self.book.add(rule)
+        self._ensure_book_loaded().add(rule)
         self._save_rules()
         return rule
     def _ensure_book_loaded(self) -> RuleBook:

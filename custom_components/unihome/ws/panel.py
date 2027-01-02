@@ -726,7 +726,8 @@ async def ws_device_extended_detail(hass: HomeAssistant, connection: Any, msg: d
     stack = getattr(rt, "stack", None)
     if stack is not None and hasattr(stack, "transports"):
         trs = stack.transports() if callable(stack.transports) else stack.transports
-        for item in trs:
+        tr_items = trs.items() if isinstance(trs, Mapping) else (trs or ())
+        for item in tr_items:
             if isinstance(item, tuple) and len(item) == 2:
                 kind_key, tr = item
             else:
