@@ -125,5 +125,14 @@ assert sb.is_runtime_running() is False
 sb.shutdown()
 pairing = m.matter_generate_pairing_py(20202021, 3840)
 assert pairing["qr_code"].startswith("MT:")
+mem = m.HomeMemoryStore(16)
+mem.upsert_json("preference", "bedroom", "睡觉25度", ["ac"], 1.0, "m1", 100.0)
+assert len(mem) == 1
+assert "25度" in mem.render_prompt_context("卧室睡觉", "bedroom", 100.0, 2, 120)
+te = m.HouseholdTaskEngine(32, 5.0, 300.0)
+assert te.try_acquire_device_slot("d1", "r1", 1.0, 5.0) is True
+assert te.release_device_slot("d1", "r1") is True
+vd = m.vision_analyze_luma_diff_py(bytes(64), bytes([200] * 64), 8, 8)
+assert vd["triggered"] is True and vd["crop"] is not None
 print("Smoke OK:", m.SMARTHOME_CORE_VERSION, m.CORE_BUILD_INFO)
 PY

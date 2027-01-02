@@ -57,6 +57,10 @@ WS_COMMANDS = {
     "unihome/ai_rule_approve", "unihome/ai_rule_disable", "unihome/ai_rule_delete",
     "unihome/ai_voice_get", "unihome/ai_voice_set", "unihome/ai_voice_test", "unihome/ai_pipeline_create",  # R12 voice2
     "unihome/ai_voice_audit", "unihome/ai_voice_fix", "unihome/ai_shortcut_recipes",
+    "unihome/ai_quick_setup", "unihome/ai_allow_safe",
+    "unihome/ai_memory_list", "unihome/ai_memory_upsert", "unihome/ai_memory_delete",
+    "unihome/ai_tasks_list", "unihome/ai_task_upsert", "unihome/ai_task_delete",
+    "unihome/ai_ledger",
     "unihome/xiaoai_status", "unihome/xiaoai_speakers", "unihome/xiaoai_settings_set", "unihome/xiaoai_speaker_set",
     "unihome/smartcore_status", "unihome/smartcore_hap_action", "unihome/smartcore_matter_action", "unihome/smartcore_gemini_action",
     "unihome/migrate_switch_as_x", "unihome/router_wan_status", "unihome/router_wan_adopt",

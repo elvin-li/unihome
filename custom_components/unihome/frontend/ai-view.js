@@ -281,7 +281,8 @@ export function render({ data, busy, esc = _esc, icon, draft, lang, rooms, panel
 
   const ctrlInner = cachedTab("ctrl", [
     resolvedLang, langReady, esc, icon, st, data.models, data.settings, lastErr, data.preview, data.result,
-    d.text || "", b.has("ai:detect"), b.has("ai:models"), b.has("ai:preview"), b.has("ai:run"),
+    d.text || "", d.qs_open, d.qs_preset || "", d.qs_key || "", d.qs_model || "", d.qs_allow_safe, d.qs_sync_gemini, d.qs_steward,
+    b.has("ai:detect"), b.has("ai:models"), b.has("ai:preview"), b.has("ai:run"), b.has("ai:qsetup"),
   ], () => {
     const models = data.models || [];
     const presets = st.presets || [];
@@ -291,6 +292,16 @@ ${presets.map((p) => opt(p.id, (p.name && pickLocale({ zh: p.name.zh || p.name.e
 ${opt("", s.model_auto, !data.settings || !data.settings.ai_model, false, esc)}
 ${models.map((m) => opt(m, m, !!(data.settings && data.settings.ai_model === m), false, esc)).join("")}</select>`) : "";
     const metaCell = (k, v) => `<div class="ai-meta-cell"><small>${esc(k)}</small><div class="v">${v}</div></div>`;
+    const qsPresetOpts = presets.map((p) => opt(p.id, (p.name && pickLocale({ zh: p.name.zh || p.name.en, en: p.name.en || p.name.zh }, lang)) || p.id, (d.qs_preset || "") === p.id, false, esc)).join("");
+    const qsOpen = d.qs_open !== undefined ? !!d.qs_open : (!on || !st.endpoint);
+    const qsBody = `<p class="muted my6">${esc(s.qs_hint)}</p>
+<div class="form-grid my6">${presets.length ? fieldHtml(esc(s.preset), `<select data-bind="lazy.ai.qs_preset">${opt("", s.preset_pick, !d.qs_preset, false, esc)}${qsPresetOpts}</select>`) : ""}${fieldHtml(esc(s.key), `<input type="password" data-bind="lazy.ai.qs_key" value="${esc(d.qs_key || "")}" placeholder="${esc(s.qs_key_ph)}">`)}${fieldHtml(esc(s.model), `<input data-bind="lazy.ai.qs_model" value="${esc(d.qs_model || "")}" placeholder="${esc(s.qs_model_ph)}">`)}</div>
+${swRow('data-bind="lazy.ai.qs_allow_safe"', d.qs_allow_safe !== false, s.qs_allow_safe, esc)}
+${swRow('data-bind="lazy.ai.qs_sync_gemini"', d.qs_sync_gemini !== false, s.qs_sync_gemini, esc)}
+${swRow('data-bind="lazy.ai.qs_steward"', !!d.qs_steward, s.qs_steward, esc)}
+<div class="acts mt8">${ab("qs_apply", esc(s.qs_apply), { cls: "btn pri", ic: spin("ai:qsetup", "check"), dis: b.has("ai:qsetup") })}</div>`;
+    const quickSetupCard = `<div class="card mb8">${detailsBox("ai-details", "lazy.ai.qs_open", qsOpen, `${icon("flash", 18)}<span><b>${esc(s.qs_title)}</b></span><span class="sp"></span>${icon("chevron-down", 16, "chev")}`, qsBody)}</div>`;
+
     const status = `<div class="card"><h2>${icon("robot-outline")}<span>${esc(s.title)}</span><span class="sp"></span>
 ${ab("refresh", icon("refresh", 18), { cls: "ib", attrs: `title="${esc(s.refresh)}" aria-label="${esc(s.refresh)}"` })}</h2>
 <p class="muted">${esc(s.hint)}</p>
@@ -316,6 +327,7 @@ ${acts ? ab("stop", esc(s.stop_all), { cls: "btn sm danger", ic: icon("stop", 16
       const risky = steps.some((x) => x.needs_confirm);
       preview = `<div class="ai-preview mt">
 ${pv.error ? bannerHtml(icon, "err", `${esc(s.plan_failed)}: <code>${esc(pv.error)}</code>${pv.answer ? ` · ${esc(pv.answer)}` : ""}`) : ""}
+${pv.memory_saved ? bannerHtml(icon, "ok", `${esc(s.mem_saved)}: ${esc(pv.memory_saved.text || pv.answer || "")}`) : ""}
 ${plan && plan.reply ? `<p>${esc(plan.reply)}</p>` : ""}
 ${plan ? `<h3>${esc(s.steps)}</h3>${steps.length ? `<ol class="plan">${steps.map((x) => stepLine(x, s, esc)).join("")}</ol>` : `<p class="muted">${esc(s.no_steps)}</p>`}` : ""}
 ${plan && plan.rejected && plan.rejected.length ? `<h3>${esc(s.rejected)}</h3><ul class="plan">${plan.rejected.map((r) => `<li class="muted">${esc(r.device || "#" + r.index)}: ${esc(r.reason)}</li>`).join("")}</ul>` : ""}
@@ -337,7 +349,7 @@ ${pend.length ? pend.map((p) => `<div class="row" style="display:block"><ol clas
 <p class="muted">${esc(p.reason)} · ${esc(Math.max(0, Math.ceil((p.expires_in || 0) / 60)))} ${esc(s.min_left)}</p>
 <div class="acts">${ab("p_confirm", esc(s.confirm), { cls: "btn sm pri", ic: icon("check", 15), attrs: `data-pid="${esc(p.plan_id)}"` })}${ab("p_reject", esc(s.reject), { ic: icon("close", 15), attrs: `data-pid="${esc(p.plan_id)}"` })}</div></div>`).join("") : `<p class="muted">${esc(s.pending_none)}</p>`}</div>`;
 
-    return `<div class="grid g2">${status}${command}</div>${pend.length ? `<div class="mt">${pending}</div>` : ""}`;
+    return `${quickSetupCard}<div class="grid g2">${status}${command}</div>${pend.length ? `<div class="mt">${pending}</div>` : ""}`;
   });
 
   const voiceInner = cachedTab("voice", [
@@ -407,7 +419,7 @@ ${audit.length ? `<div class="ai-audit-list">${auditRows}</div>` : `<p class="mu
       if (x.has_spec !== false) { eligibleN++; if (x.allowed) eligibleAllowedN++; }
     }
     const allAllowed = eligibleN > 0 && eligibleAllowedN === eligibleN;
-    const bulkBtns = devs.length ? `${ab("allow_all", esc(s.allow_all), { ic: icon("check", 15), dis: !eligibleN || allAllowed || b.has("ai:allow"), attrs: 'data-on="1"' })}${ab("allow_all", esc(s.allow_none), { ic: icon("close", 15), dis: !allowedN || b.has("ai:allow"), attrs: 'data-on="0"' })}` : "";
+    const bulkBtns = devs.length ? `${ab("allow_safe", esc(s.allow_safe), { cls: "btn sm pri", ic: icon("check", 15), dis: !eligibleN || b.has("ai:allow") })}${ab("allow_all", esc(s.allow_all), { ic: icon("check", 15), dis: !eligibleN || allAllowed || b.has("ai:allow"), attrs: 'data-on="1"' })}${ab("allow_all", esc(s.allow_none), { ic: icon("close", 15), dis: !allowedN || b.has("ai:allow"), attrs: 'data-on="0"' })}` : "";
     const devCard = `<div class="card"><h2>${icon("devices")}<span>${esc(s.dev_title)}</span><span class="sp"></span>${bulkBtns}<span class="muted num">${allowedN} / ${devs.length}</span></h2>
 <p class="muted">${esc(s.dev_hint)}</p>
 ${devs.length ? roomNames.map((room) => `<section class="ai-room"><h3>${esc(room)}</h3>${[...(groups[room] ?? [])].sort((a, z) => String(a.name).localeCompare(String(z.name))).map((x) => `<div class="row ai-dev${x.risk ? " risky" : ""}">
@@ -416,19 +428,45 @@ ${swRow(`data-ch="lazy" data-mod="ai" data-fn="allow" data-did="${esc(x.did)}"${
     return `<div class="grid">${devCard}</div>`;
   });
 
-  const aiTab = ["ctrl", "voice", "rules", "perms"].includes(d.ai_tab) ? d.ai_tab : "ctrl";
+  const memories = data.memories || [];
+  const tasks = data.tasks || [];
+  const ledger = data.ledger || [];
+  const memInner = cachedTab("mem", [
+    resolvedLang, langReady, esc, icon, memories, tasks, ledger,
+    d.mem_text || "", d.mem_kind || "preference", d.mem_scope || "global", b.has("ai:mem"),
+  ], () => {
+    const mKind = d.mem_kind || "preference";
+    const kindOpts = ["preference", "feedback", "habit", "fact"].map((k) => opt(k, s["mem_kind_" + k] || k, mKind === k, false, esc)).join("");
+    const memCard = `<div class="card"><h2>${icon("lightbulb-outline")}<span>${esc(s.mem_title)}</span><span class="sp"></span><span class="muted num">${memories.length}</span></h2>
+<p class="muted">${esc(s.mem_hint)}</p>
+<div class="form-grid my6">${fieldHtml(esc(isZh ? "类型" : "Kind"), `<select data-bind="lazy.ai.mem_kind">${kindOpts}</select>`)}${fieldHtml(esc(isZh ? "作用域" : "Scope"), `<input data-bind="lazy.ai.mem_scope" value="${esc(d.mem_scope || "global")}" placeholder="${esc(s.mem_scope_ph)}">`)}</div>
+<div class="acts my6"><input style="flex:1;min-width:180px" data-bind="lazy.ai.mem_text" value="${esc(d.mem_text || "")}" placeholder="${esc(s.mem_ph)}">${ab("mem_add", esc(s.mem_add), { cls: "btn sm pri", ic: icon("plus", 15), dis: !String(d.mem_text || "").trim() || b.has("ai:mem") })}</div>
+${memories.length ? memories.map((m) => `<div class="row"><span class="pill">${esc(s["mem_kind_" + m.kind] || m.kind)}</span><span class="pill">${esc(m.scope || "global")}</span><span>${esc(m.text)}</span><span class="sp"></span>${ab("mem_delete", icon("delete-outline", 16), { cls: "ib", attrs: `data-eid="${esc(m.id)}" title="${esc(s.delete)}" aria-label="${esc(s.delete)}"` })}</div>`).join("") : `<p class="muted">${esc(s.mem_none)}</p>`}</div>`;
+
+    const taskCard = `<div class="card"><h2>${icon("shield-key-outline")}<span>${esc(s.task_title)}</span><span class="sp"></span><span class="muted num">${tasks.length}</span></h2>
+<p class="muted">${esc(s.task_hint)}</p>
+${tasks.length ? tasks.map((tk) => `<div class="row"><span><b>${esc(tk.name || tk.id)}</b> <span class="muted num">(${esc((tk.rules || []).length)} rules)</span></span><span class="pill ${tk.enabled !== false ? "ok" : ""}">${esc(tk.enabled !== false ? s.r_enabled : s.r_disabled)}</span><span class="sp"></span>${ab("task_delete", icon("delete-outline", 16), { cls: "ib", attrs: `data-tid="${esc(tk.id)}" title="${esc(s.delete)}" aria-label="${esc(s.delete)}"` })}</div>`).join("") : `<p class="muted">${esc(s.task_none)}</p>`}</div>`;
+
+    const ledgerCard = `<div class="card"><h2>${icon("text-box-outline")}<span>${esc(s.ledger_title)}</span><span class="sp"></span><span class="muted num">${ledger.length}</span></h2>
+${ledger.length ? `<div class="ai-audit-list">${ledger.map((e) => `<div class="row ai-audit"><span class="pill">${esc(e.source || e.task_id || "task")}</span><span><b>${esc(e.device)}</b> · ${esc(e.target)} → ${esc(fmtV(e.value, s))}</span><span class="pill ${e.status === "ok" ? "ok" : "err"}">${esc(e.status || "ok")}</span></div>`).join("")}</div>` : `<p class="muted">${esc(s.ledger_none)}</p>`}</div>`;
+    return `<div class="grid">${memCard}${taskCard}${ledgerCard}</div>`;
+  });
+
+  const aiTab = ["ctrl", "voice", "rules", "perms", "mem"].includes(d.ai_tab) ? d.ai_tab : "ctrl";
   const tabChip = (id, lbl, cnt) => `<button type="button" role="tab" aria-selected="${aiTab === id}" class="chip ${aiTab === id ? "on" : ""}" data-a="lazy" data-mod="ai" data-fn="ai_tab" data-tab="${id}">${esc(lbl)}${cnt ? ` <span class="num">${esc(cnt)}</span>` : ""}</button>`;
   const subTabs = `<div class="chips" role="tablist" style="margin:0 0 12px;flex-wrap:wrap">
     ${tabChip("ctrl", isZh ? "控制台" : "Control", pend.length)}
     ${tabChip("voice", isZh ? "语音与管道" : "Voice & Speech", 0)}
     ${tabChip("rules", isZh ? "规则与审计" : "Rules & Audit", rules.length)}
     ${tabChip("perms", isZh ? "设备授权" : "Permissions", allowedN)}
+    ${tabChip("mem", s.mem_tab, memories.length + tasks.length)}
   </div>`;
   const tabPanels = [
     `<div class="ai-tabpanel" role="tabpanel" data-tab="ctrl"${aiTab !== "ctrl" ? " hidden" : ""}>${ctrlInner}</div>`,
     `<div class="ai-tabpanel" role="tabpanel" data-tab="voice"${aiTab !== "voice" ? " hidden" : ""}>${voiceInner}</div>`,
     `<div class="ai-tabpanel" role="tabpanel" data-tab="rules"${aiTab !== "rules" ? " hidden" : ""}>${rulesInner}</div>`,
     `<div class="ai-tabpanel" role="tabpanel" data-tab="perms"${aiTab !== "perms" ? " hidden" : ""}>${permsInner}</div>`,
+    `<div class="ai-tabpanel" role="tabpanel" data-tab="mem"${aiTab !== "mem" ? " hidden" : ""}>${memInner}</div>`,
   ].join("");
   return `${cssHtml}<div class="ai-page">${offBanner}${subTabs}${tabPanels}</div>`;
 }
@@ -453,12 +491,17 @@ export async function load(panel, WS) {
   ai.audit = Array.isArray(ai.audit) ? ai.audit : [];
   const pushedDuringInit = ai.audit.slice();
   const lang = panel._effLang ? panel._effLang() : "";
-  const [st, audit, set, voice] = await Promise.all([
+  const optCall = (type, args) => (type ? panel._ws(type, args).catch(() => null) : Promise.resolve(null));
+  const [st, audit, set, voice, mems, tasks, ledger] = await Promise.all([
     call(panel, WS.AI_STATUS), call(panel, WS.AI_AUDIT, { limit: 50 }), call(panel, WS.AI_SETTINGS_GET),
-    call(panel, WS.AI_VOICE_GET), ensureAiLang(lang).catch(() => null),
+    call(panel, WS.AI_VOICE_GET), optCall(WS.AI_MEMORY_LIST), optCall(WS.AI_TASKS_LIST),
+    optCall(WS.AI_LEDGER, { limit: 40 }), ensureAiLang(lang).catch(() => null),
   ]);
   ai.voice = voice || null;
   ai.st = st || {};
+  ai.memories = (mems && mems.memories) || ai.memories || [];
+  ai.tasks = (tasks && tasks.tasks) || ai.tasks || [];
+  ai.ledger = (ledger && ledger.ledger) || ai.ledger || [];
   const base = (audit && audit.audit) || [];
   const seen = new Set(base.map((r) => `${r.ts}|${r.batch}|${r.did}|${r.target}`));
   const head = pushedDuringInit.filter((r) => !seen.has(`${r.ts}|${r.batch}|${r.did}|${r.target}`));
@@ -624,7 +667,7 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
   const lang = panel._effLang();
   const t = aiStrings(lang);
   if (fn === "ai_tab") {
-    d.ai_tab = ["ctrl", "voice", "rules", "perms"].includes(ds.tab) ? ds.tab : "ctrl";
+    d.ai_tab = ["ctrl", "voice", "rules", "perms", "mem"].includes(ds.tab) ? ds.tab : "ctrl";
     return panel._render();
   }
   if (fn.startsWith("v_") || fn.startsWith("p_create") || fn.startsWith("p_recipes") || fn.startsWith("p_copy_") || fn === "p_test_hp") return voiceAction({ fn, el, ds, panel, WS, d });
@@ -783,6 +826,63 @@ export async function handleAction({ fn, el, ds, panel, WS }) {
         const r = await call(panel, WS.AI_ALLOW, { dids, allowed });
         const allowSet = new Set((r && r.allowed) || []);
         ai.st = { ...ai.st, allowed: [...allowSet], devices: devs.map((x) => ({ ...x, allowed: allowSet.has(x.did) })) };
+      });
+    }
+    case "allow_safe": {
+      return busyCall(panel, "ai:allow", async () => {
+        const r = await call(panel, WS.AI_ALLOW_SAFE);
+        const allowSet = new Set((r && r.allowed) || []);
+        const devs = (ai.st && ai.st.devices) || [];
+        ai.st = { ...ai.st, allowed: [...allowSet], devices: devs.map((x) => ({ ...x, allowed: allowSet.has(x.did) })) };
+        panel._toast(`${t.allow_safe_done}${r && r.count != null ? r.count : allowSet.size}`);
+      });
+    }
+    case "qs_apply": {
+      const args = {
+        enabled: true,
+        preset: String(d.qs_preset || "").trim(),
+        auto_allow_safe: d.qs_allow_safe !== false,
+        sync_gemini: d.qs_sync_gemini !== false,
+      };
+      const k = String(d.qs_key || "").trim();
+      const m = String(d.qs_model || "").trim();
+      if (k) args.api_key = k;
+      if (m) args.model = m;
+      if (d.qs_steward !== undefined) args.steward = !!d.qs_steward;
+      return busyCall(panel, "ai:qsetup", async () => {
+        await call(panel, WS.AI_QUICK_SETUP, args);
+        d.qs_key = "";
+        d.qs_open = false;
+        panel._toast(t.qs_applied);
+        await load(panel, WS);
+      });
+    }
+    case "mem_add": {
+      const text = String(d.mem_text || "").trim();
+      if (!text) return undefined;
+      return busyCall(panel, "ai:mem", async () => {
+        const r = await call(panel, WS.AI_MEMORY_UPSERT, {
+          text,
+          kind: String(d.mem_kind || "preference"),
+          scope: String(d.mem_scope || "global").trim() || "global",
+        });
+        ai.memories = (r && r.memories) || ai.memories || [];
+        d.mem_text = "";
+        panel._toast(t.mem_saved);
+      });
+    }
+    case "mem_delete": {
+      if (!ds.eid) return undefined;
+      return busyCall(panel, "ai:mem", async () => {
+        const r = await call(panel, WS.AI_MEMORY_DELETE, { entry_id: ds.eid });
+        ai.memories = (r && r.memories) || [];
+      });
+    }
+    case "task_delete": {
+      if (!ds.tid) return undefined;
+      return busyCall(panel, "ai:mem", async () => {
+        const r = await call(panel, WS.AI_TASK_DELETE, { task_id: ds.tid });
+        ai.tasks = (r && r.tasks) || [];
       });
     }
   }
