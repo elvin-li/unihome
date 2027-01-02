@@ -20,6 +20,34 @@ from ..core.supervisor import ISSUE_LOGIN
 from . import _base
 
 
+_FAST_LAN_MAX_KEYS = 8
+_FAST_LAN_SKIP_SERVICES = frozenset({"device-information", "indicator-light"})
+_FAST_LAN_CORE_PROP_NAMES = frozenset(
+    {
+        "on",
+        "brightness",
+        "color-temperature",
+        "color",
+        "mode",
+        "working-time",
+        "status",
+        "fault",
+        "fan-level",
+        "target-temperature",
+        "temperature",
+        "relative-humidity",
+        "electric-power",
+        "power-consumption",
+        "electric-current",
+        "voltage",
+        "curtain-status",
+        "current-position",
+        "target-position",
+        "motor-control",
+    }
+)
+
+
 def _transport_push_verified(t: Any, tdid: str) -> bool:
     check = getattr(t, "has_verified_push", None)
     if callable(check):
@@ -254,7 +282,10 @@ class PollingVrfMixin:
                     interval > _base.rt.FAST_OCCUPANCY_POLL_S and self._has_fast_occupancy_targets()
                 )
                 has_vrf = self._has_fast_vrf_targets()
-                if not has_occ and not has_vrf:
+                has_lan = (
+                    interval > _base.rt.FAST_LAN_POLL_ACTIVE_S and self._has_fast_lan_targets()
+                )
+                if not has_occ and not has_vrf and not has_lan:
                     await _base.rt.asyncio.sleep(max(0.0, full_due - loop_now))
                 else:
                     occ_due: float | None = (
@@ -268,7 +299,11 @@ class PollingVrfMixin:
                             and self._has_fast_occupancy_targets()
                         )
                         has_vrf = self._has_fast_vrf_targets()
-                        if not has_occ and not has_vrf:
+                        has_lan = (
+                            interval > _base.rt.FAST_LAN_POLL_ACTIVE_S
+                            and self._has_fast_lan_targets()
+                        )
+                        if not has_occ and not has_vrf and not has_lan:
                             await _base.rt.asyncio.sleep(max(0.0, full_due - loop_now))
                             break
                         if not has_occ:
@@ -280,7 +315,12 @@ class PollingVrfMixin:
                             if has_vrf
                             else None
                         )
-                        next_due = min(d for d in (full_due, occ_due, vrf_due) if d is not None)
+                        lan_due = (
+                            loop_now + max(0.0, float(self._next_fast_lan_delay()))
+                            if has_lan
+                            else None
+                        )
+                        next_due = min(d for d in (full_due, occ_due, vrf_due, lan_due) if d is not None)
                         step = max(0.0, next_due - loop_now)
                         t0 = _base.rt.time.monotonic()
                         await _base.rt.asyncio.sleep(step)
@@ -302,6 +342,11 @@ class PollingVrfMixin:
                             and vrf_due is not None
                             and loop_now >= vrf_due - 1e-6
                         )
+                        lan_ready = (
+                            has_lan
+                            and lan_due is not None
+                            and loop_now >= lan_due - 1e-6
+                        )
                         if occ_ready:
                             t_occ = _base.rt.time.monotonic()
                             await self.async_poll_fast_occupancy_once()
@@ -315,6 +360,14 @@ class PollingVrfMixin:
                             t_vrf = _base.rt.time.monotonic()
                             await self.async_poll_fast_vrf_once()
                             loop_now = _advance(loop_now, t_vrf)
+                        if (
+                            lan_ready
+                            and not getattr(self, "_stopped", False)
+                            and (full_due - loop_now) > 1.0
+                        ):
+                            t_lan = _base.rt.time.monotonic()
+                            await self.async_poll_fast_lan_once()
+                            loop_now = _advance(loop_now, t_lan)
                 if getattr(self, "_stopped", False):
                     break
                 await self.async_poll_once()
@@ -481,23 +534,6 @@ class PollingVrfMixin:
 
         from unihome.core.types import PropKey
 
-        def _cloud_push_active(t: Any, tdid: str, tpin: Any) -> bool:
-            if tpin is not None and sa.kind_str(tpin).split("#", 1)[0] == "cloud_http":
-                is_sb = getattr(t, "is_standby_for", None)
-                if callable(is_sb):
-                    with contextlib.suppress(Exception):
-                        if is_sb(tdid):
-                            return False
-                if router is not None:
-                    stats_name = getattr(router, "stats_name", None)
-                    breakers = getattr(router, "_transport_breakers", None)
-                    if callable(stats_name) and isinstance(breakers, Mapping):
-                        tbr = breakers.get(stats_name(t))
-                        if tbr is not None and str(getattr(getattr(tbr, "state", None), "name", "") or "") == "OPEN":
-                            return False
-                return True
-            return _push_active(t, tdid)
-
         def _key_pushed(tdid: str, k: Any, tsrcs: set[str], tpin: Any) -> bool:
             siid, piid = k.siid, k.piid
             for src_kind in tsrcs & per_device.keys():
@@ -516,10 +552,12 @@ class PollingVrfMixin:
                         elif t.has_push(tdid):
                             return True
             if ("cloud_http" in tsrcs or "cloud_mqtt" in tsrcs) and (
-                tpin is None or sa.kind_str(tpin).split("#", 1)[0] in ("cloud_http", "cloud_mqtt")
+                tpin is None
+                or sa.kind_str(tpin).split("#", 1)[0] in ("cloud_http", "cloud_mqtt")
+                or sa.kind_str(tpin).split("#", 1)[0] in _base.rt.LOCAL_KINDS
             ):
                 for t in push_only_per_device:
-                    if not _cloud_push_active(t, tdid, tpin):
+                    if not self._passive_cloud_push_active(t, tdid, router, _push_active):
                         continue
                     has_pk = getattr(t, "has_pushed_key", None)
                     if callable(has_pk):
@@ -1446,6 +1484,391 @@ class PollingVrfMixin:
             if not any(_transport_active_for_blt(t) for t in by_kind[kind]):
                 srcs.discard(kind)
         return srcs
+    def _passive_cloud_push_active(
+        self,
+        t: Any,
+        did: str,
+        router: Any,
+        push_active: Callable[[Any, str], bool],
+    ) -> bool:
+        """Allow verified passive cloud_mqtt push to stay active when pinned to a local path or cloud_http."""
+        if push_active(t, did):
+            return True
+        if sa.kind_str(getattr(t, "kind", "")) != "cloud_mqtt":
+            return False
+        r_pins = getattr(router, "_pins", None) if router is not None else None
+        rt_pins = getattr(self, "pins", None)
+        pin_name = (
+            (r_pins.get(did) if isinstance(r_pins, Mapping) else None)
+            or (rt_pins.get(did) if isinstance(rt_pins, Mapping) else None)
+        )
+        if not pin_name:
+            return False
+        pin_base = sa.kind_str(pin_name).split("#", 1)[0]
+        if pin_base != "cloud_http" and pin_base not in _base.rt.LOCAL_KINDS:
+            return False
+        h = getattr(t, "health", None)
+        if h is not None and getattr(h, "connected", True) is False:
+            return False
+        is_sb = getattr(t, "is_standby_for", None)
+        if callable(is_sb):
+            with contextlib.suppress(Exception):
+                if is_sb(did):
+                    return False
+        if router is not None:
+            stats_name = getattr(router, "stats_name", None)
+            tname = None
+            if callable(stats_name):
+                with contextlib.suppress(Exception):
+                    tname = stats_name(t)
+            t_breakers = getattr(router, "_transport_breakers", None)
+            if tname and isinstance(t_breakers, Mapping):
+                tbr = t_breakers.get(tname)
+                if tbr is not None and str(getattr(getattr(tbr, "state", None), "name", "") or "") == "OPEN":
+                    return False
+            d_breakers = getattr(router, "_breakers", None)
+            if tname and isinstance(d_breakers, Mapping):
+                dbr = d_breakers.get((tname, did))
+                if dbr is not None and str(getattr(getattr(dbr, "state", None), "name", "") or "") == "OPEN":
+                    return False
+        return True
+
+    def poke_fast_lan_poll(self, did: str) -> None:
+        """Enter short burst cadence after a local write so non-push miio_lan devices sync quickly."""
+        if getattr(self, "_stopped", False) or not did:
+            return
+        state = getattr(self, "_fast_lan_state", None)
+        if not isinstance(state, dict):
+            state = self._fast_lan_state = {}
+        now = _base.rt.time.monotonic()
+        active_s = float(getattr(_base.rt, "FAST_LAN_POLL_ACTIVE_S", 5.0))
+        burst_s = float(getattr(_base.rt, "FAST_LAN_POLL_BURST_WINDOW_S", 30.0))
+        st = state.setdefault(did, {})
+        st["burst_until"] = max(float(st.get("burst_until", 0.0)), now + burst_s)
+        st["next_due"] = min(float(st.get("next_due", now + active_s)), now + min(2.0, active_s))
+        st["fails"] = 0
+
+    def _select_fast_lan_keys(self, did: str, spec: Any) -> list[Any]:
+        """Select up to 8 core interactive readable props for lightweight single-packet local UDP reads."""
+        if spec is None:
+            return []
+        from unihome.core.types import PropKey
+
+        services = getattr(spec, "services", None)
+        svc_names: dict[int, str] = {}
+        if isinstance(services, Mapping):
+            for s in services.values():
+                siid = getattr(s, "siid", None)
+                if isinstance(siid, int):
+                    svc_names[siid] = str(getattr(s, "name", "") or "").lower()
+
+        scored: list[tuple[int, int, int, int, Any]] = []
+        seen: set[tuple[int, int]] = set()
+        for p in spec.iter_props():
+            if not getattr(p, "readable", False):
+                continue
+            pair = (int(p.siid), int(p.piid))
+            if pair in seen:
+                continue
+            if svc_names.get(pair[0], "") in _FAST_LAN_SKIP_SERVICES:
+                continue
+            seen.add(pair)
+            urn_name = str(getattr(getattr(p, "urn", None), "name", "") or "").lower()
+            pname = str(getattr(p, "name", "") or "").lower()
+            is_core = urn_name in _FAST_LAN_CORE_PROP_NAMES or pname in _FAST_LAN_CORE_PROP_NAMES
+            is_writable = bool(getattr(p, "writable", False))
+            scored.append((0 if is_core else 1, 0 if is_writable else 1, pair[0], pair[1], PropKey(did, pair[0], pair[1])))
+        if not scored:
+            return []
+        scored.sort(key=lambda item: (item[0], item[1], item[2], item[3]))
+        keys = [item[4] for item in scored]
+        active_keys_fn = getattr(self, "_active_refresh_keys", None)
+        if callable(active_keys_fn):
+            try:
+                if getattr(active_keys_fn, "__func__", None) is _base.rt.UniHomeRuntime._active_refresh_keys:
+                    filtered = active_keys_fn(did, keys, stamp_heavy=False)
+                else:
+                    filtered = active_keys_fn(did, keys)
+                if filtered is not None:
+                    keys = filtered
+            except Exception:
+                pass
+        return keys[:_FAST_LAN_MAX_KEYS]
+
+    def _fast_lan_poll_plan(self) -> list[tuple[str, Any, list[Any]]]:
+        """Return ``[(did, miio_lan_transport, core_keys)]`` for confirmed non-push mains miio_lan devices."""
+        if getattr(self, "_stopped", False) or int(getattr(self, "_poll_interval", 0) or 0) <= 0:
+            return []
+        hub = getattr(self, "hub", None)
+        stack = getattr(self, "stack", None)
+        if hub is None or stack is None:
+            return []
+        devices_map = getattr(hub, "devices", None)
+        if not isinstance(devices_map, Mapping) or not devices_map:
+            return []
+        get_sources = getattr(hub, "sources_view", None)
+        if not callable(get_sources):
+            get_sources = getattr(hub, "sources", None)
+        spec_for = getattr(hub, "spec_for", None)
+        if not callable(get_sources) or not callable(spec_for):
+            return []
+        (
+            _wide_push,
+            per_device,
+            push_only_per_device,
+            local_transports,
+            router,
+            _push_active,
+            _wide_push_covers,
+            _has_active_local_read_reach,
+            _is_push_only_local,
+            _has_active_mesh_reader,
+            poll_only_if_no_local,
+        ) = self._poll_transport_context()
+        if poll_only_if_no_local:
+            return []
+        lan_transports = [
+            t
+            for t in local_transports
+            if sa.kind_str(getattr(t, "kind", "")) == "miio_lan"
+            and getattr(getattr(t, "health", None), "connected", True) is not False
+        ]
+        if not lan_transports:
+            return []
+
+        excluded = getattr(self, "excluded", ()) or ()
+        r_pins = getattr(router, "_pins", None) if router is not None else None
+        rt_pins = getattr(self, "pins", None)
+        stats_name = getattr(router, "stats_name", None) if router is not None else None
+        t_breakers = getattr(router, "_transport_breakers", None) if router is not None else None
+        d_breakers = getattr(router, "_breakers", None) if router is not None else None
+        has_recent_push = getattr(router, "has_recent_push", None)
+        fresh = has_recent_push if callable(has_recent_push) else getattr(router, "push_sources", None)
+        from unihome.core.device_classify import spec_has_battery
+
+        plan: list[tuple[str, Any, list[Any]]] = []
+        for did, info in list(devices_map.items()):
+            if did in excluded or info is None or did.startswith("blt."):
+                continue
+            if _vrf_poll.is_pilot_vrf(did, info):
+                continue
+            raw_srcs = get_sources(did)
+            if not raw_srcs:
+                continue
+            if _base.rt._is_sleepy_or_passive_device(hub, did, info):
+                continue
+            spec = spec_for(did)
+            if spec is None or spec_has_battery(spec):
+                continue
+            pin_name = (
+                (r_pins.get(did) if isinstance(r_pins, Mapping) else None)
+                or (rt_pins.get(did) if isinstance(rt_pins, Mapping) else None)
+            )
+            if pin_name:
+                pin_base = sa.kind_str(pin_name).split("#", 1)[0]
+                if pin_base != "miio_lan":
+                    continue
+            lan_tr = None
+            for t in lan_transports:
+                tname = None
+                if callable(stats_name):
+                    with contextlib.suppress(Exception):
+                        tname = stats_name(t)
+                if pin_name and "#" in str(pin_name) and tname != pin_name:
+                    continue
+                is_sb = getattr(t, "is_standby_for", None)
+                if callable(is_sb):
+                    with contextlib.suppress(Exception):
+                        if is_sb(did):
+                            continue
+                if tname and isinstance(t_breakers, Mapping):
+                    tbr = t_breakers.get(tname)
+                    if tbr is not None and str(getattr(getattr(tbr, "state", None), "name", "") or "") == "OPEN":
+                        continue
+                if tname and isinstance(d_breakers, Mapping):
+                    dbr = d_breakers.get((tname, did))
+                    if dbr is not None and str(getattr(getattr(dbr, "state", None), "name", "") or "") == "OPEN":
+                        continue
+                can_reach = getattr(t, "can_reach", None)
+                if callable(can_reach):
+                    try:
+                        if not can_reach(did):
+                            continue
+                    except Exception:
+                        continue
+                unsup_fn = getattr(t, "is_lan_push_unsupported", None)
+                if not (callable(unsup_fn) and bool(unsup_fn(did))):
+                    continue
+                lan_tr = t
+                break
+            if lan_tr is None:
+                continue
+            srcs = {sa.kind_str(s) for s in raw_srcs}
+            if _wide_push_covers(did, srcs):
+                continue
+            if any(
+                _transport_push_verified(t, did) and _push_active(t, did)
+                for k in srcs & per_device.keys()
+                for t in per_device[k]
+            ):
+                continue
+            if (
+                bool(push_only_per_device)
+                and ("cloud_http" in srcs or "cloud_mqtt" in srcs)
+                and any(
+                    _transport_push_verified(t, did)
+                    and self._passive_cloud_push_active(t, did, router, _push_active)
+                    for t in push_only_per_device
+                )
+            ):
+                continue
+            if callable(fresh) and self._pushed_recently(fresh, did):
+                continue
+            keys = self._select_fast_lan_keys(did, spec)
+            if keys:
+                plan.append((did, lan_tr, keys))
+        return plan
+
+    def _has_fast_lan_targets(self) -> bool:
+        return bool(self._fast_lan_poll_plan())
+
+    def _next_fast_lan_delay(self) -> float:
+        steady_s = float(getattr(_base.rt, "FAST_LAN_POLL_STEADY_S", 15.0))
+        plan = self._fast_lan_poll_plan()
+        if not plan:
+            return steady_s
+        state = getattr(self, "_fast_lan_state", None)
+        if not isinstance(state, dict):
+            return steady_s
+        now = _base.rt.time.monotonic()
+        delays: list[float] = []
+        for did, _tr, _keys in plan:
+            st = state.get(did)
+            if st is None or "next_due" not in st:
+                delays.append(steady_s)
+            else:
+                delays.append(max(0.0, float(st["next_due"]) - now))
+        return min(delays) if delays else steady_s
+
+    async def async_poll_fast_lan_once(self) -> int:
+        """Poll due confirmed non-push mains miio_lan devices locally over UDP with adaptive cadence."""
+        if getattr(self, "_stopped", False):
+            return 0
+        plan = self._fast_lan_poll_plan()
+        state = getattr(self, "_fast_lan_state", None)
+        if not isinstance(state, dict):
+            state = self._fast_lan_state = {}
+        if not plan:
+            state.clear()
+            return 0
+        plan_dids = {did for did, _tr, _keys in plan}
+        for stale_did in [d for d in list(state) if d not in plan_dids]:
+            state.pop(stale_did, None)
+        inflight = getattr(self, "_fast_lan_inflight", None)
+        if not isinstance(inflight, set):
+            inflight = self._fast_lan_inflight = set()
+        now = _base.rt.time.monotonic()
+        active_s = float(getattr(_base.rt, "FAST_LAN_POLL_ACTIVE_S", 5.0))
+        steady_s = float(getattr(_base.rt, "FAST_LAN_POLL_STEADY_S", 15.0))
+        burst_s = float(getattr(_base.rt, "FAST_LAN_POLL_BURST_WINDOW_S", 30.0))
+
+        due: list[tuple[str, Any, list[Any]]] = []
+        for did, lan_tr, keys in plan:
+            if did in inflight:
+                continue
+            st = state.get(did)
+            if st is None or "next_due" not in st or now >= float(st["next_due"]) - 1e-6:
+                due.append((did, lan_tr, keys))
+        if not due:
+            return 0
+
+        hub = self.hub
+        has_store = callable(getattr(hub, "_store", None))
+        cached_fn = getattr(hub, "cached", None)
+        sem = _base.rt.asyncio.Semaphore(4)
+        real_asyncio = sys.modules["asyncio"]
+
+        async def _poll_one(did: str, lan_tr: Any, keys: list[Any]) -> int:
+            if getattr(self, "_stopped", False) or did in (getattr(self, "excluded", ()) or ()):
+                return 0
+            reader = getattr(lan_tr, "get_props", None)
+            if not callable(reader):
+                return 0
+            inflight.add(did)
+            try:
+                async with sem:
+                    read_t0 = sys.modules["time"].monotonic()
+                    async with real_asyncio.timeout(5.0):
+                        res = await reader(keys)
+            except real_asyncio.CancelledError:
+                raise
+            except Exception as err:
+                _base.rt._LOG.debug("fast LAN poll failed for %s: %s", did, type(err).__name__)
+                now_err = _base.rt.time.monotonic()
+                st = state.setdefault(did, {})
+                fails = int(st.get("fails", 0)) + 1
+                delay = min(300.0, steady_s * (2 ** min(fails - 1, 5)))
+                st["fails"] = fails
+                st["next_due"] = now_err + delay
+                st["interval"] = delay
+                return 0
+            finally:
+                inflight.discard(did)
+
+            if getattr(self, "_stopped", False) or did in (getattr(self, "excluded", ()) or ()):
+                return 0
+            now_done = _base.rt.time.monotonic()
+            st = state.setdefault(did, {})
+            ok_pairs: list[tuple[int, int]] = []
+            changed_pairs: list[tuple[int, int]] = []
+            prev_vals: dict[tuple[int, int], Any] = st.setdefault("last_values", {})
+            _missing = object()
+            for pv in res or ():
+                k = getattr(pv, "key", None)
+                if k is None:
+                    continue
+                pair = (k.siid, k.piid)
+                if has_store:
+                    prev = cached_fn(k) if callable(cached_fn) else None
+                    stored = hub._store(pv, kind="read", read_t0=read_t0)
+                    if getattr(pv, "code", -1) == 0:
+                        ok_pairs.append(pair)
+                        if stored:
+                            cur = cached_fn(k) if callable(cached_fn) else pv
+                            cur_val = getattr(cur, "value", getattr(pv, "value", None))
+                            if (
+                                prev is None
+                                or getattr(prev, "code", -1) != 0
+                                or getattr(prev, "value", _missing) != cur_val
+                            ):
+                                changed_pairs.append(pair)
+                            prev_vals[pair] = cur_val
+                elif getattr(pv, "code", -1) == 0:
+                    ok_pairs.append(pair)
+                    val = getattr(pv, "value", None)
+                    if prev_vals.get(pair, _missing) != val:
+                        changed_pairs.append(pair)
+                    prev_vals[pair] = val
+            if not ok_pairs:
+                fails = int(st.get("fails", 0)) + 1
+                delay = min(300.0, steady_s * (2 ** min(fails - 1, 5)))
+                st["fails"] = fails
+                st["next_due"] = now_done + delay
+                st["interval"] = delay
+                return 0
+            st["fails"] = 0
+            if changed_pairs:
+                st["burst_until"] = max(float(st.get("burst_until", 0.0)), now_done + burst_s)
+                with contextlib.suppress(Exception):
+                    self._notify_props_batch(did, list(dict.fromkeys(changed_pairs)))
+            next_iv = active_s if now_done < float(st.get("burst_until", 0.0)) else steady_s
+            st["next_due"] = now_done + next_iv
+            st["interval"] = next_iv
+            return 1
+
+        counts = await _base.rt.asyncio.gather(*(_poll_one(d, t, ks) for d, t, ks in due))
+        return sum(counts)
+
     def _has_active_verified_push(self, did: str, raw_srcs: Iterable[Any]) -> bool:
         """Return True when *did* already has an active verified push transport or recent push."""
         (
@@ -1475,7 +1898,11 @@ class PollingVrfMixin:
         if (
             bool(push_only_per_device)
             and ("cloud_http" in srcs or "cloud_mqtt" in srcs)
-            and any(_transport_push_verified(t, did) and _push_active(t, did) for t in push_only_per_device)
+            and any(
+                _transport_push_verified(t, did)
+                and self._passive_cloud_push_active(t, did, router, _push_active)
+                for t in push_only_per_device
+            )
         ):
             return True
         has_recent_push = getattr(router, "has_recent_push", None)
@@ -1598,7 +2025,11 @@ class PollingVrfMixin:
                 or (
                     bool(push_only_per_device)
                     and ("cloud_http" in srcs or "cloud_mqtt" in srcs)
-                    and any(_transport_push_verified(t, did) and _push_active(t, did) for t in push_only_per_device)
+                    and any(
+                        _transport_push_verified(t, did)
+                        and self._passive_cloud_push_active(t, did, router, _push_active)
+                        for t in push_only_per_device
+                    )
                 )
                 or (callable(fresh) and self._pushed_recently(fresh, did))
             )

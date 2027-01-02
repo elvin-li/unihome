@@ -461,6 +461,58 @@ class MiioLanTransport(Transport):
         if dev is not None:
             return bool(dev.subscribed and dev.uplink_seen and dev.online is not False)
         return self.has_push(did)
+    def is_lan_push_unsupported(self, did: str) -> bool:
+        """Return True when LAN push probing confirmed *did*'s firmware does not support ``miIO.sub``."""
+        if not self.subscribe:
+            return False
+        dev = self._devs.get(did)
+        if dev is not None:
+            return bool(
+                dev.online is not False
+                and not dev.subscribed
+                and (dev.sub_unsupported or dev.plain_hellos >= 2)
+            )
+        child = self._children.get(did)
+        if child is not None:
+            parent = self._devs.get(child.parent_did)
+            return bool(
+                parent is not None
+                and parent.online is not False
+                and not child.uplink_seen
+                and not parent.subscribed
+                and (parent.sub_unsupported or parent.plain_hellos >= 2)
+            )
+        return False
+    def lan_push_state(self, did: str) -> str:
+        """Return a concise LAN push capability/session state for diagnostics and UI."""
+        if not self.subscribe:
+            return "disabled"
+        dev = self._devs.get(did)
+        if dev is not None:
+            if dev.online is False:
+                return "offline"
+            if dev.subscribed and dev.uplink_seen:
+                return "active"
+            if dev.subscribed:
+                return "subscribed"
+            if dev.sub_unsupported or dev.plain_hellos >= 2:
+                return "unsupported"
+            return "probing"
+        child = self._children.get(did)
+        if child is not None:
+            parent = self._devs.get(child.parent_did)
+            if parent is None:
+                return "unknown"
+            if parent.online is False:
+                return "offline"
+            if parent.subscribed and child.uplink_seen:
+                return "active"
+            if parent.subscribed:
+                return "subscribed"
+            if parent.sub_unsupported or parent.plain_hellos >= 2:
+                return "unsupported"
+            return "probing"
+        return "unknown"
     def _record_pushed_key(self, did: str, siid: int, piid: int, now: float) -> None:
         key_ts = getattr(self, "_pushed_key_ts", None)
         if key_ts is None:
