@@ -46,6 +46,7 @@ from unihome.transports._common import (
     normalize_excluded,
     should_emit_prop,
 )
+from unihome.transports._hub_state import CONFIRMED_ONLINE_TTL_S, HubPushStateMixin
 from unihome.transports.base import AmbiguousTransportError, NotSupported, Transport, TransportError
 
 from . import mdns, protocol as P
@@ -83,7 +84,7 @@ CODE_NO_RESULT = -704002  # hub reply did not mention this property
 _SUB_CHUNK = 32
 # consecutive hub-session RPC failures over one working SSH channel before falling back to mTLS
 _SSH_HUB_RPC_FAILS_FALLBACK = 2
-_CONFIRMED_ONLINE_TTL_S = 1800.0
+_CONFIRMED_ONLINE_TTL_S = CONFIRMED_ONLINE_TTL_S
 _REFRESH_RETRY_MIN = 0.5   # s, first retry of a failed devListChange re-read
 _REFRESH_RETRY_MAX = 30.0
 _NON_MIOT_PREFIXES = NON_MIOT_DID_PREFIXES
@@ -175,7 +176,7 @@ class CentralMipsConfig:
         return cls(**{k: v for k, v in (d or {}).items() if k in names and v is not None})
 
 
-class CentralMipsTransport(Transport):
+class CentralMipsTransport(HubPushStateMixin, Transport):
     kind = TransportKind.CENTRAL_MIPS
     # One key per get_props call in a full refresh: the hub reads a device one key per round
     # trip (serialised per device), so batching a whole device only adds up round trips under
@@ -257,12 +258,11 @@ class CentralMipsTransport(Transport):
         self._rtt_spike_pending: bool = False
         self._deferred_devices: tuple[dict[str, DeviceInfo], dict[str, DeviceInfo]] | None = None
         self._devices: dict[str, DeviceInfo] = {}
-        self._confirmed_online_dids: dict[str, float] = {}
+        self._init_hub_push_state()
         self._demoted_wifi_dids: set[str] = set()
         self._demoted_wifi_unavail_spec: set[str] = set()
         self._native_prop_sync_pending: bool = False
         self._subscribed: set[str] = set()
-        self._pushed_keys: dict[str, dict[tuple[int, int], float]] = {}
         self._prop_diff = _PROP_DIFF_CACHE_CLS(32768)
         self._unsub_prop: Callable[[], None] | None = self.bus.subscribe(B.PROP, self._on_bus_prop)
         self._excluded: set[str] = set()
@@ -1002,9 +1002,8 @@ class CentralMipsTransport(Transport):
                 fut.set_exception(AmbiguousTransportError(f"central_mips: {reason}"))
         self._pending.clear()
         self._subscribed.clear()
-        self._pushed_keys.clear()
+        self._clear_hub_push_state()
         self._prop_diff.clear()
-        self._confirmed_online_dids.clear()
         sess = getattr(client, "_s", None)
         clear_fn: Any = getattr(sess, "clear_prop_diff", None)
         if callable(clear_fn):
@@ -1290,8 +1289,7 @@ class CentralMipsTransport(Transport):
         self._seeded_fallback_active = False
         for did in old.keys() - self._devices.keys():
             self._last_op_rtt_ms.pop(did, None)
-            self._pushed_keys.pop(did, None)
-            self._confirmed_online_dids.pop(did, None)
+            self._discard_hub_device_state(did)
             self._demoted_wifi_dids.discard(did)
             self._demoted_wifi_unavail_spec.discard(did)
             lock = self._did_locks.get(did)
@@ -1302,8 +1300,7 @@ class CentralMipsTransport(Transport):
             self._publish_devices(old, new)
     def is_device_confirmed_online(self, did: str) -> bool:
         """Return True once *did* has live push/read/write/action confirmation within TTL."""
-        ts = self._confirmed_online_dids.get(did)
-        return ts is not None and (time.monotonic() - ts) < _CONFIRMED_ONLINE_TTL_S
+        return self._is_confirmed_online_cached(did)
     def is_device_offline_authoritative(self, did: str) -> bool:
         """Return False when link is down or *did* is passive BLE, proxy, absent, unmanaged, or sleepy."""
         if not self.connected or did.startswith(("blt.", "proxy.")):
@@ -1334,10 +1331,7 @@ class CentralMipsTransport(Transport):
                 self._invalidate_native_prop(did, siid, piid)
             self._schedule_native_prop_sync()
         was_offline = dev is not None and dev.online is False
-        was_confirmed = self.is_device_confirmed_online(did)
-        if len(self._confirmed_online_dids) >= 8192 and did not in self._confirmed_online_dids:
-            self._confirmed_online_dids.clear()
-        self._confirmed_online_dids[did] = now
+        was_confirmed = self._touch_confirmed_online(did, now=now)
         if was_offline and dev is not None:
             dev.online = True
         if was_confirmed and not was_offline:
@@ -1442,15 +1436,7 @@ class CentralMipsTransport(Transport):
         """Return True if a live MIPS property push for ``(did, siid, piid)`` was observed."""
         if not self.has_push(did):
             return False
-        kmap = self._pushed_keys.get(did)
-        if not kmap:
-            return False
-        ts = kmap.get((siid, piid))
-        if ts is None:
-            return False
-        if max_age_s is not None and (time.monotonic() - ts) > float(max_age_s):
-            return False
-        return True
+        return self._has_recent_pushed_key(did, siid, piid, max_age_s=max_age_s)
     def can_reach(self, did: str) -> bool:
         if not self.connected or did in self._excluded:
             return False
@@ -1752,10 +1738,7 @@ class CentralMipsTransport(Transport):
                 raw_code = n.body.get("code")
                 if is_strict_int(raw_code) and raw_code != 0:
                     continue
-                kmap = self._pushed_keys.setdefault(n.did, {})
-                if len(kmap) >= 128 and (n.siid, n.iid) not in kmap:
-                    kmap.pop(next(iter(kmap)), None)
-                kmap[(n.siid, n.iid)] = time.monotonic()
+                self._record_pushed_key(n.did, n.siid, n.iid)
                 val = n.body["value"]
                 dev = self._devices.get(n.did)
                 if not should_emit_prop(

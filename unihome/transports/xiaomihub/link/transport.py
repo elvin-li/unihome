@@ -40,6 +40,7 @@ from unihome.transports._common import (
     normalize_excluded,
     parse_devices_bus_payload,
 )
+from unihome.transports._hub_state import CONFIRMED_ONLINE_TTL_S, HubPushStateMixin
 from unihome.transports.base import (
     DEVICE_OFFLINE_CODES,
     AmbiguousTransportError,
@@ -57,7 +58,7 @@ from .config import LinkConfig
 
 _LOG = logging.getLogger(__name__)
 _MAX_DEVICES = 4096
-_CONFIRMED_ONLINE_TTL_S = 1800.0
+_CONFIRMED_ONLINE_TTL_S = CONFIRMED_ONLINE_TTL_S
 _INT64_MIN = -(1 << 63)
 _INT64_MAX = 1 << 63
 _NONETYPE = type(None)
@@ -75,7 +76,7 @@ def _ble_helpers() -> tuple[Any, Any, Any, Any, Any]:
     return _BLE_HELPERS
 
 
-class LinkedXiaomiHubTransport(Transport):
+class LinkedXiaomiHubTransport(HubPushStateMixin, Transport):
     kind = TransportKind.XIAOMIHUB
     def __init__(self, bus: EventBus, config: XhubConfig | None = None,
                  link: LinkConfig | None = None) -> None:
@@ -112,9 +113,8 @@ class LinkedXiaomiHubTransport(Transport):
         self._last_error = ""
         self._switches = 0
         self._last_op_rtt_ms: dict[str, float] = {}
-        self._pushed_keys: dict[str, dict[tuple[int, int], float]] = {}
+        self._init_hub_push_state()
         self._pushed_event_dids: set[str] = set()
-        self._confirmed_online_dids: dict[str, float] = {}
         self._hub_did: str = ""
         self._hub_meta: dict[str, str] = {}
 
@@ -122,8 +122,7 @@ class LinkedXiaomiHubTransport(Transport):
         """Return True once *did* has live push/read/write/avail confirmation within TTL."""
         if self._hub_did and (did == self._hub_did or self._resolve(did) == self._hub_did):
             return self._link() is not None and self._bridge_online is not False
-        ts = self._confirmed_online_dids.get(did)
-        return ts is not None and (time.monotonic() - ts) < _CONFIRMED_ONLINE_TTL_S
+        return self._is_confirmed_online_cached(did)
     def is_device_offline_authoritative(self, did: str) -> bool:
         """Return False for passive BLE ``blt.*``, proxy ``proxy.*``, disconnected links, or an offline bridge."""
         if did.startswith(("blt.", "proxy.")):
@@ -135,15 +134,12 @@ class LinkedXiaomiHubTransport(Transport):
         ts = time.monotonic() if now is None else now
         dev = self._devs.get(did)
         was_offline = dev is not None and dev.online is False
-        prev_ts = self._confirmed_online_dids.get(did)
+        was_confirmed_cached = self._touch_confirmed_online(did, now=ts)
         was_confirmed = (
             (self._link() is not None and self._bridge_online is not False)
             if self._hub_did and (did == self._hub_did or self._resolve(did) == self._hub_did)
-            else (prev_ts is not None and (ts - prev_ts) < _CONFIRMED_ONLINE_TTL_S)
+            else was_confirmed_cached
         )
-        if len(self._confirmed_online_dids) >= 8192 and did not in self._confirmed_online_dids:
-            self._confirmed_online_dids.clear()
-        self._confirmed_online_dids[did] = ts
         if was_offline and dev is not None and self._bridge_online is not False:
             dev.online = True
         if was_confirmed and not was_offline:
@@ -239,11 +235,8 @@ class LinkedXiaomiHubTransport(Transport):
         if not self.can_reach(did):
             return False
         real = self._resolve(did) or did
-        kmap = self._pushed_keys.get(real)
-        if kmap:
-            ts = kmap.get((siid, piid))
-            if ts is not None and (max_age_s is None or (time.monotonic() - ts) <= float(max_age_s)):
-                return True
+        if self._has_recent_pushed_key(real, siid, piid, max_age_s=max_age_s):
+            return True
         fb = self._fb_connected()
         return bool(fb and fb.has_pushed_key(did, siid, piid, max_age_s=max_age_s))
     async def start(self) -> None:
@@ -303,7 +296,7 @@ class LinkedXiaomiHubTransport(Transport):
         self._online.clear()
         self._known_dids.clear()
         self._did_by_nid.clear()
-        self._pushed_keys.clear()
+        self._clear_hub_push_state()
         self._pushed_event_dids.clear()
         self._hub_did = ""
         self._hub_meta.clear()
@@ -651,21 +644,14 @@ class LinkedXiaomiHubTransport(Transport):
         if self._cache:
             for k in [k for k in self._cache if k[0] not in devs]:
                 del self._cache[k]
-        if self._pushed_keys:
-            for dk in [dk for dk in self._pushed_keys if dk not in devs]:
-                del self._pushed_keys[dk]
+        self._prune_hub_device_state(devs)
         if self._pushed_event_dids:
             self._pushed_event_dids &= devs.keys()
-        if self._confirmed_online_dids:
-            self._confirmed_online_dids = {k: v for k, v in self._confirmed_online_dids.items() if k in devs}
     def _cache_set(self, did: str, siid: int, piid: int, val: Any, now: float) -> None:
         ckey = (did, siid, piid)
         self._cache.pop(ckey, None)
         self._cache[ckey] = (val, now)
-        kmap = self._pushed_keys.setdefault(did, {})
-        if len(kmap) >= 128 and (siid, piid) not in kmap:
-            kmap.pop(next(iter(kmap)), None)
-        kmap[(siid, piid)] = now
+        self._record_pushed_key(did, siid, piid, now)
         if len(self._cache) > 65536:
             for old_k in list(itertools.islice(self._cache, 32768)):
                 self._cache.pop(old_k, None)
@@ -680,9 +666,8 @@ class LinkedXiaomiHubTransport(Transport):
         self._bridge_online = b if isinstance(b, bool) else None
         self._cache.clear()
         self._virtual_cache_keys.clear()
-        self._pushed_keys.clear()
+        self._clear_hub_push_state()
         self._pushed_event_dids.clear()
-        self._confirmed_online_dids.clear()
         raw_hdid = snap.get("hub_did")
         hdid = raw_hdid.strip()[:64] if isinstance(raw_hdid, str) else ""
         if hdid and hdid not in ("0", "100000001"):
