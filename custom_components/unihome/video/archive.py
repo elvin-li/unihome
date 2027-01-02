@@ -1093,10 +1093,17 @@ class VideoClipArchive:
     def config(self) -> dict[str, Any]:
         """Return normalized archive sub-options from ``VideoManager``."""
         return dict(self.manager.config().get("archive") or DEFAULT_ARCHIVE_OPTIONS)
+    def _on_task_done(self, task: asyncio.Task[Any]) -> None:
+        self._tasks.discard(task)
+        if not task.cancelled():
+            exc = task.exception()
+            if exc is not None:
+                _LOG.debug("video archive background task failed: %s", type(exc).__name__)
+
     def _spawn(self, coro: Any, *, name: str) -> asyncio.Task[Any]:
         task = asyncio.create_task(coro, name=name)
         self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
+        task.add_done_callback(self._on_task_done)
         return task
     def _cancel_timers(self) -> None:
         for attr in ("_init_handle", "_poll_handle"):

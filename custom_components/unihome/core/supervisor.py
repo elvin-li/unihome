@@ -521,6 +521,20 @@ class ReadScheduler:
             self._ready_gen[did] = self._did_gen.get(did, 0)
             (self._urgent_q if prio == 0 else self._stagger_q).append(did)
 
+    def _on_worker_done(self, task: asyncio.Task[Any]) -> None:
+        self._workers.discard(task)
+        if not task.cancelled():
+            exc = task.exception()
+            if exc is not None:
+                _LOG.debug("read scheduler worker failed: %s", type(exc).__name__)
+
+    def _on_cancelling_worker_done(self, task: asyncio.Task[Any]) -> None:
+        self._cancelling_workers.discard(task)
+        if not task.cancelled():
+            exc = task.exception()
+            if exc is not None:
+                _LOG.debug("read scheduler cancelling worker failed: %s", type(exc).__name__)
+
     def _ensure_workers(self) -> None:
         for t in list(self._workers):
             if t.done():
@@ -531,7 +545,7 @@ class ReadScheduler:
             t = self.rt._spawn(self._worker_loop())
             if isinstance(t, asyncio.Task):
                 self._workers.add(t)
-                t.add_done_callback(self._workers.discard)
+                t.add_done_callback(self._on_worker_done)
 
     async def _worker_loop(self, *, ignore_stopped: bool = False) -> None:
         while (ignore_stopped or not self._stopped) and (self._urgent_q or self._stagger_q):
@@ -673,7 +687,10 @@ class ReadScheduler:
                 await self.rt.hub.refresh(did)
             except Exception as e:
                 _LOG.debug("re-read of %s failed: %s", did, type(e).__name__)
-            self.rt._notify(did, "prop", None)
+            try:
+                self.rt._notify(did, "prop", None)
+            except Exception as e:
+                _LOG.debug("re-read notify of %s failed: %s", did, type(e).__name__)
 
     def check_silence(self, push_dids: Iterable[str]) -> list[str]:
         """Devices on a push path quiet for longer than their limit; queued for one read."""
@@ -733,7 +750,7 @@ class ReadScheduler:
         for w in tuple(self._workers):
             if isinstance(w, asyncio.Task) and not w.done():
                 self._cancelling_workers.add(w)
-                w.add_done_callback(self._cancelling_workers.discard)
+                w.add_done_callback(self._on_cancelling_worker_done)
             cancel = getattr(w, "cancel", None)
             if callable(cancel):
                 cancel()

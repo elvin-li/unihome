@@ -1382,7 +1382,10 @@ class MqttSession:
                 except Exception:
                     _LOG.exception("mqtt message handler failed")
                 if ack_msg is not None and not self._closed:
-                    await self._ack_inbound(ack_msg)
+                    try:
+                        await self._ack_inbound(ack_msg)
+                    except (MqttError, OSError):
+                        return
                 while self._native_rx_q and not self._closed:
                     nxt = self._native_rx_q.popleft()
                     if len(nxt) == 2 and nxt[0] == "await":
@@ -1398,7 +1401,10 @@ class MqttSession:
                         except Exception:
                             _LOG.exception("mqtt message handler failed")
                     if nxt_ack is not None and not self._closed:
-                        await self._ack_inbound(nxt_ack)
+                        try:
+                            await self._ack_inbound(nxt_ack)
+                        except (MqttError, OSError):
+                            return
             finally:
                 if self._native_rx_task is me:
                     self._native_rx_task = None

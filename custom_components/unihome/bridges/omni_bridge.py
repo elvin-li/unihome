@@ -1145,6 +1145,13 @@ class SmartCoreOmniManager(ManagedBridge):
             await self.gemini.async_apply_module_options(gem_opt, enabled=True)
         elif self._gemini is not None:
             await self._gemini.async_apply_module_options({}, enabled=False)
+    def _on_bg_task_done(self, task: asyncio.Task[Any]) -> None:
+        self._bg_tasks.discard(task)
+        if not task.cancelled():
+            exc = task.exception()
+            if exc is not None:
+                _LOG.debug("SmartCore omni background task failed: %s", type(exc).__name__)
+
     def _spawn_bg(self, coro: Any) -> bool:
         if self._stopped:
             coro.close()
@@ -1158,7 +1165,7 @@ class SmartCoreOmniManager(ManagedBridge):
             task = asyncio.create_task(coro)
         if isinstance(task, asyncio.Task):
             self._bg_tasks.add(task)
-            task.add_done_callback(self._bg_tasks.discard)
+            task.add_done_callback(self._on_bg_task_done)
         return True
     def smartcore_options(self) -> dict[str, Any]:
         opts = getattr(self.rt, "options", None)
@@ -1970,17 +1977,20 @@ class SmartCoreOmniManager(ManagedBridge):
                 b_ref = props.get("brightness")
                 if b_ref is not None:
                     ha_bri: int | None = None
-                    if isinstance(params.get("brightness"), (int, float)) and not isinstance(params.get("brightness"), bool):
-                        ha_bri = max(1, min(255, round(float(params["brightness"]))))
-                    elif isinstance(params.get("brightness_pct"), (int, float)) and not isinstance(params.get("brightness_pct"), bool):
-                        ha_bri = max(1, min(255, round(float(params["brightness_pct"]) * 255.0 / 100.0)))
+                    raw_bri = params.get("brightness")
+                    raw_bri_pct = params.get("brightness_pct")
+                    if isinstance(raw_bri, (int, float)) and not isinstance(raw_bri, bool) and math.isfinite(raw_bri):
+                        ha_bri = max(1, min(255, round(float(raw_bri))))
+                    elif isinstance(raw_bri_pct, (int, float)) and not isinstance(raw_bri_pct, bool) and math.isfinite(raw_bri_pct):
+                        ha_bri = max(1, min(255, round(float(raw_bri_pct) * 255.0 / 100.0)))
                     if ha_bri is not None:
                         b_range = tuple(opts.get("brightness_range") or (1, 100))
                         out[(int(b_ref.siid), int(b_ref.piid))] = from_ha_brightness(ha_bri, float(b_range[0]), float(b_range[1]))
                 ct_ref = props.get("color_temp")
                 raw_k = params.get("color_temp_kelvin")
-                if raw_k is None and isinstance(params.get("color_temp"), (int, float)) and float(params["color_temp"]) > 0:
-                    raw_k = round(1_000_000.0 / float(params["color_temp"]))
+                raw_ct = params.get("color_temp")
+                if raw_k is None and isinstance(raw_ct, (int, float)) and not isinstance(raw_ct, bool) and math.isfinite(raw_ct) and float(raw_ct) > 0:
+                    raw_k = round(1_000_000.0 / float(raw_ct))
                 if ct_ref is not None and isinstance(raw_k, (int, float)) and not isinstance(raw_k, bool) and math.isfinite(raw_k) and raw_k > 0:
                     ct_opt = opts.get("color_temp_kelvin") or (2700, 6500)
                     ct_unit = str(opts.get("color_temp_unit") or "").strip().lower()
@@ -2006,8 +2016,18 @@ class SmartCoreOmniManager(ManagedBridge):
                             from homeassistant.util import color as color_util
 
                             rgb = color_util.color_hs_to_RGB(float(params["hs_color"][0]), float(params["hs_color"][1]))
-                    if isinstance(rgb, (list, tuple)) and len(rgb) == 3:
-                        out[(int(c_ref.siid), int(c_ref.piid))] = rgb_to_int((int(rgb[0]), int(rgb[1]), int(rgb[2])))
+                    if (
+                        isinstance(rgb, (list, tuple))
+                        and len(rgb) == 3
+                        and all(isinstance(c, (int, float)) and not isinstance(c, bool) and math.isfinite(c) for c in rgb)
+                    ):
+                        out[(int(c_ref.siid), int(c_ref.piid))] = rgb_to_int(
+                            (
+                                max(0, min(255, round(float(rgb[0])))),
+                                max(0, min(255, round(float(rgb[1])))),
+                                max(0, min(255, round(float(rgb[2])))),
+                            )
+                        )
         elif domain == "fan":
             on_ref = props.get("on") or props.get("value")
             pct_ref = props.get("percentage") or props.get("speed")
@@ -2020,6 +2040,7 @@ class SmartCoreOmniManager(ManagedBridge):
                     svc == "set_percentage"
                     and isinstance(raw_pct, (int, float))
                     and not isinstance(raw_pct, bool)
+                    and math.isfinite(raw_pct)
                     and round(float(raw_pct)) <= 0
                 ):
                     if on_ref is not None:
@@ -2110,10 +2131,13 @@ class SmartCoreOmniManager(ManagedBridge):
                 with suppress(Exception):
                     rem_reader(wfd)
         task, self._drain_task = self._drain_task, None
-        if task is not None and not task.done():
-            task.cancel()
-            with suppress(asyncio.CancelledError, Exception):
-                await task
+        if task is not None:
+            if not task.done():
+                task.cancel()
+                with suppress(asyncio.CancelledError, Exception):
+                    await task
+            elif not task.cancelled():
+                task.exception()
         bg_tasks = list(self._bg_tasks)
         self._bg_tasks.clear()
         for bg in bg_tasks:

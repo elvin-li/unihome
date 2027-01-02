@@ -1577,7 +1577,10 @@ class EspHomeManager:
         try:
             while not self._persistent and any(rt.connected for rt in self._nodes.values()):
                 await asyncio.sleep(min(30.0, self._idle_ttl_s / 2))
-                await self.sweep_idle()
+                try:
+                    await self.sweep_idle()
+                except Exception as err:
+                    _LOG.debug("esphome reaper sweep failed: %s", err)
         except asyncio.CancelledError:
             pass
         finally:
@@ -1586,11 +1589,14 @@ class EspHomeManager:
     async def async_close(self) -> None:
         """Stop background reaper, reconnect loops, and disconnect every open ESPHome client."""
         self._persistent_started = False
-        if self._reaper_task is not None and not self._reaper_task.done():
-            self._reaper_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._reaper_task
-        self._reaper_task = None
+        reaper, self._reaper_task = self._reaper_task, None
+        if reaper is not None:
+            if not reaper.done():
+                reaper.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await reaper
+            elif not reaper.cancelled():
+                reaper.exception()
         for node_id, rt in list(self._nodes.items()):
             if rt.connected or rt.reconnect_logic is not None or rt.client is not None:
                 await self.disconnect(node_id)

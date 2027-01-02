@@ -1217,6 +1217,13 @@ class UniHomeRuntime(PollingVrfMixin, BleMeshOpsMixin, CatalogFiltersBusMixin, P
             except Exception as err:
                 _LOG.debug("router_wan initial refresh deferred: %s", err)
             return coord
+    def _on_task_done(self, task: asyncio.Future[Any]) -> None:
+        self._tasks.discard(task)
+        if not task.cancelled():
+            exc = task.exception()
+            if exc is not None:
+                _LOG.debug("runtime background task failed: %s", type(exc).__name__)
+
     def _spawn_gc_trim(self) -> None:
         hass = getattr(self, "hass", None)
         exec_job = getattr(hass, "async_add_executor_job", None) if hass is not None else None
@@ -1228,7 +1235,7 @@ class UniHomeRuntime(PollingVrfMixin, BleMeshOpsMixin, CatalogFiltersBusMixin, P
                 hasattr(res, "add_done_callback") and inspect.isawaitable(res)
             ):
                 self._tasks.add(res)
-                res.add_done_callback(self._tasks.discard)
+                res.add_done_callback(self._on_task_done)
     def schedule_post_setup_trim(self, delay_s: float = 5.0) -> None:
         """Debounced one-shot trim releasing transient catalog/AST caches after setup."""
         handle = getattr(self, "_post_trim_handle", None)
@@ -2041,7 +2048,7 @@ class UniHomeRuntime(PollingVrfMixin, BleMeshOpsMixin, CatalogFiltersBusMixin, P
             t = self.hass.async_create_task(self._run_seed_load())
         self._seed_load_task = t
         self._tasks.add(t)
-        t.add_done_callback(self._tasks.discard)
+        t.add_done_callback(self._on_task_done)
     async def _run_seed_load(self) -> int:
         try:
             router = getattr(getattr(self, "stack", None), "router", None)
@@ -2714,7 +2721,7 @@ class UniHomeRuntime(PollingVrfMixin, BleMeshOpsMixin, CatalogFiltersBusMixin, P
         if t is None:
             t = self.hass.async_create_task(coro)
         self._tasks.add(t)
-        t.add_done_callback(self._tasks.discard)
+        t.add_done_callback(self._on_task_done)
         return t
     def _schedule_memory_trim(self, delay_s: float = 45.0) -> None:
         if getattr(self, "_stopped", False):
