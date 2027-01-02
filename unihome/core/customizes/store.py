@@ -730,9 +730,24 @@ _shipped.cache_info = _shipped_cached.cache_info  # type: ignore[attr-defined]
 _shipped.cache_clear = _shipped_cached.cache_clear  # type: ignore[attr-defined]
 
 
-def load_customizes(user: Mapping[str, Mapping[str, Any]] | None = None) -> Customizes:
+def is_shipped_loaded() -> bool:
+    """Return True when shipped customizes can be read without blocking file I/O."""
+    return _use_rodata() or _shipped_cached.cache_info().currsize > 0
+
+
+def load_customizes(
+    user: Mapping[str, Mapping[str, Any]] | None = None,
+    *,
+    allow_io: bool = True,
+) -> Customizes:
     """The shipped data, optionally with user overrides layered on top."""
     global _LAYERED
+    if not allow_io and not is_shipped_loaded():
+        empty = Customizes()
+        if user is not None:
+            return empty.with_user(user) if user else empty
+        with _SHIPPED_LOCK:
+            return empty.with_user(_USER_OVERRIDES) if _USER_OVERRIDES else empty
     if user is not None:
         base = _shipped()
         return base.with_user(user) if user else base

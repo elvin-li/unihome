@@ -77,8 +77,15 @@ def is_sleepy_or_passive_device(info: Any, spec: Any = None, hints: Any = None) 
     if isinstance(extra, Mapping) and (extra.get("sleepy") or extra.get("battery_powered") or extra.get("passive")):
         return True
     if hints is None and model:
+        allow_io = True
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            pass
+        else:
+            allow_io = False
         with contextlib.suppress(Exception):
-            hints = device_hints(spec_arg, model)
+            hints = device_hints(spec_arg, model, allow_io=allow_io)
         if hints is not None and bool(getattr(hints, "unreadable", False)):
             return True
     services = getattr(spec, "services", None)

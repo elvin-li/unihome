@@ -561,9 +561,16 @@ def _sleepy_wifi_cloud_pollable(info: Any, srcs: Iterable[Any], spec: Any = None
         model = str(getattr(info, "model", "") or "").strip()
         hints = None
         if model:
+            allow_io = True
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                pass
+            else:
+                allow_io = False
             with contextlib.suppress(Exception):
                 spec_arg = spec if hasattr(spec, "services") else None
-                hints = device_hints(spec_arg, model)
+                hints = device_hints(spec_arg, model, allow_io=allow_io)
         if hints is not None and bool(getattr(hints, "unreadable", False)):
             return False
         services = getattr(spec, "services", None)
@@ -2562,6 +2569,12 @@ class UniHomeRuntime(PollingVrfMixin, BleMeshOpsMixin, CatalogFiltersBusMixin, P
         if trim_h is not None:
             trim_h.cancel()
             self._post_trim_handle = None
+        if callable(getattr(self.supervisor, "async_stop", None)):
+            await _bounded_stop(
+                "supervisor",
+                lambda: self.supervisor.async_stop(timeout=min(2.0, stop_timeout)),
+                min(2.5, stop_timeout),
+            )
         def_task = getattr(self, "_deferred_add_task", None)
         self._deferred_add_task = None
         if def_task is not None and not def_task.done():

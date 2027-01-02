@@ -83,9 +83,15 @@ class DeviceHints:
         return [refs[i:i + n] for i in range(0, len(refs), n)]
 
 
-def device_hints(spec: DeviceSpec | None, model: str, customizes: Customizes | None = None) -> DeviceHints:
+def device_hints(
+    spec: DeviceSpec | None,
+    model: str,
+    customizes: Customizes | None = None,
+    *,
+    allow_io: bool = True,
+) -> DeviceHints:
     """Collect the behaviour hints for ``model``. ``spec`` may be None (names then stay unresolved)."""
-    cz = customizes or load_customizes()
+    cz = customizes or load_customizes(allow_io=allow_io)
     opts = cz.model_options(model)
     h = DeviceHints(model=model)
     h.miot_type = opts.get("miot_type") or None
