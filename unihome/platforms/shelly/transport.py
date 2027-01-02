@@ -10,6 +10,7 @@ import aiohttp
 
 from unihome.core.bus import EventBus
 from unihome.core.types import PropValue, TransportKind
+from unihome.core.values import safe_int
 from unihome.platforms._lan_common import (
     CODE_NO_DATA,
     BaseLanPlatformTransport,
@@ -106,7 +107,7 @@ class ShellyTransport(BaseLanPlatformTransport):
             dev.info.model = model
             dev.info.urn = urn
 
-        gen_val = int(payload.get("gen") or client.gen)
+        gen_val = safe_int(payload.get("gen")) or client.gen
         dev_id = str(info.get("device_id") or extra.get("device_id") or "")
         hw_model = str(info.get("model") or extra.get("hw_model") or "")
         app_val = str(info.get("app") or "")

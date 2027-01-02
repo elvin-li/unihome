@@ -145,10 +145,7 @@ def has_valid_app_session(state_path: Path | str, *, now: float | None = None) -
     token = str(data.get("token") or "").strip()
     if len(token) < 8:
         return False
-    try:
-        expires_at = float(data.get("expiresAt") or 0.0)
-    except (TypeError, ValueError):
-        expires_at = 0.0
+    expires_at = safe_float(data.get("expiresAt"), 0.0) or 0.0
     ts = float(time.time() if now is None else now)
     return not expires_at or expires_at > ts
 
@@ -237,10 +234,7 @@ class SGCCAppApi:
             return
         self.token = str(data.get("token") or "")
         self.user_id = str(data.get("userId") or "")
-        try:
-            self.expires_at = float(data.get("expiresAt") or 0.0)
-        except (TypeError, ValueError):
-            self.expires_at = 0.0
+        self.expires_at = safe_float(data.get("expiresAt"), 0.0) or 0.0
         info = data.get("userInfo")
         self.user_info = info if isinstance(info, dict) else {}
         self.pending_code_key = str(data.get("pendingCodeKey") or "")
@@ -463,10 +457,8 @@ class SGCCAppApi:
         self.token = tok
         self.user_info = dict(info)
         self.user_id = _first_non_empty(info.get("userId"), info.get("userID"), biz.get("userId"), "0")
-        try:
-            life = int(float(biz.get("tokenExpireTime") or APP_TOKEN_FALLBACK_S))
-        except (TypeError, ValueError, OverflowError):
-            life = APP_TOKEN_FALLBACK_S
+        raw_life = safe_float(biz.get("tokenExpireTime"))
+        life = int(raw_life) if raw_life is not None and raw_life > 0 else APP_TOKEN_FALLBACK_S
         self.expires_at = self._clock() + max(300, life)
         self.pending_code_key = ""
         self.save_state()

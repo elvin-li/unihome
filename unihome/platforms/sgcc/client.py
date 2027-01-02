@@ -330,10 +330,10 @@ def parse_imported_session(
             kcode = str(parsed.get("keyCode") or parsed.get("key_code") or kcode).strip()
             pubkey = str(parsed.get("publicKey") or parsed.get("public_key") or pubkey).strip()
             access_tok = str(parsed.get("accessToken") or parsed.get("access_token") or "").strip()
-            try:
-                bearer_deadline = float(parsed.get("bearerDeadline") or parsed.get("bearer_deadline") or 0.0)
-            except (TypeError, ValueError):
-                bearer_deadline = 0.0
+            raw_dl = parsed.get("bearerDeadline")
+            if raw_dl is None or raw_dl == "":
+                raw_dl = parsed.get("bearer_deadline")
+            bearer_deadline = safe_float(raw_dl, 0.0) or 0.0
             raw_info = parsed.get("userInfo") if "userInfo" in parsed else parsed.get("user_info")
             if isinstance(raw_info, dict):
                 user_info = dict(raw_info)
@@ -448,10 +448,7 @@ def has_reusable_session(
     want_acct = str(account or "").strip()
     if want_acct and saved_acct and saved_acct != want_acct:
         return False
-    try:
-        token_at = float(data.get("tokenAt") or 0.0)
-    except (TypeError, ValueError):
-        token_at = 0.0
+    token_at = safe_float(data.get("tokenAt"), 0.0) or 0.0
     ts = float(time.time() if now is None else now)
     return not token_at or (ts - token_at) < TOKEN_REUSE_S
 
@@ -630,10 +627,7 @@ class SGCCApi:
             ("cooldown_until", "cooldownUntil"),
             ("token_at", "tokenAt"),
         ):
-            try:
-                setattr(self, attr, float(data.get(key) or 0))
-            except (TypeError, ValueError):
-                setattr(self, attr, 0.0)
+            setattr(self, attr, safe_float(data.get(key), 0.0) or 0.0)
         self.bad_digest_mark = str(data.get("badDigestMark") or "")
         self._saved_state = self._state_tuple()
     def save_state(self) -> None:
@@ -839,10 +833,8 @@ class SGCCApi:
         self.access_token = str(biz.get("access_token") or "")
         if not self.access_token:
             return False
-        try:
-            life = int(float(biz.get("expiresIn") or 1800))
-        except (TypeError, ValueError, OverflowError):
-            life = 1800
+        raw_life = safe_float(biz.get("expiresIn"))
+        life = int(raw_life) if raw_life is not None and raw_life > 0 else 1800
         self.bearer_deadline = self._clock() + max(60, life - BEARER_SAFETY_S)
         self.save_state()
         return True

@@ -284,6 +284,27 @@ def cc_state_to_props(state: P.CCState) -> dict[tuple[int, int], Any]:
 _EMPTY_MAP: Mapping[tuple[int, int], Any] = {}
 
 
+def _req_int(raw: Any, default: int, name: str) -> int:
+    if raw is None:
+        return default
+    if isinstance(raw, bool):
+        raise ValueError(f"invalid {name}: {raw!r}")
+    if isinstance(raw, float) and not math.isfinite(raw):
+        raise ValueError(f"invalid {name}: {raw!r}")
+    return int(raw)
+
+
+def _req_finite_float(raw: Any, default: float, name: str) -> float:
+    if raw is None:
+        return default
+    if isinstance(raw, bool):
+        raise ValueError(f"invalid {name}: {raw!r}")
+    val = float(raw)
+    if not math.isfinite(val):
+        raise ValueError(f"invalid {name}: {raw!r}")
+    return val
+
+
 def encode_ac_set(
     updates: Mapping[tuple[int, int], Any],
     *,
@@ -301,9 +322,9 @@ def encode_ac_set(
 
     return P.build_ac_set(
         power_on=_to_bool(_val(ON, False)),
-        mode=int(_val(MODE) or P.ACMode.COOL),
-        target_temperature=float(_val(TARGET_TEMP) or 25.0),
-        fan_speed=int(_val(FAN_LEVEL) or P.ACFanSpeed.AUTO),
+        mode=_req_int(_val(MODE, None), P.ACMode.COOL, "mode"),
+        target_temperature=_req_finite_float(_val(TARGET_TEMP, None), 25.0, "target temperature"),
+        fan_speed=_req_int(_val(FAN_LEVEL, None), P.ACFanSpeed.AUTO, "fan speed"),
         swing_vertical=_to_bool(_val(SWING_V, False)),
         swing_horizontal=_to_bool(_val(SWING_H, False)),
         eco=_to_bool(_val(ECO, False)),
@@ -331,19 +352,14 @@ def encode_cc_set(
         if ON in updates:
             controls.append((P.CCControlId.POWER, 1 if _to_bool(updates[ON]) else 0))
         if MODE in updates:
-            m = int(updates[MODE])
+            m = _req_int(updates[MODE], P.CCMode.COOL, "mode")
             controls.append((P.CCControlId.MODE, P.INDEX_TO_FE_MODE.get(m, 0x05)))
         if TARGET_TEMP in updates:
-            raw_t = updates[TARGET_TEMP]
-            if isinstance(raw_t, bool):
-                raise ValueError(f"invalid target temperature: {raw_t!r}")
-            tf = float(raw_t)
-            if not math.isfinite(tf):
-                raise ValueError(f"invalid target temperature: {raw_t!r}")
+            tf = _req_finite_float(updates[TARGET_TEMP], 26.0, "target temperature")
             temp = max(16.0, min(32.0, tf))
             controls.append((P.CCControlId.TARGET_TEMPERATURE, round((temp + 40.0) * 2.0)))
         if FAN_LEVEL in updates:
-            lvl = max(1, min(8, int(updates[FAN_LEVEL])))
+            lvl = max(1, min(8, _req_int(updates[FAN_LEVEL], 8, "fan level")))
             controls.append((P.CCControlId.FAN_SPEED, lvl))
         if SWING_V in updates:
             controls.append((P.CCControlId.SWING, P.FE_SWING_AUTO if _to_bool(updates[SWING_V]) else 0x00))
@@ -360,13 +376,12 @@ def encode_cc_set(
             return updates[prop]
         return base.get(prop, default)
 
-    raw_fan_lvl = _val(FAN_LEVEL, None)
-    fan_lvl = 8 if raw_fan_lvl is None else int(raw_fan_lvl)
+    fan_lvl = _req_int(_val(FAN_LEVEL, None), 8, "fan level")
     return P.build_cc_legacy_set(
         power=_to_bool(_val(ON, False)),
-        mode=int(_val(MODE) or P.CCMode.COOL),
+        mode=_req_int(_val(MODE, None), P.CCMode.COOL, "mode"),
         fan_speed=P.cc_fan_level_to_legacy(fan_lvl),
-        target_temperature=float(_val(TARGET_TEMP) or 26.0),
+        target_temperature=_req_finite_float(_val(TARGET_TEMP, None), 26.0, "target temperature"),
         eco=_to_bool(_val(ECO, False)),
         sleep=_to_bool(_val(SLEEP, False)),
         swing=_to_bool(_val(SWING_V, False)),

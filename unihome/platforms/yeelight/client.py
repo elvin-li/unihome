@@ -174,8 +174,11 @@ class YeelightLanClient:
                     continue
 
                 if "id" in msg and msg["id"] is not None:
+                    raw_id = msg["id"]
+                    if isinstance(raw_id, bool):
+                        continue
                     try:
-                        cmd_id = int(msg["id"])
+                        cmd_id = int(raw_id)
                     except (TypeError, ValueError):
                         continue
                     fut = self._pending.pop(cmd_id, None)

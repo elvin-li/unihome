@@ -16,6 +16,7 @@ import secrets
 import time
 from typing import Any
 from unihome.core.native import get_native_core
+from unihome.core.values import safe_float
 from urllib.parse import urlsplit
 import asyncio
 import base64
@@ -126,7 +127,7 @@ class HaierCredentials:
             refresh_token=str(raw.get("refresh_token") or ""),
             client_id=str(raw.get("client_id") or ""),
             app_source=str(raw.get("app_source") or DEFAULT_APP_SOURCE),
-            expires_at=float(raw.get("expires_at") or 0.0),
+            expires_at=safe_float(raw.get("expires_at"), 0.0) or 0.0,
             account_hint=str(raw.get("account_hint") or ""),
             username=str(raw.get("username") or ""),
             password=str(raw.get("password") or ""),
@@ -214,11 +215,11 @@ def _token_bundle(
         or fallback_client_id
     ).strip()
     default_ttl = 86400 if (app_source or DEFAULT_APP_SOURCE).strip().lower() == APP_SOURCE_OAUTH else 7200
-    expires_raw = tok_src.get("expiresIn") or tok_src.get("expires_in") or default_ttl
-    try:
-        ttl = max(60.0, float(expires_raw))
-    except (TypeError, ValueError):
-        ttl = float(default_ttl)
+    expires_raw = tok_src.get("expiresIn")
+    if expires_raw is None or expires_raw == "":
+        expires_raw = tok_src.get("expires_in")
+    parsed_ttl = safe_float(expires_raw)
+    ttl = max(60.0, float(default_ttl) if parsed_ttl is None or parsed_ttl <= 0 else parsed_ttl)
     if not access and not refresh:
         raise HaierCloudError("haier_auth", "cloud reply did not contain tokens")
     cur = time.time() if now is None else float(now)

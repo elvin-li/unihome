@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from dataclasses import dataclass, field
+from unihome.core.values import safe_int
 from unihome.net import jsonwire
 import time
 from typing import Any
@@ -138,7 +139,7 @@ def _normalize_bridge_record(raw: dict[str, Any], backend: str) -> dict[str, Any
         "status": str(state).lower() if not isinstance(state, dict) else "running",
         "device_count": raw["deviceCount"] if raw.get("deviceCount") is not None else (raw["device_count"] if raw.get("device_count") is not None else len(raw.get("devices") or ())),
         "commissioned": bool(comm.get("isCommissioned") or comm.get("commissioned") or raw.get("commissioned")),
-        "fabric_count": len(comm.get("fabrics") or ()) if isinstance(comm.get("fabrics"), list) else int(raw.get("fabric_count") or 0),
+        "fabric_count": len(comm.get("fabrics") or ()) if isinstance(comm.get("fabrics"), list) else max(0, safe_int(raw.get("fabric_count"), 0) or 0),
         "commissioning": {
             "discriminator": discriminator,
             "qr_payload": qr_code,

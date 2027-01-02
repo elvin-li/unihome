@@ -8,6 +8,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from unihome.core.values import safe_int
 from unihome.platforms._lan_common import (
     SingleWaiterDatagramProtocol,
     norm_mac_compact,
@@ -298,7 +299,7 @@ class GreeLanClient:
         self.model = self.model or str(inner.get("model") or "")
         self.mid = str(inner.get("mid") or self.mid or "")
         self.ver = str(inner.get("ver") or self.ver or "")
-        self.sub_cnt = max(0, int(inner.get("subCnt") or 0))
+        self.sub_cnt = max(0, safe_int(inner.get("subCnt"), 0) or 0)
         if self.cipher_ver is None:
             self.cipher_ver = detected_ver
         if self.cipher is None or self.cipher.version != self.cipher_ver:
