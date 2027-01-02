@@ -421,13 +421,19 @@ class _FallbackGo2RtcWsClient:
             if self._closed:
                 raise ConnectionError("WebSocket client closed")
             if self._ws is None or self._ws.closed:
-                ws = await self._session.ws_connect(self._ws_url, params={"src": self._source})
+                ws = await asyncio.wait_for(
+                    self._session.ws_connect(self._ws_url, params={"src": self._source}),
+                    timeout=15.0,
+                )
                 if self._closed:
                     with contextlib.suppress(Exception):
                         await ws.close()
                     raise ConnectionError("WebSocket client closed")
                 self._ws = ws
-                if self._rx_task is None or self._rx_task.done():
+                prev_rx = self._rx_task
+                if prev_rx is None or prev_rx.done():
+                    if prev_rx is not None and not prev_rx.cancelled():
+                        prev_rx.exception()
                     self._rx_task = asyncio.create_task(self._recv_loop())
             return self._ws
 

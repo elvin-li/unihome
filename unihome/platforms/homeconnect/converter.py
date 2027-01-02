@@ -492,7 +492,7 @@ def _fast_enum_lower(enum_map: dict[Any, Any] | None, raw_val: Any) -> str:
         hit = enum_map.get(raw_val)
         if hit is not None:
             return hit
-        if isinstance(raw_val, float):
+        if isinstance(raw_val, float) and math.isfinite(raw_val):
             hit = enum_map.get(int(raw_val))
             if hit is not None:
                 return hit
@@ -586,7 +586,12 @@ class HomeConnectConverter:
         out: list[dict[str, Any]] = []
         for uid, val in opts.items():
             if uid == start_rel_uid:
-                if isinstance(val, (int, float)) and not isinstance(val, bool) and int(val) > 0:
+                if (
+                    isinstance(val, (int, float))
+                    and not isinstance(val, bool)
+                    and math.isfinite(val)
+                    and int(val) > 0
+                ):
                     out.append({"uid": int(uid), "value": int(val)})
             elif bool(val):
                 out.append({"uid": int(uid), "value": True})
@@ -623,7 +628,7 @@ class HomeConnectConverter:
                 on_b: bool | None = None
                 if enum_map is not None:
                     on_b = enum_map.get(val)
-                    if on_b is None and isinstance(val, float):
+                    if on_b is None and isinstance(val, float) and math.isfinite(val):
                         on_b = enum_map.get(int(val))
                     if on_b is None:
                         on_b = enum_map.get(str(val))
@@ -793,10 +798,14 @@ class HomeConnectConverter:
                 st["options"][uid] = b
                 out.append(("value", uid, b))
             elif prop == START_IN_RELATIVE:
-                try:
-                    secs = max(0, min(86400, round(float(pv.value))))
-                except (TypeError, ValueError):
-                    secs = 0
+                secs = 0
+                if pv.value not in (None, "") and not isinstance(pv.value, bool):
+                    try:
+                        fv = float(pv.value)
+                        if math.isfinite(fv):
+                            secs = max(0, min(86400, round(fv)))
+                    except (TypeError, ValueError, OverflowError):
+                        secs = 0
                 uid = cmd_uids["start_in_relative"]
                 st["options"][uid] = secs
                 out.append(("value", uid, secs))

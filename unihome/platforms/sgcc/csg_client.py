@@ -94,7 +94,10 @@ def _extract_json_object(raw: bytes) -> dict[str, Any]:
     end = text.rfind("}")
     if start < 0 or end < start:
         return {}
-    obj = json.loads(text[start : end + 1])
+    try:
+        obj = json.loads(text[start : end + 1])
+    except ValueError:
+        return {}
     return obj if isinstance(obj, dict) else {}
 
 
